@@ -4,7 +4,7 @@ import { transaction } from '../jobs/db.mjs';
 import { APPLICATION_STATUSES } from '../jobs/repository.mjs';
 import { SITE_IDS } from '../jobs/scrapers/index.mjs';
 import { APPLICANT_FIELDS } from '../jobs/applicant.mjs';
-import { applicationPatch, applyInput, BROWSER_KEYS, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
+import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSER_OPTIONS_MAX, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
 import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
@@ -583,7 +583,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_type', tier: 'browser', view: 'browser',
       description: 'Type into a text field (a textbox) by its ref, replacing what is in it unless append is true. Returns the field\'s value afterwards. Password, card-number and '
-        + 'one-time-code fields are refused. Not for dropdowns (select, opens-list, suggests-list): those take browser_select. If you type into one anyway, Dayjob chooses the option '
+        + 'one-time-code fields are refused. Not for dropdowns (select, opens-list, suggests-list): those take browser_select. For several fields at once, browser_answers. If you type into one anyway, Dayjob chooses the option '
         + 'that reads like your text ("selected" in the result), or answers with the options there are; a box that suggests as you type answers with its "suggestions".',
       shape: { ref, text: z.string().max(10000), append: z.boolean().optional(), pressEnter: z.boolean().optional() },
       label: (input, result) => (result.selected ? [`选了“${short(result.selected.name, 30)}”：${short(result.selected.value, 30)}`, `Chose ${short(result.selected.value, 30)} for “${short(result.selected.name, 30)}”`]
@@ -596,10 +596,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_select', tier: 'browser', view: 'browser',
       description: 'Choose an option in a dropdown by its ref, matching the option\'s text: a select element, or a dropdown the page draws itself (a combobox, a button that opens '
-        + 'a list, a box that suggests as you type). For those, Dayjob opens the list with the mouse, types the option into the list\'s search box when it has one, and clicks the '
-        + 'row that fits best; "value" is the row it clicked and "shows" what the dropdown shows afterwards. Give the option as it reads in options=[…] or in what browser_options '
-        + 'returned; do not guess at the wording of a list you have not seen. When no row fits, the error lists the options it found (the list stays open, unless it had to be '
-        + 'searched for the option: then it is closed again). A row may open a further list instead of being the answer (on Workday, "Job Board or Social Media" opens the list of '
+        + 'a list, a box that suggests as you type). For those, Dayjob opens the list with the mouse and clicks the row that fits best; a list that does not show the row is '
+        + 'searched for it by typing (the option, then shorter parts of it: a school\'s name before its comma, its most telling word), and the row is still picked by the whole '
+        + 'option. "value" is the row it clicked and "shows" what the dropdown shows afterwards. Give the option as it reads in options=[…] or in what browser_options '
+        + 'returned; do not guess at the wording of a list you have not seen. When no row fits, the error lists the options it found, or what its searches found (the list stays '
+        + 'open, unless it had to be searched or is a box that suggests: then it is closed again). A row may open a further list instead of being the answer (on Workday, "Job Board or Social Media" opens the list of '
         + 'boards): the result then says so and carries "further", the rows of that list, and nothing is chosen yet; call browser_select on the same ref again with one of them.',
       shape: { ref, option: z.string().min(1).max(200) },
       label: (input, result) => [`选了“${short(result.selected.name, 30)}”：${short(result.selected.value, 30)}`, `Chose ${short(result.selected.value, 30)} for “${short(result.selected.name, 30)}”`],
@@ -610,12 +611,31 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_options', tier: 'browser', view: 'browser',
       description: 'Read the options of the dropdowns a page draws itself, all in one call, before you answer any of them: Dayjob opens each one with the mouse, reads its rows and '
-        + 'closes it again. Without refs it does every dropdown on the page whose options the reading does not show (up to 12 a call; "left" names the rest); with refs, those. '
-        + 'For each: its options as they read (the first 40; "more" says how many others), "search" when the list is narrowed by typing, or a note when it listed nothing. Then '
-        + 'choose with browser_select, giving an option exactly as listed. Later readings of the page show these options too.',
-      shape: { refs: z.array(ref).min(1).max(12).optional() },
+        + 'closes it again. Without refs it does every dropdown on the page whose options the reading does not show (up to 30 a call; "left" names the rest); with refs, those. '
+        + 'For each: its options as they read (the first 40; "more" says how many others), "search" when the list is narrowed by typing, or a note when it listed nothing '
+        + '(a list that is searched: give it the answer as you know it). Then choose, giving an option exactly as listed: all of them in one call with browser_answers, or one '
+        + 'with browser_select. Later readings of the page show these options too.',
+      shape: { refs: z.array(ref).min(1).max(BROWSER_OPTIONS_MAX).optional() },
       label: (input, result) => [`看了 ${result.dropdowns.length} 个下拉框的选项`, `Read the options of ${result.dropdowns.length} ${result.dropdowns.length === 1 ? 'dropdown' : 'dropdowns'}`],
       run: async (input, context) => ({ result: await inBrowser('options', input.refs?.length ? { refs: input.refs } : {}, context) }),
+    },
+    {
+      name: 'browser_answers', tier: 'browser', view: 'browser',
+      description: 'Answer several fields of a form in one call: the quick way to fill a form in, since every other tool answers one field a call. Give each field\'s ref with its '
+        + 'answer, and Dayjob answers each the way its kind takes it, in the order given: a textbox gets value typed in, in place of what is there; a dropdown (select, opens-list, '
+        + 'suggests-list) gets the option that reads like value chosen, just as browser_select does it; a checkbox or radio button is set with checked, on the ref of the option '
+        + 'itself (a radio button only takes true). Up to 40 answers a call. The result lists every field with what it holds now (value, or checked), or with an error that says '
+        + 'why it was not answered (for a dropdown, the options there are); the other fields still go through, so answer only the failed ones again. When the page changes under '
+        + 'way (another page, a form drawn again), Dayjob stops there and "left" names the refs not done: read the page again first. Password, card and one-time-code fields and '
+        + 'file fields are refused, and so is anything that is no field: the button that sends the form is clicked with browser_click.',
+      shape: { answers: z.array(z.object({ ref, value: z.string().max(10000).optional().describe('The text to type, or the option to choose as it reads in the list.'),
+        checked: z.boolean().optional().describe('For a checkbox or radio button: true ticks it, false clears a checkbox.') })).min(1).max(BROWSER_ANSWERS_MAX) },
+      label: (input, result) => [`答了 ${result.answered} 项${result.failed ? `，${result.failed} 项没答上` : ''}`,
+        `Answered ${result.answered} ${result.answered === 1 ? 'field' : 'fields'}${result.failed ? `; ${result.failed} not answered` : ''}`],
+      async run(input, context) {
+        const outcome = await inBrowser('answers', browserInput('answers', input), context);
+        return { result: outcome, step: 'questions', facts: { answered: outcome.answered } };
+      },
     },
     {
       name: 'browser_press_key', tier: 'browser', view: 'browser',

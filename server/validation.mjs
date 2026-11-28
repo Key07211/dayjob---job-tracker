@@ -338,7 +338,10 @@ export function goalLogInput(input) {
 }
 
 // What Claude asks the Dayjob browser to do (desktop/browser.cjs carries it out).
-export const BROWSER_ACTIONS = ['open', 'read', 'screenshot', 'click', 'hover', 'type', 'select', 'key', 'scroll', 'navigate', 'autofill', 'upload', 'transcript', 'tabs'];
+export const BROWSER_ACTIONS = ['open', 'read', 'screenshot', 'click', 'hover', 'type', 'select', 'options', 'answers', 'key', 'scroll', 'navigate', 'autofill', 'upload', 'transcript', 'tabs'];
+// How many dropdowns one call reads the options of, and how many fields one call answers.
+export const BROWSER_OPTIONS_MAX = 30;
+export const BROWSER_ANSWERS_MAX = 40;
 export const BROWSER_KEYS = ['Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Space', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp', 'Home', 'End'];
 
 export function browserInput(action, input) {
@@ -367,6 +370,25 @@ export function browserInput(action, input) {
       if (typeof input.text !== 'string' || input.text.length > 10000) fail('text must be text of up to 10000 characters.');
       return { ref: ref(), text: input.text, append: flag('append'), pressEnter: flag('pressEnter') };
     case 'select': return { ref: ref(), option: text(input.option, 'option', { min: 1, max: 200 }) };
+    // refs: the dropdowns to read the options of; none: every one on the page whose options no reading tells.
+    case 'options': {
+      if (input.refs == null) return {};
+      if (!Array.isArray(input.refs) || !input.refs.length || input.refs.length > BROWSER_OPTIONS_MAX || input.refs.some(item => typeof item !== 'string' || !/^e\d{1,7}$/.test(item))) {
+        fail(`refs must be a list of one to ${BROWSER_OPTIONS_MAX} element refs, such as e12.`);
+      }
+      return { refs: input.refs };
+    }
+    // Several fields answered in one call: value (the text to type, or the option to choose) or checked, by ref.
+    case 'answers': {
+      if (!Array.isArray(input.answers) || !input.answers.length || input.answers.length > BROWSER_ANSWERS_MAX) fail(`answers must be a list of one to ${BROWSER_ANSWERS_MAX} answers.`);
+      return { answers: input.answers.map(item => {
+        if (!item || typeof item !== 'object' || typeof item.ref !== 'string' || !/^e\d{1,7}$/.test(item.ref)) fail('Each answer needs the ref of its field, such as e12.');
+        const given = key => has(item, key) && item[key] !== null && item[key] !== undefined;
+        if (given('value') && (typeof item.value !== 'string' || item.value.length > 10000)) fail('value must be text of up to 10000 characters.');
+        if (!given('value') && !given('checked')) fail('Each answer needs a value (the text to type, or the option to choose) or checked (true or false).');
+        return { ref: item.ref, ...(given('value') ? { value: item.value } : {}), ...(given('checked') ? { checked: boolean(item.checked, 'checked') } : {}) };
+      }) };
+    }
     case 'key': return { key: oneOf(input.key, BROWSER_KEYS, 'key') };
     case 'scroll': return { direction: input.direction == null ? 'down' : oneOf(input.direction, ['up', 'down'], 'direction'), ref: input.ref == null ? null : ref() };
     case 'navigate': return { action: oneOf(input.action, ['back', 'forward', 'reload'], 'action') };

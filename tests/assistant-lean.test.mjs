@@ -75,7 +75,7 @@ test('a form is read as its fields, its buttons and the text its labels do not a
 
   // A dropdown the page draws itself says what it is, and a form says which of them show no options yet.
   assert.equal(lines[12], 'e13 combobox "Gender" value="Male" collapsed opens-list');
-  assert.equal(lean.dropdowns, 'A dropdown shows no options yet (e13): browser_options reads them in one call, before you answer.');
+  assert.equal(lean.dropdowns, 'A dropdown shows no options yet (e13): browser_options reads them in one call, before you answer (browser_answers then answers many fields in one call).');
   const known = leanReading({ ...FORM, elements: FORM.elements.map(item => (item.ref === 'e13' ? { ...item, options: ['Male', 'Female', 'Decline to say'] } : item)) });
   assert.equal(known.dropdowns, undefined);
   assert.equal(known.elements.split('\n')[12], 'e13 combobox "Gender" value="Male" collapsed opens-list options=["Male" | "Female" | "Decline to say"]');
@@ -215,7 +215,7 @@ test('the tools are grouped by what they are for, and a conversation starts with
   assert.deepEqual(Object.keys(groups), ['apply', 'searches']);
   assert.deepEqual(groups.searches.tools, ['list_searches', 'save_search', 'run_search', 'find_company_board', 'follow_company']);
   assert.ok(groups.apply.tools.includes('open_application') && groups.apply.tools.includes('browser_sign_up') && groups.apply.tools.includes('update_profile'));
-  assert.equal(groups.apply.tools.filter(name => name.startsWith('browser_')).length, 18);
+  assert.equal(groups.apply.tools.filter(name => name.startsWith('browser_')).length, 19);
   const all = app.assistant.tools.definitions().map(tool => tool.name);
   const always = all.filter(name => !groups.apply.tools.includes(name) && !groups.searches.tools.includes(name));
   for (const name of ['get_status', 'list_postings', 'get_posting', 'list_applications', 'mark_applied', 'get_profile', 'remember']) assert.ok(always.includes(name), name);

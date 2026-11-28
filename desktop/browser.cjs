@@ -2,7 +2,9 @@ const { app, BrowserWindow, WebContentsView, Menu, clipboard, session, shell } =
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
-const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, planFill } = require('./autofill.cjs');
+const { searchTerms } = require('./search-terms.cjs');
+const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, planFill, rowFor, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
+const { pickOption } = require('./page-pick.cjs');
 const { loginScript } = require('./login.cjs');
 const { generatePassword, NEW_PASSWORD } = require('./vault.cjs');
 
@@ -23,7 +25,10 @@ const RUN_APPROVAL_MS = 60 * 60 * 1000;
 const JOBS_MAX = 12;
 const JOBS_PAUSE = [900, 2200];
 // 下拉框: how many dropdowns Dayjob opens in one go to read their options.
-const OPTIONS_MAX = 12;
+const OPTIONS_MAX = 30;
+// 一次答多题: how many fields one call answers.
+const ANSWERS_MAX = 40;
+const CHOICE_ROLES = ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'];
 const PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
 const KEY_CODES = { ArrowDown: 'Down', ArrowUp: 'Up', ArrowLeft: 'Left', ArrowRight: 'Right' };
 // 密码保管: the login script's own isolated world, how often the active page is
@@ -928,30 +933,55 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // The rows of a dropdown that was just opened or typed in, given time to arrive: a list may be fetched, or drawn
   // again as its search box is typed in (typed: wait for it to change first). A row that fits must still be there
   // a moment later; a list with no such row is done once it stops changing.
+  // typed: true, or how the list read before the words went in (listSign): a row is then taken only from a list
+  // that has answered them and come to rest, since the rows a site looks up arrive after the ones it had at hand.
+  // A list that says it is still looking (a spinner in its box) has not answered yet.
+  const listSign = found => `${found.count}|${found.options.join('|')}`;
   async function rows(tab, ref, option, same, ms, typed = false, keep = false) {
     const started = Date.now();
     let found = { options: [], count: 0 };
     let held = null;
-    let first = null;
+    let first = typeof typed === 'string' ? typed : null;
     let last = '';
     let steady = 0;
     for (;;) {
       if (!same()) return found;
       let seen = null;
-      try { seen = await page(tab, 'options', { ref, option, keep }); } catch { return found; }
+      try { seen = await page(tab, 'options', { ref, option, keep, ranked: Boolean(typed) }); } catch { return found; }
       if (!seen || seen.error) return found;
       found = seen;
-      if (seen.match && held === seen.match.ref) return seen;
-      held = seen.match?.ref || null;
-      const now = `${seen.count}|${seen.options.join('|')}`;
+      const now = listSign(seen);
       first ??= now;
       steady = now === last ? steady + 1 : 0;
       last = now;
       const elapsed = Date.now() - started;
       if (elapsed > ms) return seen;
-      if (!seen.match && seen.count && steady >= 3 && (!typed || now !== first || elapsed > 1500)) return seen;
+      const answered = now !== first || elapsed > 1500;
+      if (seen.match && held === seen.match.ref && !seen.busy && (typeof typed !== 'string' || (steady >= 2 && answered))) return seen;
+      held = seen.match?.ref || null;
+      if (!seen.match && seen.count && steady >= 3 && !seen.busy && (!typed || answered)) return seen;
+      // A box that brought nothing at all for the words (no row, no word of the list's own, still closed) has no
+      // list to wait for.
+      if (typed && !seen.count && !seen.notice && !seen.busy && seen.expanded === false && elapsed > 2000) return seen;
+      // A list that says it has nothing ("No options") is done too; one that says it is still looking is not.
+      if (!seen.count && seen.notice && !/load|search|typing|enter|加载|搜索/i.test(seen.notice) && steady >= 3 && elapsed > 900 && !seen.busy) return seen;
       await delay(150);
     }
+  }
+  // Opens the list of a box that suggests, the way a person does: a click on it. Many such boxes are plain lists
+  // drawn with a box to type in, and open for the mouse only (typing into one that was not clicked brings nothing).
+  // One that says it is still closed after the click is asked with the arrow-down key, in the box.
+  async function unfold(tab, ref, target, option, same, keep = false) {
+    if (!target.expanded) await mouse(tab, target);
+    let found = await rows(tab, ref, option, same, 800, false, keep);
+    if (!found.count && !found.notice && found.expanded === false && same()) {
+      const box = await page(tab, 'focus', { ref });
+      if (!box?.error) {
+        press(tab.view.webContents, 'ArrowDown');
+        found = await rows(tab, ref, option, same, 800, false, keep);
+      }
+    }
+    return found;
   }
   // Closes the list of a dropdown Dayjob opened only to read it, the way a person would: a second click on the
   // dropdown, or a press of Escape. Escape is kept away from a page a dialog holds, which might take it for its own;
@@ -1023,6 +1053,70 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return fields;
   }
   const fieldName = field => String(field.label || field.name || field.placeholder || '').slice(0, 100);
+  // The fields of a form for 自动填写, with its boxes that suggest (kind 'combo') told as the page reader tells
+  // them: each gets its ref there, and counts as filled when it shows a choice (a dropdown drawn as a box to type
+  // in keeps the box itself empty once a row is taken). Only the top frame's: the reader does not reach further.
+  async function scanFilled(tab, roots, name) {
+    const fields = await scanForm(tab, roots, name);
+    const top = roots.findIndex(root => !root.frame);
+    const combos = fields.filter(field => field.kind === 'combo' && field.frame === top);
+    if (!combos.length) return fields;
+    let told = null;
+    try {
+      await inFrame(tab, roots[top], name, 'hand', combos.map(field => field.index));
+      told = await page(tab, 'handed');
+    } catch { return fields; }
+    combos.forEach((field, at) => {
+      const seen = Array.isArray(told) ? told[at] : null;
+      if (seen?.ref) Object.assign(field, { ref: seen.ref, filled: Boolean(seen.value) });
+    });
+    return fields;
+  }
+  // A box that suggests, answered from the profile the way a person answers it: its list is opened and read, and
+  // the row that answers is clicked. A list that does not show the answer by itself is searched for it (a school,
+  // a place, one country of two hundred). Nothing is typed and left there: a box of this kind keeps only a row.
+  async function pickFor(tab, pick) {
+    const { ref } = pick;
+    const documents = tab.documents;
+    const same = () => tabs.includes(tab) && tab.documents === documents;
+    const contents = tab.view.webContents;
+    let open = false;
+    let typed = false;
+    try {
+      const target = await page(tab, 'target', { ref });
+      if (target.error || target.disabled || target.coveredBy) return false;
+      open = true;
+      let seen = await unfold(tab, ref, target, '', same, true);
+      let index = seen.count ? rowFor(pick, seen.options) : -1;
+      const whole = seen.count > 0 && seen.count <= seen.options.length;
+      if (index < 0 && !whole && SEARCH_KEYS.includes(pick.key)) {
+        const first = searchFor(pick);
+        for (const term of [first, ...searchTerms(first)]) {
+          if (!same()) break;
+          const box = await page(tab, 'focus', { ref });
+          if (box?.error) break;
+          await page(tab, 'mark');
+          const shown = listSign(seen);
+          await contents.insertText(term);
+          typed = true;
+          seen = await rows(tab, ref, '', same, 4500, shown);
+          index = seen.count ? rowFor(pick, seen.options) : -1;
+          if (index >= 0) break;
+        }
+      }
+      if (index < 0 || !same()) return false;
+      await actions.select({ ref, option: seen.options[index] }, {}, tab);
+      open = false;
+      return true;
+    } catch { return false; } finally {
+      if (open && same()) {
+        try {
+          if (typed) { const box = await page(tab, 'focus', { ref }); if (!box?.error) contents.delete(); }
+          await shut(tab, ref, true);
+        } catch { /* the page went on */ }
+      }
+    }
+  }
 
   // 上传简历. Which resume goes with the page in a tab: the one chosen (an id), or by the job ('auto'): the page's
   // posting in Dayjob, else the page's own title and text.
@@ -1104,25 +1198,44 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     await settle(tab, 0);
     const name = `dayjobAutofill${randomUUID().replace(/-/g, '')}`;
     const roots = formRoots(tab);
-    let fields = await scanForm(tab, roots, name);
+    let fields = await scanFilled(tab, roots, name);
     if (!fields.length) fail(409, 'There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).');
     // The resume goes in first, when the form has a place for it and its file is kept: a form that reads the
     // resume writes over its boxes when it has (see taken), and what is filled in after that stays.
     const attachment = resume === 'none' ? null : await attachResume(tab, resume, name, roots);
     // And a transcript, when the form has a field that says it is for one.
     const transcript = transcripts ? await attachTranscript(tab, null, name, roots) : null;
-    if (attachment?.attached || transcript?.attached) fields = await scanForm(tab, roots, name);
+    if (attachment?.attached || transcript?.attached) fields = await scanFilled(tab, roots, name);
     const filled = [];
+    // The dropdowns already tried: one that had no row for the answer is not opened a second time.
+    const tried = new Set();
     for (let pass = 0; pass < 2; pass += 1) {
-      const { fills, used } = planFill(fields, profile);
-      if (!fills.length) break;
+      const plan = planFill(fields, profile);
+      const picks = plan.picks.filter(pick => !tried.has(pick.ref));
+      if (!plan.fills.length && !picks.length) break;
       for (const [frame, root] of roots.entries()) {
-        const items = fills.filter(item => item.frame === frame).map(({ index, value, option, check }) => ({ index, value, option, check }));
+        const items = plan.fills.filter(item => item.frame === frame).map(({ index, value, option, check }) => ({ index, value, option, check }));
         if (items.length) await inFrame(tab, root, name, 'fill', items);
       }
-      filled.push(...used.map(item => ({ label: String(item.label).slice(0, 100), key: item.key })));
+      const chosen = [];
+      const worded = [];
+      if (picks.length) engage(tab);
+      for (const pick of picks) {
+        if (!tabs.includes(tab)) break;
+        tried.add(pick.ref);
+        if (await pickFor(tab, pick)) chosen.push(pick);
+        // No row for it. A box that suggests but also keeps what is typed (a place, a school) gets the answer as
+        // words, the way it was filled before; whether the box kept them is seen in the scan below.
+        else if (pick.text && tabs.includes(tab)) {
+          await inFrame(tab, roots[pick.frame], name, 'fill', [{ index: pick.index, value: pick.text }]);
+          worded.push(pick);
+        }
+      }
       await delay(250);
-      fields = await scanForm(tab, roots, name);
+      fields = await scanFilled(tab, roots, name);
+      // What was typed into a box that suggests counts only when the box kept it.
+      const kept = item => item.kind !== 'combo' || fields.some(field => field.kind === 'combo' && field.frame === item.frame && field.filled && (field.label || field.name || field.placeholder) === item.label);
+      filled.push(...[...plan.used.filter(kept), ...chosen, ...worded.filter(kept)].map(item => ({ label: String(item.label).slice(0, 100), key: item.key })));
     }
     // The form being applied with, for 自动收录.
     const formSeen = track && autoTrack ? await look(tab, true).catch(() => null) : null;
@@ -1433,18 +1546,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (target.disabled) fail(409, `${ref} (“${target.name}”) is disabled right now.`);
       let auto = false;
       const asked = Boolean(target.risky);
+      // A real checkbox or radio button sends nothing by itself. One that reads like a button that does ("I confirm
+      // that…") is still asked about, but nothing is waited for after it and the form does not count as sent.
+      const sends = asked && !target.choice;
       if (asked) {
         auto = await approve(tab, 'click', target.name || target.role, context);
         target = await aim(tab, again);
-        await beforeSend(tab, sender(context));
+        if (sends) await beforeSend(tab, sender(context));
       }
       // Something else is on top. A real checkbox or radio button is set directly instead (see below); anything
       // else is left alone, since the click would land on whatever covers it.
       if (target.coveredBy && !target.choice) fail(409, covered(target));
       const documents = tab.documents;
       // For a click that sends: how the button stands before, and what the page sends from here on (see afterSend).
-      const base = asked ? await page(tab, 'sending', { ref }).catch(() => null) : null;
-      const net = asked ? await requests(tab, { writes: true }) : null;
+      const base = sends ? await page(tab, 'sending', { ref }).catch(() => null) : null;
+      const net = sends ? await requests(tab, { writes: true }) : null;
       if (!target.coveredBy) {
         const dialog = await noDialog(tab);
         let asked = false;
@@ -1480,7 +1596,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         } catch { /* the page is going */ }
         return '';
       };
-      const framedBefore = asked ? checkFrame() : '';
+      const framedBefore = sends ? checkFrame() : '';
       const still = async () => {
         let now = null;
         try { now = await page(tab, 'sending', { ref }); } catch { return net?.open() ? 'busy' : 'between'; }
@@ -1492,7 +1608,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       };
       still.human = () => human;
       let tracked = {};
-      try { tracked = asked ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null) : {}; } finally { net?.stop(); }
+      try { tracked = sends ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null) : {}; } finally { net?.stop(); }
       if (tracked.sending?.still) {
         tracked.sending.note = (tracked.sending.humanCheck
           ? `After the click the page went on sending and is waiting on a check that the visitor is a person (${tracked.sending.humanCheck}), which has not been answered. Dayjob cannot see into such a check or click it: `
@@ -1543,8 +1659,18 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       let suggested = null;
       if (suggesting) {
         const documents = tab.documents;
-        const found = await rows(tab, ref, '', () => tabs.includes(tab) && tab.documents === documents, 2000, true);
+        const same = () => tabs.includes(tab) && tab.documents === documents;
+        let found = await rows(tab, ref, '', same, 2000, true);
+        // A list that opens for the mouse only (see unfold) is still closed: the box is clicked, with the words in it.
+        if (!found.count && !found.notice && found.expanded === false && same()) {
+          const at = await page(tab, 'target', { ref });
+          if (!at.error && !at.coveredBy && !at.disabled) {
+            await mouse(tab, at);
+            found = await rows(tab, ref, '', same, 1500, true);
+          }
+        }
         if (found.count) suggested = { suggestions: found.options.slice(0, 15), note: `${ref} suggests options as you type, and a form usually keeps only one chosen from them: choose with dayjob_browser_select (same ref), giving the option as it reads here.` };
+        else if (found.notice) suggested = { suggestions: [], note: `${ref} answers these words with “${found.notice}”. It keeps only a row chosen from its list, so words left in it are dropped: choose with dayjob_browser_select (same ref), which says what the list holds.` };
       }
       let auto = false;
       let asked = false;
@@ -1584,8 +1710,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         if (kind.disabled) { entry.note = 'Disabled right now.'; continue; }
         const target = await page(tab, 'target', { ref });
         if (target.error || target.coveredBy) { entry.note = target.error ? 'No such element on this page any more.' : `Covered by ${target.coveredBy}.`; continue; }
-        if (!target.expanded) await mouse(tab, target);
-        let found = await rows(tab, ref, '', same, kind.opens === 'suggestions' ? 1500 : 2500, false, true);
+        let found;
+        if (kind.opens === 'suggestions') found = await unfold(tab, ref, target, '', same, true);
+        else {
+          if (!target.expanded) await mouse(tab, target);
+          found = await rows(tab, ref, '', same, 2500, false, true);
+        }
         // A control that does not say whether it is open was open already, and that click closed it.
         if (!found.count && kind.opens === 'list' && target.expanded === undefined && same()) {
           await mouse(tab, target);
@@ -1595,7 +1725,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           entry.options = found.options;
           if (found.count > found.options.length) entry.more = found.count - found.options.length;
           if (found.search || (kind.opens === 'suggestions' && entry.more)) entry.search = true;
-        } else entry.note = kind.opens === 'suggestions' ? 'It lists nothing until something is typed: dayjob_browser_select types the option and picks the row that fits.' : 'It opened no list.';
+        } else entry.note = kind.opens === 'suggestions' ? 'It lists nothing until something is typed: it is searched. dayjob_browser_select types the answer, then shorter parts of it, and picks the row that fits.' : 'It opened no list.';
         if (same() && !(await shut(tab, ref, kind.opens === 'suggestions'))) {
           entry.open = true;
           stopped = `The list of ${ref} did not close, so Dayjob stopped there: choose from it with dayjob_browser_select, or click ${ref} again to close it, before going on. (Escape closes a list too, but in a dialog it may close the whole dialog and lose what is filled in.)`;
@@ -1605,9 +1735,75 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const left = wanted.length - dropdowns.length;
       return result(tab, before, { dropdowns, ...(left > 0 ? { left: wanted.slice(dropdowns.length, dropdowns.length + 30) } : {}), ...(stopped ? { note: stopped } : {}) }, context);
     },
-    async select({ ref, option }, context) {
+    // 一次答多题. Several fields of a form answered in one go, each the way its kind takes an answer: a text box is
+    // typed in, a dropdown chosen from, a checkbox or radio button clicked. A field that cannot be answered says why
+    // and the rest go on; a page that changes under way (another page, a form drawn again) ends it there.
+    // -> { answered, failed, answers: [{ ref, name, value | checked | error }], left? }
+    async answers({ answers }, context) {
       const tab = mine(context);
+      const before = tab;
       fresh(tab);
+      const documents = tab.documents;
+      const same = () => tabs.includes(tab) && tab.documents === documents;
+      const done = [];
+      let stopped = '';
+      for (const { ref, value, checked: tick } of answers.slice(0, ANSWERS_MAX)) {
+        if (context.signal?.aborted) break;
+        if (!same()) { stopped = 'The page changed while Dayjob was answering, so it stopped there. Read the page again, then give the answers that are left.'; break; }
+        const entry = { ref };
+        done.push(entry);
+        try {
+          const kind = await page(tab, 'kind', { ref });
+          if (kind.error) { entry.error = `No element ${ref} on this page any more.`; continue; }
+          entry.name = kind.name;
+          if (kind.role === 'file' || kind.picksFile) entry.error = `A file field. ${FILE_BY_HAND}`;
+          else if (kind.choice || CHOICE_ROLES.includes(kind.role)) {
+            // A radio button is one option of its question: an answer in words must be the option this ref is.
+            if (typeof tick !== 'boolean' && typeof value === 'string' && value.trim() && pickOption([kind.name], value) < 0 && !/^(yes|true|on|checked|是|勾选)$/i.test(value.trim())) {
+              entry.error = `${ref} is the ${kind.role} “${kind.name}”, one option and not the whole question. Answer on the ref of the option meant, with checked: true.`;
+              continue;
+            }
+            const want = tick !== false;
+            const now = await page(tab, 'read', { ref });
+            if (now.checked === want) { entry.checked = want; continue; }
+            if (!want && (kind.choice === 'radio' || /radio/.test(kind.role))) { entry.error = 'A radio button cannot be cleared: choose another option of its question instead.'; continue; }
+            const clicked = await actions.click({ ref }, context);
+            // How it stands once the page has drawn the click, which is what the next reading will say.
+            let stands = clicked.clicked?.checked;
+            if (same()) {
+              await delay(150);
+              const after = await page(tab, 'read', { ref }).catch(() => null);
+              if (typeof after?.checked === 'boolean') stands = after.checked;
+            }
+            entry.checked = stands;
+            if (clicked.allowed) entry.allowed = clicked.allowed;
+            if (typeof stands === 'boolean' && stands !== want) entry.error = `${ref} (“${kind.name}”) still reads ${stands ? 'checked' : 'not checked'} after the click. Read the page again before answering it once more.`;
+          } else if (typeof value !== 'string') entry.error = 'Give the answer as value.';
+          else if (kind.select || kind.opens || kind.search) {
+            if (!value.trim()) { entry.error = 'A dropdown: give the option to choose as value.'; continue; }
+            const chosen = await actions.select({ ref, option: value }, context);
+            entry.value = chosen.selected.shows || chosen.selected.value;
+            if (chosen.further) Object.assign(entry, { further: chosen.further, note: 'That row opened a further list and nothing is chosen yet: choose from it with dayjob_browser_select on this ref.' });
+          } else if (kind.editable) {
+            const typed = await actions.type({ ref, text: value, append: false, pressEnter: false }, context);
+            entry.value = typed.typed.value;
+          } else entry.error = `Not a field to answer (${kind.role}). Click it with dayjob_browser_click.`;
+        } catch (error) {
+          // What one field refuses is that field's; anything else (Claude paused, the page gone) ends the call.
+          if (!(error instanceof BrowserError) || ![400, 404, 408, 409].includes(error.status) || context.signal?.aborted || !tabs.includes(tab)) throw error;
+          entry.error = error.message;
+          // A question to the user that nobody answered ends it there, with what was answered before it told.
+          if (error.status === 408) { stopped = `Dayjob stopped at ${ref}, which needs the user's OK and got no answer. The answers after it were not given.`; break; }
+        }
+      }
+      const failed = done.filter(entry => entry.error).length;
+      const left = answers.slice(done.length).map(item => item.ref);
+      return result(tab, before, { answered: done.length - failed, failed, answers: done, ...(left.length ? { left } : {}), ...(stopped ? { note: stopped } : {}) }, context);
+    },
+    // within: a tab Dayjob itself is filling in (自动填写), which has no reading to be fresh against.
+    async select({ ref, option }, context, within = null) {
+      const tab = within || mine(context);
+      if (!within) fresh(tab);
       const real = await page(tab, 'choose', { ref, option });
       if (real?.error !== 'not-select') {
         const chosen = checked(real, ref);
@@ -1628,10 +1824,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         if (at.coveredBy) fail(409, covered(at));
         await mouse(tab, at);
       };
-      const type = async () => {
+      const type = async (text = option) => {
         await page(tab, 'mark');
         checked(await page(tab, 'focus', { ref }), ref);
-        await contents.insertText(option);
+        await contents.insertText(text);
       };
       let found;
       // Chosen by the page itself: what the field shows once a search found one row only.
@@ -1640,6 +1836,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       let listed = null;
       let searched = false;
       let closed = false;
+      // The rows a search for part of the answer found, when none of them was the one meant.
+      let sought = null;
+      // A box that suggests, worked as a list first (see below).
+      let boxed = false;
       if (target.search === 'enter') {
         // A box that searches a list when Enter is pressed (Workday's prompts). A click opens its list, focus alone
         // does not; the row is taken from what shows, else looked for by typing it and pressing Enter.
@@ -1652,7 +1852,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const shown = `${found.count}|${found.options.join('|')}`;
           checked(await page(tab, 'focus', { ref }), ref);
           await contents.insertText(option);
-          found = await rows(tab, ref, option, same, 1200, true);
+          found = await rows(tab, ref, option, same, 1200, shown);
           if (!found.match && same()) {
             press(contents, 'Enter');
             const until = Date.now() + 5000;
@@ -1674,13 +1874,47 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             closed = await shut(tab, ref, true);
           }
         }
+      } else if (target.editable) {
+        // A box that suggests. Many are plain lists drawn with a box to type in (every choice of a form built on
+        // React-Select is one): a click opens the whole list and the row is taken from it, as a person does.
+        // Typing is for a list that has to be searched: it showed nothing, or not the row meant. What is typed
+        // must be found as the list writes it, so when the whole answer finds nothing, its leading part and then
+        // its most telling word are looked for, and the row is still picked by the whole answer.
+        boxed = true;
+        if (target.coveredBy) fail(409, covered(target));
+        found = await unfold(tab, ref, target, option, same);
+        // A long list may be only the start of what the site holds (a school list opens with a hundred of its
+        // thousands). A row of it that merely holds the words asked for ("… College - Berkeley" for "Berkeley") is
+        // then no answer yet: the list is searched first, and that row is the answer only if the search has none.
+        let early = '';
+        if (found.match && !found.match.close && found.count > found.options.length) {
+          early = found.match.name;
+          found = { ...found, match: undefined };
+        }
+        if (!found.match && same()) {
+          if (found.count) listed = found;
+          for (const term of [option, ...searchTerms(option)]) {
+            searched = true;
+            const shown = listSign(found);
+            await type(term);
+            found = await rows(tab, ref, option, same, 4500, shown);
+            if (found.match || !same()) break;
+            if (found.count) sought = { term, options: found.options, count: found.count };
+          }
+          // Nothing like it: what was typed is taken out again (a box of this kind drops it anyway), and the list
+          // is closed, so that the next answer starts from a form at rest.
+          if (!found.match && same()) {
+            if (searched) { const box = await page(tab, 'focus', { ref }); if (!box?.error) contents.delete(); }
+            if (early) found = await rows(tab, ref, early, same, 1500);
+            if (!found.match) closed = await shut(tab, ref, true);
+          }
+        }
       } else {
-        if (target.editable) await type();
-        else if (!target.expanded) await open();
-        found = await rows(tab, ref, option, same, target.editable ? 4500 : 2500, target.editable);
+        if (!target.expanded) await open();
+        found = await rows(tab, ref, option, same, 2500);
         // No list came. The page may have drawn the dropdown again under the mouse, or the list was open already
         // and that click closed it: it is looked at afresh and, unless it says it is open now, clicked once more.
-        if (!found.count && !target.editable && same()) {
+        if (!found.count && same()) {
           const again = await page(tab, 'target', { ref });
           if (!again.error && !again.coveredBy && !again.disabled && !again.expanded) {
             await open(again);
@@ -1690,12 +1924,23 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         if (!found.match && found.search && same()) {
           const box = await page(tab, 'focus', { ref: found.search });
           if (!box?.error) {
+            const shown = listSign(found);
             await contents.insertText(option);
-            found = await rows(tab, ref, option, same, 4500, true);
+            found = await rows(tab, ref, option, same, 4500, shown);
           }
         }
       }
       if (!found.match && !taken) {
+        if (boxed && (listed || searched)) {
+          // whole: every row of the list was read, so the rows told are all there is to choose from, and what a
+          // search of it found says nothing more.
+          const whole = Boolean(listed) && listed.count <= listed.options.length;
+          const all = listed ? `${whole ? 'Its options' : `The first ${listed.options.length} of its ${listed.count} options`}: ${listed.options.join(' | ')}. ` : '';
+          const tried = whole ? '' : sought ? `Searching it for “${sought.term}” found: ${sought.options.join(' | ')}${sought.count > sought.options.length ? ` (and ${sought.count - sought.options.length} more)` : ''}. `
+            : searched ? 'Searching it for that, and for parts of it, found nothing. ' : '';
+          fail(409, `No option like “${option}” in ${ref} (“${target.name}”). ${tried}${all}Choose again with an option as it reads there`
+            + `${searched && !whole ? ', or with one word of the name it would be listed under (a list of this kind finds only what is typed as it writes it)' : ''}.${closed ? '' : ` Its list is still open: click an empty part of the page to close it.`}`);
+        }
         if (searched) {
           const rest = found.count && found.options.join('|') !== listed.options.join('|') ? `Its search found only: ${found.options.join(' | ')}. ` : 'Its search found nothing like it. ';
           fail(409, `No option like “${option}” in ${ref} (“${target.name}”). ${rest}${listed.count ? `${listed.count > listed.options.length ? `The first ${listed.options.length} of its ${listed.count} options` : 'Its options'}: ${listed.options.join(' | ')}. ` : ''}`

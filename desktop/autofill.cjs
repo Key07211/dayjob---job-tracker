@@ -88,6 +88,7 @@ function installAutofill(name, makeHidden) {
   // The heading of the part of the form a field is in, such as "Education" or
   // "Work Experience 2": the nearest heading before it, or a named group around it.
   const HEADING = 'h1, h2, h3, h4, h5, h6, legend, [role="heading"]';
+  const TITLE_BOX = '[class*="header" i], [class*="heading" i], [class*="section-title" i]';
   function sectionOf(element) {
     let node = element;
     for (let depth = 0; node?.parentElement && depth < 10; depth += 1) {
@@ -97,8 +98,15 @@ function installAutofill(name, makeHidden) {
         if (clean(named)) return clean(named, 80);
       }
       for (let sibling = node.previousElementSibling, step = 0; sibling && step < 15; sibling = sibling.previousElementSibling, step += 1) {
-        const heading = sibling.matches(HEADING) ? sibling : [...sibling.querySelectorAll(HEADING)].pop();
+        // (A legend inside an earlier box names that box's fields only: the "Phone" over a number and its
+        // country code is no heading for the questions that follow.)
+        const heading = sibling.matches(HEADING) ? sibling : [...sibling.querySelectorAll(HEADING)].filter(item => item.tagName !== 'LEGEND').pop();
         if (heading) return clean(textOf(heading), 80);
+        // A part's title drawn as plain text: a short line in a box that calls itself a header, with no field in it.
+        if (sibling.matches(TITLE_BOX) && !sibling.querySelector('input, select, textarea, button')) {
+          const said = clean(textOf(sibling), 80);
+          if (said && said.length <= 40) return said;
+        }
       }
       node = node.parentElement;
     }
@@ -115,6 +123,11 @@ function installAutofill(name, makeHidden) {
       required: group.some(field => field.required || field.getAttribute('aria-required') === 'true') || /\*\s*$/.test(own || question),
     };
   }
+  // A box that suggests as you type and keeps a row of its list (a dropdown drawn as a box to type in): what is
+  // typed into it and left is dropped, so it is chosen from, not filled (see pickFor in browser.cjs).
+  const combo = element => element.tagName === 'INPUT' && !element.readOnly && element.getAttribute('data-uxi-widget-type') !== 'selectinput'
+    && (element.getAttribute('role') === 'combobox' || /^(list|both)$/.test(element.getAttribute('aria-autocomplete') || '')
+      || /^(listbox|tree|grid)$/.test(element.getAttribute('aria-haspopup') || '') || Boolean(element.parentElement?.closest('[role="combobox"]')));
   const placeholderOption = option => !option.value || /^(select|choose|please|--|—|-)/i.test(clean(option.text));
 
   function scan() {
@@ -137,7 +150,7 @@ function installAutofill(name, makeHidden) {
           continue;
         }
         const index = registry.push([element]) - 1;
-        const item = { index, kind: type === 'select' ? 'select' : type === 'checkbox' ? 'checkbox' : type === 'file' ? 'file' : 'text', type, ...describe(element) };
+        const item = { index, kind: type === 'select' ? 'select' : type === 'checkbox' ? 'checkbox' : type === 'file' ? 'file' : type === 'text' && combo(element) ? 'combo' : 'text', type, ...describe(element) };
         if (type === 'select') {
           item.options = [...element.options].map(option => clean(option.text, 120));
           item.filled = element.selectedIndex >= 0 && !placeholderOption(element.options[element.selectedIndex]);
@@ -157,6 +170,13 @@ function installAutofill(name, makeHidden) {
       const index = registry.push(group) - 1;
       return { index, kind: 'radio', type: 'radio', ...describe(group[0], group), options: group.map(radio => clean(ownLabel(radio) || radio.value, 120)), filled: group.some(radio => radio.checked) };
     });
+  }
+
+  // Hands fields over to the page reader (browser-page.cjs), which runs beside this script in the top frame's
+  // isolated world: it gives each a ref, so that Dayjob's mouse can work a dropdown the way it does for Claude.
+  function hand(indexes) {
+    globalThis.dayjobHanded = indexes.map(index => registry[index]?.[0] || null);
+    return { handed: globalThis.dayjobHanded.length };
   }
 
   const setter = element => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')?.set;
@@ -403,7 +423,7 @@ function installAutofill(name, makeHidden) {
     } catch (error) { return { error: String(error?.message || error).slice(0, 200) }; }
   }
 
-  return (globalThis[name] = { scan, fill, submit, confirmation, watch, files, attach });
+  return (globalThis[name] = { scan, hand, fill, submit, confirmation, watch, files, attach });
 }
 
 // ---------- matching, outside the page ----------
@@ -440,6 +460,9 @@ const RULES = [
   ['state', /\bstate\b|province|\bregion\b|省份/],
   ['country', /country|国家/],
   ['location', /location|where (are you|do you) (currently )?(located|based|live)|currently (located|based|reside)|所在地/],
+  // (Self-identification comes before the school rules: such a question may speak of "major life activities".)
+  ['eeoVeteran', /veteran/],
+  ['eeoDisability', /disabilit/],
   ['gpa', /\bgpa\b|grade point|绩点/],
   ['school', /school|university|college|institution|学校|大学/],
   ['degree', /degree|学位|学历/],
@@ -458,10 +481,8 @@ const RULES = [
   ['startDate', /start date|available to start|availability|notice period|when (can|could) you (start|begin)|earliest start|入职/],
   ['heardFrom', /how did you (hear|find|learn|come across)|where did you (hear|find|learn|see)|referral source|从哪里(得知|了解)/],
   ['coverLetter', /cover letter|求职信/],
-  ['eeoGender', /gender|\bsex\b|性别/],
-  ['eeoRace', /\brace\b|ethnicity|hispanic|latin[ox]/],
-  ['eeoVeteran', /veteran/],
-  ['eeoDisability', /disabilit/],
+  ['eeoGender', /gender|\bsex\b|sexual orientation|性别|性取向/],
+  ['eeoRace', /\brace\b|racial|ethnic|hispanic|latin[ox]/],
 ];
 // Inside a form's Education or Work Experience part, its fields are about
 // one school or job each; the nth such part takes the nth entry.
@@ -496,6 +517,13 @@ const isTrap = field => field.kind === 'text' && TRAP.test(String(field.label ||
 // Fields about someone else, or ones Dayjob should never guess.
 const SKIP = new RegExp(`emergency|reference|referee|recruiter|hiring manager|\\breferr(er|ed)\\b|referral('?s)? (name|email|phone)|employee('?s)? (name|email)|captcha|password|signature|签名|${TRAP.source}`);
 const YES_NO_KEYS = ['needsSponsorship', 'workAuthorized', 'willingToRelocate', 'authorizedWithoutSponsorship'];
+// Answers that are a choice by nature. In a box that suggests (kind 'combo') they are chosen from its list; any
+// other answer is typed into such a box as before.
+const PICK_KEYS = ['country', 'state', 'city', 'location', 'school', 'degree', 'major', 'eduStart', 'graduation', 'workStart', 'workEnd', 'workLocation', 'yearsExperience',
+  'heardFrom', 'needsSponsorship', 'workAuthorized', 'willingToRelocate', 'authorizedWithoutSponsorship', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability'];
+// Of those, the ones whose list is searched by typing when it does not show the answer by itself.
+const SEARCH_KEYS = ['country', 'state', 'city', 'location', 'school', 'degree', 'major', 'workLocation'];
+const PLACE_KEYS = ['city', 'location', 'workLocation'];
 const DECLINE = /decline|prefer not|don.?t wish|do not wish|not wish to|rather not|choose not|not to (answer|disclose|say|self.?identify)|i don.?t want|不愿|不透露/;
 
 const words = value => String(value || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-[\]().:*?]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -522,6 +550,15 @@ function phonePart(field) {
     return null;
   }
   return null;
+}
+// The country a phone number's code stands for, for the country asked beside the number (which is the code's,
+// not where the person lives). Only the codes Dayjob knows a name for; +1 is Canada for a profile that says so.
+const PHONE_CODES = [['852', 'Hong Kong'], ['886', 'Taiwan'], ['86', 'China'], ['44', 'United Kingdom'], ['91', 'India'], ['65', 'Singapore'], ['1', 'United States']];
+function phoneCountry(phone, country = '') {
+  const digits = /^\s*\+\s*([\d\s().-]+)/.exec(String(phone || ''))?.[1].replace(/\D/g, '');
+  if (!digits) return '';
+  const found = PHONE_CODES.find(([code]) => digits.startsWith(code))?.[1] || '';
+  return found === 'United States' && norm(country) === 'canada' ? 'Canada' : found;
 }
 // The number without its country code, for a form that asks for the code in a field of its own.
 function nationalNumber(value) {
@@ -637,9 +674,21 @@ function optionFor(key, answer, options) {
     return pick((option, index) => { const span = range(options[index]); return span && years >= span[0] && years <= span[1]; });
   }
   if (key === 'degree') {
-    const kinds = [/ph ?d|doctor|博士/, /master|mba|硕士|研究生/, /bachelor|ba\b|bs\b|undergrad|本科|学士/, /associate|专科/, /high school|高中/];
+    const same = pick(option => option === value);
+    if (same >= 0) return same;
+    // A list may hold a level's special degrees beside the plain one ("Master of Business Administration
+    // (M.B.A.)" before "Master's Degree", "Doctor of Medicine" before "Doctor of Philosophy"): a special one is
+    // the answer only to a degree that is of its kind.
+    const special = [/business administration|\bm ?b ?a\b/, /medicine|\bm ?d\b/, /juris|\bj ?d\b|doctor of laws?/];
+    const own = special.find(pattern => pattern.test(value));
+    const of = own ? pick(option => own.test(option)) : -1;
+    if (of >= 0) return of;
+    const kinds = [/ph ?d|doctor|博士/, /master|mba|\bm ?eng\b|\bm ?sc?\b|硕士|研究生/, /bachelor|ba\b|bs\b|undergrad|本科|学士/, /associate|专科/, /high school|高中/];
     const kind = kinds.find(pattern => pattern.test(value));
-    if (kind) return pick(option => kind.test(option));
+    if (kind) {
+      const plain = pick(option => kind.test(option) && !special.some(pattern => pattern.test(option)));
+      return plain >= 0 ? plain : pick(option => kind.test(option));
+    }
   }
   if (DATE_KEYS.includes(key)) {
     // A month on its own (from dateAnswer) picks January…December or 1…12; otherwise the year.
@@ -680,14 +729,74 @@ function dateAnswer(value, field) {
   return `${month}${shape?.[5] ?? '/'}${year}`;
 }
 
+// Which row of a list of places is the one meant. Places share names (San Jose in California and in Costa Rica),
+// so a row counts only when it holds the city and agrees with what else is known: the state or the country, by
+// name or by code. Nothing else known: the one row there is, or the one that reads just like the city.
+// place: { city, state, country } -> the row's index, or -1.
+function placeRow(options, place) {
+  const city = norm(place.city);
+  if (!city) return -1;
+  const has = (row, text) => Boolean(text) && ` ${row} `.includes(` ${text} `);
+  const rows = options.map(option => norm(String(option).replace(/,/g, ' ')));
+  const held = rows.map((row, index) => (has(row, city) ? index : -1)).filter(index => index >= 0);
+  if (!held.length) return -1;
+  const state = String(place.state || '').trim();
+  const stateNames = state ? [...new Set([norm(US_STATES[state.toUpperCase()] || state), norm(Object.keys(US_STATES).find(code => norm(US_STATES[code]) === norm(state)) || state)])].filter(Boolean) : [];
+  const country = norm(place.country);
+  const countryNames = country ? COUNTRY_NAMES.find(group => group.map(norm).includes(country))?.map(norm) || [country] : [];
+  const shortest = list => list.reduce((best, index) => (best < 0 || rows[index].length < rows[best].length ? index : best), -1);
+  if (!stateNames.length && !countryNames.length) return held.length === 1 ? held[0] : shortest(held.filter(index => rows[index] === city));
+  const score = index => (stateNames.some(name => has(rows[index], name)) ? 2 : 0) + (countryNames.some(name => has(rows[index], name)) ? 1 : 0);
+  const best = Math.max(...held.map(score));
+  // A row that names another state than the one known is out even when the country fits.
+  if (best < (stateNames.length ? 2 : 1)) return -1;
+  return shortest(held.filter(index => score(index) === best));
+}
+// A place as written in one line ("San Jose, CA", "Berlin, Germany") in its parts.
+function placeOf(text) {
+  const [city, ...rest] = String(text || '').split(',').map(part => part.trim()).filter(Boolean);
+  const second = rest[0] || '';
+  const isState = Boolean(US_STATES[second.toUpperCase()]) || Object.values(US_STATES).some(name => norm(name) === norm(second));
+  return { city: city || '', state: isState ? second : '', country: isState ? rest[1] || '' : second };
+}
+// What to look for in a list that is searched, and which of the rows it then shows is the answer.
+// pick: { key, answer, place? } as planFill gives it.
+const searchFor = pick => (pick.place ? pick.place.city : pick.answer);
+function rowFor(pick, options) {
+  if (pick.place) return placeRow(options, pick.place);
+  const index = optionFor(pick.key, pick.answer, options);
+  if (index >= 0 || !SEARCH_KEYS.includes(pick.key)) return index;
+  // A school or a subject is listed in the list's own way ("University of California - Berkeley"): the row
+  // that holds every word of the answer.
+  const said = norm(pick.answer).split(' ').filter(Boolean);
+  const rows = options.map(norm);
+  const held = rows.map((row, at) => (said.length > 1 && said.every(word => ` ${row} `.includes(` ${word} `)) ? at : -1)).filter(at => at >= 0);
+  return held.reduce((best, at) => (best < 0 || rows[at].length < rows[best].length ? at : best), -1);
+}
+
+// Whether an answer goes into a box as words.
+function typed(field, key, answer) {
+  // Yes / no and self-identification answers only go into choices.
+  if (YES_NO_KEYS.includes(key) || key.startsWith('eeo')) return false;
+  if (field.type === 'number' && !/^\d+(\.\d+)?$/.test(answer)) return false;
+  if (field.type === 'month' && !/^\d{4}-\d\d$/.test(answer)) return false;
+  if (['date', 'datetime-local', 'time', 'week'].includes(field.type)) return false;
+  if (field.type === 'email' && key !== 'email') return false;
+  if (key === 'coverLetter' && field.type !== 'textarea') return false;
+  if (field.type === 'url' && !/^https?:\/\//i.test(answer)) return false;
+  return true;
+}
+
 // What to put in each field: [{ frame, index, value } | { frame, index, option }
 // | { frame, index, check }] plus which profile entry each filled field took,
-// for the summary. The nth field of a kind for schools or jobs (counting
+// for the summary. picks: the boxes that suggest (kind 'combo') whose answer is chosen from their list, for Dayjob's
+// mouse: [{ frame, index, ref, key, answer, place?, label }]. The nth field of a kind for schools or jobs (counting
 // filled ones, so a second pass lines up) takes the nth entry. Inside an
 // Education or Work Experience part, a field that comes after the start of a
 // later entry belongs to that entry.
 function planFill(fields, profile) {
   const fills = [];
+  const picks = [];
   // A form with a field for the country code takes the number without it.
   const codeApart = fields.some(field => phonePart(field) === 'code');
   const used = [];
@@ -711,6 +820,8 @@ function planFill(fields, profile) {
     let answer = String(answerFor(key, profile, n) || '').trim();
     if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field);
     if (answer && key === 'phone' && codeApart) answer = nationalNumber(answer);
+    // The country asked in the phone's own part of the form is the number's.
+    if (key === 'country' && PHONE_WORDS.test(words(field.section))) answer = phoneCountry(profile.phone, profile.country) || answer;
     if (!answer) continue;
     if (field.kind === 'checkbox') {
       if (key !== 'workCurrent' || answer !== 'yes') continue;
@@ -719,20 +830,22 @@ function planFill(fields, profile) {
       const option = optionFor(key, answer, field.options || []);
       if (option < 0) continue;
       fills.push({ frame: field.frame, index: field.index, option });
+    } else if (field.kind === 'combo' && PICK_KEYS.includes(key)) {
+      // Chosen with the mouse, where Dayjob can reach the box (ref: the top frame's). Not counted as filled here.
+      // text: what goes into the box as words when its list has no row for the answer and the answer can stand
+      // as text (a place, a school): some boxes that suggest keep what is typed (see pickFor in browser.cjs).
+      if (!field.ref) continue;
+      const place = !PLACE_KEYS.includes(key) ? null : key === 'workLocation' ? placeOf(answer) : { city: profile.city || placeOf(answer).city, state: profile.state || '', country: profile.country || '' };
+      const text = SEARCH_KEYS.includes(key) && typed(field, key, answer) ? answer : '';
+      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
+      continue;
     } else {
-      // Yes / no and self-identification answers only go into choices.
-      if (YES_NO_KEYS.includes(key) || key.startsWith('eeo')) continue;
-      if (field.type === 'number' && !/^\d+(\.\d+)?$/.test(answer)) continue;
-      if (field.type === 'month' && !/^\d{4}-\d\d$/.test(answer)) continue;
-      if (['date', 'datetime-local', 'time', 'week'].includes(field.type)) continue;
-      if (field.type === 'email' && key !== 'email') continue;
-      if (key === 'coverLetter' && field.type !== 'textarea') continue;
-      if (field.type === 'url' && !/^https?:\/\//i.test(answer)) continue;
+      if (!typed(field, key, answer)) continue;
       fills.push({ frame: field.frame, index: field.index, value: answer });
     }
-    used.push({ label: field.label || field.name || field.placeholder, key });
+    used.push({ label: field.label || field.name || field.placeholder, key, frame: field.frame, index: field.index, kind: field.kind });
   }
-  return { fills, used };
+  return { fills, used, picks };
 }
 
 // ---------- files ----------
@@ -794,4 +907,4 @@ function autofillScript(name, method, args) {
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, optionFor, pickFileField, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, acceptsFile, isTrap };
