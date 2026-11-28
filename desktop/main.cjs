@@ -778,6 +778,118 @@ line1.addEventListener('blur', function () { answers.line1 = line1.value; docume
 </script></body></html>`;
 
 // A second job at the same company, and an application form that never says which job or company it is for.
+// A form whose every choice is a box to type in that keeps only a row of its list, as the React-Select library
+// draws them (Greenhouse's application pages are built so): the list opens for the mouse, not for typing alone;
+// the row taken shows beside the box, which stays empty; what is typed and left is dropped; each has a "Toggle
+// flyout" button; a list with nothing to offer says "No options" in a line that is no row. School and Location are
+// looked up as you type, under the list's own wording.
+const BOXED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Boxed Co</title><style>
+body{font:14px sans-serif;margin:16px}.select{margin:10px 0;max-width:420px}.select__control{display:flex;border:1px solid #888;border-radius:4px;min-height:34px;cursor:default}
+.select__value-container{flex:1;display:flex;flex-wrap:wrap;align-items:center;position:relative;padding:2px 8px}.select__placeholder,.select__single-value{position:absolute;left:8px}
+.select__placeholder{color:#888}.select__input{border:0;outline:0;background:transparent;width:100%;font:inherit}.select__input-container{flex:1;min-width:40px}
+.select__multi-value{display:flex;gap:4px;background:#eee;margin:2px;padding:0 4px}.select__menu{position:absolute;z-index:5;width:420px;max-height:180px;overflow:auto;background:#fff;border:1px solid #888}
+.select__option,.select__menu-notice{padding:6px 10px}.select-shell{position:relative}.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.required-input{position:absolute;opacity:0;pointer-events:none;bottom:0;left:0;width:100%}fieldset{border:0;padding:0;margin:0}</style></head>
+<body><h2>Apply for this job</h2><form id="application-form" action="/answered" method="get">
+<p><label for="first">First Name*</label> <input id="first" name="first"></p>
+<div class="questions"><fieldset class="phone-input"><legend class="visually-hidden">Phone</legend><div data-select="country" data-label="Country*" data-required="1"></div>
+<p><label for="phone">Phone*</label> <input id="phone" name="phone" type="tel"></p></fieldset>
+<div data-select="location" data-label="Location (City)" data-async="places"></div></div>
+<div class="education--container"><div class="education--form"><div class="education--header"><p class="body">Education</p></div><hr>
+<div data-select="school--0" data-label="School*" data-required="1" data-async="schools"></div>
+<div data-select="degree--0" data-label="Degree*" data-required="1" data-options="High School|Associate's Degree|Bachelor's Degree|Master's Degree|Doctor of Philosophy (Ph.D.)"></div>
+<div data-select="start-month--0" data-label="Start date month*" data-required="1" data-options="January|February|March|April|May|June|July|August|September|October|November|December"></div>
+<p><label for="start-year--0">Start date year*</label> <input id="start-year--0" name="startYear" type="number" aria-label="Start date year"></p></div></div>
+<div data-select="auth" data-label="Are you currently authorized to work in the United States of America?*" data-required="1" data-options="Yes|No"></div>
+<div data-select="identity" data-label="How would you describe your gender identity? (mark all that apply)" data-multi="1" data-options="Man|Woman|Non-binary|I prefer not to answer"></div>
+<p><label><input type="checkbox" name="sms" value="yes"> Text me about this application</label></p>
+<p><button type="submit">Submit application</button></p></form>
+<script>
+const LISTS = { places: ['San Jose, California, United States', 'San Jose, Costa Rica', 'San Jose del Monte, Bulacan, Philippines', 'Berkeley, California, United States'],
+  schools: ['Acupuncture and Integrative Medicine College - Berkeley', 'Berkeley College', 'University of California - Berkeley', 'University of California - Davis', 'Stanford University'] };
+const COUNTRIES = ['United States +1'].concat('Afghanistan +93|Albania +355|Algeria +213|Andorra +376|Angola +244|Argentina +54|Armenia +374|Australia +61|Austria +43|Bahamas +1|Bahrain +973|Bangladesh +880|Belgium +32|Bolivia +591|Brazil +55|Bulgaria +359|Cambodia +855|Cameroon +237|Canada +1|Chile +56|China +86|Colombia +57|Croatia +385|Cuba +53|Cyprus +357|Denmark +45|Ecuador +593|Egypt +20|Estonia +372|Ethiopia +251|Fiji +679|Finland +358|France +33|Georgia +995|Germany +49|Ghana +233|Greece +30|Hungary +36|Iceland +354|India +91|Indonesia +62|Ireland +353|Italy +39|Japan +81|Kenya +254|United Kingdom +44|United States Minor Outlying Islands +1'.split('|'));
+for (const host of document.querySelectorAll('[data-select]')) {
+  const id = host.dataset.select, multi = host.dataset.multi === '1', source = host.dataset.async, need = host.dataset.required === '1';
+  const all = id === 'country' ? COUNTRIES : (host.dataset.options || '').split('|').filter(Boolean);
+  host.className = 'select';
+  host.innerHTML = '<div class="select__container"><label id="' + id + '-label" class="select__label" for="' + id + '"></label><div class="select-shell">'
+    + '<span role="log" aria-live="polite" class="visually-hidden"></span><div><div class="select__control"><div class="select__value-container">'
+    + '<div class="select__placeholder" id="react-select-' + id + '-placeholder">Select...</div><div class="select__input-container"><input id="' + id + '" class="select__input" role="combobox" '
+    + 'aria-autocomplete="list" aria-haspopup="true" aria-expanded="false" aria-labelledby="' + id + '-label"' + (need ? ' aria-required="true"' : '') + ' type="text" autocomplete="off"></div></div>'
+    + '<div class="select__indicators"><button type="button" aria-label="Toggle flyout" tabindex="-1">v</button></div></div></div>'
+    + '<input type="hidden" name="' + id + '"></div></div>';
+  host.querySelector('label').textContent = host.dataset.label;
+  const input = host.querySelector('.select__input'), control = host.querySelector('.select__control'), shell = host.querySelector('.select-shell');
+  const store = host.querySelector('input[type=hidden]'), holder = host.querySelector('.select__value-container'), placeholder = host.querySelector('.select__placeholder');
+  let chosen = [], menu = null, timer = 0;
+  const draw = () => {
+    holder.querySelectorAll('.select__single-value, .select__multi-value').forEach(node => node.remove());
+    for (const value of chosen) {
+      const node = document.createElement('div');
+      if (multi) {
+        node.className = 'select__multi-value';
+        node.innerHTML = '<div class="select__multi-value__label"></div><div role="button">x</div>';
+        node.firstChild.textContent = value;
+        node.lastChild.setAttribute('aria-label', 'Remove ' + value);
+        node.lastChild.onmousedown = event => { event.preventDefault(); event.stopPropagation(); chosen = chosen.filter(item => item !== value); draw(); };
+      } else { node.className = 'select__single-value'; node.textContent = value; node.hidden = Boolean(input.value); }
+      holder.insertBefore(node, input.parentElement);
+    }
+    placeholder.hidden = chosen.length > 0 || Boolean(input.value);
+    store.value = chosen.join('; ');
+    // The library's own way of making a choice required: a hidden input, there until something is chosen.
+    shell.querySelector('.required-input')?.remove();
+    if (need && !chosen.length) shell.insertAdjacentHTML('beforeend', '<input class="required-input" tabindex="-1" aria-hidden="true" required>');
+  };
+  const found = () => {
+    const typed = input.value.trim().toLowerCase();
+    if (source) return typed.length < 2 ? [] : LISTS[source].filter(name => name.toLowerCase().includes(typed));
+    return all.filter(name => !(multi && chosen.includes(name)) && name.toLowerCase().includes(typed));
+  };
+  const take = name => { chosen = multi ? chosen.concat(name) : [name]; input.value = ''; close(); draw(); };
+  const show = (list, notice) => {
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.className = 'select__menu';
+      menu.innerHTML = '<div class="select__menu-list" role="listbox" id="react-select-' + id + '-listbox"></div>';
+      menu.onmousedown = event => event.preventDefault();
+      shell.appendChild(menu);
+    }
+    const box = menu.firstChild;
+    box.textContent = '';
+    if (!list.length) { const none = document.createElement('div'); none.className = 'select__menu-notice'; none.textContent = notice; box.appendChild(none); }
+    list.forEach((name, at) => {
+      const row = document.createElement('div');
+      row.className = 'select__option';
+      row.id = 'react-select-' + id + '-option-' + at;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(chosen.includes(name)));
+      row.textContent = name;
+      row.onclick = () => take(name);
+      box.appendChild(row);
+    });
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-controls', box.id);
+  };
+  const open = () => {
+    clearTimeout(timer);
+    if (!source || input.value.trim().length < 2) return show(source ? [] : found(), 'No options');
+    show([], 'Loading...');
+    timer = setTimeout(() => { if (menu) show(found(), 'No options'); }, 300);
+  };
+  function close() { clearTimeout(timer); menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls'); }
+  control.addEventListener('mousedown', event => {
+    if (event.target.closest('[role=button]')) return;
+    if (document.activeElement !== input) { input.focus(); open(); } else if (!menu) open(); else if (event.target !== input) close();
+    if (event.target !== input) event.preventDefault();
+  });
+  // Typing narrows a list that is open, and brings none by itself.
+  input.addEventListener('input', () => { draw(); if (menu) open(); });
+  input.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+  input.addEventListener('blur', () => { input.value = ''; close(); draw(); });
+  draw();
+}
+</script></body></html>`;
 const SECOND_JOB_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Research Analyst · Smoke Co</title>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Research Analyst","hiringOrganization":{"@type":"Organization","name":"Smoke Co"},
 "description":"Read the market and write it up."}</script></head><body><h1>Research Analyst</h1><p>Read the market and write it up.</p><a href="/apply">Apply for this job</a></body></html>`;
@@ -886,6 +998,7 @@ async function smokeBrowser(token) {
     if (url.pathname === '/marked-hidden') return response.end(MARKED_HIDDEN_PAGE);
     if (url.pathname === '/widgets') return response.end(WIDGET_PAGE);
     if (url.pathname === '/workday') return response.end(WORKDAY_PAGE);
+    if (url.pathname === '/boxed') return response.end(BOXED_PAGE);
     if (url.pathname === '/jobs/9') return response.end(SECOND_JOB_PAGE);
     if (url.pathname === '/board') return response.end(BOARD_PAGE);
     if (url.pathname === '/jobs/long') return response.end(LONG_JOB_PAGE);
@@ -1519,6 +1632,69 @@ async function smokeBrowser(token) {
       && prompt('How Did You Hear').options.join('|') === 'Smoke Co Corporate Website|I currently work at/for Smoke Co|Job Board or Social Media|Career Fair or Recruiting Event|Staffing Agency'
       && prompt('Country Phone Code').options[0] === 'Afghanistan (+93)' && prompt('Country Phone Code').more > 40 && prompt('Country Phone Code').search === true
       && JSON.stringify(await answered()) === untouchedForm && JSON.parse(untouchedForm).open === 0;
+    // 可输入的下拉框: a form whose every choice is a box to type in that keeps a row of its list (see BOXED_PAGE).
+    // The reading leaves its "Toggle flyout" buttons out and shows what each box holds; a choice is made by
+    // opening the list and taking the row, and typing is kept for the lists that are searched.
+    service.repo.updateSettings({ applicant: { ...service.repo.getSettings().applicant, city: 'San Jose', state: 'CA', country: 'China', declineEeo: true,
+      education: [{ school: 'University of California, Berkeley', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }] } });
+    await call('open', { url: `${base}/boxed` });
+    const boxed = await call('read');
+    const box = name => boxed.elements.find(item => item.name.startsWith(name)) || {};
+    const holds = async name => (await call('read')).elements.find(item => item.name.startsWith(name))?.value;
+    const boxedForm = () => pageAt(`${base}/boxed`).executeJavaScript("new URLSearchParams(new FormData(document.querySelector('form'))).toString()");
+    // At rest: no list open, and nothing left typed in any box.
+    const atRest = async () => (await pageAt(`${base}/boxed`).executeJavaScript("document.querySelectorAll('.select__menu').length + '|' + [...document.querySelectorAll('.select__input')].map(item => item.value).join('')")) === '0|';
+    steps.boxedRead = !boxed.elements.some(item => item.name === 'Toggle flyout') && box('Degree').opens === 'suggestions' && !box('Degree').value && box('Country').required === true
+      && boxed.elements.filter(item => item.opens === 'suggestions').length === 7;
+    const mastered = await call('select', { ref: box('Degree').ref, option: "Master's" });
+    steps.boxedPicked = mastered.selected.value === "Master's Degree" && (await holds('Degree')) === "Master's Degree" && (await boxedForm()).includes('degree--0=Master%27s+Degree') && await atRest();
+    // One of many rows (more than a reading holds): found by typing it into the open list.
+    steps.boxedLong = (await call('select', { ref: box('Country').ref, option: 'United Kingdom' })).selected.value === 'United Kingdom +44'
+      && (await call('select', { ref: box('Country').ref, option: 'United States' })).selected.value === 'United States +1' && (await holds('Country')) === 'United States +1';
+    // A list that is searched, and writes the school its own way: the whole name finds nothing, its leading part
+    // does, and the row is the one that holds every word asked for.
+    const schooled = await call('select', { ref: box('School').ref, option: 'University of California, Berkeley' });
+    steps.boxedSearched = schooled.selected.value === 'University of California - Berkeley' && (await boxedForm()).includes('school--0=University+of+California+-+Berkeley') && await atRest();
+    // What a search lists first is the site's best match: the San Jose in California, not the shorter row.
+    steps.boxedRanked = (await call('select', { ref: box('Location').ref, option: 'San Jose' })).selected.value === 'San Jose, California, United States';
+    // No such row: the answer names the rows there are, the list is closed again and the choice made before stays.
+    const noDegree = await post('select', { ref: box('Degree').ref, option: 'Juris Doctor' });
+    const noDegreeSaid = (await noDegree.json()).error || '';
+    steps.boxedMiss = noDegree.status === 409 && /^No option like “Juris Doctor”/.test(noDegreeSaid) && /Its options: High School \| Associate's Degree \| Bachelor's Degree/.test(noDegreeSaid)
+      && !/still open/.test(noDegreeSaid) && await atRest() && (await holds('Degree')) === "Master's Degree";
+    const noSchool = await post('select', { ref: box('School').ref, option: 'Hogwarts School, Scotland' });
+    steps.boxedNotFound = noSchool.status === 409 && /Searching it for that, and for parts of it, found nothing/.test((await noSchool.json()).error || '') && await atRest()
+      && (await holds('School')) === 'University of California - Berkeley';
+    await call('select', { ref: box('How would you describe').ref, option: 'Woman' });
+    await call('select', { ref: box('How would you describe').ref, option: 'Non-binary' });
+    steps.boxedMulti = (await holds('How would you describe')) === 'Woman, Non-binary' && (await boxedForm()).includes('identity=Woman%3B+Non-binary');
+    // The options of several, read in one call (also over the local API now), with nothing chosen and all closed.
+    const boxLists = (await call('options', { refs: [box('Start date month').ref, box('School').ref, box('Are you currently').ref] })).dropdowns;
+    steps.boxedOptions = boxLists.length === 3 && boxLists[0].options.length === 12 && boxLists[0].options[2] === 'March' && !boxLists[1].options && /searched/.test(boxLists[1].note || '')
+      && boxLists[2].options.join('|') === 'Yes|No' && await atRest() && !(await holds('Start date month'));
+    // 一次答多题: seven answers in one call, each by its kind. The dropdown with no such row and the button that
+    // is no field say why; the other five go through.
+    const many = await call('answers', { answers: [{ ref: box('First Name').ref, value: 'Smoke' }, { ref: box('Start date month').ref, value: 'March' },
+      { ref: box('Are you currently').ref, value: 'Yes' }, { ref: box('Text me').ref, checked: true }, { ref: box('Start date year').ref, value: '2024' },
+      { ref: box('Degree').ref, value: 'Juris Doctor' }, { ref: box('Submit application').ref, value: 'now' }] });
+    const manyForm = await boxedForm();
+    steps.boxedAnswers = many.answered === 5 && many.failed === 2 && many.answers.map(item => item.value ?? item.checked ?? 'x').join('|') === 'Smoke|March|Yes|true|2024|x|x'
+      && /Its options: High School/.test(many.answers[5].error) && /Not a field/.test(many.answers[6].error) && many.page.url === `${base}/boxed`
+      && ['first=Smoke', 'start-month--0=March', 'auth=Yes', 'sms=yes', 'startYear=2024'].every(part => manyForm.includes(part)) && await atRest();
+    steps.boxedAnswersChecked = (await post('answers', { answers: [] })).status === 400 && (await post('answers', { answers: [{ ref: box('First Name').ref }] })).status === 400;
+    // 自动填写 chooses in these boxes too, and says filled only of what the form now holds: the country beside
+    // the phone number is the number's (+1), not the one the person lives in; the city is the one in their state;
+    // the months and the school come from the education part, which the page titles in plain text.
+    await call('open', { url: `${base}/boxed?again` });
+    const boxFill = await browser.autofill({});
+    const boxFilled = await pageAt(`${base}/boxed?again`).executeJavaScript("new URLSearchParams(new FormData(document.querySelector('form'))).toString()");
+    steps.boxedAutofillKeys = boxFill.filled.map(item => item.key).sort().join(',');
+    steps.boxedAutofillLeft = boxFill.left.map(item => item.label).join('|');
+    steps.boxedAutofill = steps.boxedAutofillKeys === 'city,country,degree,eduStart,eduStart,eeoGender,firstName,phone,school,workAuthorized' && !boxFill.left.length
+      && ['first=Smoke', 'country=United+States+%2B1', 'location=San+Jose%2C+California%2C+United+States', 'school--0=University+of+California+-+Berkeley', 'degree--0=Master%27s+Degree',
+        'start-month--0=August', 'startYear=2024', 'auth=Yes', 'identity=I+prefer+not+to+answer'].every(part => boxFilled.includes(part))
+      && (await pageAt(`${base}/boxed?again`).executeJavaScript("document.querySelectorAll('.select__menu').length + '|' + [...document.querySelectorAll('.select__input')].map(item => item.value).join('')")) === '0|';
+    steps.boxedAutofillRepeat = (await browser.autofill({})).filled.length === 0;
     // 读岗位: for the assistant, Dayjob reads each job's own page in a working tab that is not on show, one after
     // another, and closes it afterwards; the page the assistant is on stays where it is. Nobody but the assistant
     // in the Dayjob window can ask for it.
@@ -1554,7 +1730,9 @@ async function smokeBrowser(token) {
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
-    'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves'].every(step => steps[step] === true);
+    'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
+    'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
+    'boxedAutofill', 'boxedAutofillRepeat'].every(step => steps[step] === true);
   return steps;
 }
 

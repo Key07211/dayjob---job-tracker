@@ -99,7 +99,7 @@ export function leanReading(read, { full = false, maxChars = null } = {}) {
     text,
     ...(cut ? { textTruncated: true } : {}),
     elements: elements.map(item => elementLine(item, { href: !form })).join('\n'),
-    ...(unlisted.length ? { dropdowns: `${unlisted.length === 1 ? 'A dropdown shows' : `${unlisted.length} dropdowns show`} no options yet (${unlisted.slice(0, 12).join(' ')}${unlisted.length > 12 ? ' …' : ''}): browser_options reads them in one call, before you answer.` } : {}),
+    ...(unlisted.length ? { dropdowns: `${unlisted.length === 1 ? 'A dropdown shows' : `${unlisted.length} dropdowns show`} no options yet (${unlisted.slice(0, 12).join(' ')}${unlisted.length > 12 ? ' …' : ''}): browser_options reads them in one call, before you answer (browser_answers then answers many fields in one call).` } : {}),
     ...(read.elementCount > elements.length ? { elementCount: read.elementCount } : {}),
     ...(read.otherSiteFrames?.length ? { otherSiteFrames: read.otherSiteFrames } : {}),
     ...(posting && Object.keys(posting).length ? { jobPosting: posting } : {}),

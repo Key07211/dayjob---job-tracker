@@ -147,6 +147,17 @@ function install(makeHidden, pickOption) {
     }
     return false;
   }
+  // A button that only opens the list of the dropdown box beside it ("Toggle flyout" on every choice of some
+  // forms): the box itself opens it, so the button is one more thing to read that says nothing.
+  const TOGGLE = /^(toggle|open|show|expand|collapse|close)\b.{0,20}\b(flyout|menu|list|options|dropdown|drop-down|popup|suggestions)$/i;
+  function listToggle(element) {
+    if (!(element.tagName === 'BUTTON' || element.getAttribute('role') === 'button') || !TOGGLE.test(name(element))) return false;
+    for (let box = element.parentElement, depth = 0; box && depth < 4; box = box.parentElement, depth += 1) {
+      const near = box.querySelectorAll('input[role="combobox"], input[aria-autocomplete]');
+      if (near.length) return near.length === 1;
+    }
+    return false;
+  }
   // Every control a person could use on the page just now, in page order.
   function controls(found) {
     const list = [];
@@ -159,7 +170,7 @@ function install(makeHidden, pickOption) {
           take = looseControl(element);
           if (take) loose.add(element);
         }
-        if (take && !pill(element) && shown(element)) list.push(element);
+        if (take && !pill(element) && !listToggle(element) && shown(element)) list.push(element);
       }
     }
     return list;
@@ -196,6 +207,13 @@ function install(makeHidden, pickOption) {
     if (hit === element || hit === point || element.contains(hit) || point.contains(hit) || hit.contains(point) || labels.some(label => label.contains(hit))) return true;
     const label = hit.closest('label');
     if (label && (label.control === element || label.contains(element))) return true;
+    // What a dropdown draws over its own box (the words that stand in for a choice, or the choice itself): a
+    // click there is a click on the dropdown. The box is its own when it holds no other field.
+    if (element.tagName === 'INPUT' && suggests(element) && !hit.closest('button, a[href], [role="button"], [role="option"]')) {
+      for (let box = element.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
+        if (box.contains(hit)) return box.querySelectorAll('input:not([type="hidden"]), textarea, select').length === 1;
+      }
+    }
     if (!choice(hit)) return false;
     // Another input over this option: the option's own, when the two share the box that holds only this option.
     for (let box = hit.parentElement, depth = 0; box && depth < 2; box = box.parentElement, depth += 1) {
@@ -233,6 +251,7 @@ function install(makeHidden, pickOption) {
   const typable = element => editable(element) && !element.readOnly;
   const popup = element => HAS_POPUP.test(element.getAttribute('aria-haspopup') || '');
   const PICK_WORDS = /^(please\s+)?(select|choose|pick)\b|^-+\s*(select|choose)|^请?选择|^請?選擇|^请选/i;
+  const NOTICE = /^(no (options|results|matches|items|data|suggestions)( (found|available))?|nothing (found|to show)|no match(es)? found|loading|searching|type to search|start typing|please enter \d+ or more characters|无(匹配)?(选项|结果|数据)|没有(匹配的)?(选项|结果|数据)|暂无数据|加载中|搜索中)[\s.…]*$/i;
   // A dropdown the page draws itself: a button that opens a list, or a box nobody can type in that does (a
   // read-only input that says so, or that shows "Select…" where the choice goes).
   // (peeked, shownRows: what Dayjob learnt when it had a dropdown's list open; see listed and options.)
@@ -245,6 +264,35 @@ function install(makeHidden, pickOption) {
   const suggests = element => element.tagName === 'INPUT' && typable(element) && !secret(element) && (element.getAttribute('role') === 'combobox'
     || /^(list|both)$/.test(element.getAttribute('aria-autocomplete') || '') || /^(listbox|tree|grid)$/.test(element.getAttribute('aria-haspopup') || '')
     || Boolean(element.parentElement?.closest('[role="combobox"]')) || searchPrompt(element));
+  // What a box that suggests shows as chosen while its own text is empty. Many dropdowns are drawn as a box to
+  // type in that empties itself once a row is taken and shows the choice beside it instead (React-Select and its
+  // kin do: every choice of a form built on them). So the words drawn in the few boxes around the input count,
+  // from the nearest out, less whatever is not a choice: the words that stand in for one ("Select..."), the
+  // label, a button, a notice, the list itself.
+  const NOT_HELD = 'label, legend, button, [role="button"], [role="listbox"], [role="option"], [role="menu"], [role="status"], [role="alert"], [aria-live], [aria-hidden="true"], '
+    + 'input, textarea, select, script, style, [class*="placeholder" i], [class*="error" i], [class*="helper" i], [class*="hint" i]';
+  function held(element) {
+    if (element.tagName !== 'INPUT' || element.value) return '';
+    const label = name(element).replace(/[\s*:]+$/, '').toLowerCase();
+    for (let box = element.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
+      // A box that holds the label, another field or the open list is past the dropdown's own.
+      if (box.matches('label, fieldset, form') || box.querySelector('label, [role="listbox"]')) break;
+      if (box.querySelectorAll('input:not([type="hidden"]), textarea, select').length > 1) break;
+      const parts = [];
+      const walker = element.ownerDocument.createTreeWalker(box, 4);
+      for (let node = walker.nextNode(); node && parts.length < 12; node = walker.nextNode()) {
+        const said = clean(node.nodeValue, 120);
+        if (!said) continue;
+        const out = node.parentElement.closest(NOT_HELD);
+        if ((out && (out === box || box.contains(out))) || !node.parentElement.checkVisibility?.()) continue;
+        parts.push(said);
+      }
+      const drawn = clean(parts.join(', '), 200);
+      if (!drawn) continue;
+      return PICK_WORDS.test(drawn) || drawn.replace(/[\s*:]+$/, '').toLowerCase() === label ? '' : drawn;
+    }
+    return '';
+  }
   // What a search prompt keeps as chosen: the rows of the list of chosen items beside it.
   function chosen(element) {
     const kept = element.closest(PROMPT_BOX)?.querySelector(CHOSEN_LIST);
@@ -282,6 +330,7 @@ function install(makeHidden, pickOption) {
       return clean(drawn.startsWith(`${label} `) ? drawn.slice(label.length) : drawn, 200);
     }
     if (searchPrompt(element)) return chosen(element) || clean(element.value, 300) || undefined;
+    if (suggests(element) && !element.value) return held(element) || undefined;
     if (!editable(element) || typeof element.value !== 'string' || !element.value) return undefined;
     return secret(element) ? '(filled)' : clean(element.value, 300);
   }
@@ -761,7 +810,8 @@ function install(makeHidden, pickOption) {
 
     // The rows of the list a dropdown drawn by the page has open: those of the list it names, else what came on
     // show since it was clicked. option: the row meant, when one fits. search: a box in the list to type in.
-    options({ ref, option = '', keep = false }) {
+    // ranked: the rows are what a search found (see pickOption).
+    options({ ref, option = '', keep = false, ranked = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       const found = roots().found;
@@ -792,8 +842,16 @@ function install(makeHidden, pickOption) {
         const own = textOf(row);
         return own && clean(row.getAttribute('aria-label') || '', 200).toLowerCase().startsWith(own.toLowerCase()) ? own : name(row) || own;
       };
+      // What a list says when it has nothing to offer ("No options", "Loading...") is no row of it.
+      let notice = '';
+      rows = rows.filter(row => {
+        const words = clean(said(row), 120);
+        if (!NOTICE.test(words)) return true;
+        notice ||= words;
+        return false;
+      });
       const names = rows.map(row => clean(said(row), 120));
-      const index = option ? pickOption(names, option) : -1;
+      const index = option ? pickOption(names, option, ranked) : -1;
       const search = typable(element) ? null : all.find(item => typable(item) && !secret(item) && !disabled(item));
       shownRows.set(element, rows.map(row => new WeakRef(row)));
       if (rows.length && !named.length) {
@@ -807,7 +865,7 @@ function install(makeHidden, pickOption) {
       // keep: the whole list as it opened (nothing typed to narrow it), for the readings that follow.
       if (keep && names.length) peeked.set(element, [...new Set(names.filter(Boolean))].slice(0, 40));
       return { options: names.slice(0, 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index] } } : {}),
-        ...(search ? { search: refFor(search) } : {}), ...stateOf(element) };
+        ...(search ? { search: refFor(search) } : {}), ...(notice && !names.length ? { notice } : {}), ...stateOf(element) };
     },
     // Whether the field now shows the option meant: a list that finds one row only may take it by itself.
     shows({ ref, option }) {
@@ -825,6 +883,13 @@ function install(makeHidden, pickOption) {
       const info = aim(element);
       const known = element.tagName === 'SELECT' ? [...element.options].slice(0, 40).map(option => clean(option.text, 80)) : info.opens ? listed(element) : null;
       return { ...info, ...(known ? { options: known.slice(0, 40) } : {}) };
+    },
+    // The fields 自动填写 hands over (its script runs beside this one, in the same world; see hand in autofill.cjs):
+    // for each box that suggests, its ref here and what it holds.
+    handed() {
+      const given = Array.isArray(globalThis.dayjobHanded) ? globalThis.dayjobHanded : [];
+      delete globalThis.dayjobHanded;
+      return given.slice(0, 300).map(element => (element?.isConnected && suggests(element) ? { ref: refFor(element), value: value(element) || '' } : null));
     },
     // The dropdowns the page draws itself whose options no reading can tell yet.
     dropdowns() {
