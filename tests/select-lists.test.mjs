@@ -149,6 +149,7 @@ test('self-identification questions are told by what they ask, and a place or sc
   assert.equal(asked('Please identify your racial/ethnic background'), 'eeoRace');
   assert.equal(asked('Are you Hispanic/Latino?'), 'eeoRace');
   assert.equal(asked('Veteran status'), 'eeoVeteran');
+  assert.equal(asked('What is your sexual orientation?'), 'eeoGender', 'declined with the other questions of its kind');
   assert.equal(asked('Major'), 'major');
   // What a box that suggests gets when its list has no row for the answer: words, where the answer can stand as
   // words (a place), and nothing where only a row of the list is an answer (yes / no, self-identification).

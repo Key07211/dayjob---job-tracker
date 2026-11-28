@@ -1790,8 +1790,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           } else entry.error = `Not a field to answer (${kind.role}). Click it with dayjob_browser_click.`;
         } catch (error) {
           // What one field refuses is that field's; anything else (Claude paused, the page gone) ends the call.
-          if (!(error instanceof BrowserError) || ![400, 404, 409].includes(error.status) || context.signal?.aborted || !tabs.includes(tab)) throw error;
+          if (!(error instanceof BrowserError) || ![400, 404, 408, 409].includes(error.status) || context.signal?.aborted || !tabs.includes(tab)) throw error;
           entry.error = error.message;
+          // A question to the user that nobody answered ends it there, with what was answered before it told.
+          if (error.status === 408) { stopped = `Dayjob stopped at ${ref}, which needs the user's OK and got no answer. The answers after it were not given.`; break; }
         }
       }
       const failed = done.filter(entry => entry.error).length;
@@ -1930,11 +1932,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
       if (!found.match && !taken) {
         if (boxed && (listed || searched)) {
-          const all = listed ? `${listed.count > listed.options.length ? `The first ${listed.options.length} of its ${listed.count} options` : 'Its options'}: ${listed.options.join(' | ')}. ` : '';
-          const tried = sought ? `Searching it for “${sought.term}” found: ${sought.options.join(' | ')}${sought.count > sought.options.length ? ` (and ${sought.count - sought.options.length} more)` : ''}. `
+          // whole: every row of the list was read, so the rows told are all there is to choose from, and what a
+          // search of it found says nothing more.
+          const whole = Boolean(listed) && listed.count <= listed.options.length;
+          const all = listed ? `${whole ? 'Its options' : `The first ${listed.options.length} of its ${listed.count} options`}: ${listed.options.join(' | ')}. ` : '';
+          const tried = whole ? '' : sought ? `Searching it for “${sought.term}” found: ${sought.options.join(' | ')}${sought.count > sought.options.length ? ` (and ${sought.count - sought.options.length} more)` : ''}. `
             : searched ? 'Searching it for that, and for parts of it, found nothing. ' : '';
           fail(409, `No option like “${option}” in ${ref} (“${target.name}”). ${tried}${all}Choose again with an option as it reads there`
-            + `${searched ? ', or with one word of the name it would be listed under (a list of this kind finds only what is typed as it writes it)' : ''}.${closed ? '' : ` Its list is still open: click an empty part of the page to close it.`}`);
+            + `${searched && !whole ? ', or with one word of the name it would be listed under (a list of this kind finds only what is typed as it writes it)' : ''}.${closed ? '' : ` Its list is still open: click an empty part of the page to close it.`}`);
         }
         if (searched) {
           const rest = found.count && found.options.join('|') !== listed.options.join('|') ? `Its search found only: ${found.options.join(' | ')}. ` : 'Its search found nothing like it. ';

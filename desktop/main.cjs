@@ -1687,7 +1687,7 @@ async function smokeBrowser(token) {
     // No such row: the answer names the rows there are, the list is closed again and the choice made before stays.
     const noDegree = await post('select', { ref: box('Degree').ref, option: 'Juris Doctor' });
     const noDegreeSaid = (await noDegree.json()).error || '';
-    steps.boxedMiss = noDegree.status === 409 && /^No option like “Juris Doctor”/.test(noDegreeSaid) && /Its options: High School \| Associate's Degree \| Bachelor's Degree/.test(noDegreeSaid)
+    steps.boxedMiss = noDegree.status === 409 && /^No option like “Juris Doctor”/.test(noDegreeSaid) && !/Searching it/.test(noDegreeSaid) && /Its options: High School \| Associate's Degree \| Bachelor's Degree/.test(noDegreeSaid)
       && !/still open/.test(noDegreeSaid) && await atRest() && (await holds('Degree')) === "Master's Degree";
     const noSchool = await post('select', { ref: box('School').ref, option: 'Hogwarts School, Scotland' });
     steps.boxedNotFound = noSchool.status === 409 && /Searching it for that, and for parts of it, found nothing/.test((await noSchool.json()).error || '') && await atRest()
@@ -1717,6 +1717,15 @@ async function smokeBrowser(token) {
       && typedOdd.suggestions?.length === 0 && /“No options”.*dropped/.test(typedOdd.note || '');
     // A checkbox that reads like a button that sends ("I confirm…") is ticked without the wait a send is given,
     // and its entry says how the box stands afterwards.
+    // In manual confirm such a tick is asked about like any click that reads so, in the middle of the answers: a
+    // "no" is that field's, and the answers after it go on.
+    const askedTick = browser.agent('answers', { answers: [{ ref: box('I confirm').ref, checked: true }, { ref: box('First Name').ref, value: 'Asked' }] }, byAssistant);
+    steps.boxedAsks = await until(() => browser.state().approval?.by === 'assistant' && /I confirm/.test(browser.state().approval.name || ''), 5000);
+    browser.answer(browser.state().approval?.id, false);
+    const tickDeclined = await askedTick;
+    steps.boxedAsks = steps.boxedAsks && tickDeclined.answered === 1 && tickDeclined.failed === 1 && /declined/.test(tickDeclined.answers[0].error || '') && tickDeclined.answers[1].value === 'Asked'
+      && !(await boxedForm()).includes('truth=yes');
+    await call('answers', { answers: [{ ref: box('First Name').ref, value: 'Smoke' }] });
     const confirmAt = Date.now();
     const confirmed = await browser.agent('answers', { answers: [{ ref: box('I confirm').ref, checked: true }] }, { by: 'assistant', takeover: true });
     steps.boxedConfirm = confirmed.answered === 1 && confirmed.answers[0].checked === true && confirmed.answers[0].allowed === 'auto' && !confirmed.answers[0].error
@@ -1771,7 +1780,7 @@ async function smokeBrowser(token) {
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
-    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat'].every(step => steps[step] === true);
+    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat'].every(step => steps[step] === true);
   return steps;
 }
 

@@ -481,7 +481,7 @@ const RULES = [
   ['startDate', /start date|available to start|availability|notice period|when (can|could) you (start|begin)|earliest start|入职/],
   ['heardFrom', /how did you (hear|find|learn|come across)|where did you (hear|find|learn|see)|referral source|从哪里(得知|了解)/],
   ['coverLetter', /cover letter|求职信/],
-  ['eeoGender', /gender|\bsex\b|性别/],
+  ['eeoGender', /gender|\bsex\b|sexual orientation|性别|性取向/],
   ['eeoRace', /\brace\b|racial|ethnic|hispanic|latin[ox]/],
 ];
 // Inside a form's Education or Work Experience part, its fields are about
