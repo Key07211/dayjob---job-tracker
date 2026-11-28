@@ -460,6 +460,9 @@ const RULES = [
   ['state', /\bstate\b|province|\bregion\b|省份/],
   ['country', /country|国家/],
   ['location', /location|where (are you|do you) (currently )?(located|based|live)|currently (located|based|reside)|所在地/],
+  // (Self-identification comes before the school rules: such a question may speak of "major life activities".)
+  ['eeoVeteran', /veteran/],
+  ['eeoDisability', /disabilit/],
   ['gpa', /\bgpa\b|grade point|绩点/],
   ['school', /school|university|college|institution|学校|大学/],
   ['degree', /degree|学位|学历/],
@@ -479,9 +482,7 @@ const RULES = [
   ['heardFrom', /how did you (hear|find|learn|come across)|where did you (hear|find|learn|see)|referral source|从哪里(得知|了解)/],
   ['coverLetter', /cover letter|求职信/],
   ['eeoGender', /gender|\bsex\b|性别/],
-  ['eeoRace', /\brace\b|ethnicity|hispanic|latin[ox]/],
-  ['eeoVeteran', /veteran/],
-  ['eeoDisability', /disabilit/],
+  ['eeoRace', /\brace\b|racial|ethnic|hispanic|latin[ox]/],
 ];
 // Inside a form's Education or Work Experience part, its fields are about
 // one school or job each; the nth such part takes the nth entry.
@@ -673,9 +674,21 @@ function optionFor(key, answer, options) {
     return pick((option, index) => { const span = range(options[index]); return span && years >= span[0] && years <= span[1]; });
   }
   if (key === 'degree') {
-    const kinds = [/ph ?d|doctor|博士/, /master|mba|硕士|研究生/, /bachelor|ba\b|bs\b|undergrad|本科|学士/, /associate|专科/, /high school|高中/];
+    const same = pick(option => option === value);
+    if (same >= 0) return same;
+    // A list may hold a level's special degrees beside the plain one ("Master of Business Administration
+    // (M.B.A.)" before "Master's Degree", "Doctor of Medicine" before "Doctor of Philosophy"): a special one is
+    // the answer only to a degree that is of its kind.
+    const special = [/business administration|\bm ?b ?a\b/, /medicine|\bm ?d\b/, /juris|\bj ?d\b|doctor of laws?/];
+    const own = special.find(pattern => pattern.test(value));
+    const of = own ? pick(option => own.test(option)) : -1;
+    if (of >= 0) return of;
+    const kinds = [/ph ?d|doctor|博士/, /master|mba|\bm ?eng\b|\bm ?sc?\b|硕士|研究生/, /bachelor|ba\b|bs\b|undergrad|本科|学士/, /associate|专科/, /high school|高中/];
     const kind = kinds.find(pattern => pattern.test(value));
-    if (kind) return pick(option => kind.test(option));
+    if (kind) {
+      const plain = pick(option => kind.test(option) && !special.some(pattern => pattern.test(option)));
+      return plain >= 0 ? plain : pick(option => kind.test(option));
+    }
   }
   if (DATE_KEYS.includes(key)) {
     // A month on its own (from dateAnswer) picks January…December or 1…12; otherwise the year.
@@ -761,6 +774,19 @@ function rowFor(pick, options) {
   return held.reduce((best, at) => (best < 0 || rows[at].length < rows[best].length ? at : best), -1);
 }
 
+// Whether an answer goes into a box as words.
+function typed(field, key, answer) {
+  // Yes / no and self-identification answers only go into choices.
+  if (YES_NO_KEYS.includes(key) || key.startsWith('eeo')) return false;
+  if (field.type === 'number' && !/^\d+(\.\d+)?$/.test(answer)) return false;
+  if (field.type === 'month' && !/^\d{4}-\d\d$/.test(answer)) return false;
+  if (['date', 'datetime-local', 'time', 'week'].includes(field.type)) return false;
+  if (field.type === 'email' && key !== 'email') return false;
+  if (key === 'coverLetter' && field.type !== 'textarea') return false;
+  if (field.type === 'url' && !/^https?:\/\//i.test(answer)) return false;
+  return true;
+}
+
 // What to put in each field: [{ frame, index, value } | { frame, index, option }
 // | { frame, index, check }] plus which profile entry each filled field took,
 // for the summary. picks: the boxes that suggest (kind 'combo') whose answer is chosen from their list, for Dayjob's
@@ -806,19 +832,15 @@ function planFill(fields, profile) {
       fills.push({ frame: field.frame, index: field.index, option });
     } else if (field.kind === 'combo' && PICK_KEYS.includes(key)) {
       // Chosen with the mouse, where Dayjob can reach the box (ref: the top frame's). Not counted as filled here.
+      // text: what goes into the box as words when its list has no row for the answer and the answer can stand
+      // as text (a place, a school): some boxes that suggest keep what is typed (see pickFor in browser.cjs).
       if (!field.ref) continue;
       const place = !PLACE_KEYS.includes(key) ? null : key === 'workLocation' ? placeOf(answer) : { city: profile.city || placeOf(answer).city, state: profile.state || '', country: profile.country || '' };
-      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(place?.city ? { place } : {}), label: field.label || field.name || field.placeholder });
+      const text = SEARCH_KEYS.includes(key) && typed(field, key, answer) ? answer : '';
+      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
       continue;
     } else {
-      // Yes / no and self-identification answers only go into choices.
-      if (YES_NO_KEYS.includes(key) || key.startsWith('eeo')) continue;
-      if (field.type === 'number' && !/^\d+(\.\d+)?$/.test(answer)) continue;
-      if (field.type === 'month' && !/^\d{4}-\d\d$/.test(answer)) continue;
-      if (['date', 'datetime-local', 'time', 'week'].includes(field.type)) continue;
-      if (field.type === 'email' && key !== 'email') continue;
-      if (key === 'coverLetter' && field.type !== 'textarea') continue;
-      if (field.type === 'url' && !/^https?:\/\//i.test(answer)) continue;
+      if (!typed(field, key, answer)) continue;
       fills.push({ frame: field.frame, index: field.index, value: answer });
     }
     used.push({ label: field.label || field.name || field.placeholder, key, frame: field.frame, index: field.index, kind: field.kind });

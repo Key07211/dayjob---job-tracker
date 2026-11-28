@@ -123,3 +123,37 @@ test('the page reader tells what such a box holds and leaves its unfolding butto
   assert.ok(!/value=/.test(lines[1]) && /suggests-list/.test(lines[1]));
   assert.match(lean.dropdowns, /2 dropdowns show no options yet \(e1 e2\): browser_options reads them in one call, before you answer \(browser_answers/);
 });
+
+test('a degree is its own row of the list, not the first that names its level', () => {
+  const { optionFor } = require('../desktop/autofill.cjs');
+  const list = ["Associate's Degree", "Bachelor's Degree", 'Doctor of Medicine (M.D.)', 'Doctor of Philosophy (Ph.D.)', "Engineer's Degree", 'High School', 'Juris Doctor (J.D.)',
+    'Master of Business Administration (M.B.A.)', "Master's Degree", 'Other'];
+  const row = degree => list[optionFor('degree', degree, list)];
+  // The special degrees of a level stand before the plain one in such a list: they answer only their own kind.
+  for (const degree of ['Master of Science', 'M.S.', 'MEng', 'Master of Design']) assert.equal(row(degree), "Master's Degree", degree);
+  for (const degree of ['MBA', 'Master of Business Administration']) assert.equal(row(degree), 'Master of Business Administration (M.B.A.)', degree);
+  for (const degree of ['PhD', 'Doctor of Philosophy']) assert.equal(row(degree), 'Doctor of Philosophy (Ph.D.)', degree);
+  for (const degree of ['MD', 'Doctor of Medicine']) assert.equal(row(degree), 'Doctor of Medicine (M.D.)', degree);
+  assert.equal(row('J.D.'), 'Juris Doctor (J.D.)');
+  for (const degree of ['Bachelor of Science', 'BA', 'Bachelor of Laws']) assert.equal(row(degree), "Bachelor's Degree", degree);
+  // A list without the special ones, and one that reads just as the profile does.
+  assert.equal(optionFor('degree', 'MBA', ['Bachelor', 'Master', 'Doctorate']), 1);
+  assert.equal(optionFor('degree', 'Other', list), 9);
+});
+
+test('self-identification questions are told by what they ask, and a place or school may stand as words', () => {
+  const { keyFor } = require('../desktop/autofill.cjs');
+  const asked = label => keyFor({ label, name: '', id: '', placeholder: '', autocomplete: '', type: 'text', kind: 'combo', section: '' });
+  // The disability question talks of "major life activities": it is no question about a field of study.
+  assert.equal(asked('Do you have a disability, that is, a condition that limits one or more major life activities?'), 'eeoDisability');
+  assert.equal(asked('Please identify your racial/ethnic background'), 'eeoRace');
+  assert.equal(asked('Are you Hispanic/Latino?'), 'eeoRace');
+  assert.equal(asked('Veteran status'), 'eeoVeteran');
+  assert.equal(asked('Major'), 'major');
+  // What a box that suggests gets when its list has no row for the answer: words, where the answer can stand as
+  // words (a place), and nothing where only a row of the list is an answer (yes / no, self-identification).
+  const combo = (label, index) => ({ index, frame: 0, kind: 'combo', ref: `e${index}`, type: 'text', label, name: '', id: '', placeholder: '', autocomplete: '', required: false, filled: false, section: '' });
+  const profile = { firstName: 'Yuan', email: 'yuan@example.com', city: 'San Jose', state: 'CA', country: 'United States', workAuthorized: 'yes', declineEeo: true };
+  const picks = planFill([combo('Where are you based?', 1), combo('Are you authorized to work in the United States?', 2), combo('Gender', 3)], profile).picks;
+  assert.deepEqual(picks.map(item => [item.key, item.text, item.kind]), [['location', 'San Jose, CA', 'combo'], ['workAuthorized', undefined, 'combo'], ['eeoGender', undefined, 'combo']]);
+});

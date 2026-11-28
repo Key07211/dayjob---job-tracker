@@ -154,7 +154,10 @@ function install(makeHidden, pickOption) {
     if (!(element.tagName === 'BUTTON' || element.getAttribute('role') === 'button') || !TOGGLE.test(name(element))) return false;
     for (let box = element.parentElement, depth = 0; box && depth < 4; box = box.parentElement, depth += 1) {
       const near = box.querySelectorAll('input[role="combobox"], input[aria-autocomplete]');
-      if (near.length) return near.length === 1;
+      if (!near.length) continue;
+      // The dropdown's own box holds little else: a bar with a search box, links and a menu button is no dropdown.
+      return near.length === 1 && !box.querySelector('a[href]') && box.querySelectorAll('button, [role="button"]').length <= 3
+        && box.querySelectorAll('input:not([type="hidden"]), textarea, select').length <= 2;
     }
     return false;
   }
@@ -278,16 +281,24 @@ function install(makeHidden, pickOption) {
       // A box that holds the label, another field or the open list is past the dropdown's own.
       if (box.matches('label, fieldset, form') || box.querySelector('label, [role="listbox"]')) break;
       if (box.querySelectorAll('input:not([type="hidden"]), textarea, select').length > 1) break;
-      const parts = [];
+      // Each thing the box draws is one choice: its words are read together ("+" and "1" of a dialling code as
+      // "+1"), and several choices are told apart by commas.
+      const groups = new Map();
+      let parts = 0;
       const walker = element.ownerDocument.createTreeWalker(box, 4);
-      for (let node = walker.nextNode(); node && parts.length < 12; node = walker.nextNode()) {
+      for (let node = walker.nextNode(); node && parts < 12; node = walker.nextNode()) {
         const said = clean(node.nodeValue, 120);
         if (!said) continue;
         const out = node.parentElement.closest(NOT_HELD);
         if ((out && (out === box || box.contains(out))) || !node.parentElement.checkVisibility?.()) continue;
-        parts.push(said);
+        let top = node;
+        while (top.parentNode !== box) top = top.parentNode;
+        if (!groups.has(top)) groups.set(top, []);
+        groups.get(top).push(said);
+        parts += 1;
       }
-      const drawn = clean(parts.join(', '), 200);
+      const together = words => words.reduce((all, word) => (!all ? word : /[+#$€£([/]$/.test(all) || /^[)\],.;:%]/.test(word) ? all + word : `${all} ${word}`), '');
+      const drawn = clean([...groups.values()].map(together).join(', '), 200);
       if (!drawn) continue;
       return PICK_WORDS.test(drawn) || drawn.replace(/[\s*:]+$/, '').toLowerCase() === label ? '' : drawn;
     }
@@ -852,6 +863,17 @@ function install(makeHidden, pickOption) {
       });
       const names = rows.map(row => clean(said(row), 120));
       const index = option ? pickOption(names, option, ranked) : -1;
+      // close: the row reads as asked, or starts with it; any other fit only holds the words somewhere.
+      const close = index >= 0 && names[index].toLowerCase().startsWith(clean(option, 200).toLowerCase());
+      // busy: the dropdown shows that it is still looking (a spinner in its own box or in its list).
+      const SPIN = '[aria-busy="true"], [role="progressbar"], [class*="loading-indicator" i], [class*="spinner" i]';
+      const spins = item => { const at = item.getBoundingClientRect(); return at.width > 0 && at.height > 0 && item.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false; };
+      const own = [...named];
+      for (let box = element.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
+        if (box.matches('label, fieldset, form') || box.querySelectorAll('input:not([type="hidden"]), textarea, select').length > 1) break;
+        own.push(box);
+      }
+      const busy = own.some(box => (box.matches(SPIN) && spins(box)) || [...box.querySelectorAll(SPIN)].some(spins));
       const search = typable(element) ? null : all.find(item => typable(item) && !secret(item) && !disabled(item));
       shownRows.set(element, rows.map(row => new WeakRef(row)));
       if (rows.length && !named.length) {
@@ -864,8 +886,8 @@ function install(makeHidden, pickOption) {
       const count = Math.max(names.length, ...sizes);
       // keep: the whole list as it opened (nothing typed to narrow it), for the readings that follow.
       if (keep && names.length) peeked.set(element, [...new Set(names.filter(Boolean))].slice(0, 40));
-      return { options: names.slice(0, 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index] } } : {}),
-        ...(search ? { search: refFor(search) } : {}), ...(notice && !names.length ? { notice } : {}), ...stateOf(element) };
+      return { options: names.slice(0, 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index], close } } : {}),
+        ...(search ? { search: refFor(search) } : {}), ...(notice && !names.length ? { notice } : {}), ...(busy ? { busy: true } : {}), ...stateOf(element) };
     },
     // Whether the field now shows the option meant: a list that finds one row only may take it by itself.
     shows({ ref, option }) {

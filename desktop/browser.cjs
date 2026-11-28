@@ -933,30 +933,38 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // The rows of a dropdown that was just opened or typed in, given time to arrive: a list may be fetched, or drawn
   // again as its search box is typed in (typed: wait for it to change first). A row that fits must still be there
   // a moment later; a list with no such row is done once it stops changing.
+  // typed: true, or how the list read before the words went in (listSign): a row is then taken only from a list
+  // that has answered them and come to rest, since the rows a site looks up arrive after the ones it had at hand.
+  // A list that says it is still looking (a spinner in its box) has not answered yet.
+  const listSign = found => `${found.count}|${found.options.join('|')}`;
   async function rows(tab, ref, option, same, ms, typed = false, keep = false) {
     const started = Date.now();
     let found = { options: [], count: 0 };
     let held = null;
-    let first = null;
+    let first = typeof typed === 'string' ? typed : null;
     let last = '';
     let steady = 0;
     for (;;) {
       if (!same()) return found;
       let seen = null;
-      try { seen = await page(tab, 'options', { ref, option, keep, ranked: typed }); } catch { return found; }
+      try { seen = await page(tab, 'options', { ref, option, keep, ranked: Boolean(typed) }); } catch { return found; }
       if (!seen || seen.error) return found;
       found = seen;
-      if (seen.match && held === seen.match.ref) return seen;
-      held = seen.match?.ref || null;
-      const now = `${seen.count}|${seen.options.join('|')}`;
+      const now = listSign(seen);
       first ??= now;
       steady = now === last ? steady + 1 : 0;
       last = now;
       const elapsed = Date.now() - started;
       if (elapsed > ms) return seen;
-      if (!seen.match && seen.count && steady >= 3 && (!typed || now !== first || elapsed > 1500)) return seen;
+      const answered = now !== first || elapsed > 1500;
+      if (seen.match && held === seen.match.ref && !seen.busy && (typeof typed !== 'string' || (steady >= 2 && answered))) return seen;
+      held = seen.match?.ref || null;
+      if (!seen.match && seen.count && steady >= 3 && !seen.busy && (!typed || answered)) return seen;
+      // A box that brought nothing at all for the words (no row, no word of the list's own, still closed) has no
+      // list to wait for.
+      if (typed && !seen.count && !seen.notice && !seen.busy && seen.expanded === false && elapsed > 2000) return seen;
       // A list that says it has nothing ("No options") is done too; one that says it is still looking is not.
-      if (!seen.count && seen.notice && !/load|search|typing|enter|加载|搜索/i.test(seen.notice) && steady >= 3 && elapsed > 900) return seen;
+      if (!seen.count && seen.notice && !/load|search|typing|enter|加载|搜索/i.test(seen.notice) && steady >= 3 && elapsed > 900 && !seen.busy) return seen;
       await delay(150);
     }
   }
@@ -1088,9 +1096,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const box = await page(tab, 'focus', { ref });
           if (box?.error) break;
           await page(tab, 'mark');
+          const shown = listSign(seen);
           await contents.insertText(term);
           typed = true;
-          seen = await rows(tab, ref, '', same, 4500, true);
+          seen = await rows(tab, ref, '', same, 4500, shown);
           index = seen.count ? rowFor(pick, seen.options) : -1;
           if (index >= 0) break;
         }
@@ -1209,17 +1218,24 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         if (items.length) await inFrame(tab, root, name, 'fill', items);
       }
       const chosen = [];
+      const worded = [];
       if (picks.length) engage(tab);
       for (const pick of picks) {
         if (!tabs.includes(tab)) break;
         tried.add(pick.ref);
         if (await pickFor(tab, pick)) chosen.push(pick);
+        // No row for it. A box that suggests but also keeps what is typed (a place, a school) gets the answer as
+        // words, the way it was filled before; whether the box kept them is seen in the scan below.
+        else if (pick.text && tabs.includes(tab)) {
+          await inFrame(tab, roots[pick.frame], name, 'fill', [{ index: pick.index, value: pick.text }]);
+          worded.push(pick);
+        }
       }
       await delay(250);
       fields = await scanFilled(tab, roots, name);
       // What was typed into a box that suggests counts only when the box kept it.
       const kept = item => item.kind !== 'combo' || fields.some(field => field.kind === 'combo' && field.frame === item.frame && field.filled && (field.label || field.name || field.placeholder) === item.label);
-      filled.push(...[...plan.used.filter(kept), ...chosen].map(item => ({ label: String(item.label).slice(0, 100), key: item.key })));
+      filled.push(...[...plan.used.filter(kept), ...chosen, ...worded.filter(kept)].map(item => ({ label: String(item.label).slice(0, 100), key: item.key })));
     }
     // The form being applied with, for 自动收录.
     const formSeen = track && autoTrack ? await look(tab, true).catch(() => null) : null;
@@ -1530,18 +1546,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (target.disabled) fail(409, `${ref} (“${target.name}”) is disabled right now.`);
       let auto = false;
       const asked = Boolean(target.risky);
+      // A real checkbox or radio button sends nothing by itself. One that reads like a button that does ("I confirm
+      // that…") is still asked about, but nothing is waited for after it and the form does not count as sent.
+      const sends = asked && !target.choice;
       if (asked) {
         auto = await approve(tab, 'click', target.name || target.role, context);
         target = await aim(tab, again);
-        await beforeSend(tab, sender(context));
+        if (sends) await beforeSend(tab, sender(context));
       }
       // Something else is on top. A real checkbox or radio button is set directly instead (see below); anything
       // else is left alone, since the click would land on whatever covers it.
       if (target.coveredBy && !target.choice) fail(409, covered(target));
       const documents = tab.documents;
       // For a click that sends: how the button stands before, and what the page sends from here on (see afterSend).
-      const base = asked ? await page(tab, 'sending', { ref }).catch(() => null) : null;
-      const net = asked ? await requests(tab, { writes: true }) : null;
+      const base = sends ? await page(tab, 'sending', { ref }).catch(() => null) : null;
+      const net = sends ? await requests(tab, { writes: true }) : null;
       if (!target.coveredBy) {
         const dialog = await noDialog(tab);
         let asked = false;
@@ -1577,7 +1596,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         } catch { /* the page is going */ }
         return '';
       };
-      const framedBefore = asked ? checkFrame() : '';
+      const framedBefore = sends ? checkFrame() : '';
       const still = async () => {
         let now = null;
         try { now = await page(tab, 'sending', { ref }); } catch { return net?.open() ? 'busy' : 'between'; }
@@ -1589,7 +1608,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       };
       still.human = () => human;
       let tracked = {};
-      try { tracked = asked ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null) : {}; } finally { net?.stop(); }
+      try { tracked = sends ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null) : {}; } finally { net?.stop(); }
       if (tracked.sending?.still) {
         tracked.sending.note = (tracked.sending.humanCheck
           ? `After the click the page went on sending and is waiting on a check that the visitor is a person (${tracked.sending.humanCheck}), which has not been answered. Dayjob cannot see into such a check or click it: `
@@ -1640,8 +1659,18 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       let suggested = null;
       if (suggesting) {
         const documents = tab.documents;
-        const found = await rows(tab, ref, '', () => tabs.includes(tab) && tab.documents === documents, 2000, true);
+        const same = () => tabs.includes(tab) && tab.documents === documents;
+        let found = await rows(tab, ref, '', same, 2000, true);
+        // A list that opens for the mouse only (see unfold) is still closed: the box is clicked, with the words in it.
+        if (!found.count && !found.notice && found.expanded === false && same()) {
+          const at = await page(tab, 'target', { ref });
+          if (!at.error && !at.coveredBy && !at.disabled) {
+            await mouse(tab, at);
+            found = await rows(tab, ref, '', same, 1500, true);
+          }
+        }
         if (found.count) suggested = { suggestions: found.options.slice(0, 15), note: `${ref} suggests options as you type, and a form usually keeps only one chosen from them: choose with dayjob_browser_select (same ref), giving the option as it reads here.` };
+        else if (found.notice) suggested = { suggestions: [], note: `${ref} answers these words with “${found.notice}”. It keeps only a row chosen from its list, so words left in it are dropped: choose with dayjob_browser_select (same ref), which says what the list holds.` };
       }
       let auto = false;
       let asked = false;
@@ -1739,8 +1768,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             if (now.checked === want) { entry.checked = want; continue; }
             if (!want && (kind.choice === 'radio' || /radio/.test(kind.role))) { entry.error = 'A radio button cannot be cleared: choose another option of its question instead.'; continue; }
             const clicked = await actions.click({ ref }, context);
-            entry.checked = clicked.clicked?.checked ?? (same() ? (await page(tab, 'read', { ref })).checked : undefined);
+            // How it stands once the page has drawn the click, which is what the next reading will say.
+            let stands = clicked.clicked?.checked;
+            if (same()) {
+              await delay(150);
+              const after = await page(tab, 'read', { ref }).catch(() => null);
+              if (typeof after?.checked === 'boolean') stands = after.checked;
+            }
+            entry.checked = stands;
             if (clicked.allowed) entry.allowed = clicked.allowed;
+            if (typeof stands === 'boolean' && stands !== want) entry.error = `${ref} (“${kind.name}”) still reads ${stands ? 'checked' : 'not checked'} after the click. Read the page again before answering it once more.`;
           } else if (typeof value !== 'string') entry.error = 'Give the answer as value.';
           else if (kind.select || kind.opens || kind.search) {
             if (!value.trim()) { entry.error = 'A dropdown: give the option to choose as value.'; continue; }
@@ -1813,7 +1850,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const shown = `${found.count}|${found.options.join('|')}`;
           checked(await page(tab, 'focus', { ref }), ref);
           await contents.insertText(option);
-          found = await rows(tab, ref, option, same, 1200, true);
+          found = await rows(tab, ref, option, same, 1200, shown);
           if (!found.match && same()) {
             press(contents, 'Enter');
             const until = Date.now() + 5000;
@@ -1844,14 +1881,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         boxed = true;
         if (target.coveredBy) fail(409, covered(target));
         found = await unfold(tab, ref, target, option, same);
+        // A long list may be only the start of what the site holds (a school list opens with a hundred of its
+        // thousands). A row of it that merely holds the words asked for ("… College - Berkeley" for "Berkeley") is
+        // then no answer yet: the list is searched first, and that row is the answer only if the search has none.
+        let early = '';
+        if (found.match && !found.match.close && found.count > found.options.length) {
+          early = found.match.name;
+          found = { ...found, match: undefined };
+        }
         if (!found.match && same()) {
           if (found.count) listed = found;
-          // Every row was read and none is the one meant: no search will find it either.
-          const complete = Boolean(listed) && listed.count <= listed.options.length;
-          for (const term of complete ? [] : [option, ...searchTerms(option)]) {
+          for (const term of [option, ...searchTerms(option)]) {
             searched = true;
+            const shown = listSign(found);
             await type(term);
-            found = await rows(tab, ref, option, same, 4500, true);
+            found = await rows(tab, ref, option, same, 4500, shown);
             if (found.match || !same()) break;
             if (found.count) sought = { term, options: found.options, count: found.count };
           }
@@ -1859,7 +1903,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           // is closed, so that the next answer starts from a form at rest.
           if (!found.match && same()) {
             if (searched) { const box = await page(tab, 'focus', { ref }); if (!box?.error) contents.delete(); }
-            closed = await shut(tab, ref, true);
+            if (early) found = await rows(tab, ref, early, same, 1500);
+            if (!found.match) closed = await shut(tab, ref, true);
           }
         }
       } else {
@@ -1877,8 +1922,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         if (!found.match && found.search && same()) {
           const box = await page(tab, 'focus', { ref: found.search });
           if (!box?.error) {
+            const shown = listSign(found);
             await contents.insertText(option);
-            found = await rows(tab, ref, option, same, 4500, true);
+            found = await rows(tab, ref, option, same, 4500, shown);
           }
         }
       }
