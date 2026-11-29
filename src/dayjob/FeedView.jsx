@@ -374,7 +374,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
           {result.total > result.items.length ? <p className="list-more">{t(`显示前 ${result.items.length} 个，共 ${result.total} 个。用筛选缩小范围。`, `Showing ${result.items.length} of ${result.total}. Use the filters to narrow it down.`)}</p> : null}
         </div>
         <div className="detail-pane">
-          {selected ? <PostingDetail id={selected} onChanged={onChanged} setView={setView} hasResume={hasResume} mode={mode} scoreMode={scoreMode} version={detailVersion} applyAsk={applyAsk} approvals={approvals} />
+          {selected ? <PostingDetail id={selected} onChanged={onChanged} setView={setView} hasResume={hasResume} mode={mode} scoreMode={scoreMode} ai={boot.settings.ai} version={detailVersion} applyAsk={applyAsk} approvals={approvals} />
             : <div className="detail-empty">{t('选择左侧的岗位查看详情', 'Pick a job on the left to see it here')}</div>}
         </div>
       </div>

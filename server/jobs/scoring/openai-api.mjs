@@ -1,5 +1,6 @@
 import { effortFor, modelFor } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore } from './prompt.mjs';
+import { formulaOf } from './formula.mjs';
 import { openAiUsage } from './usage.mjs';
 
 const ENDPOINT = 'https://api.openai.com/v1/responses';
@@ -63,8 +64,8 @@ export function createOpenAiProvider({ getSettings, fetch = globalThis.fetch, ti
     },
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();
-      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language }), schema: SCORE_SCHEMA, signal, use });
-      return { ...normalizeScore(reply.value), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
+      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
+      return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };
 }

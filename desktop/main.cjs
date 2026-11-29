@@ -321,7 +321,8 @@ async function createWindow() {
     transcripts: { pick: input => service.transcripts.pick(input), file: id => service.transcripts.file(id) },
     track: { applied: input => service.trackApplied(input), posting: url => service.postingAt(url) },
     // The check waits for a page that is still sending a form for a few seconds, not for a minute.
-    ...(smoke ? { sendingMs: 6000 } : {}),
+    // And a stand-in for Handshake, whose job pages are read in a way of their own.
+    ...(smoke ? { sendingMs: 6000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'] } : {}),
     onApproval: request => desktopNotification(text().approval(request)), devTools: !app.isPackaged });
   // A vault with its own password closes again when the computer locks or goes to sleep.
   const closeVault = () => {
@@ -955,6 +956,62 @@ const LATE_JOB_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8
 <body><main><h1>Late Analyst</h1><div id="text">Loading…</div></main><script>setTimeout(() => {
 document.getElementById('text').textContent = 'Slow Co is hiring a Late Analyst. ' + 'You will count what arrives after the page has loaded. '.repeat(10); }, 1200);</script></body></html>`;
 
+// Handshake 岗位页: a stand-in for a job's own page on Handshake, laid out as that page is (handshake.cjs): the
+// employer's links (logo, name, industry), the title, the line of dates, "At a glance", a description that is
+// folded until its "Show more (…)" is pressed (the rest of it is not in the page before that), and then what must
+// not be taken for the job: the match with the user's profile, the employer's blurb with a "More" of its own, a
+// similar job of another company, and an alumnus. The page puts itself up a moment after it has loaded. beside:
+// the job beside a list of jobs (/job-search/<id>), where the tab's title names no job. hears: what the fold's
+// button listens to. Every name is made up.
+const HANDSHAKE_JOBS = {
+  7001: { title: 'Data Analyst Intern, Summer 2027', company: 'Larkspur Robotics', employer: '4410', industry: 'Electrical & Electronic Manufacturing', hears: 'click', pay: '$28–34/hr',
+    place: 'Onsite, based in Oakland, CA', kind: 'Internship', hours: 'Full-time∙From June 1, 2027 to August 20, 2027' },
+  7002: { title: 'Operations Analyst', company: 'Cobalt Freight', employer: '9920', industry: 'Transportation & Logistics', hears: 'mousedown', pay: '$70,000–82,000/yr',
+    place: 'Hybrid, based in Reno, NV', kind: 'Job', hours: 'Full-time' },
+  7004: { title: 'Lab Assistant', company: 'Quillstone Works', employer: '5530', industry: 'Research', hears: '', pay: 'Unpaid', place: 'Remote, based in the United States', kind: 'Job', hours: 'Part-time' },
+};
+const HANDSHAKE_TEXT = ['builds sorting arms for small warehouses, and this team keeps their numbers honest.', 'You will analyse arm telemetry with SQL and Python.',
+  'You will build the dashboards the operations team reads every morning.', 'Coursework in statistics or data science, and one project with real, untidy data.',
+  'The last line of the description: bring your curiosity.'];
+const HANDSHAKE_PAGE = (id, beside) => {
+  const html = value => String(value ?? '').replace(/[<>&"]/g, character => `&#${character.charCodeAt(0)};`);
+  const job = HANDSHAKE_JOBS[id];
+  const about = `What does a ${job.title} do at ${job.company}?`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${beside ? 'Jobs' : `${html(job.title)} | ${html(job.company)}`} | Handshake</title>
+<style>h2 { font-size: 16px; } aside { float: left; width: 200px; }</style></head>
+<body><a href="#main">Skip to content</a><main id="main" hidden>
+${beside ? `<aside><ul><li><a href="/e/8800"><img alt="Marrow Bank" width="20" height="20"></a><a href="/job-search/7090?page=1">Marrow Bank Banking Risk Analyst $40–45/hr</a></li>
+<li><a href="/job-search/${id}?page=1">${html(job.company)} ${html(job.industry)} ${html(job.title)} ${html(job.pay)}</a></li></ul></aside>` : ''}
+<section><a href="/e/${job.employer}" aria-label="${html(job.company)}"><img alt="" width="40" height="40"></a>
+<a href="/e/${job.employer}">${html(job.company)}</a><br><a href="/e/${job.employer}">${html(job.industry)}</a>
+<h1><a href="/jobs/${id}?searchId=smoke">${html(job.title)}</a></h1>
+<div>Posted 1 week ago∙Apply by December 18, 2026 at 11:59 PM</div>
+<button type="button">Save</button> <button type="button">Share</button> <button type="button">Apply externally</button> <button type="button" aria-label="More actions for this job">…</button></section>
+<section><h2 class="sec">At a glance</h2><div>${html(job.pay)}</div><div>${html(job.place)}</div><div>${html(job.kind)}</div><div>${html(job.hours)}</div><div>US work authorization required</div></section>
+<section><h2 class="sec">Job description</h2><div id="jd"></div>${job.hears ? `<button type="button" id="fold" aria-label="Show more (${html(about)})">More</button>` : ''}</section>
+<section><h2 class="sec">What they’re looking for</h2><div>Your major matches: Statistics</div><div>Graduating in 2027</div></section>
+<section><h2 class="sec">About the employer</h2><div>${html(job.company)}</div><div>${html(job.industry)}</div><button type="button">Follow</button><div>51–200 employees</div>
+<div>A blurb about the employer that is cut short</div><button type="button">More</button> <a href="/e/${job.employer}">Learn more about ${html(job.company)}</a></section>
+<section><h2 class="other">Similar Jobs</h2><a href="/jobs/7055">Marrow Bank Banking Risk Analyst $40–45/hr Apply by January 5</a> <button type="button" aria-label="Save this job: Risk Analyst">Save</button></section>
+<section><h2 class="other">Alumni at this employer</h2><a href="/profiles/31?hscid=x">Avery Quill</a><div>Class of 2024</div><button type="button" aria-label="Follow (Avery Quill)">Follow</button></section></main>
+<script>
+const lines = ${JSON.stringify([`${job.company} ${HANDSHAKE_TEXT[0]}`, ...HANDSHAKE_TEXT.slice(1)])};
+const box = document.getElementById('jd');
+const fold = document.getElementById('fold');
+let open = !fold;
+function draw() {
+  const made = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
+  const list = document.createElement('ul');
+  if (open) list.append(made('li', lines[1]), made('li', lines[2]));
+  box.replaceChildren(made('p', lines[0]), ...(open ? [made('h3', 'What you will do'), list, made('h3', 'What we look for'), made('p', lines[3]), made('p', lines[4])] : [made('p', '...')]));
+  if (fold) { fold.textContent = open ? 'Less' : 'More'; fold.setAttribute('aria-label', (open ? 'Show less (' : 'Show more (') + ${JSON.stringify(about)} + ')'); }
+}
+if (fold) fold.addEventListener(${JSON.stringify(job.hears || 'click')}, () => setTimeout(() => { open = !open; draw(); }, 350));
+draw();
+setTimeout(() => { document.getElementById('main').hidden = false; }, 700);
+</script></body></html>`;
+};
+
 // A login form and a sign-up form, for the password vault. Signing in posts,
 // so the password never shows in an address.
 const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in · Smoke Co</title></head>
@@ -1023,6 +1080,9 @@ async function smokeBrowser(token) {
     if (url.pathname === '/jobs/9') return response.end(SECOND_JOB_PAGE);
     if (url.pathname === '/board') return response.end(BOARD_PAGE);
     if (url.pathname === '/jobs/long') return response.end(LONG_JOB_PAGE);
+    // The stand-in for Handshake: a job's own page, the job beside a list, and a job that asks to sign in first.
+    if (url.pathname === '/jobs/7003') return response.end('<!doctype html><title>Handshake</title><script>location.replace("/login")</script>');
+    if (/^\/(jobs|job-search)\/700[124]$/.test(url.pathname)) return response.end(HANDSHAKE_PAGE(url.pathname.split('/')[2], url.pathname.startsWith('/job-search/')));
     if (url.pathname === '/jobs/late') return response.end(LATE_JOB_PAGE);
     if (url.pathname === '/quiet-apply') return response.end(QUIET_APPLY_PAGE);
     if (url.pathname === '/slow-apply') return response.end(SLOW_APPLY_PAGE(Number(url.searchParams.get('after')) || 0, url.searchParams.has('check')));
@@ -1763,6 +1823,38 @@ async function smokeBrowser(token) {
     steps.jobsUnread = noLink.error === 'no-link' && noRef.error === 'missing-ref' && badLink.error === 'bad-link' && here.here === true && here.url === `${base}/board` && here.title === 'Jobs for you';
     steps.jobsTabGone = workingTab && browser.state().tabs.length === tabsBefore && browser.state().activeId === onShow && Boolean(pageAt(`${base}/board`))
       && !browser.state().tabs.some(tab => /\/(login|jobs\/late|jobs\/long)$/.test(tab.url)) && (await post('jobs', { items: [{}] })).status === 404;
+    // Handshake 岗位页: a Handshake job is read on the job's own page, with the description opened first, and what
+    // follows the description left out. The job beside a list is read in the working tab (the list stays as it
+    // is, its description still folded); a job by its number alone is looked for on the Handshake that is open; a
+    // fold that listens to the mouse going down is opened too; a job that asks to sign in is told as that.
+    const shake = `http://handshake.localhost:${site.address().port}`;
+    await browser.agent('open', { url: `${shake}/job-search/7001?page=1&per_page=25` }, byAssistant);
+    await until(() => pageAt(`${shake}/job-search/7001?page=1&per_page=25`)?.executeJavaScript("!document.getElementById('main').hidden"), 5000);
+    const shakeTabs = browser.state().tabs.length;
+    const { jobs: shaken } = await browser.agent('jobs', { only: 'handshake', items: [{}, { handshake: '7002' }, { url: `${shake}/jobs/7003` }, { url: `${base}/jobs/long` }, { url: `${shake}/job-search/7004` }] }, byAssistant);
+    const [shakeBeside, shakeNumber, shakeGate, shakeOther, shakeShort] = shaken;
+    const shakeWhole = job => job.description.endsWith('The last line of the description: bring your curiosity.') && job.description.includes('What you will do')
+      && !/Avery Quill|Marrow Bank|Your major matches|51–200 employees|Skip to content|Learn more about/.test(job.description);
+    steps.handshakeRead = shakeBeside.company === 'Larkspur Robotics' && shakeBeside.title === 'Data Analyst Intern, Summer 2027' && shakeBeside.url === `${shake}/jobs/7001` && shakeBeside.handshake.ok
+      && shakeBeside.handshake.agreed && shakeBeside.handshake.employerId === '4410' && shakeBeside.handshake.complete && shakeBeside.handshake.bounded && shakeWhole(shakeBeside)
+      && shakeBeside.description.startsWith('At a glance') && shakeBeside.description.includes('• $28–34/hr') && shakeBeside.location === 'Oakland, CA' && shakeBeside.handshake.salary.max === 34
+      && shakeBeside.employmentType.join() === 'INTERN' && shakeBeside.handshake.applyBy === 'December 18, 2026 at 11:59 PM' && /^\d{4}-\d\d-\d\d$/.test(shakeBeside.datePosted);
+    steps.handshakeListLeft = (await pageAt(`${shake}/job-search/7001?page=1&per_page=25`).executeJavaScript("document.getElementById('fold').textContent")) === 'More'
+      && browser.state().tabs.length === shakeTabs;
+    steps.handshakeHardFold = shakeNumber.company === 'Cobalt Freight' && shakeNumber.url === `${shake}/jobs/7002` && shakeNumber.handshake.complete && shakeWhole(shakeNumber) && shakeNumber.handshake.salary.interval === 'yearly'
+      && shakeNumber.handshake.isRemote === null && shakeNumber.employmentType.join() === 'FULL_TIME';
+    steps.handshakeGate = shakeGate.gate === true && shakeGate.url === `${shake}/login` && shakeOther.error === 'not-handshake'
+      && shakeShort.company === 'Quillstone Works' && shakeShort.handshake.complete && shakeShort.remote === true && shakeShort.handshake.salary === null && shakeShort.handshake.pay === 'Unpaid' && shakeWhole(shakeShort);
+    // The job's own page on show is read where it stands, also over the local API (which keeps nothing) and by
+    // "Add to Dayjob"; a page that is no Handshake job is refused.
+    await browser.agent('open', { url: `${shake}/jobs/7001` }, byAssistant);
+    const shakeApi = await post('handshake', {});
+    const shakeJob = (await shakeApi.json()).job;
+    const shakeAdd = await browser.extract();
+    steps.handshakeHere = shakeApi.status === 200 && shakeJob.here === true && shakeJob.company === 'Larkspur Robotics' && shakeJob.handshake.complete && shakeWhole(shakeJob)
+      && (await pageAt(`${shake}/jobs/7001`).executeJavaScript("document.getElementById('fold').getAttribute('aria-label')")).startsWith('Show less (')
+      && shakeAdd.title === 'Data Analyst Intern, Summer 2027' && shakeAdd.company === 'Larkspur Robotics' && shakeAdd.structured && shakeWhole(shakeAdd) && shakeAdd.url === `${shake}/jobs/7001`
+      && (await post('handshake', { url: `${base}/jobs/long` })).status === 409;
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {

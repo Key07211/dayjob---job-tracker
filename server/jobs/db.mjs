@@ -296,6 +296,12 @@ const migrations = [
   `
   ALTER TABLE postings ADD COLUMN resume_manual INTEGER NOT NULL DEFAULT 0;
   `,
+  // 评分公式: what the AI rated part by part (JSON: skills, experience, level, domain, education, logistics, each
+  // 0-100 or null, and blocker), from which the score is worked out with the person's weights (scoring/formula.mjs).
+  // NULL for a score from before this, or one written whole: such a score stays as it is when the weights change.
+  `
+  ALTER TABLE scores ADD COLUMN parts TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

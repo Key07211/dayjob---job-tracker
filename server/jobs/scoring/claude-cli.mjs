@@ -5,6 +5,7 @@ import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { detectCommand, needsShell, runInTempFolder, stopProcess } from './cli-process.mjs';
 import { effortFor } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore, parseJsonText, withSchema } from './prompt.mjs';
+import { formulaOf } from './formula.mjs';
 import { claudeCodeUsage } from './usage.mjs';
 
 export { stopProcess };
@@ -121,8 +122,8 @@ export function createClaudeCliProvider({ getSettings, spawn = nodeSpawn, detect
     },
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();
-      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language }), schema: SCORE_SCHEMA, signal, use });
-      return { ...normalizeScore(reply.value), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
+      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
+      return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };
 }

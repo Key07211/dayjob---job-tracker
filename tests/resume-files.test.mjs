@@ -94,7 +94,8 @@ test('a database from before files were kept gains the column and keeps its resu
     first.db.exec('DROP TABLE transcripts');
     first.db.exec('ALTER TABLE scores DROP COLUMN effort');
     first.db.exec('ALTER TABLE postings DROP COLUMN resume_manual');
-    first.db.exec(`PRAGMA user_version = ${version - 7}`);
+    first.db.exec('ALTER TABLE scores DROP COLUMN parts');
+    first.db.exec(`PRAGMA user_version = ${version - 8}`);
     first.db.prepare('INSERT INTO resumes (id, name, mime, size, text, uploaded_at) VALUES (?, ?, ?, ?, ?, ?)').run('r1', 'old.pdf', 'application/pdf', 3, DATA, '2026-10-01T00:00:00.000Z');
     first.db.close();
     const again = openDatabase(directory);

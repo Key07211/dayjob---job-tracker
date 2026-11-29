@@ -685,6 +685,26 @@ function install(makeHidden, pickOption) {
       .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
+  // Handshake 岗位页 (handshake.cjs says how the page is laid out). The heading the description stands under, the
+  // headings of the sections after it (the ones made like it), and the button that folds the description: named
+  // "Show more (…)" while only its beginning shows, "Show less (…)" once it is open. Another section's "More"
+  // (About the employer has one) is not it: the button is looked for between the heading and the next section.
+  const HANDSHAKE_SECTIONS = /^(what they[\u2019']re looking for|what your school says|about the employer|similar jobs|alumni in similar roles|alumni at this employer)$/i;
+  function handshakeParts() {
+    const main = document.querySelector('main, [role="main"]') || document.body;
+    const heads = [...main.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')].filter(shown);
+    const head = heads.find(node => /^job description$/i.test(clean(node.innerText))) || null;
+    const after = node => Boolean(head && head.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const sections = head ? heads.filter(node => after(node) && !head.contains(node)
+      && ((node.tagName === head.tagName && node.className === head.className) || HANDSHAKE_SECTIONS.test(clean(node.innerText)))) : [];
+    const next = sections[0] || null;
+    const within = node => after(node) && (!next || Boolean(next.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING));
+    const fold = head ? [...main.querySelectorAll('button, [role="button"]')]
+      .filter(node => shown(node) && within(node) && !node.closest('a[href], form'))
+      .map(node => ({ node, label: name(node) })).find(item => /^show (more|less)\s*\(/i.test(item.label)) || null : null;
+    return { main, heads, head, sections, fold: fold && { node: fold.node, open: /^show less/i.test(fold.label) } };
+  }
+
   return (globalThis.dayjobPage = {
     snapshot({ query = '', maxChars = 15000, maxElements = 250 } = {}) {
       const { found, frames } = roots();
@@ -1069,6 +1089,41 @@ function install(makeHidden, pickOption) {
       const seen = this.extract();
       const gate = Boolean([...document.querySelectorAll('input[type="password"]')].some(shown));
       return { ...seen, gate };
+    },
+
+    // What a Handshake job page shows, for handshake.cjs to take the job out of: the page's text, the links that
+    // say who the employer is (/e/<id>) and which job this is (/jobs/<id>) with whether each stands above the
+    // description, the sections after the description, and whether the description is folded.
+    handshake() {
+      const { main, heads, head, sections, fold } = handshakeParts();
+      const id = /^\/(?:stu\/)?(?:jobs|job-search|postings)\/(\d+)/.exec(location.pathname)?.[1] || '';
+      const above = node => !head || Boolean(head.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING);
+      const marks = [];
+      for (const link of main.querySelectorAll('a[href]')) {
+        if (marks.length >= 200) break;
+        let to;
+        try { to = new URL(link.href); } catch { continue; }
+        if (to.origin !== location.origin || !shown(link)) continue;
+        const employer = /^\/e\/(\d+)/.exec(to.pathname)?.[1];
+        if (employer) marks.push({ kind: 'employer', id: employer, text: clean(link.innerText, 160) || clean(name(link), 160), before: above(link) });
+        else if (id && new RegExp(`^/(?:stu/)?jobs/${id}/?$`).test(to.pathname) && above(link)) marks.push({ kind: 'title', text: clean(link.innerText, 240) });
+      }
+      return { url: location.href, docTitle: clean(document.title, 400), id, text: pageText([main]).slice(0, 150000), marks,
+        peers: sections.map(node => clean(node.innerText, 120)).filter(Boolean).slice(0, 20),
+        heading: clean(heads.find(node => node.tagName === 'H1')?.innerText || '', 240), described: Boolean(head),
+        expander: fold ? (fold.open ? 'open' : 'closed') : 'none',
+        gate: Boolean([...document.querySelectorAll('input[type="password"]')].some(shown)) };
+    },
+    // Opens the folded description. A press the page's own script hears as a click; hard: as the mouse going down
+    // and up on it, for a page that listens to that instead (never both, or it would fold again).
+    handshakeMore({ hard = false } = {}) {
+      const { fold } = handshakeParts();
+      if (!fold || fold.open) return { pressed: false };
+      if (!hard) fold.node.click();
+      else for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+        fold.node.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, composed: true, view: window, button: 0 }));
+      }
+      return { pressed: true };
     },
 
     // What the "Add to Dayjob" button saves.

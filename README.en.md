@@ -134,6 +134,34 @@ If you had turned off "Score after each search" in 0.2.0 or earlier, you get "On
 
 **Usage** under Resume & AI lists how many jobs were scored today and in the last 30 days, the input and output tokens they used, and the numbers for the latest score. The counts are what the AI reports (Claude Code, the Claude API, the OpenAI API; Codex reports none, so only its calls are counted) and are recorded from 0.22.0 on. The assistant's replies are listed on a line of their own.
 
+### Score formula
+
+From 0.53.0 the AI no longer gives one total. It rates six parts from 0 to 100 each (how much of what the posting requires of that kind the resume meets), and Dayjob works the total out with weights you set:
+
+```
+total = Σ(weight × part) ÷ Σ weight      over the parts the posting speaks of that have a weight above 0
+total = total ± AI adjustment            when the posting says something special (the formula is a reference)
+total = min(total, cap)                  when a hard requirement is unmet
+```
+
+| Part | What it looks at | Default weight |
+| --- | --- | --- |
+| Skills | The required skills, tools and methods | 30 |
+| Experience | The amount and kind of experience asked for | 25 |
+| Level | The seniority asked for (intern, new grad, mid, senior) against where you stand | 15 |
+| Domain | The industry or subject area | 10 |
+| Education | Degree, field of study, licences or certificates | 10 |
+| Location & authorization | Location, onsite or remote rules, start date, work authorization | 10 |
+
+- **Where to change it**: the **AI scoring** card under Resume & AI has a **Score formula** block. Each weight is a whole number from 0 to 100 (they need not add up to 100; the share each one gets is shown beside it), saved with the card's **Save** button. **Restore the default weights** puts the table above back.
+- **A weight set to 0 goes to the other parts**: a part weighted 0 is left out, and the others share what it had in proportion to their own weights (with Education at 0, Skills goes from 30% to 33% and Experience from 25% to 28%). A part the posting says nothing about is treated the same way: when a posting names no degree, Education is not rated, and the other parts share its weight.
+- **The formula is a reference**: when the posting says something the weights cannot show (which requirement matters most, a stated preference or bonus, an unusual kind of role such as a rotation programme or one open to career changers), the AI adds or takes away a few points from what the formula gives and names the statement of the posting it rests on. Without such a statement it changes nothing, and an adjustment with no reason does not count. How far it may go is set below the formula: 15 points by default, 30 at most, and 0 keeps to the formula. A job's page says "The formula gives 82; the AI adds 6: …".
+- **The cap for a hard requirement**: when the posting states a requirement you clearly cannot meet ("US citizenship required", "no visa sponsorship", a required licence or degree), the total is no more than the cap, 39 by default (a weak match). The cap can be changed; 100 means none. The AI's adjustment cannot lift a total past it. What the resume does not say (work authorization is often not on a resume) does not count as unmet: it only lowers Location & authorization, and is named under the gaps for you to check.
+- **No scoring again after a change**: once saved, the scores you have are worked out again by the new formula, with no AI call and no allowance used. Scores from before 0.53.0 have no parts and stay as they are; score a job again to get its parts.
+- **Reading a score**: 85 and up is a strong match, 65 a good match, 40 a stretch, below 40 a weak match. These four bands are fixed.
+- A job's score card now lists the **Parts**: what each one got and the weight it has in this total; when a hard requirement is unmet it says what the parts come to and what the cap holds the total at.
+- When Claude writes its own analysis back through MCP (`dayjob_save_analysis`), parts make Dayjob work the total out by your formula (an adjustment with its reason may come with them); without them Claude's own total stands.
+
 ### API spending and what is left
 
 **Settings → API spending** turns every call made with an API key into US dollars at the services' list prices: what today, this month and the last 30 days cost, one bar a day for those 30 days, and what each key spent this month. The services show no balance to an ordinary key (Anthropic's usage and cost endpoints need an organization's Admin key, and report spending, not a balance), so for a "percent left" you first give the key an allowance and Dayjob counts down from it:
@@ -276,6 +304,22 @@ It stays out of the daily search's way:
 
 The line in the conversation has **Undo**: it takes out the jobs that were added this time; one you have saved or applied to since stays.
 
+#### Jobs on Handshake
+
+A job's page on Handshake has two traps: the description shows only its beginning until **More** is pressed, and below it come "Similar Jobs" of other companies, what the school says, and alumni. Read as a whole page, the description is cut short and mixed with other companies. So from 0.53.0 the assistant uses a tool made for Handshake, `handshake_jobs`:
+
+1. The assistant only tells Dayjob which jobs (a link, an entry of the list, or a job's number; nothing means the job that is open). It copies no title and no company.
+2. Dayjob opens each job's own page (`/jobs/<number>`) in the working tab, opens the description in full, and then reads.
+3. **The company** is the link at the top of the page that leads to the employer's page, checked against the tab's title ("Job | Company | Handshake"); not a company from Similar Jobs, the school, or the industry.
+4. **The description** runs from "Job description" to the next section, with its paragraphs and lists; the facts under "At a glance" (pay, where and how, the kind of job, dates, work authorization) and the apply-by date stand at its top, and fill the posting's pay, location and job type.
+5. Similar jobs, alumni, what the school says and the match with your own profile are not kept.
+
+- **A Handshake job Dayjob already has can be read again**: tell the assistant to read it again, and its description and company become the page's; where it stands (saved, applied, not interested) does not change. Its score was worked out from the older text, so score it again if you want. The line in the conversation has **Undo**.
+- When the description could not be opened, the result says that only its beginning was read, and it does not replace a description Dayjob has.
+- **Add to Dayjob** on a Handshake job page reads the same way.
+- When the assistant adds a Handshake link with `add_postings`, Dayjob takes the company, title and description the same way.
+- The layout was taken from real Handshake job pages (looking only, nothing applied to); the reading itself is tested on a page built after it, and has not yet run on the real Handshake. If Handshake changes and no "Job description" is found, no description is kept for that job, and the result says so.
+
 Things to know:
 
 - **You sign in yourself.** Handshake needs your school account: sign in once yourself in the Dayjob browser. The assistant does not sign in to a school's or a company's single sign-on for you. The sign-in stays on this computer. When a job's page asks to sign in and you have not, the job is still added, without a description; add it again after signing in and the description is filled in.
@@ -284,7 +328,7 @@ Things to know:
 - In the Source filter, Handshake, Wellfound, WayUp, Simplify, Built In, Work at a Startup, Dice and USAJOBS have their own names; jobs from other sites are under "Added by hand".
 - The daily search never looks at these sites again, so a job you neither saved nor applied to is cleared after "Keep jobs (days)" like other old jobs. Save the ones you want to keep.
 - It needs the Dayjob browser of the desktop app. Without it the assistant can only add a job from the link, title and company you give, with no description.
-- Not yet tried on the real Handshake or with a real model. Handshake's job links are recognised by their usual shapes; when one is not recognised the job is told apart by its address and can still be added.
+- Not yet tried with a real model. Handshake's job links are recognised by their usual shapes; when one is not recognised the job is told apart by its address and can still be added.
 
 ### Applying for you
 
