@@ -14,6 +14,7 @@ import { DateField } from './groove/Picker.jsx';
 import { ApplyButton } from './assistant/Runs.jsx';
 import { LetterButton } from './CoverLetters.jsx';
 import { Tip } from './Tip.jsx';
+import { ScoreParts } from './ScoreFormula.jsx';
 import { SLOW_MS, usePageHold } from './detail-swap.js';
 
 const SCORED_BY = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API' };
@@ -39,7 +40,7 @@ function BookmarkIcon({ on, mark }) {
   return <span className={`fx-bookmark${mark ? ` ${mark}` : ''}`}><Bookmark size={15} />{on || mark === 'draining' ? <Bookmark size={15} className="fill" /> : null}</span>;
 }
 
-function ScoreCard({ score, onScore, scoring, hasResume, setView, scoreMode, saved, rolled }) {
+function ScoreCard({ score, onScore, scoring, hasResume, setView, scoreMode, saved, rolled, ai }) {
   const { t } = useI18n();
   if (!hasResume) {
     return (
@@ -74,6 +75,7 @@ function ScoreCard({ score, onScore, scoring, hasResume, setView, scoreMode, sav
         </button>
       </div>
       {score.summary ? <p className="score-summary">{score.summary}</p> : null}
+      <ScoreParts score={score} ai={ai} />
       <div className="score-columns">
         {score.strengths?.length ? <div><h4>{t('匹配点', 'Strengths')}</h4><ul>{score.strengths.map(item => <li key={item}>{item}</li>)}</ul></div> : null}
         {score.gaps?.length ? <div><h4>{t('差距', 'Gaps')}</h4><ul>{score.gaps.map(item => <li key={item}>{item}</li>)}</ul></div> : null}
@@ -136,7 +138,7 @@ function ApplyForm({ onApply, onCancel, busy }) {
   );
 }
 
-export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMode = 'auto', version = 0, applyAsk = null, approvals = [] }) {
+export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMode = 'auto', ai = null, version = 0, applyAsk = null, approvals = [] }) {
   const { t } = useI18n();
   const [posting, setPosting] = useState(null);
   // 求职信: the letter kept for this job, as the last loading said (an action's own answer does not carry it).
@@ -310,7 +312,7 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
         {error ? <p className="notice error">{error}</p> : null}
       </header>
       <FactsLine posting={posting} />
-      <ScoreCard score={posting.score} onScore={score} scoring={busy === 'score'} hasResume={hasResume} setView={setView} scoreMode={scoreMode} saved={posting.status === 'saved'} rolled={rolled} />
+      <ScoreCard score={posting.score} onScore={score} scoring={busy === 'score'} hasResume={hasResume} setView={setView} scoreMode={scoreMode} saved={posting.status === 'saved'} rolled={rolled} ai={ai} />
       <ResumeMatch match={posting.resumeMatch} onChoose={chooseResume} busy={Boolean(busy)} />
       <section className="description">
         <h3>{t('职位描述', 'Job description')}</h3>

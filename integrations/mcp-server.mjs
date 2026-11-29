@@ -157,10 +157,21 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
     return request(`/api/resumes/${encodeURIComponent(wanted)}`);
   }, readOnly);
 
-  tool('dayjob_save_analysis', 'Store your own fit analysis of a posting against its matched resume. It replaces any earlier score and is shown in the app.', {
+  const part = means => z.number().int().min(-1).max(100).describe(`${means} 0-100, or -1 when the posting says nothing that bears on it.`);
+  tool('dayjob_save_analysis', 'Store your own fit analysis of a posting against its matched resume. It replaces any earlier score and is shown in the app. '
+    + 'With parts, Dayjob works the total out from them with the weights the user set (their score formula), and your score is only the fallback.', {
     id,
     score: z.number().int().min(0).max(100).describe('85-100 strong, 65-84 good, 40-64 stretch, 0-39 weak.'),
     verdict: z.enum(['strong', 'good', 'stretch', 'weak']),
+    parts: z.object({
+      skills: part('Required skills, tools and methods.'),
+      experience: part('The amount and kind of experience asked for.'),
+      level: part('Seniority asked for against where the candidate stands.'),
+      domain: part('The industry or subject area.'),
+      education: part('Degree, field of study, licences or certificates asked for.'),
+      logistics: part('Location, onsite or remote rules, start date, work authorization.'),
+    }).optional().describe('The fit part by part: how well the resume meets what the posting requires of each kind.'),
+    blocker: z.boolean().optional().describe('True only when a hard requirement the posting states is clearly unmet; the total is then capped.'),
     summary: z.string().min(1).max(1200),
     strengths: z.array(z.string().max(300)).max(5),
     gaps: z.array(z.string().max(300)).max(5).describe('Put work-authorization or seniority blockers first.'),

@@ -9,6 +9,7 @@ import { posting } from './jobs/normalize.mjs';
 import { GOAL_METRICS, MAX_GOALS } from './jobs/goals.mjs';
 import { APPLICANT_FIELDS, EDUCATION_FIELDS, EXPERIENCE_FIELDS, LINK_FIELDS, MAX_EDUCATION, MAX_EXPERIENCE, monthOf } from './jobs/applicant.mjs';
 import { EFFORTS, PROVIDER_IDS } from './jobs/scoring/models.mjs';
+import { SCORE_PARTS, WEIGHT_MAX } from './jobs/scoring/formula.mjs';
 import { COUNT_MAX, SHARE_MAX, SOURCE_MODES, TOTAL_MAX } from './jobs/source-quota.mjs';
 
 export const JOB_TYPES = ['fulltime', 'parttime', 'internship', 'contract', 'temporary'];
@@ -149,6 +150,15 @@ export function settingsPatch(input) {
     language: item => oneOf(item, ['zh', 'en'], 'Language'),
     maxPerRun: item => integer(item, 'Scores per run', 1, 200),
     effort: item => (item === '' ? '' : oneOf(item, EFFORTS, 'Effort')),
+    // 评分公式: a weight for every part, at least one of them above zero, and the most a score with a hard
+    // requirement unmet can be.
+    scoreWeights: item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) fail('Score weights must be an object with a weight for each part.');
+      const weights = Object.fromEntries(SCORE_PARTS.map(part => [part, integer(item[part], `Weight for ${part}`, 0, WEIGHT_MAX)]));
+      if (!SCORE_PARTS.some(part => weights[part] > 0)) fail('Give at least one part of the score a weight above zero.');
+      return weights;
+    },
+    blockerCap: item => integer(item, 'Score cap with a hard requirement unmet', 0, 100),
   }));
   section('updates', value => pick(value, {
     autoCheck: item => boolean(item, 'Daily update check'),
@@ -338,7 +348,7 @@ export function goalLogInput(input) {
 }
 
 // What Claude asks the Dayjob browser to do (desktop/browser.cjs carries it out).
-export const BROWSER_ACTIONS = ['open', 'read', 'screenshot', 'click', 'hover', 'type', 'select', 'options', 'answers', 'key', 'scroll', 'navigate', 'autofill', 'upload', 'transcript', 'tabs'];
+export const BROWSER_ACTIONS = ['open', 'read', 'screenshot', 'click', 'hover', 'type', 'select', 'options', 'answers', 'key', 'scroll', 'navigate', 'autofill', 'upload', 'transcript', 'tabs', 'handshake'];
 // How many dropdowns one call reads the options of, and how many fields one call answers.
 export const BROWSER_OPTIONS_MAX = 30;
 export const BROWSER_ANSWERS_MAX = 40;
@@ -401,6 +411,8 @@ export function browserInput(action, input) {
       if (!Array.isArray(input.transcriptIds) || !input.transcriptIds.length || input.transcriptIds.length > 4) fail('transcriptIds must be a list of one to four transcript ids.');
       return { transcriptIds: input.transcriptIds.map(id => text(id, 'transcriptIds', { min: 1, max: 80 })) };
     }
+    // What Dayjob reads from a Handshake job page: the one at url, or the one that is open. It keeps nothing.
+    case 'handshake': return { url: input.url == null || input.url === '' ? null : httpUrl(input.url, 'url') };
     case 'tabs': {
       const chosen = input.action == null ? 'list' : oneOf(input.action, ['list', 'switch', 'close'], 'action');
       if (chosen !== 'list' && (typeof input.tabId !== 'string' || !/^tab-\d{1,6}$/.test(input.tabId))) fail('tabId is required; list the tabs to get it.');

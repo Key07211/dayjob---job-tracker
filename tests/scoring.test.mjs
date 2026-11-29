@@ -17,10 +17,23 @@ import { PROVIDERS, effortFor, modelInfo, scoringChoice } from '../server/jobs/s
 import { createScorer } from '../server/jobs/scoring/index.mjs';
 
 const RESULT = { score: 78, verdict: 'good', summary: '匹配大部分要求。', strengths: ['Python'], gaps: ['No Spark'], missing_keywords: ['Spark'] };
+// The shape the scorers return since the score formula: the fit part by part (-1: the posting does not speak of it).
+const PARTS_RESULT = { parts: { skills: 90, experience: 80, level: 70, domain: 60, education: -1, logistics: 100 }, blocker: false, summary: 's', strengths: [], gaps: [], missing_keywords: [] };
 const settings = (ai = {}) => () => ({ ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', language: 'zh', maxPerRun: 40, effort: 'medium', ...ai } });
 
 test('score replies are validated and clamped', () => {
-  assert.deepEqual(normalizeScore(RESULT), { score: 78, verdict: 'good', summary: '匹配大部分要求。', strengths: ['Python'], gaps: ['No Spark'], missingKeywords: ['Spark'] });
+  // A reply with a total of its own (Claude through MCP, an older shape) keeps it; it has no parts.
+  assert.deepEqual(normalizeScore(RESULT), { score: 78, verdict: 'good', parts: null, blocker: false, summary: '匹配大部分要求。', strengths: ['Python'], gaps: ['No Spark'], missingKeywords: ['Spark'] });
+  // What the scorers are asked for: the parts. The total and the verdict are Dayjob's, from the weights.
+  assert.deepEqual(SCORE_SCHEMA.required, ['parts', 'blocker', 'summary', 'strengths', 'gaps', 'missing_keywords']);
+  assert.deepEqual(SCORE_SCHEMA.properties.parts.required, ['skills', 'experience', 'level', 'domain', 'education', 'logistics']);
+  assert.equal(SCORE_SCHEMA.properties.score, undefined);
+  const rated = normalizeScore({ ...PARTS_RESULT, score: 12, verdict: 'weak' });
+  assert.deepEqual([rated.score, rated.verdict, rated.blocker], [82, 'good', false], 'with parts, a total the reply gives is not used');
+  assert.deepEqual(rated.parts, { skills: 90, experience: 80, level: 70, domain: 60, education: null, logistics: 100 });
+  assert.equal(normalizeScore(PARTS_RESULT, { weights: { skills: 0, experience: 0, level: 0, domain: 100, education: 0, logistics: 0 }, cap: 39 }).score, 60);
+  assert.deepEqual([normalizeScore({ ...PARTS_RESULT, blocker: true }).score, normalizeScore({ ...PARTS_RESULT, blocker: true }).verdict], [39, 'weak']);
+  assert.equal(normalizeScore({ ...PARTS_RESULT, blocker: true }, { cap: 55 }).score, 55);
   assert.equal(normalizeScore({ score: 140, summary: 'x' }).score, 100);
   assert.equal(normalizeScore({ score: '30' }).verdict, 'weak');
   assert.throws(() => normalizeScore({ score: 'high' }), /numeric/);

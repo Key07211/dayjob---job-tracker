@@ -7,6 +7,7 @@ import { serverText } from './server-text.js';
 import { BEAT, cue } from './groove/sound.js';
 import { leaveThen, pop, shake, typeIn, unfold } from './groove/fx.js';
 import { SavedLabel, useSaved } from './groove/Fx.jsx';
+import { ScoreFormula, formulaForm, formulaFrom } from './ScoreFormula.jsx';
 import { ViewDate } from './ViewDate.jsx';
 import { ListenWave } from './groove/ListenWave.jsx';
 import { CoverLetters } from './CoverLetters.jsx';
@@ -211,6 +212,8 @@ function AiSettings({ boot, reload, status, openItem }) {
   const ai = boot.settings.ai;
   const [form, setForm] = useState({ provider: ai.provider, claudeCommand: ai.claudeCommand, codexCommand: ai.codexCommand || '', model: ai.model,
     effort: ai.effort || '', language: ai.language, scoreMode: ai.scoreMode, maxPerRun: ai.maxPerRun });
+  // 评分公式: the weights and the cap as typed, saved with the rest of this card.
+  const [formula, setFormula] = useState(() => formulaForm(ai));
   const [custom, setCustom] = useState(Boolean(ai.model) && !listed(ai.provider, ai.model));
   const [scoring, setScoring] = useState(boot.scoring);
   const [checking, setChecking] = useState(false);
@@ -256,6 +259,10 @@ function AiSettings({ boot, reload, status, openItem }) {
     setMessage('');
     const body = { provider: form.provider, claudeCommand: form.claudeCommand, codexCommand: form.codexCommand, model: form.model.trim(), effort: form.effort,
       language: form.language, scoreMode: form.scoreMode, maxPerRun: Number(form.maxPerRun) };
+    // A box that does not hold a usable number: the formula says so itself, and nothing is saved.
+    const typed = formulaFrom(formula);
+    if (!typed) return;
+    Object.assign(body, typed);
     try {
       await api('/api/settings', { method: 'PATCH', body: { ai: body } });
       await reload();
@@ -340,6 +347,7 @@ function AiSettings({ boot, reload, status, openItem }) {
           </label>
         ))}
       </div>
+      <ScoreFormula value={formula} onChange={setFormula} />
       <Tip>{t('每打一个岗位调用一次 AI，会用掉 Claude Code 或 Codex 的额度（或 API 费用）。选哪份简历是在本机比较关键词，不用额度。',
         'Each scored job is one AI call and uses your Claude Code or Codex allowance (or API credit). Choosing the resume is a keyword comparison on this computer and uses none.')}</Tip>
       <Usage landed={scoring.landed?.at(-1)?.seq ?? 0} provider={ai.provider} openItem={openItem} />

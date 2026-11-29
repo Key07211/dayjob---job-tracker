@@ -5,6 +5,7 @@ const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { searchTerms } = require('./search-terms.cjs');
 const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, planFill, rowFor, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
 const { pickOption } = require('./page-pick.cjs');
+const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
 const { generatePassword, NEW_PASSWORD } = require('./vault.cjs');
 
@@ -88,7 +89,7 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, devTools = false, sendingMs = SENDING_MS }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS }) {
   const browserSession = session.fromPartition(PARTITION);
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
@@ -726,6 +727,40 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       await delay(500);
     }
     return seen;
+  }
+  // Handshake 岗位页 (handshake.cjs). A Handshake job page in a tab, read for the job it shows: waits for the
+  // description's heading (the page puts the job up after it has loaded), opens the folded description (the page
+  // shows only its beginning until its "Show more" is pressed), and reads once the text has stopped growing.
+  // -> the job as handshake.cjs tells it, or null when the tab is gone.
+  async function handshakeRead(tab) {
+    const look = async () => { try { return await page(tab, 'handshake'); } catch { return null; } };
+    let seen = null;
+    for (let tries = 0; tries < 16 && tabs.includes(tab); tries += 1) {
+      seen = await look() || seen;
+      if (seen?.described || (seen?.gate && tries >= 2)) break;
+      await delay(500);
+    }
+    if (seen?.described && seen.expander === 'closed') {
+      for (const hard of [false, true]) {
+        try { await page(tab, 'handshakeMore', { hard }); } catch { break; }
+        for (let tries = 0; tries < (hard ? 10 : 16) && tabs.includes(tab); tries += 1) {
+          await delay(250);
+          seen = await look() || seen;
+          if (seen.expander !== 'closed') break;
+        }
+        if (seen.expander !== 'closed') break;
+      }
+    }
+    // Opened, the rest of the text may still be on its way.
+    for (let tries = 0; seen?.described && tries < 6 && tabs.includes(tab); tries += 1) {
+      await delay(300);
+      const next = await look();
+      if (!next) break;
+      const still = next.text.length === seen.text.length && next.expander === seen.expander;
+      seen = next;
+      if (still) break;
+    }
+    return seen && tabs.includes(tab) ? handshakeJob(seen) : null;
   }
   function current() {
     return wake(active) || fail(409, 'No page is open in the Dayjob browser. Open one with dayjob_browser_open.');
@@ -2283,8 +2318,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // the ref of its link in the page the caller read, or nothing for the page the caller is on. A page other than
     // that one is opened in a tab of its own, one job after another with a pause between them; the tab is closed
     // afterwards and the tab on show is left alone. -> { jobs: [what the page says | { error }] }, in the same order.
-    async jobs({ items }, context) {
+    // A Handshake job (its link, or { handshake: id }) is read on the job's own page, /jobs/<id>, with the reading
+    // made for that page (handshakeRead): the whole description and the employer, not the page's whole text.
+    // only: 'handshake' takes nothing else.
+    async jobs({ items, only = '' }, context) {
       const bare = address => { try { const link = new URL(address); link.hash = ''; return link.href; } catch { return address; } };
+      const onHandshake = () => { const tab = standing(context); return tab ? handshakePage(tab.view.webContents.getURL(), handshakeHosts) : null; };
       const found = [];
       let worker = null;
       let visits = 0;
@@ -2298,8 +2337,24 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             url = link.url ? pageUrl(link.url) : null;
             if (!url) { found.push({ error: link.error === 'missing' ? 'missing-ref' : link.error === 'no-link' ? 'no-link' : 'bad-link' }); continue; }
           }
+          // A Handshake job by its number alone: on the Handshake the user has open, else the usual address.
+          if (!url && item.handshake) url = `${onHandshake() ? new URL(standing(context).view.webContents.getURL()).origin : 'https://app.joinhandshake.com'}/jobs/${item.handshake}`;
+          const asked = url;
           const here = url ? standing(context) : mine(context);
-          if (here && (!url || bare(url) === bare(here.view.webContents.getURL()))) {
+          const shake = handshakePage(url || here.view.webContents.getURL(), handshakeHosts);
+          if (only === 'handshake' && !shake) { found.push({ ...(url ? { url } : {}), error: 'not-handshake' }); continue; }
+          if (shake) {
+            // The tab on show is read as it stands when it is the job's own page; a job beside a list
+            // (/job-search/<id>) is read on its own page, in the working tab, and the list is left alone.
+            const at = here ? handshakePage(here.view.webContents.getURL(), handshakeHosts) : null;
+            if (at?.own && at.id === shake.id) {
+              await settle(here, 0);
+              const job = await handshakeRead(here);
+              found.push(job ? { ...handshakeSeen(job), url: shake.url, ...(asked ? { asked } : {}), here: true } : { url: shake.url, error: 'not-loaded' });
+              continue;
+            }
+            url = shake.url;
+          } else if (here && (!url || bare(url) === bare(here.view.webContents.getURL()))) {
             await settle(here, 0);
             found.push({ ...(await page(here, 'job')), url: here.view.webContents.getURL(), here: true });
             continue;
@@ -2320,6 +2375,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const outcome = await Promise.race([loading.then(() => null, error => error), delay(20000).then(() => 'timeout')]);
           if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) { found.push({ url, error: 'not-loaded' }); continue; }
           await settle(worker);
+          if (shake) {
+            // Where the tab ended up says whether Handshake showed the job or asked to sign in first.
+            const job = await handshakeRead(worker);
+            const landed = tabs.includes(worker) ? worker.view.webContents.getURL() || url : url;
+            const away = handshakePage(landed, handshakeHosts)?.id !== shake.id;
+            found.push(job ? { ...handshakeSeen(job), ...(away ? { gate: true, structured: false } : {}), url: away ? landed : shake.url, asked: asked || shake.url } : { url, error: 'not-loaded' });
+            continue;
+          }
           const seen = await grown(worker);
           found.push(seen ? { ...seen, url: tabs.includes(worker) ? worker.view.webContents.getURL() || url : url, asked: url } : { url, error: 'not-loaded' });
         }
@@ -2332,6 +2395,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
       for (let index = found.length; index < items.length; index += 1) found.push({ error: 'too-many' });
       return { jobs: found };
+    },
+    // What Dayjob reads from a Handshake job page: the job at url, or the one on the page that is open. It only
+    // reads (and opens the folded description); nothing is kept.
+    async handshake({ url }, context) {
+      const { jobs: [job] } = await actions.jobs({ items: [url ? { url } : {}], only: 'handshake' }, context);
+      if (job?.error === 'not-handshake') fail(409, 'That is not a Handshake job page. Open a job on Handshake (its address has /jobs/ or /job-search/ and a number), or give its link.');
+      if (!job || job.error) fail(502, 'The Handshake page did not load.');
+      return { job };
     },
     // For an application with a tab of its own, switching moves the application to that tab and leaves what the
     // user is looking at alone; "activeId" is then the tab the application is in.
@@ -2435,8 +2506,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     broadcast();
     return state();
   }
+  // "Add to Dayjob". On a Handshake job page the reading made for it, so that what is saved is the whole
+  // description and the employer; anywhere else, and when that reading finds no job, the page as it reads.
   async function extract() {
     const tab = current();
+    if (handshakePage(tab.view.webContents.getURL(), handshakeHosts)) {
+      const job = await handshakeRead(tab).catch(() => null);
+      if (job?.ok) return { url: tab.view.webContents.getURL(), ...handshakeSeen(job) };
+    }
     return page(tab, 'extract');
   }
   async function clearData() {

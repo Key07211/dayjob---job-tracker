@@ -861,7 +861,12 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     'not-loaded': 'The job\'s page did not load.',
     stopped: 'The user stopped the reply before this one was read.',
     'too-many': 'Too many for one call: add it in the next one.',
+    'not-handshake': 'That is not a job on Handshake (a Handshake job\'s link has /jobs/ or /job-search/ and the job\'s number). For a job on another site use add_postings.',
   };
+  // Handshake 岗位页: what the Dayjob browser read on a Handshake job's own page (desktop/handshake.cjs). When
+  // it found the job, the page is that job by its number, and its company and title are the page's own.
+  const HANDSHAKE_SIGN_IN = 'Handshake asked to sign in instead of showing the job. Signing in (through the user\'s school) is the user\'s to do: ask them to sign in to Handshake in the Dayjob browser and to tell you when they are in.';
+  const FOLDED = 'Handshake kept the description folded, so only its beginning was read.';
   const jobTools = [
     {
       name: 'add_postings', tier: 'undoable', view: 'feed',
@@ -917,18 +922,21 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
           const link = webJob(seen?.error || !landed || !sameSite || (seen.gate && asked) ? asked : landed);
           if (!link) return { ...line, state: 'failed', note: WHY['bad-link'] };
           // What the page says is kept when the page is about this job; a sign-in page or a search is not.
-          const about = Boolean(seen && !seen.error && pageIsAbout(card, seen));
+          // A Handshake job read on its own page is that job by its number: the page's company and title stand.
+          const shake = seen && !seen.error && !seen.gate && seen.handshake?.ok ? seen.handshake : null;
+          const about = Boolean(shake || (seen && !seen.error && pageIsAbout(card, seen)));
           const own = about && seen.structured;
           let item;
           try {
-            item = toPosting({ site: link.site, externalId: link.externalId, jobUrl: link.jobUrl,
-              title: own ? fuller(card.title, seen.title) : card.title, company: own ? fuller(card.company, seen.company) : card.company,
+            item = toPosting({ site: link.site, externalId: link.externalId, jobUrl: link.jobUrl, ...(shake?.salary ? { salary: shake.salary } : {}),
+              title: shake && seen.title ? seen.title : own ? fuller(card.title, seen.title) : card.title,
+              company: shake && seen.company ? seen.company : own ? fuller(card.company, seen.company) : card.company,
               location: card.location || (own ? seen.location : null) || null, isRemote: card.isRemote ?? (own && seen.remote ? true : null),
               jobType: card.jobType || (own ? jobTypeOf(seen.employmentType) : null), datePosted: job.datePosted || (own ? /^\d{4}-\d\d-\d\d/.exec(seen.datePosted || '')?.[0] : null) || null,
               description: job.description || (about ? String(seen.description || '').slice(0, own ? 100000 : 30000) : null) || null });
           } catch (error) { return { ...line, state: 'failed', note: error.message }; }
           from ||= siteName(link.jobUrl);
-          const kept = item.description ? {} : { description: 'none', note: seen?.gate ? 'Its page asks to sign in, so no description was kept. Once the user has signed in in the Dayjob browser, add it again for the description.'
+          const kept = item.description ? (shake && !shake.complete ? { description: 'beginning only', note: FOLDED } : {}) : { description: 'none', note: seen?.gate ? 'Its page asks to sign in, so no description was kept. Once the user has signed in in the Dayjob browser, add it again for the description.'
             : seen?.error ? 'Its page did not load, so no description was kept.' : seen ? 'Its page did not look like this job, so no description was kept.' : undefined };
           const REMOVED = 'The user removed this job; it stays removed.';
           const had = repo.getPosting(postingId(item));
@@ -970,6 +978,118 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
               if (repo.removePosting(id)) removed += 1;
             }
             if (!removed) throw new HttpError(409, CHANGED);
+          } };
+      },
+    },
+    {
+      name: 'handshake_jobs', tier: 'undoable', view: 'feed',
+      description: 'Bring jobs from Handshake into Today. Dayjob reads each job on the job\'s own Handshake page in the Dayjob browser, where the user is signed in, and takes from it: the company '
+        + '(the employer the page links to, checked against the tab\'s title), the title, what stands under "At a glance" (pay, where and how the work is done, the kind of job, hours and dates, '
+        + 'work authorization), the apply-by date, and the whole job description. Handshake shows only the beginning of a description until its "More" is pressed, so Dayjob opens it first; '
+        + 'and it leaves out what follows on the page (similar jobs of other companies, alumni, what the school says). You pass no title, company or text, only which jobs: each by url (a link '
+        + 'to the job on Handshake), by ref (the ref of the job\'s link in the page you read last), or by id (the number in its link). Leave jobs out for the job on the Handshake page that is '
+        + 'open now. Up to 12 jobs a call. onlyMatching: true keeps only the jobs one of the user\'s enabled searches would keep. A job Dayjob already has from Handshake is read again: its '
+        + 'description and company are replaced by what the page says (what was kept before may be only a beginning, or the page\'s whole text), and it stays where it stands (saved, applied, '
+        + 'removed). The result says for each job the company and title Dayjob read, how long the description is and whether it is complete, and whether the job was added, updated, there '
+        + 'already, left out, or could not be read and why.',
+      shape: {
+        jobs: z.array(z.strictObject({
+          url: z.string().max(2048).optional().describe('A link to the job on Handshake: …/jobs/<number> or …/job-search/<number>.'),
+          ref: ref.optional().describe('The ref of the job\'s link in the page read last, when the reading shows no address.'),
+          id: z.string().regex(/^\d{1,12}$/).optional().describe('The number in the job\'s Handshake link.'),
+        })).max(12).optional().describe('Left out: the job on the Handshake page that is open now.'),
+        onlyMatching: z.boolean().optional(),
+      },
+      label: (input, result) => (result.added || result.updated
+        ? [`从 Handshake 读了岗位：新增 ${result.added} 个${result.updated ? `，更新 ${result.updated} 个` : ''}`, `Read jobs on Handshake: ${result.added} added${result.updated ? `, ${result.updated} updated` : ''}`]
+        : result.already ? [`这 ${result.already} 个 Handshake 岗位 Dayjob 已经有了`, `Dayjob already had ${result.already === 1 ? 'this Handshake job' : `these ${result.already} Handshake jobs`}`]
+          : ['没有从 Handshake 读到岗位', 'No job was read on Handshake']),
+      async run(input, context) {
+        const asked = input.jobs?.length ? input.jobs : [{}];
+        const read = await inBrowser('jobs', { only: 'handshake', items: asked.map(job => (job.url ? { url: job.url } : job.ref ? { ref: job.ref } : job.id ? { handshake: job.id } : {})) }, context);
+        const searches = repo.listSearches().filter(search => search.enabled);
+        const REMOVED = 'The user removed this job; it stays removed.';
+        const inserted = [];
+        const restored = [];
+        const score = [];
+        const jobs = asked.map((job, index) => {
+          const seen = read.jobs?.[index] || { error: 'not-loaded' };
+          if (seen.error) return { state: 'failed', note: WHY[seen.error] || 'Its page could not be read.' };
+          const shake = seen.handshake;
+          if (seen.gate || shake?.why === 'gate') return { state: 'failed', note: HANDSHAKE_SIGN_IN };
+          const link = webJob(seen.url);
+          if (!shake?.ok || link?.site !== 'handshake') {
+            return { state: 'failed', ...(seen.company ? { company: seen.company } : {}), ...(seen.title ? { title: seen.title } : {}),
+              note: 'The page shows no job description: the job may have closed, or this is not a job\'s page. Nothing was kept.' };
+          }
+          const line = { title: seen.title, company: seen.company, ...(seen.location ? { location: seen.location } : {}), ...(shake.pay ? { pay: shake.pay } : {}),
+            ...(shake.applyBy ? { applyBy: shake.applyBy } : {}), description: { characters: shake.chars, complete: shake.complete } };
+          const notes = [];
+          if (!shake.complete) notes.push(FOLDED);
+          if (!shake.bounded) notes.push('No section after the description was found on the page, so the description kept runs to the end of the page: have the user look it over.');
+          if (!seen.company) notes.push('The page names no employer.');
+          const noted = more => { const all = [...notes, ...(more ? [more] : [])]; return all.length ? { note: all.join(' ') } : {}; };
+          const card = { title: seen.title, company: seen.company, location: seen.location || null, jobType: shake.jobType || null, isRemote: shake.isRemote ?? null };
+          const search = searches.find(item => companyJobMatches(card, item)) || null;
+          if (input.onlyMatching && !search) return { ...line, state: 'skipped', note: 'None of the enabled searches keeps a job like this.' };
+          let item;
+          try {
+            item = toPosting({ site: link.site, externalId: link.externalId, jobUrl: link.jobUrl, title: seen.title || 'Job on Handshake', company: seen.company || null,
+              companyUrl: shake.employerId ? `${new URL(link.jobUrl).origin}/e/${shake.employerId}` : null, location: seen.location || null, isRemote: shake.isRemote ?? null,
+              jobType: shake.jobType || null, salary: shake.salary, datePosted: seen.datePosted || null, description: seen.description });
+          } catch (error) { return { ...line, state: 'failed', note: error.message }; }
+          const had = repo.getPosting(postingId(item));
+          if (had) {
+            // Read again: the page's description and company take the place of what was kept; a reading that is
+            // only a beginning does not replace a description. What the posting has otherwise it keeps, and gains
+            // what it lacked. It stays where it stands.
+            const lacks = key => (had[key] === null || had[key] === undefined || had[key] === '' ? item[key] : null);
+            const description = shake.complete || !had.description ? item.description : null;
+            const changed = [...(description && description !== had.description ? ['description'] : []), ...(item.company && item.company !== had.company ? ['company'] : []),
+              ...(seen.title && item.title !== had.title ? ['title'] : [])];
+            repo.upsertPosting({ ...item, title: seen.title ? item.title : had.title, jobUrl: had.jobUrl, location: lacks('location'), city: null, state: null, country: null,
+              isRemote: lacks('isRemote'), jobType: lacks('jobType'), salary: had.salary ? null : item.salary, description, emails: had.emails || [] }, search?.id || null);
+            if (changed.length) restored.push({ id: had.id, before: had, wrote: { description, company: item.company, title: seen.title ? item.title : had.title } });
+            const rescore = changed.includes('description') && had.score ? 'Its score was worked out from the text kept before; the user can score it again.' : '';
+            return { ...line, state: changed.length ? 'updated' : 'already', id: had.id, status: had.status, ...(changed.length ? { replaced: changed } : {}),
+              ...noted([had.status === 'dismissed' ? REMOVED : '', rescore].filter(Boolean).join(' ')) };
+          }
+          // The same job under another Handshake number (posted twice): that one stands.
+          const same = repo.findSameJob(item);
+          if (same && same.site === item.site) return { ...line, state: 'already', id: same.id, status: same.status, ...noted(same.status === 'dismissed' ? REMOVED : '') };
+          const stored = repo.upsertPosting(item, search?.id || null);
+          inserted.push(stored.id);
+          if (stored.duplicate) {
+            const twin = repo.getPosting(repo.getPosting(stored.id)?.duplicateOf || '');
+            return { ...line, state: 'already', id: twin?.id || stored.id, status: twin?.status || 'new',
+              ...noted(`Dayjob has this job from ${twin?.site || 'another site'}; the two are kept as one.${twin?.status === 'dismissed' ? ` ${REMOVED}` : ''}`) };
+          }
+          score.push(stored.id);
+          return { ...line, state: 'added', id: stored.id, ...(search ? { search: search.name } : {}), ...noted('') };
+        });
+        const count = state => jobs.filter(item => item.state === state).length;
+        const scoring = score.length && scoreAdded(score) ? 'started' : repo.getSettings().ai.scoreMode === 'auto' ? undefined : 'not automatic: the user scores jobs themselves';
+        const result = { site: 'Handshake', added: count('added'), updated: count('updated'), already: count('already'), skipped: count('skipped'), failed: count('failed'), jobs,
+          ...(score.length && scoring ? { scoring } : {}) };
+        if (!inserted.length && !restored.length) return { result, changed: false };
+        return { result, changed: true,
+          // What was added goes, unless the user has saved or applied to it since; what was read again gets back
+          // the description, company and title it had, unless they were changed since.
+          undo() {
+            let undone = 0;
+            for (const id of inserted) {
+              const now = repo.getPosting(id);
+              if (!now || now.status !== 'new' || repo.applicationForPosting(id)) continue;
+              if (repo.removePosting(id)) undone += 1;
+            }
+            for (const { id, before, wrote } of restored) {
+              const now = repo.getPosting(id);
+              if (!now || (wrote.description && now.description !== wrote.description) || now.company !== (wrote.company ?? now.company) || now.title !== wrote.title) continue;
+              repo.upsertPosting({ ...toPosting({ site: before.site, externalId: before.externalId, jobUrl: before.jobUrl, title: before.title, company: before.company,
+                description: before.description }), emails: before.emails || [] });
+              undone += 1;
+            }
+            if (!undone) throw new HttpError(409, CHANGED);
           } };
       },
     },
@@ -1054,7 +1174,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       },
     },
   ];
-  tools.push(...jobTools, ...companyTools, ...profileTools, ...letterTools, ...memoryTools, ...browserTools, ...applyingTools);
+  // Handshake is read in the Dayjob browser: without one there is no such tool.
+  tools.push(...jobTools.filter(tool => browser || tool.name !== 'handshake_jobs'), ...companyTools, ...profileTools, ...letterTools, ...memoryTools, ...browserTools, ...applyingTools);
 
   const byName = new Map(tools.map(tool => [tool.name, { ...tool, schema: z.strictObject(tool.shape) }]));
   // The tools a conversation can do without until it turns to what they are for. The Claude API engine keeps them
@@ -1062,8 +1183,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   const GROUPS = {
     apply: { about: 'working in the Dayjob browser and applying to a job there (open_application and every browser_ tool: open, read, click, type, select, autofill, sign in, create '
       + 'an account, fetch a code sent by mail, attach the resume, a transcript, cover letter), start_applications for several jobs at once, report_application for how one went, add_postings, which puts jobs read on a '
-      + 'web page (Handshake, a careers site) into Today, and update_profile, which saves an answer the user gave into the application profile',
-      has: tool => tool.tier === 'browser' || ['update_profile', 'report_application', 'list_application_runs', 'add_postings', 'list_transcripts'].includes(tool.name) },
+      + 'web page (a careers site, a job board) into Today, handshake_jobs, which reads jobs on Handshake (company, facts and the whole description) into Today, and update_profile, which saves an answer the user gave into the application profile',
+      has: tool => tool.tier === 'browser' || ['update_profile', 'report_application', 'list_application_runs', 'add_postings', 'handshake_jobs', 'list_transcripts'].includes(tool.name) },
     searches: { about: 'what Dayjob fetches every day (list_searches, save_search and run_search for saved searches; find_company_board and follow_company for a company\'s own job board)',
       has: tool => ['list_searches', 'save_search', 'run_search', 'find_company_board', 'follow_company'].includes(tool.name) },
   };

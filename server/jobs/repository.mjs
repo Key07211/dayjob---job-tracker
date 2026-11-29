@@ -5,6 +5,7 @@ import { rankResumes, resumeTerms } from './keywords.mjs';
 import { splitCompanyId } from './scrapers/company-boards.mjs';
 import { DEFAULT_APPLICANT, migrateApplicant } from './applicant.mjs';
 import { costOf, KEY_SERVICE, METERED, PRICES_AS_OF } from './scoring/prices.mjs';
+import { DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, cleanParts, formulaOf, totalScore, verdictFor } from './scoring/formula.mjs';
 import { DEFAULT_SOURCES } from './source-quota.mjs';
 import { webJob } from './web-jobs.mjs';
 
@@ -26,7 +27,9 @@ export const DEFAULT_SETTINGS = {
   // How many results each board is asked for in a run (source-quota.mjs).
   sources: DEFAULT_SOURCES,
   // effort '' is the model's own default.
-  ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', scoreMode: 'auto', language: 'zh', maxPerRun: 40, effort: '' },
+  // scoreWeights, blockerCap: the score formula (scoring/formula.mjs).
+  ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', scoreMode: 'auto', language: 'zh', maxPerRun: 40, effort: '',
+    scoreWeights: { ...DEFAULT_WEIGHTS }, blockerCap: DEFAULT_BLOCKER_CAP },
   tracking: { followUpDays: 7, ghostDays: 21, checkClosed: true },
   notifications: { desktop: true, minScore: 75 },
   // runner 'builtin': the JobSpy inside the app when there is one; 'own': always the user's Python (pythonCommand).
@@ -120,7 +123,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       if (patch.ai && Object.hasOwn(patch.ai, field)) apiKeys = withKeyInUse(apiKeys, service, patch.ai[field]);
     }
     // The default language is not written down before someone picks one, or saving any other setting would count as picking it.
-    return saveSettings(merge(current, { ...patch, apiKeys }), { keepLanguage: languageChosen() || typeof patch.language === 'string' });
+    const saved = saveSettings(merge(current, { ...patch, apiKeys }), { keepLanguage: languageChosen() || typeof patch.language === 'string' });
+    // A formula that changed works every kept score out again from its parts: no AI is asked.
+    if (JSON.stringify(formulaOf(saved.ai)) !== JSON.stringify(formulaOf(current.ai))) reweighScores(formulaOf(saved.ai));
+    return saved;
   }
 
   // ---------- API keys ----------
@@ -542,17 +548,36 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
 
   // ---------- scores ----------
+  // parts: what the AI rated part by part, and blocker (scoring/formula.mjs); null for a score that has none.
+  const partsOf = row => { const kept = json(row.parts, null); return { parts: cleanParts(kept), blocker: kept?.blocker === true }; };
   const scoreRow = row => row && ({ postingId: row.posting_id, resumeId: row.resume_id, score: row.score, verdict: row.verdict,
     summary: row.summary, strengths: json(row.strengths, []), gaps: json(row.gaps, []), missingKeywords: json(row.missing_keywords, []),
-    provider: row.provider, model: row.model, effort: row.effort || null, createdAt: row.created_at });
+    ...partsOf(row), provider: row.provider, model: row.model, effort: row.effort || null, createdAt: row.created_at });
   function saveScore(postingIdValue, resumeId, result) {
-    q(`INSERT INTO scores (posting_id, resume_id, score, verdict, summary, strengths, gaps, missing_keywords, provider, model, effort, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (posting_id, resume_id) DO UPDATE SET score = excluded.score, verdict = excluded.verdict,
-      summary = excluded.summary, strengths = excluded.strengths, gaps = excluded.gaps, missing_keywords = excluded.missing_keywords,
+    const parts = cleanParts(result.parts);
+    q(`INSERT INTO scores (posting_id, resume_id, score, verdict, summary, strengths, gaps, missing_keywords, parts, provider, model, effort, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (posting_id, resume_id) DO UPDATE SET score = excluded.score, verdict = excluded.verdict,
+      summary = excluded.summary, strengths = excluded.strengths, gaps = excluded.gaps, missing_keywords = excluded.missing_keywords, parts = excluded.parts,
       provider = excluded.provider, model = excluded.model, effort = excluded.effort, created_at = excluded.created_at`).run(
       postingIdValue, resumeId, result.score, result.verdict, result.summary, JSON.stringify(result.strengths || []),
-      JSON.stringify(result.gaps || []), JSON.stringify(result.missingKeywords || []), result.provider, result.model || null, result.effort || null, iso());
+      JSON.stringify(result.gaps || []), JSON.stringify(result.missingKeywords || []), parts ? JSON.stringify({ ...parts, blocker: result.blocker === true }) : null,
+      result.provider, result.model || null, result.effort || null, iso());
     return getScore(postingIdValue, resumeId);
+  }
+  // 评分公式 changed: every score that has parts gets its total and verdict from them again. -> how many changed.
+  function reweighScores(formula) {
+    let changed = 0;
+    transaction(db, () => {
+      const update = q('UPDATE scores SET score = ?, verdict = ? WHERE posting_id = ? AND resume_id = ?');
+      for (const row of q('SELECT posting_id, resume_id, score, verdict, parts FROM scores WHERE parts IS NOT NULL').all()) {
+        const { parts, blocker } = partsOf(row);
+        const total = totalScore(parts, { ...formula, blocker });
+        if (total === null || (total === row.score && verdictFor(total) === row.verdict)) continue;
+        update.run(total, verdictFor(total), row.posting_id, row.resume_id);
+        changed += 1;
+      }
+    });
+    return changed;
   }
   function getScore(postingIdValue, resumeId) { return scoreRow(q('SELECT * FROM scores WHERE posting_id = ? AND resume_id = ?').get(postingIdValue, resumeId)) ?? null; }
   function unscoredPostingIds(limit, { savedOnly = false } = {}) {
@@ -812,7 +837,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     upsertPosting, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, dismissBelowScore, restoreDismissed, markChecked, markUnseenCompanyJobsClosed, purgeOldPostings,
     startRun, finishRun, updateRunScoring, listRuns, abandonRunningRuns,
     addResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
-    saveScore, getScore, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,
+    saveScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,
     createApplication, getApplication, applicationForPosting, listApplications, updateApplication, setApplicationFlags, deleteApplication, addEvent,
     addNotification, listNotifications, markNotificationsRead, stats,
   };

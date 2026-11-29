@@ -5,6 +5,7 @@ import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { detectCommand, runInTempFolder, runOnce, stopProcess } from './cli-process.mjs';
 import { effortFor } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore, parseJsonText, withSchema } from './prompt.mjs';
+import { formulaOf } from './formula.mjs';
 
 const TIMEOUT_MS = 6 * 60 * 1000;
 const MODEL_ID = /^[\w.:[\]-]+$/;
@@ -102,7 +103,7 @@ export function createCodexCliProvider({ getSettings, spawn = nodeSpawn, detect 
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();
       const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language }), schema: SCORE_SCHEMA, signal, use });
-      return { ...normalizeScore(reply.value), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
+      return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };
 }

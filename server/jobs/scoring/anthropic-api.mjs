@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { effortFor, modelFor, modelInfo } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore } from './prompt.mjs';
+import { formulaOf } from './formula.mjs';
 import { anthropicUsage } from './usage.mjs';
 import { apiDetail, clientOptions, keyInUse, keyProblem, keyProblemText } from './anthropic-key.mjs';
 
@@ -58,7 +59,7 @@ export function createApiProvider({ getSettings, createClient = options => new A
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();
       const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language }), schema: SCORE_SCHEMA, signal, use });
-      return { ...normalizeScore(reply.value), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
+      return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };
 }

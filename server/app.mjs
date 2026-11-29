@@ -29,6 +29,7 @@ import { createTranscripts, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPTS, TRANSCRIPT_FO
 import { message } from './messages.mjs';
 import { createAssistant } from './assistant/index.mjs';
 import { normalizeScore } from './jobs/scoring/prompt.mjs';
+import { formulaOf } from './jobs/scoring/formula.mjs';
 import { checkKey } from './jobs/scoring/anthropic-key.mjs';
 import { apiKeyInput, applicationPatch, applyInput, BROWSER_ACTIONS, browserInput, goalInput, goalLogInput, goalsInput, manualApplication, manualPosting, monthParam,
   companySearch, postingStatus, publicApiKey, publicSettings, recommendInput, recommendView, searchInput, settingsPatch } from './validation.mjs';
@@ -430,7 +431,7 @@ export async function createApp(options = {}) {
           // Claude (through MCP) did the analysis itself; store it like any other score.
           if (!posting.resumeId) throw new HttpError(409, 'Upload a resume first.');
           let result;
-          try { result = normalizeScore({ ...input.result, missing_keywords: input.result?.missingKeywords ?? input.result?.missing_keywords }); }
+          try { result = normalizeScore({ ...input.result, missing_keywords: input.result?.missingKeywords ?? input.result?.missing_keywords }, formulaOf(repo.getSettings().ai)); }
           catch (error) { throw new HttpError(400, error.message); }
           repo.saveScore(posting.id, posting.resumeId, { ...result, provider: source === 'mcp' ? 'claude-mcp' : 'manual', model: null });
           return repo.getPosting(posting.id);
