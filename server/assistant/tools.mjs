@@ -10,6 +10,7 @@ import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
 import { fuller, jobTypeOf, pageIsAbout, siteName, webJob } from '../jobs/web-jobs.mjs';
 import { SAMPLE_GIVEN } from '../jobs/cover-letters.mjs';
+import { ADJUST_LIMIT, BANDS, DEFAULT_ADJUST_MAX, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, SCORE_PARTS, WEIGHT_MAX, formulaOf, shareShown, shares } from '../jobs/scoring/formula.mjs';
 
 // What the in-app assistant can do, for both engines (Claude Code reaches these
 // through MCP, the Claude API as tool calls). Each tool has a tier:
@@ -18,7 +19,8 @@ import { SAMPLE_GIVEN } from '../jobs/cover-letters.mjs';
 //   browser   works in a page of the Dayjob browser (the desktop app only): opening, reading, filling in, and
 //             clicking. A click that submits or sends waits for the user in the Dayjob window, unless the user has
 //             handed applications over to the assistant (applyMode 'takeover').
-// Anything riskier (deleting, editing a resume, scoring, settings) is not here yet. Passwords never are:
+// Anything riskier (deleting, editing a resume, scoring, settings) is not here yet, but for one setting: the score
+// formula, which the user can ask the assistant to set (set_score_formula). Passwords never are:
 // signing in is asked of the Dayjob browser, which fills the vault's sign-in on this computer and answers only
 // with how it went; and for an account the assistant creates, the Dayjob browser makes the password up, types it
 // in and keeps it in the vault. A resume's file is attached the same way: the tools learn its name, never the file.
@@ -1143,6 +1145,69 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       },
     },
   ];
+  // ---------- 评分公式 ----------
+  // The formula as the assistant reads and says it: the weights as set, what each part comes to once they are
+  // shared out (percent), the cap for a hard requirement unmet, and how far the AI may move a total.
+  const PART_NAMES = { skills: ['技能', 'skills'], experience: ['经验', 'experience'], level: ['级别', 'level'], domain: ['领域', 'domain'], education: ['学历', 'education'], logistics: ['地点与身份', 'location & authorization'] };
+  function formulaNow() {
+    const { weights, cap, adjustMax } = formulaOf(repo.getSettings().ai);
+    const share = shares(weights);
+    return { weights, shares: Object.fromEntries(SCORE_PARTS.map(part => [part, shareShown(share[part])])), blockerCap: cap, adjustMax };
+  }
+  const sharesSaid = (formula, language) => SCORE_PARTS.filter(part => formula.weights[part] > 0).map(part => `${PART_NAMES[part][language]} ${formula.shares[part]}%`).join(language ? ', ' : '、');
+  const scoresNow = () => new Map(q('SELECT posting_id, resume_id, score FROM scores WHERE parts IS NOT NULL').all().map(row => [`${row.posting_id} ${row.resume_id}`, row.score]));
+  const weight = z.number().int().min(0).max(WEIGHT_MAX).optional();
+  const formulaTools = [
+    {
+      name: 'get_score_formula', tier: 'read', view: 'resume',
+      description: 'Read the score formula: how a fit score is worked out. The AI rates six parts of a posting against the resume from 0 to 100 (skills, experience, level, domain, '
+        + 'education, logistics: location and work authorization); the total is their weighted mean with the user\'s weights, over the parts the posting speaks of. It gives the '
+        + 'weights as set, the share each part comes to (percent), the cap on a total when a hard requirement is clearly unmet, how many points the AI may add or take away for a '
+        + 'special statement in a posting, and the defaults. A posting\'s own parts, and any adjustment with its reason, come with get_posting.',
+      shape: {},
+      label: () => ['看了评分公式', 'Read the score formula'],
+      run: () => ({ result: { ...formulaNow(), defaults: { weights: DEFAULT_WEIGHTS, blockerCap: DEFAULT_BLOCKER_CAP, adjustMax: DEFAULT_ADJUST_MAX },
+        bands: Object.fromEntries(BANDS.map(([verdict, from]) => [verdict, from])),
+        how: 'total = sum(weight x part) / sum(weight) over the parts rated; then the AI\'s adjustment within adjustMax; then no more than blockerCap when a hard requirement is unmet.' } }),
+    },
+    {
+      name: 'set_score_formula', tier: 'undoable', view: 'resume',
+      description: 'Change the score formula to what the user asks for ("make skills count for half", "ignore education", "location does not matter to me", "be stricter about visa '
+        + 'sponsorship", "keep to the formula, no adjusting"). weights: a whole number from 0 to 100 for each part you change; parts left out keep theirs. Weights are relative: '
+        + 'a part\'s share is its weight over the sum of all six, so to give parts exact shares set all six to numbers that add up to 100. 0 leaves a part out, and the others share '
+        + 'what it had. blockerCap (0-100): the most a total can be when a hard requirement is clearly unmet; 100 is no cap. adjustMax (0-30): how many points the AI may add or take '
+        + 'away for a special statement in a posting; 0 keeps to the formula. reset: true puts the defaults back. Every score Dayjob has is worked out again at once, with no AI '
+        + 'call. Only when the user asks for a change; read the formula first (get_score_formula) when they ask for a change relative to what it is, and afterwards tell them the '
+        + 'new shares and how many scores changed.',
+      shape: {
+        weights: z.strictObject(Object.fromEntries(SCORE_PARTS.map(part => [part, weight]))).optional(),
+        blockerCap: z.number().int().min(0).max(100).optional(),
+        adjustMax: z.number().int().min(0).max(ADJUST_LIMIT).optional(),
+        reset: z.boolean().optional().describe('true: the default weights, cap and range. What else is given here is applied on top.'),
+      },
+      label: (input, result) => (result.unchanged ? ['评分公式没有变化', 'The score formula is unchanged']
+        : [`改了评分公式：${sharesSaid(result.after, 0)}`, `Changed the score formula: ${sharesSaid(result.after, 1)}`]),
+      run(input) {
+        const given = Object.fromEntries(Object.entries(input.weights || {}).filter(([, value]) => value !== undefined));
+        if (!input.reset && !Object.keys(given).length && input.blockerCap === undefined && input.adjustMax === undefined) throw new HttpError(400, 'Say what to change: weights, blockerCap, adjustMax, or reset.');
+        const before = formulaNow();
+        const start = input.reset ? { weights: DEFAULT_WEIGHTS, blockerCap: DEFAULT_BLOCKER_CAP, adjustMax: DEFAULT_ADJUST_MAX } : before;
+        // The same checks as the page's boxes (at least one weight above zero).
+        const { ai } = settingsPatch({ ai: { scoreWeights: { ...start.weights, ...given }, blockerCap: input.blockerCap ?? start.blockerCap, scoreAdjust: input.adjustMax ?? start.adjustMax } });
+        const same = formula => JSON.stringify([formula.weights, formula.blockerCap, formula.adjustMax]);
+        if (same({ weights: ai.scoreWeights, blockerCap: ai.blockerCap, adjustMax: ai.scoreAdjust }) === same(before)) return { result: { unchanged: true, after: before } };
+        const scores = scoresNow();
+        onSettings(repo.updateSettings({ ai }));
+        const after = formulaNow();
+        const rescored = [...scoresNow()].filter(([key, score]) => scores.get(key) !== score).length;
+        return { result: { before, after, rescored }, changed: true, ui: { settings: true }, undo() {
+          if (same(formulaNow()) !== same(after)) throw new HttpError(409, CHANGED);
+          onSettings(repo.updateSettings({ ai: { scoreWeights: before.weights, blockerCap: before.blockerCap, scoreAdjust: before.adjustMax } }));
+        } };
+      },
+    },
+  ];
+
   // ---------- the assistant's memory ----------
   const memoryTools = !memory ? [] : [
     {
@@ -1175,7 +1240,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
   ];
   // Handshake is read in the Dayjob browser: without one there is no such tool.
-  tools.push(...jobTools.filter(tool => browser || tool.name !== 'handshake_jobs'), ...companyTools, ...profileTools, ...letterTools, ...memoryTools, ...browserTools, ...applyingTools);
+  tools.push(...jobTools.filter(tool => browser || tool.name !== 'handshake_jobs'), ...companyTools, ...profileTools, ...letterTools, ...formulaTools, ...memoryTools, ...browserTools, ...applyingTools);
 
   const byName = new Map(tools.map(tool => [tool.name, { ...tool, schema: z.strictObject(tool.shape) }]));
   // The tools a conversation can do without until it turns to what they are for. The Claude API engine keeps them

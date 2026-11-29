@@ -90,6 +90,10 @@ export function shares(weights, parts = null) {
   return out;
 }
 
+// A share as it is shown: 31.6 for 31.58, 30 for 30. The formula's line, the rows beside the boxes and a score's
+// parts all show the same number.
+export const shareShown = share => Math.round(share * 10) / 10;
+
 // The total, or null when there are no parts (a score from before the formula, or one Claude wrote whole).
 // adjust: the AI's points for a special statement in the posting, counted within adjustMax.
 export function totalScore(parts, { weights = DEFAULT_WEIGHTS, cap = DEFAULT_BLOCKER_CAP, blocker = false, adjust = 0, adjustMax = DEFAULT_ADJUST_MAX } = {}) {

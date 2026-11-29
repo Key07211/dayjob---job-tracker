@@ -316,7 +316,9 @@ function App() {
     }
     if (applied) emit('apply', {});
     if (ui?.open) openItem(ui.open, ui.id);
-  }), [theme, openItem]);
+    // A setting the assistant changed (the score formula): the pages read the settings again.
+    if (ui?.settings) reload();
+  }), [theme, openItem, reload]);
   // A new notification rings the bell once.
   const bell = useRef(null);
   const unread = (status?.stats || boot?.stats)?.unreadNotifications || 0;
