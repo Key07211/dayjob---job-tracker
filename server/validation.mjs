@@ -9,7 +9,7 @@ import { posting } from './jobs/normalize.mjs';
 import { GOAL_METRICS, MAX_GOALS } from './jobs/goals.mjs';
 import { APPLICANT_FIELDS, EDUCATION_FIELDS, EXPERIENCE_FIELDS, LINK_FIELDS, MAX_EDUCATION, MAX_EXPERIENCE, monthOf } from './jobs/applicant.mjs';
 import { EFFORTS, PROVIDER_IDS } from './jobs/scoring/models.mjs';
-import { SCORE_PARTS, WEIGHT_MAX } from './jobs/scoring/formula.mjs';
+import { ADJUST_LIMIT, SCORE_PARTS, WEIGHT_MAX } from './jobs/scoring/formula.mjs';
 import { COUNT_MAX, SHARE_MAX, SOURCE_MODES, TOTAL_MAX } from './jobs/source-quota.mjs';
 
 export const JOB_TYPES = ['fulltime', 'parttime', 'internship', 'contract', 'temporary'];
@@ -159,6 +159,8 @@ export function settingsPatch(input) {
       return weights;
     },
     blockerCap: item => integer(item, 'Score cap with a hard requirement unmet', 0, 100),
+    // How many points the AI may move a total for a special statement in the posting; 0 keeps to the formula.
+    scoreAdjust: item => integer(item, 'Points the AI may adjust a score by', 0, ADJUST_LIMIT),
   }));
   section('updates', value => pick(value, {
     autoCheck: item => boolean(item, 'Daily update check'),

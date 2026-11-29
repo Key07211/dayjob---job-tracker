@@ -172,6 +172,8 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
       logistics: part('Location, onsite or remote rules, start date, work authorization.'),
     }).optional().describe('The fit part by part: how well the resume meets what the posting requires of each kind.'),
     blocker: z.boolean().optional().describe('True only when a hard requirement the posting states is clearly unmet; the total is then capped.'),
+    adjust: z.number().int().min(-30).max(30).optional().describe('With parts: points to add to or take from the formula\'s total, only for a special statement in the posting that the weights get wrong (what it says matters most, a stated preference, an unusual kind of role). Counted within the range the user allows. Needs adjustReason.'),
+    adjustReason: z.string().max(300).optional().describe('One sentence naming the statement of the posting the adjustment rests on.'),
     summary: z.string().min(1).max(1200),
     strengths: z.array(z.string().max(300)).max(5),
     gaps: z.array(z.string().max(300)).max(5).describe('Put work-authorization or seniority blockers first.'),

@@ -5,7 +5,7 @@ import { rankResumes, resumeTerms } from './keywords.mjs';
 import { splitCompanyId } from './scrapers/company-boards.mjs';
 import { DEFAULT_APPLICANT, migrateApplicant } from './applicant.mjs';
 import { costOf, KEY_SERVICE, METERED, PRICES_AS_OF } from './scoring/prices.mjs';
-import { DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, cleanParts, formulaOf, totalScore, verdictFor } from './scoring/formula.mjs';
+import { DEFAULT_ADJUST_MAX, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, cleanAdjust, cleanParts, formulaOf, totalScore, verdictFor } from './scoring/formula.mjs';
 import { DEFAULT_SOURCES } from './source-quota.mjs';
 import { webJob } from './web-jobs.mjs';
 
@@ -27,9 +27,9 @@ export const DEFAULT_SETTINGS = {
   // How many results each board is asked for in a run (source-quota.mjs).
   sources: DEFAULT_SOURCES,
   // effort '' is the model's own default.
-  // scoreWeights, blockerCap: the score formula (scoring/formula.mjs).
+  // scoreWeights, blockerCap, scoreAdjust: the score formula (scoring/formula.mjs).
   ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', scoreMode: 'auto', language: 'zh', maxPerRun: 40, effort: '',
-    scoreWeights: { ...DEFAULT_WEIGHTS }, blockerCap: DEFAULT_BLOCKER_CAP },
+    scoreWeights: { ...DEFAULT_WEIGHTS }, blockerCap: DEFAULT_BLOCKER_CAP, scoreAdjust: DEFAULT_ADJUST_MAX },
   tracking: { followUpDays: 7, ghostDays: 21, checkClosed: true },
   notifications: { desktop: true, minScore: 75 },
   // runner 'builtin': the JobSpy inside the app when there is one; 'own': always the user's Python (pythonCommand).
@@ -548,8 +548,13 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
 
   // ---------- scores ----------
-  // parts: what the AI rated part by part, and blocker (scoring/formula.mjs); null for a score that has none.
-  const partsOf = row => { const kept = json(row.parts, null); return { parts: cleanParts(kept), blocker: kept?.blocker === true }; };
+  // parts: what the AI rated part by part, with blocker and its adjustment for a special statement in the posting
+  // (scoring/formula.mjs); null for a score that has none.
+  const partsOf = row => {
+    const kept = json(row.parts, null);
+    const adjust = cleanAdjust(kept?.adjust);
+    return { parts: cleanParts(kept), blocker: kept?.blocker === true, adjust, adjustReason: adjust ? String(kept?.adjustReason || '') : '' };
+  };
   const scoreRow = row => row && ({ postingId: row.posting_id, resumeId: row.resume_id, score: row.score, verdict: row.verdict,
     summary: row.summary, strengths: json(row.strengths, []), gaps: json(row.gaps, []), missingKeywords: json(row.missing_keywords, []),
     ...partsOf(row), provider: row.provider, model: row.model, effort: row.effort || null, createdAt: row.created_at });
@@ -560,7 +565,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       summary = excluded.summary, strengths = excluded.strengths, gaps = excluded.gaps, missing_keywords = excluded.missing_keywords, parts = excluded.parts,
       provider = excluded.provider, model = excluded.model, effort = excluded.effort, created_at = excluded.created_at`).run(
       postingIdValue, resumeId, result.score, result.verdict, result.summary, JSON.stringify(result.strengths || []),
-      JSON.stringify(result.gaps || []), JSON.stringify(result.missingKeywords || []), parts ? JSON.stringify({ ...parts, blocker: result.blocker === true }) : null,
+      JSON.stringify(result.gaps || []), JSON.stringify(result.missingKeywords || []), parts ? JSON.stringify({ ...parts, blocker: result.blocker === true, ...(cleanAdjust(result.adjust) ? { adjust: cleanAdjust(result.adjust), adjustReason: String(result.adjustReason || '').slice(0, 300) } : {}) }) : null,
       result.provider, result.model || null, result.effort || null, iso());
     return getScore(postingIdValue, resumeId);
   }
@@ -570,8 +575,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     transaction(db, () => {
       const update = q('UPDATE scores SET score = ?, verdict = ? WHERE posting_id = ? AND resume_id = ?');
       for (const row of q('SELECT posting_id, resume_id, score, verdict, parts FROM scores WHERE parts IS NOT NULL').all()) {
-        const { parts, blocker } = partsOf(row);
-        const total = totalScore(parts, { ...formula, blocker });
+        const { parts, blocker, adjust } = partsOf(row);
+        const total = totalScore(parts, { ...formula, blocker, adjust });
         if (total === null || (total === row.score && verdictFor(total) === row.verdict)) continue;
         update.run(total, verdictFor(total), row.posting_id, row.resume_id);
         changed += 1;

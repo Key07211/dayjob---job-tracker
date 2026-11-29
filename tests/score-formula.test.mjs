@@ -8,7 +8,8 @@ import { PassThrough, Writable } from 'node:stream';
 import { createApp } from '../server/app.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { settingsPatch } from '../server/validation.mjs';
-import { BANDS, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, SCORE_PARTS, capOf, cleanParts, formulaOf, shares, totalScore, verdictFor, weightsOf } from '../server/jobs/scoring/formula.mjs';
+import { ADJUST_LIMIT, BANDS, DEFAULT_ADJUST_MAX, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, SCORE_PARTS, adjustMaxOf, adjustWithin, capOf, cleanAdjust, cleanParts, formulaOf, shares, totalScore, verdictFor, weightsOf } from '../server/jobs/scoring/formula.mjs';
+import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, formulaText, normalizeScore } from '../server/jobs/scoring/prompt.mjs';
 import { createClaudeCliProvider } from '../server/jobs/scoring/claude-cli.mjs';
 import { memoryRepo } from './helpers.mjs';
 
@@ -56,8 +57,8 @@ test('parts, weights and the cap are read strictly', () => {
   assert.deepEqual(weightsOf({ skills: 50, experience: 'x', level: -3, domain: 0, education: 101, logistics: 2.5 }), { ...DEFAULT_WEIGHTS, skills: 50, domain: 0 });
   assert.deepEqual(weightsOf(Object.fromEntries(SCORE_PARTS.map(part => [part, 0]))), DEFAULT_WEIGHTS, 'weights that are all zero are no formula');
   assert.deepEqual([capOf(55), capOf('0'), capOf(101), capOf(undefined), capOf(12.5)], [55, 0, 39, 39, 39]);
-  assert.deepEqual(formulaOf({ scoreWeights: only('skills'), blockerCap: 20 }), { weights: only('skills'), cap: 20 });
-  assert.deepEqual(formulaOf(undefined), { weights: DEFAULT_WEIGHTS, cap: 39 });
+  assert.deepEqual(formulaOf({ scoreWeights: only('skills'), blockerCap: 20 }), { weights: only('skills'), cap: 20, adjustMax: 15 });
+  assert.deepEqual(formulaOf(undefined), { weights: DEFAULT_WEIGHTS, cap: 39, adjustMax: 15 });
 
   // Shares in percent: of the weights on their own, and of one score (a part that is not rated has none).
   assert.deepEqual(shares(DEFAULT_WEIGHTS), { skills: 30, experience: 25, level: 15, domain: 10, education: 10, logistics: 10 });
@@ -76,7 +77,7 @@ test('parts, weights and the cap are read strictly', () => {
 
 test('a changed formula works the kept scores out again, and asks no AI', () => {
   const { repo } = memoryRepo();
-  assert.deepEqual(formulaOf(repo.getSettings().ai), { weights: DEFAULT_WEIGHTS, cap: 39 });
+  assert.deepEqual(formulaOf(repo.getSettings().ai), { weights: DEFAULT_WEIGHTS, cap: 39, adjustMax: 15 });
   const resume = repo.addResume({ name: 'cv', mime: 'text/plain', size: 1, text: RESUME });
   const ids = ['a', 'b', 'c'].map(key => repo.upsertPosting(posting({ ...JOB, externalId: key, jobUrl: `https://nimbus.example/jobs/${key}` })).id);
   const base = { summary: 's', strengths: [], gaps: [], missingKeywords: [], provider: 'claude-cli' };
@@ -106,6 +107,66 @@ test('a changed formula works the kept scores out again, and asks no AI', () => 
   repo.updateSettings({ ai: { scoreWeights: DEFAULT_WEIGHTS, blockerCap: 39 } });
   assert.deepEqual([repo.getScore(ids[0], resume.id).score, repo.getScore(ids[0], resume.id).verdict], [82, 'good']);
   assert.equal(repo.getScore(ids[1], resume.id).score, 39);
+});
+
+// 公式仅作参考: the posting says something special, and the AI moves the total, within what the person allows.
+test('the formula is a reference: the AI may move a total, with a reason and within the range', () => {
+  assert.deepEqual([DEFAULT_ADJUST_MAX, ADJUST_LIMIT], [15, 30]);
+  // A weight of 0 hands its share to the others in proportion, exactly as a part the posting leaves out does.
+  const without = { ...DEFAULT_WEIGHTS, education: 0 };
+  assert.equal(totalScore(ALL, { weights: without }), totalScore({ ...ALL, education: null }));
+  assert.deepEqual(SCORE_PARTS.map(part => Math.round(shares(without)[part] * 10) / 10), [33.3, 27.8, 16.7, 11.1, 0, 11.1]);
+
+  assert.equal(totalScore(PARTS), 82);
+  assert.equal(totalScore(PARTS, { adjust: 6 }), 88);
+  assert.equal(totalScore(PARTS, { adjust: -10 }), 72);
+  assert.equal(totalScore(PARTS, { adjust: 25 }), 97, 'no further than the range (15 as it comes)');
+  assert.equal(totalScore(PARTS, { adjust: 25, adjustMax: 30 }), 100, 'and never past 100');
+  assert.equal(totalScore(PARTS, { adjust: 25, adjustMax: 0 }), 82, '0 keeps to the formula');
+  assert.equal(totalScore({ ...PARTS, skills: 0, experience: 0, level: 0 }, { adjust: -30, adjustMax: 30 }), 0);
+  assert.equal(totalScore(PARTS, { adjust: 15, blocker: true }), 39, 'an adjustment is no way round the cap');
+  assert.deepEqual([cleanAdjust('7'), cleanAdjust(4.6), cleanAdjust(99), cleanAdjust(-99), cleanAdjust(null), cleanAdjust(''), cleanAdjust('x'), cleanAdjust(true)], [7, 5, 30, -30, 0, 0, 0, 0]);
+  assert.deepEqual([adjustWithin(20, 15), adjustWithin(-20, 15), adjustWithin(5, 0), adjustWithin(undefined, 15)], [15, -15, 0, 0]);
+  assert.deepEqual([adjustMaxOf(undefined), adjustMaxOf(0), adjustMaxOf(30), adjustMaxOf(31), adjustMaxOf(-1), adjustMaxOf(''), adjustMaxOf(2.5)], [15, 0, 30, 15, 15, 15, 15]);
+
+  // What the AI is told and what its reply has to carry.
+  assert.ok(SCORE_SCHEMA.required.includes('adjust') && SCORE_SCHEMA.required.includes('adjust_reason'));
+  assert.match(SYSTEM_PROMPT, /a reference, not a rule/);
+  assert.equal(formulaText(), 'total = (30 x skills + 25 x experience + 15 x level + 10 x domain + 10 x education + 10 x logistics) / 100, then adjust. A part given -1 or weighted 0 is left out, and the others share its weight. adjust may be from -15 to 15.');
+  assert.match(formulaText({ weights: only('skills'), adjustMax: 0 }), /100 x skills \+ 0 x experience.*\/ 100.*keeps to the formula: give adjust 0/);
+  const prompt = buildUserPrompt({ resume: RESUME, posting: posting(JOB), language: 'en', formula: { weights: DEFAULT_WEIGHTS, cap: 39, adjustMax: 8 } });
+  assert.match(prompt, /<score_formula>\ntotal = \(30 x skills .* from -8 to 8\.\n<\/score_formula>/);
+  assert.ok(prompt.indexOf('<resume>') < prompt.indexOf('<score_formula>'), 'the resume still comes first');
+
+  const reply = { parts: { ...PARTS, education: -1 }, blocker: false, summary: 's', strengths: [], gaps: [], missing_keywords: [] };
+  const moved = normalizeScore({ ...reply, adjust: 6, adjust_reason: ' The posting says forecasting experience matters above all. ' });
+  assert.deepEqual([moved.score, moved.verdict, moved.adjust, moved.adjustReason], [88, 'strong', 6, 'The posting says forecasting experience matters above all.']);
+  assert.deepEqual([normalizeScore({ ...reply, adjust: 6, adjust_reason: '' }).score, normalizeScore({ ...reply, adjust: 6 }).adjust], [82, 0], 'no reason, no adjustment');
+  assert.deepEqual([normalizeScore({ ...reply, adjust: 0, adjust_reason: 'nothing special' }).adjustReason, normalizeScore(reply).adjust], ['', 0]);
+  const far = normalizeScore({ ...reply, adjust: -40, adjustReason: 'Open to career changers.' }, { adjustMax: 5 });
+  assert.deepEqual([far.score, far.adjust], [77, -30], 'what the AI gave is kept; what counts is what the person allows');
+  // A score written whole has no formula total to move.
+  assert.deepEqual([normalizeScore({ score: 70, verdict: 'good', summary: 's', adjust: 10, adjust_reason: 'x' }).score, normalizeScore({ score: 70, summary: 's', adjust: 10, adjust_reason: 'x' }).adjust], [70, 0]);
+
+  assert.deepEqual(settingsPatch({ ai: { scoreAdjust: 0 } }).ai, { scoreAdjust: 0 });
+  assert.throws(() => settingsPatch({ ai: { scoreAdjust: 31 } }), /adjust/i);
+  assert.throws(() => settingsPatch({ ai: { scoreAdjust: 2.5 } }), /adjust/i);
+
+  // Kept with the score, and worked out again when the range changes: no AI is asked.
+  const { repo } = memoryRepo();
+  assert.equal(repo.getSettings().ai.scoreAdjust, 15);
+  const resume = repo.addResume({ name: 'cv', mime: 'text/plain', size: 1, text: RESUME });
+  const id = repo.upsertPosting(posting(JOB)).id;
+  const kept = repo.saveScore(id, resume.id, { ...moved, provider: 'claude-cli' });
+  assert.deepEqual([kept.score, kept.adjust, kept.adjustReason, kept.parts], [88, 6, 'The posting says forecasting experience matters above all.', PARTS]);
+  repo.updateSettings({ ai: { scoreAdjust: 2 } });
+  assert.deepEqual([repo.getScore(id, resume.id).score, repo.getScore(id, resume.id).verdict, repo.getScore(id, resume.id).adjust], [84, 'good', 6]);
+  repo.updateSettings({ ai: { scoreAdjust: 0 } });
+  assert.equal(repo.getScore(id, resume.id).score, 82);
+  repo.updateSettings({ ai: { scoreAdjust: 30 } });
+  assert.equal(repo.getScore(id, resume.id).score, 88);
+  const plain = repo.saveScore(id, resume.id, { ...normalizeScore(reply), provider: 'claude-cli' });
+  assert.deepEqual([plain.score, plain.adjust, plain.adjustReason], [82, 0, '']);
 });
 
 test('a scorer\'s parts become a total with the weights in the settings', async () => {

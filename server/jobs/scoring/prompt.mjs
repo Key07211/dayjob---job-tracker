@@ -1,4 +1,4 @@
-import { SCORE_PARTS, cleanParts, totalScore, verdictFor } from './formula.mjs';
+import { DEFAULT_ADJUST_MAX, DEFAULT_WEIGHTS, SCORE_PARTS, cleanAdjust, cleanParts, totalScore, verdictFor } from './formula.mjs';
 
 export const VERDICTS = ['strong', 'good', 'stretch', 'weak'];
 
@@ -18,7 +18,7 @@ const PART_MEANS = {
 export const SCORE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['parts', 'blocker', 'summary', 'strengths', 'gaps', 'missing_keywords'],
+  required: ['parts', 'blocker', 'adjust', 'adjust_reason', 'summary', 'strengths', 'gaps', 'missing_keywords'],
   properties: {
     parts: {
       type: 'object',
@@ -28,6 +28,8 @@ export const SCORE_SCHEMA = {
       properties: Object.fromEntries(SCORE_PARTS.map(part => [part, { type: 'integer', description: PART_MEANS[part] }])),
     },
     blocker: { type: 'boolean', description: 'True only when a hard requirement stated in the posting is clearly unmet.' },
+    adjust: { type: 'integer', description: 'Points to add to (positive) or take from (negative) the formula\'s total, only for a special statement in the posting that the formula gets wrong; 0 otherwise.' },
+    adjust_reason: { type: 'string', description: 'One sentence naming the statement of the posting the adjustment rests on; empty when adjust is 0.' },
     summary: { type: 'string', description: 'Two or three sentences on the overall fit.' },
     strengths: { type: 'array', items: { type: 'string' }, description: 'Up to 5 concrete matches between resume and posting.' },
     gaps: { type: 'array', items: { type: 'string' }, description: 'Up to 5 requirements the resume does not show, including any work-authorization or seniority blockers.' },
@@ -38,7 +40,7 @@ export const SCORE_SCHEMA = {
 const MAX_DESCRIPTION = 24000;
 const MAX_RESUME = 24000;
 
-export const SYSTEM_PROMPT = `You are a careful, candid career advisor. You compare one candidate's resume with one job posting and rate the fit part by part. The app works the total out from your parts with the user's own weights, so give no total.
+export const SYSTEM_PROMPT = `You are a careful, candid career advisor. You compare one candidate's resume with one job posting and rate the fit part by part. The app works the total out from your parts with the user's own weights (given under score_formula), so give no total.
 
 Rate each part from 0 to 100: how well the resume meets what the posting requires of that kind.
 - skills: the required skills, tools and methods.
@@ -56,6 +58,8 @@ Scoring guide, for every part:
 Give a part -1 when the posting says nothing that bears on it (no degree named, no location rule); do not guess a number for it.
 
 Set blocker to true only when a hard requirement the posting states is clearly unmet: a statement such as "US citizenship required" or "no visa sponsorship" that the resume shows the candidate cannot meet, a required licence or clearance, a required degree, or a level the candidate is plainly not at. When the resume does not say (work authorization is often not on a resume), leave blocker false, lower logistics, and name it under gaps as something to check. List any blocker first under gaps.
+
+The formula is a reference, not a rule. When the posting itself says something special that the weights would get wrong, move the total with adjust: points to add (positive) or take away (negative), within the range score_formula gives. Use it when the posting names what matters most or least to it ("above all", "the key requirement", "a plus, not needed") and the weights say otherwise; when it states a preference, a bonus or a condition that none of the six parts carries; or when it describes an unusual kind of role (a rotation programme, one open to career changers, one that trains on the job) that makes the usual reading of a part too harsh or too kind. In adjust_reason say in one sentence which statement of the posting it rests on. Without such a statement adjust is 0 and adjust_reason is empty: it is not for a general impression, and it is never a way round a blocker.
 
 Weigh required qualifications above nice-to-haves. Base every point on what the resume actually says; never invent experience.
 
@@ -75,9 +79,16 @@ function postingText(posting) {
   return lines.filter(line => line !== null && line !== undefined && line !== false).join('\n');
 }
 
-export function buildUserPrompt({ resume, posting, language = 'zh' }) {
+// The formula as the AI is told it: the weights its parts are combined with, and how far it may move the total.
+export function formulaText({ weights = DEFAULT_WEIGHTS, adjustMax = DEFAULT_ADJUST_MAX } = {}) {
+  const sum = SCORE_PARTS.reduce((all, part) => all + weights[part], 0);
+  const range = adjustMax > 0 ? `adjust may be from -${adjustMax} to ${adjustMax}.` : 'The user keeps to the formula: give adjust 0 and an empty adjust_reason.';
+  return `total = (${SCORE_PARTS.map(part => `${weights[part]} x ${part}`).join(' + ')}) / ${sum}, then adjust. A part given -1 or weighted 0 is left out, and the others share its weight. ${range}`;
+}
+
+export function buildUserPrompt({ resume, posting, language = 'zh', formula }) {
   const write = language === 'en' ? 'Write summary, strengths and gaps in English.' : 'Write summary, strengths and gaps in Simplified Chinese; keep skill names and job terms in their original English.';
-  return `<resume>\n${resume.slice(0, MAX_RESUME)}\n</resume>\n\n<job_posting>\n${postingText(posting)}\n</job_posting>\n\nRate how well this resume fits this job. ${write}`;
+  return `<resume>\n${resume.slice(0, MAX_RESUME)}\n</resume>\n\n<job_posting>\n${postingText(posting)}\n</job_posting>\n\n<score_formula>\n${formulaText(formula)}\n</score_formula>\n\nRate how well this resume fits this job. ${write}`;
 }
 
 // A provider that enforces the reply shape itself (structured outputs,
@@ -89,18 +100,21 @@ function strings(value, limit) {
   return Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim().slice(0, 300)).slice(0, limit) : [];
 }
 
-// formula: { weights, cap } as the person set them (formula.mjs); the defaults without it. A reply with parts gets
+// formula: { weights, cap, adjustMax } as the person set them (formula.mjs); the defaults without it. A reply with parts gets
 // its total from them. One without (an analysis Claude wrote whole through MCP, an older shape) keeps its own score.
 export function normalizeScore(value, formula = {}) {
   if (!value || typeof value !== 'object') throw new Error('The AI reply is not a JSON object.');
   const parts = cleanParts(value.parts);
   const blocker = value.blocker === true;
-  const worked = totalScore(parts, { ...formula, blocker });
+  // An adjustment stands only with its reason, and only on a total the formula worked out.
+  const reason = String(value.adjust_reason ?? value.adjustReason ?? '').trim().slice(0, 300);
+  const adjust = parts && reason ? cleanAdjust(value.adjust) : 0;
+  const worked = totalScore(parts, { ...formula, blocker, adjust });
   const own = value.score === null || value.score === undefined || value.score === '' ? NaN : Math.round(Number(value.score));
   if (worked === null && !Number.isFinite(own)) throw new Error('The AI reply has no numeric score.');
   const score = worked ?? Math.max(0, Math.min(100, own));
   const verdict = worked === null && VERDICTS.includes(value.verdict) ? value.verdict : verdictFor(score);
-  return { score, verdict, parts, blocker, summary: String(value.summary || '').trim().slice(0, 1200),
+  return { score, verdict, parts, blocker, adjust, adjustReason: adjust ? reason : '', summary: String(value.summary || '').trim().slice(0, 1200),
     strengths: strings(value.strengths, 5), gaps: strings(value.gaps, 5), missingKeywords: strings(value.missing_keywords ?? value.missingKeywords, 8) };
 }
 

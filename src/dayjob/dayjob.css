@@ -1105,8 +1105,10 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .formula-bar, .part-bar { height: 8px; border-radius: 999px; background: var(--lo); overflow: hidden; min-width: 0; }
 .formula-bar i, .part-bar i { display: block; height: 100%; border-radius: inherit; background: var(--green); transition: width 180ms ease; }
 .formula-share, .part-share { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
-.formula-cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13.5px; }
+.formula-cap { display: flex; align-items: center; gap: 8px; font-size: 13.5px; line-height: 1.45; min-width: 0; }
 .formula-cap svg { color: var(--orange); flex: none; }
+.formula-cap > span { min-width: 0; overflow-wrap: anywhere; }
+.formula-cap input, .formula-cap .formula-unit { flex: none; }
 .formula-bands { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
 .score-formula .notice { margin: 0; }
 .formula-reset { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; margin-left: 0; font-size: 12.5px; }
@@ -1120,4 +1122,8 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .score-parts li.unrated .part-bar { background: transparent; border: 1px dashed var(--line-strong); }
 .part-blocker { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--orange); }
 .part-blocker svg { flex: none; margin-top: 2px; }
+.formula-adjust svg { color: var(--muted); }
+.part-adjust { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.part-adjust svg { flex: none; margin-top: 2px; }
+.part-adjust span { min-width: 0; }
 @media (prefers-reduced-motion: reduce) { .formula-bar i, .part-bar i { transition: none; } }

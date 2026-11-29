@@ -23,9 +23,9 @@ const settings = (ai = {}) => () => ({ ai: { provider: 'claude-cli', claudeComma
 
 test('score replies are validated and clamped', () => {
   // A reply with a total of its own (Claude through MCP, an older shape) keeps it; it has no parts.
-  assert.deepEqual(normalizeScore(RESULT), { score: 78, verdict: 'good', parts: null, blocker: false, summary: '匹配大部分要求。', strengths: ['Python'], gaps: ['No Spark'], missingKeywords: ['Spark'] });
+  assert.deepEqual(normalizeScore(RESULT), { score: 78, verdict: 'good', parts: null, blocker: false, adjust: 0, adjustReason: '', summary: '匹配大部分要求。', strengths: ['Python'], gaps: ['No Spark'], missingKeywords: ['Spark'] });
   // What the scorers are asked for: the parts. The total and the verdict are Dayjob's, from the weights.
-  assert.deepEqual(SCORE_SCHEMA.required, ['parts', 'blocker', 'summary', 'strengths', 'gaps', 'missing_keywords']);
+  assert.deepEqual(SCORE_SCHEMA.required, ['parts', 'blocker', 'adjust', 'adjust_reason', 'summary', 'strengths', 'gaps', 'missing_keywords']);
   assert.deepEqual(SCORE_SCHEMA.properties.parts.required, ['skills', 'experience', 'level', 'domain', 'education', 'logistics']);
   assert.equal(SCORE_SCHEMA.properties.score, undefined);
   const rated = normalizeScore({ ...PARTS_RESULT, score: 12, verdict: 'weak' });

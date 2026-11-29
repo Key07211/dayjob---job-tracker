@@ -139,7 +139,8 @@ If you had turned off "Score after each search" in 0.2.0 or earlier, you get "On
 From 0.53.0 the AI no longer gives one total. It rates six parts from 0 to 100 each (how much of what the posting requires of that kind the resume meets), and Dayjob works the total out with weights you set:
 
 ```
-total = Σ(weight × part) ÷ Σ weight      over the parts the posting speaks of
+total = Σ(weight × part) ÷ Σ weight      over the parts the posting speaks of that have a weight above 0
+total = total ± AI adjustment            when the posting says something special (the formula is a reference)
 total = min(total, cap)                  when a hard requirement is unmet
 ```
 
@@ -153,12 +154,13 @@ total = min(total, cap)                  when a hard requirement is unmet
 | Location & authorization | Location, onsite or remote rules, start date, work authorization | 10 |
 
 - **Where to change it**: the **AI scoring** card under Resume & AI has a **Score formula** block. Each weight is a whole number from 0 to 100 (they need not add up to 100; the share each one gets is shown beside it), saved with the card's **Save** button. **Restore the default weights** puts the table above back.
-- **A part the posting says nothing about is left out**: when a posting names no degree, Education is not rated, and the other parts share its weight.
-- **The cap for a hard requirement**: when the posting states a requirement you clearly cannot meet ("US citizenship required", "no visa sponsorship", a required licence or degree), the total is no more than the cap, 39 by default (a weak match). The cap can be changed; 100 means none. What the resume does not say (work authorization is often not on a resume) does not count as unmet: it only lowers Location & authorization, and is named under the gaps for you to check.
+- **A weight set to 0 goes to the other parts**: a part weighted 0 is left out, and the others share what it had in proportion to their own weights (with Education at 0, Skills goes from 30% to 33% and Experience from 25% to 28%). A part the posting says nothing about is treated the same way: when a posting names no degree, Education is not rated, and the other parts share its weight.
+- **The formula is a reference**: when the posting says something the weights cannot show (which requirement matters most, a stated preference or bonus, an unusual kind of role such as a rotation programme or one open to career changers), the AI adds or takes away a few points from what the formula gives and names the statement of the posting it rests on. Without such a statement it changes nothing, and an adjustment with no reason does not count. How far it may go is set below the formula: 15 points by default, 30 at most, and 0 keeps to the formula. A job's page says "The formula gives 82; the AI adds 6: …".
+- **The cap for a hard requirement**: when the posting states a requirement you clearly cannot meet ("US citizenship required", "no visa sponsorship", a required licence or degree), the total is no more than the cap, 39 by default (a weak match). The cap can be changed; 100 means none. The AI's adjustment cannot lift a total past it. What the resume does not say (work authorization is often not on a resume) does not count as unmet: it only lowers Location & authorization, and is named under the gaps for you to check.
 - **No scoring again after a change**: once saved, the scores you have are worked out again by the new formula, with no AI call and no allowance used. Scores from before 0.53.0 have no parts and stay as they are; score a job again to get its parts.
 - **Reading a score**: 85 and up is a strong match, 65 a good match, 40 a stretch, below 40 a weak match. These four bands are fixed.
 - A job's score card now lists the **Parts**: what each one got and the weight it has in this total; when a hard requirement is unmet it says what the parts come to and what the cap holds the total at.
-- When Claude writes its own analysis back through MCP (`dayjob_save_analysis`), parts make Dayjob work the total out by your formula; without them Claude's own total stands.
+- When Claude writes its own analysis back through MCP (`dayjob_save_analysis`), parts make Dayjob work the total out by your formula (an adjustment with its reason may come with them); without them Claude's own total stands.
 
 ### API spending and what is left
 
