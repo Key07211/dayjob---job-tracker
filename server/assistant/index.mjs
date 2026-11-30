@@ -249,7 +249,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     if (outcome.ok && outcome.undo) conversation.actions.set(callId, outcome.undo);
     live.turn.tools.push(record);
     live.emit({ type: 'tool', phase: 'done', id: callId, tool: toolView(conversation, record), changed: Boolean(outcome.changed), applied: Boolean(outcome.applied), ui: outcome.ui || null });
-    return { ok: outcome.ok, content, ...(stale ? { stale } : {}) };
+    // 看页面: a picture goes to the engine beside the words, and nowhere else (not on the record, not in the bill's text).
+    const image = outcome.ok && outcome.image?.data ? { data: outcome.image.data, mimeType: outcome.image.mimeType || 'image/jpeg' } : null;
+    return { ok: outcome.ok, content, ...(stale ? { stale } : {}), ...(image ? { image } : {}) };
   }
 
   // 跑腿 (helper.mjs, fill-plan.mjs): browser_fill_plan. The helper model carries the plan out in a conversation of

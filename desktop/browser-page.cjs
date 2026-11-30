@@ -1297,6 +1297,34 @@ function install(makeHidden, pickOption, makeOverlays) {
       return { scrollY: Math.round(scroller.scrollTop), scrollHeight: scroller.scrollHeight, viewportHeight: window.innerHeight };
     },
 
+    // 看页面: before a picture of the page is taken, every password, one-time-code and card field (secret) is
+    // painted over, so that its value is not in the picture; on: false takes the paint off again. The style the
+    // field had is kept on the field itself, so that a frame veiled twice (from the page and on its own) comes
+    // back as it was. -> { veiled: how many fields }
+    veil({ on = true } = {}) {
+      const KEY = 'data-dayjob-veil';
+      const PAINT = { color: 'transparent', '-webkit-text-fill-color': 'transparent', '-webkit-text-security': 'disc', 'text-shadow': 'none', 'caret-color': 'transparent',
+        background: '#8a8f98', 'background-image': 'none' };
+      let count = 0;
+      for (const root of roots().found) {
+        if (!on) {
+          for (const element of root.querySelectorAll(`[${KEY}]`)) {
+            const was = element.getAttribute(KEY);
+            if (was === '\u0000') element.removeAttribute('style'); else element.setAttribute('style', was);
+            element.removeAttribute(KEY);
+          }
+          continue;
+        }
+        for (const element of root.querySelectorAll('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]')) {
+          if (!secret(element)) continue;
+          count += 1;
+          if (!element.hasAttribute(KEY)) element.setAttribute(KEY, element.getAttribute('style') ?? '\u0000');
+          for (const [property, value] of Object.entries(PAINT)) element.style.setProperty(property, value, 'important');
+        }
+      }
+      return { veiled: count };
+    },
+
     // 读岗位: where a link in a list of jobs leads (the link itself, the one around it, or the one inside it).
     link({ ref }) {
       const element = find(ref);

@@ -16,7 +16,9 @@ export async function handleMcp({ request, response, body, tools, callTool }) {
       annotations: { readOnlyHint: tool.tier === 'read', destructiveHint: false, idempotentHint: tool.tier === 'read', openWorldHint: ['run_search', 'find_company_board', 'follow_company'].includes(tool.name) || tool.tier === 'browser' },
     }, async input => {
       const outcome = await callTool(tool.name, input);
-      return { content: [{ type: 'text', text: outcome.content }], ...(outcome.ok ? {} : { isError: true }) };
+      // 看页面: a picture is image content beside the words (the SDK's ImageContent: data in base64, mimeType).
+      return { content: [{ type: 'text', text: outcome.content }, ...(outcome.image ? [{ type: 'image', data: outcome.image.data, mimeType: outcome.image.mimeType }] : [])],
+        ...(outcome.ok ? {} : { isError: true }) };
     });
   }
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

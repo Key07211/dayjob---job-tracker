@@ -58,6 +58,9 @@ const SENDING_MS = 60 * 1000;
 // in a few seconds and the rest only the user can answer.
 const HUMAN_MS = 15 * 1000;
 // A page of another site inside the page that is such a check.
+// 看页面: the picture for the in-app assistant, at most this long on its longer side and this many pixels in all.
+const LOOK_SIDE = 1280;
+const LOOK_AREA = 1100000;
 const HUMAN_FRAMES = [[/^https:\/\/challenges\.cloudflare\.com\//i, 'Cloudflare Turnstile'], [/^https:\/\/(www\.)?(google\.com|recaptcha\.net)\/recaptcha\//i, 'reCAPTCHA'],
   [/^https:\/\/([a-z0-9-]+\.)?hcaptcha\.com\//i, 'hCaptcha'], [/^https:\/\/([a-z0-9-]+\.)?(arkoselabs|funcaptcha)\.com\//i, 'Arkose']];
 const APPLIED_NOTE_MS = 3 * 60 * 1000;
@@ -778,6 +781,30 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     try {
       return await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.${method}(${JSON.stringify(args)})` }]);
     } catch (error) { return fail(502, `The page could not be read: ${error.message}`); }
+  }
+  // 看页面: a picture of the page with its password, one-time-code and card fields painted over (veil in
+  // browser-page.cjs), in the page and in each of its frames; a frame that cannot be veiled means no picture.
+  // A frame that checks the visitor is a person gets no script of Dayjob's, and holds no such field.
+  async function veiledCapture(tab) {
+    const main = tab.view.webContents.mainFrame;
+    const frames = main.framesInSubtree.filter(frame => frame !== main && !frame.detached && !HUMAN_FRAMES.some(([address]) => address.test(frame.url)));
+    const inFrame = (frame, on) => frame.executeJavaScript(`${PAGE_SOURCE}.veil(${JSON.stringify({ on })})`).catch(() => null);
+    const unveil = async () => {
+      await page(tab, 'veil', { on: false }).catch(() => null);
+      await Promise.all(frames.map(frame => inFrame(frame, false)));
+    };
+    try {
+      const top = await page(tab, 'veil', { on: true });
+      const inner = await Promise.all(frames.map(frame => inFrame(frame, true)));
+      if (!top || inner.some(item => !item || typeof item.veiled !== 'number')) {
+        fail(409, 'No picture was taken: a part of the page could not be checked for password, code or card fields. Read the page instead.');
+      }
+      // Painted before it is captured.
+      await delay(80);
+      const image = await tab.view.webContents.capturePage();
+      if (image.isEmpty()) fail(502, 'The page could not be captured. Ask the user to restore the Dayjob window if it is minimized.');
+      return image;
+    } finally { await unveil(); }
   }
   async function settle(tab, wait = 250) {
     await delay(wait);
@@ -1853,8 +1880,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const tab = mine(context);
       await reveal(context);
       await delay(120);
-      const image = await tab.view.webContents.capturePage();
-      if (image.isEmpty()) fail(502, 'The page could not be captured. Ask the user to restore the Dayjob window if it is minimized.');
+      const image = await veiledCapture(tab);
       const scaled = image.getSize().width > 1280 ? image.resize({ width: 1280 }) : image;
       // A click at a point is a point of this picture: its size, the window's, and where the page stood.
       const { width, height } = scaled.getSize();
@@ -1862,6 +1888,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const position = await page(tab, 'position').catch(() => null);
       tab.shot = { width, height, view: { width: view.width, height: view.height }, documents: tab.documents, scrollY: position?.scrollY ?? 0 };
       return { image: scaled.toJPEG(72).toString('base64'), mimeType: 'image/jpeg', width, height, page: info(tab) };
+    },
+    // 看页面 (the in-app assistant's main model only, never the helper): one picture of the page as it shows,
+    // small enough for about 1,500 tokens (a picture costs about width × height / 750), with its password, code
+    // and card fields painted over.
+    async look(_input, context) {
+      if (context.by !== 'assistant' || context.helper) fail(404, 'No such browser action.');
+      const tab = mine(context);
+      await reveal(context);
+      await settle(tab, 0);
+      const image = await veiledCapture(tab);
+      const size = image.getSize();
+      const scale = Math.min(1, LOOK_SIDE / Math.max(size.width, size.height), Math.sqrt(LOOK_AREA / (size.width * size.height)));
+      const scaled = scale < 1 ? image.resize({ width: Math.max(1, Math.round(size.width * scale)), quality: 'good' }) : image;
+      const { width, height } = scaled.getSize();
+      return { image: scaled.toJPEG(70).toString('base64'), mimeType: 'image/jpeg', width, height, page: info(tab) };
     },
     // A click with the mouse: on an element by its ref, on what reads some words (text), or at a point of the
     // screenshot taken just before (x, y).

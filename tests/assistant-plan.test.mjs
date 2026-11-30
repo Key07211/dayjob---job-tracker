@@ -7,6 +7,7 @@ import { createApp } from '../server/app.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { fixture } from './helpers.mjs';
 import { HELPER_SYSTEM, HELPER_TOOLS } from '../server/assistant/helper.mjs';
+import { createApiEngine } from '../server/assistant/engine-api.mjs';
 
 // 跑腿 and 长列表: the main model plans, a helper model fills in, Dayjob's code checks; and a long list answers with
 // its closest options. No model is called: the engines are stand-ins that play their part.
@@ -417,4 +418,107 @@ test('on Claude Code the helper\'s process is offered only the helper\'s tools o
   const after = await fetch(`${url}/api/assistant/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer tok-helper' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
   assert.equal(after.status, 401);
+});
+
+// ---------- 看页面: a picture of the page, for the main model only ----------
+const PICTURE = Buffer.from('a stand-in for a small JPEG '.repeat(60)).toString('base64');
+const lookBrowser = () => fakeBrowser({ look: (input, context) => {
+  if (context.helper) throw Object.assign(new Error('No such browser action.'), { status: 404 });
+  return { image: PICTURE, mimeType: 'image/jpeg', width: 1280, height: 860 };
+} });
+
+test('browser_look gives the main model one picture beside a few words; the reply, the steps and the feedback keep only a line', async t => {
+  const browser = lookBrowser();
+  const { app, chat, call, engines } = await start({ browser });
+  t.after(() => app.close());
+  const { reply, id } = await chat('call:browser_look {}');
+  const got = last(engines);
+  assert.equal(got.ok, true);
+  assert.deepEqual(got.outcome.image, { data: PICTURE, mimeType: 'image/jpeg' });
+  assert.deepEqual(got.value, { page: PAGE, width: 1280, height: 860, note: 'The picture of the page is attached.' });
+  assert.ok(!got.content.includes(PICTURE), 'the words do not carry the picture');
+  assert.match(JSON.parse(got.outcome.stale).picture, /^An older picture of “Apply · Data Analyst” was here/);
+  assert.equal(reply.tools[0].label[1], 'Looked at the page');
+  assert.deepEqual(browser.calls.map(item => [item.action, item.context.helper]), [['look', undefined]]);
+  // Nothing kept holds it: the conversation (which a handover is made from), its steps, the feedback file.
+  const conversation = app.assistant.conversations.get(id);
+  assert.ok(!JSON.stringify(conversation.turns).includes(PICTURE));
+  assert.match(conversation.turns.at(-1).tools[0].summary, /An older picture/);
+  assert.ok(!JSON.stringify(app.repo.listSteps(id)).includes(PICTURE));
+  assert.ok(!JSON.stringify((await call('/api/assistant/feedback')).body).includes(PICTURE));
+  assert.ok(!JSON.stringify((await call(`/api/assistant/conversations/${id}`)).body || '').includes(PICTURE));
+});
+
+test('the helper is never offered browser_look, and cannot call it', async t => {
+  assert.ok(!HELPER_TOOLS.includes('browser_look'));
+  const browser = lookBrowser();
+  let tried = null;
+  const engine = playing(async ({ callTool, onStep, onText, model, tools }) => {
+    assert.ok(!tools.some(tool => tool.name === 'browser_look'));
+    onStep({ model, usage: HUSAGE });
+    tried = await callTool('browser_look', {});
+    onText('LEFT First name: not done');
+    return { usage: HUSAGE, model, rounds: 1 };
+  });
+  const { app, chat } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  assert.equal(tried.ok, false);
+  assert.match(JSON.parse(tried.content).error, /^The helper cannot use browser_look/);
+  assert.ok(!browser.calls.some(item => item.action === 'look'));
+});
+
+test('on Claude Code a picture is image content of the MCP result', async t => {
+  const browser = lookBrowser();
+  let base = '';
+  let answered = null;
+  const engine = scripted('claude-cli');
+  const tokens = new Map();
+  engine.conversationFor = token => tokens.get(token) || null;
+  engine.send = async ({ id, onStep, onText }) => {
+    tokens.set('tok-main', id);
+    onStep({ model: 'claude-opus-5-5', usage: USAGE });
+    answered = await fetch(`${base}/api/assistant/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer tok-main' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_look', arguments: {} } }) }).then(response => response.json());
+    onText('Seen.');
+    return { usage: USAGE, model: 'claude-opus-5-5', rounds: 1 };
+  };
+  const { app, url, chat } = await start({ browser, engines: withEngine(engine) });
+  base = url;
+  t.after(() => app.close());
+  await chat('look');
+  const content = answered.result.content;
+  assert.equal(content[0].type, 'text');
+  assert.ok(!content[0].text.includes(PICTURE));
+  assert.deepEqual(content[1], { type: 'image', data: PICTURE, mimeType: 'image/jpeg' });
+});
+
+test('on the Claude API a picture is an image block, and only the newest one stays once the cache has run out', async () => {
+  const requests = [];
+  const rounds = [
+    { content: [{ type: 'tool_use', id: 'p1', name: 'browser_look', input: {} }], stop_reason: 'tool_use' },
+    { content: [{ type: 'tool_use', id: 'p2', name: 'browser_look', input: {} }], stop_reason: 'tool_use' },
+    { content: [{ type: 'text', text: 'Seen twice.' }] },
+    { content: [{ type: 'text', text: 'Bye.' }] },
+  ];
+  let time = 1_000_000;
+  const engine = createApiEngine({ getSettings: () => ({ ai: { apiKey: 'sk-ant-test' } }), clock: () => time, createClient: () => ({ messages: { stream(body) {
+    requests.push(structuredClone(body));
+    const next = rounds.shift();
+    return { on() { return this; }, async finalMessage() { return { model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 5 }, stop_reason: 'end_turn', ...next }; } };
+  } } }) });
+  let n = 0;
+  const send = text => engine.send({ id: 'c1', text, system: 'Be brief.', model: '', tools: [{ name: 'browser_look', description: 'Look.', input_schema: { type: 'object', properties: {} } }],
+    onText() {}, onRound() {}, onThinking() {}, onDiscard() {},
+    callTool: async () => { n += 1; return { ok: true, content: `{"note":"picture ${n}"}`, stale: `{"picture":"An older picture ${n} was here."}`, image: { data: `${PICTURE}${n}`, mimeType: 'image/jpeg' } }; } });
+  await send('look twice');
+  const first = requests[1].messages.at(-1).content[0];
+  assert.deepEqual(first, { type: 'tool_result', tool_use_id: 'p1', content: [{ type: 'text', text: '{"note":"picture 1"}' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: `${PICTURE}1` } }] });
+  // Within the reply nothing is cut (the cache would be lost): both pictures are there.
+  assert.equal(JSON.stringify(requests[2].messages).split('"type":"image"').length - 1, 2);
+  time += 6 * 60 * 1000;
+  await send('thanks');
+  const held = requests[3].messages.flatMap(message => (Array.isArray(message.content) ? message.content : [])).filter(block => block.type === 'tool_result');
+  assert.deepEqual(held.map(block => (typeof block.content === 'string' ? block.content : 'image')), ['{"picture":"An older picture 1 was here."}', 'image']);
 });
