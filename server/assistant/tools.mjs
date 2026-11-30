@@ -691,8 +691,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
     {
       name: 'browser_upload_resume', tier: 'browser', view: 'browser',
-      description: 'Attach a resume to the application form on the current page, also into a field hidden behind an “Attach” button or in a form embedded from another site. Dayjob puts the '
-        + 'file in; you get its name and the field\'s label, never the file. Without resumeId it is the resume matched to the posting from open_application, else the one that fits the page. '
+      description: 'Attach a resume to the application form on the current page, also into a field hidden behind an “Attach” button or in a form embedded from another site, and on a form '
+        + 'with no file field that takes the file through its own upload button or drop box (Dayjob presses the button and hands the file over; no file dialog shows). Dayjob puts the '
+        + 'file in; you get its name and the field\'s label, never the file. When it answers that the user has to choose the file themselves, stop and ask them; do not send the form without it. Without resumeId it is the resume matched to the posting from open_application, else the one that fits the page. '
         + 'Only resumes whose file Dayjob keeps can be attached (hasFile in list_resumes). It never submits.',
       shape: { resumeId: id.optional() },
       label: (input, result) => [`附上简历：${short(result.uploaded.resume, 40)}`, `Attached the resume: ${short(result.uploaded.resume, 40)}`],
@@ -714,7 +715,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'Attach a transcript to the application form on the current page, into the field that asks for one (“Transcript”, “Academic record”, 成绩单), also when it is hidden '
         + 'behind a button or in a form embedded from another site. Dayjob puts the PDF in; you get its name and the field\'s label, never the file. Without transcriptIds Dayjob picks one: '
         + 'the only one there is, else the one whose note or name says what the field asks for (a level of study, a school), else the one the user marked as the default. Give '
-        + 'transcriptIds (from list_transcripts) when the form says which one it wants and Dayjob could not know; several only for a field that takes several files. It never submits.',
+        + 'transcriptIds (from list_transcripts) when the form says which one it wants and Dayjob could not know; several only for a field that takes several files. A form that takes the file through its own upload button is handled as in '
+        + 'browser_upload_resume. It never submits.',
       shape: { transcriptIds: z.array(id).min(1).max(4).optional() },
       label: (input, result) => [`附上成绩单：${short(result.uploaded.transcripts.map(item => item.name).join('、'), 40)}`, `Attached the transcript: ${short(result.uploaded.transcripts.map(item => item.name).join(', '), 40)}`],
       async run(input, context) {
@@ -725,13 +727,16 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_sign_in', tier: 'browser', view: 'browser',
       description: 'Ask Dayjob to sign in on the page open in the Dayjob browser, with the sign-in the user\'s password vault has for this site. Dayjob fills it in on this computer; you learn '
-        + 'only how it went (status), never a user name or a password, and you never type one yourself. One try per site: after "failed" the user signs in themselves.',
+        + 'only how it went (status), never a user name or a password, and you never type one yourself. One try per site: after "failed" the user signs in themselves, unless the result says '
+        + 'sharedPortal (a portal many employers share, where the refused sign-in may be for another employer): then do what its "what" says.',
       shape: {},
       label: (input, result) => SIGN_IN[result.status][1](result.site || '…'),
       async run(input, context) {
         const outcome = await inBrowser('signin', {}, context);
         const known = SIGN_IN[outcome.status] ? outcome.status : 'unavailable';
-        return { result: { status: known, site: outcome.site, what: SIGN_IN[known][0], page: outcome.page }, ...(known === 'signed-in' ? { step: 'login' } : {}) };
+        // On a portal many employers share, a refused sign-in may have been another employer's: the browser says what is open then.
+        const shared = known === 'failed' && outcome.sharedPortal === true && typeof outcome.note === 'string';
+        return { result: { status: known, site: outcome.site, ...(shared ? { sharedPortal: true } : {}), what: shared ? outcome.note : SIGN_IN[known][0], page: outcome.page }, ...(known === 'signed-in' ? { step: 'login' } : {}) };
       },
     },
     {

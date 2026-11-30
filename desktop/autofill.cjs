@@ -893,6 +893,37 @@ function pickFileField(fields, want = 'resume') {
   return left.length === 1 && plain.length === 1 ? left[0] : null;
 }
 
+// 上传按钮. The place (from the page's uploaders(): a button that asks for a file, a box that takes a dropped one)
+// a file of this kind goes to, or null. The button's own words decide before the words around it, and a place that
+// says it is for something else is never taken. loose: a place that says nothing either way is taken for the
+// resume when it is the page's only one (asked for by name only; nothing is pressed on a guess while a form is
+// being filled in).
+function pickUploader(spots, want = 'resume', { loose = false } = {}) {
+  const wanted = FILE_WORDS[want];
+  const others = Object.entries(FILE_WORDS).filter(([key]) => key !== want).map(([, words]) => words);
+  const other = text => others.some(words => words.test(text)) || OTHER_FILE.test(text);
+  let best = null;
+  const plain = [];
+  for (const spot of Array.isArray(spots) ? spots : []) {
+    const own = plainWords(spot.name);
+    const about = plainWords(spot.about);
+    let score = 0;
+    if (wanted.test(own)) score = 5;
+    else if (other(own)) score = -5;
+    else if (wanted.test(about) && !other(about)) score = 3;
+    else if (other(about) && !wanted.test(about)) score = -5;
+    if (score === 0) plain.push(spot);
+    if (score > 0 && score > (best?.score ?? 0)) best = { spot, score };
+  }
+  if (best) return best.spot;
+  return loose && want === 'resume' && spots.length === 1 && plain.length === 1 ? plain[0] : null;
+}
+// A file's name as a file of the computer may be called: what a folder cannot hold is taken out.
+function safeFileName(name, fallback = 'file') {
+  const text = String(name || '').normalize('NFC').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/ \./g, '.').replace(/^[ .]+|[ .]+$/g, '').slice(-120).trim();
+  return text && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(text) ? text : fallback;
+}
+
 // Whether a field's accept list (".pdf,.docx,application/pdf", "image/*", or nothing) takes this file.
 function acceptsFile(accept, { name = '', mime = '' }) {
   const items = String(accept || '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
@@ -907,4 +938,4 @@ function autofillScript(name, method, args) {
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, safeFileName, acceptsFile, isTrap };

@@ -419,6 +419,27 @@ const FABRIC_UPLOAD_PAGE = `<!doctype html><html lang="en"><head><meta charset="
 <script>const got = {}; for (const input of document.querySelectorAll('input[type=file]')) input.addEventListener('change', () => {
 got[input.dataset.kind] = [...input.files].map(file => file.name + '|' + file.size).join('+'); document.getElementById('got').textContent = JSON.stringify(got); });</script></body></html>`;
 
+// A form with no file field in it at all, the way Google's application form is made: the résumé's button makes
+// the field when it is pressed and asks the computer's file dialog for it. Beside it a box that says files can be
+// dropped on it, and a second upload, for a transcript, whose button only says "Upload". kind: 'button' (the
+// buttons ask for the dialog), 'zone' (no buttons; the box takes what is dropped on it), 'closed' (the buttons do
+// nothing a file could be given to, and the box takes nothing). The page writes down what it got and shows the
+// file's name, as such forms do.
+const BUTTON_UPLOAD_PAGE = kind => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Button Co</title></head>
+<body><h1>Apply for Data Analyst</h1><form action="/applied" method="get"><label>First name <input id="first" name="first" required></label>
+<div class="field"><p>Upload your résumé*</p><div id="zone"><p>Drag and drop your résumé</p><p>or</p><button id="browse" type="button">Browse for résumé</button><p>PDF or DOCX, up to 2 MB</p></div><p id="shown"></p></div>
+<div class="field"><p>Transcript (optional)</p><div><button id="browse2" type="button">Upload</button></div><p id="shown2"></p></div>
+<p id="got"></p><p id="got2"></p><p id="asked">0</p><button>Send application</button></form>
+<script>const kind = '${kind}';
+const take = async (file, got, shown) => { document.getElementById(got).textContent = file.name + '|' + file.size + '|' + (await file.text()).slice(0, 8); document.getElementById(shown).textContent = file.name; };
+const ask = (got, shown) => () => { document.getElementById('asked').textContent = String(Number(document.getElementById('asked').textContent) + 1);
+  if (kind === 'closed') return;
+  const input = document.createElement('input'); input.type = 'file'; input.addEventListener('change', () => { if (input.files[0]) take(input.files[0], got, shown); }); input.click(); };
+if (kind === 'zone') { document.getElementById('browse').remove(); document.getElementById('browse2').closest('.field').remove();
+  const zone = document.getElementById('zone'); zone.addEventListener('dragover', event => event.preventDefault());
+  zone.addEventListener('drop', event => { event.preventDefault(); const file = event.dataTransfer.files[0]; if (file) take(file, 'got', 'shown'); });
+} else { document.getElementById('browse').addEventListener('click', ask('got', 'shown')); document.getElementById('browse2').addEventListener('click', ask('got2', 'shown2')); }</script></body></html>`;
+
 // Questions with choices, drawn the ways application forms draw them: the real radio button see-through and stretched
 // over its own label; shrunk to a dot beside a label that stands in for it; lying under a picture of itself; and a
 // checkbox under its label. Then two ordinary fields that carry a hint meant for passwords and codes (sites put it
@@ -1020,6 +1041,17 @@ const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><
 const SIGNUP_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Create account · Smoke Co</title></head>
 <body><h1>Create account</h1><form action="/signed-in" method="post"><label>Email <input name="email" type="email"></label>
 <label>Password <input name="password" type="password"></label> <label>Confirm password <input name="confirm" type="password"></label> <button>Create account</button></form></body></html>`;
+// A hiring portal that many employers share (see scopeOf in vault.cjs): one host, the employer told by company=
+// in the address on the way in and by nothing in the addresses after that. Its sign-in form checks its boxes the
+// moment the mouse goes down outside them, and the message that brings pushes the "Create an account" link from
+// under the mouse: the first click on it ends beside it. The portal refuses the one password that is another
+// employer's (see the POST route).
+const SHARED_LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in · Shared Careers</title></head>
+<body><h1>Sign in</h1><form action="/portal-signin" method="post"><label>Email <input name="email" type="email" autocomplete="username"></label>
+<label>Password <input name="password" type="password" autocomplete="current-password"></label> <button>Sign in</button></form>
+<p id="check" style="display:none;height:70px">Enter your email address and your password.</p>
+<p><a id="create" href="/signup">Create an account</a></p>
+<script>document.addEventListener('mousedown', event => { if (!event.target.closest('form')) document.getElementById('check').style.display = 'block'; }, true);</script></body></html>`;
 // 邮箱验证码: a page that waits for a code it sent by mail (one box, or a row of boxes that take a character each),
 // one whose code comes by text message, and one whose only "codes" are a promo code and a postal code.
 const VERIFY_PAGE = kind => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${kind === 'sms' ? 'Verify your phone' : 'Verify your email'} · Smoke Co</title></head>
@@ -1061,11 +1093,13 @@ async function smokeBrowser(token) {
       request.on('data', chunk => { body += chunk; });
       request.on('end', () => {
         const form = new URLSearchParams(body);
+        if (url.pathname === '/portal-signin' && form.get('password') === 'Other-pass!') return void response.end(SHARED_LOGIN_PAGE);
         response.end(`<!doctype html><title>Signed in</title><h1>Signed in as ${escape(form.get('email'))}</h1><p>${(form.get('password') || '').length}-character password</p>`);
       });
       return undefined;
     }
     if (url.pathname === '/login') return response.end(LOGIN_PAGE);
+    if (url.pathname === '/career') return response.end(SHARED_LOGIN_PAGE);
     if (url.pathname === '/signup') return response.end(SIGNUP_PAGE);
     if (url.pathname === '/verify') return response.end(VERIFY_PAGE(url.searchParams.get('kind') || 'one'));
     if (url.pathname === '/checkout') return response.end(CHECKOUT_PAGE);
@@ -1093,6 +1127,7 @@ async function smokeBrowser(token) {
     // The answer of whatever reads a resume: it takes its time.
     if (url.pathname === '/parsed') return void setTimeout(() => response.end('{}'), 1200);
     if (url.pathname === '/upload-fabric') return response.end(FABRIC_UPLOAD_PAGE);
+    if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
     if (url.pathname === '/applied') return response.end(`<!doctype html><title>Applied</title><h1>Thank you for applying, ${escape(url.searchParams.get('first'))}</h1>`);
     return response.end(url.pathname === '/submitted'
       ? `<!doctype html><title>Submitted</title><h1>Thanks ${escape(url.searchParams.get('name'))}</h1><p>Source: ${escape(url.searchParams.get('source'))}</p>`
@@ -1390,6 +1425,43 @@ async function smokeBrowser(token) {
     const trapBox = fabric.elements.find(item => item.name === '请将此栏留空');
     steps.trapLeftEmpty = trapBox?.trap === true && (await post('type', { ref: trapBox.ref, text: 'Smoke' })).status === 409
       && (await fabricPage.executeJavaScript("document.getElementById('hp').value")) === '';
+    // 上传按钮: a form with no file field at all (see BUTTON_UPLOAD_PAGE). The résumé's button is pressed with the
+    // dialog held back, and the field it made is handed the kept file; the transcript goes the same way through a
+    // button that only says "Upload", told by the line over it. A second go finds the file's name on the page and
+    // adds nothing. The copies handed over lie in folders of their own, which go when the tabs are closed.
+    const handedFolders = () => fs.readdirSync(require('node:os').tmpdir()).filter(name => /^dayjob-upload-/.test(name));
+    const handedBefore = handedFolders();
+    const uploadPageAt = route => window.contentView.children.find(child => child.webContents?.getURL().startsWith(`${base}${route}`)).webContents;
+    const wrote = (contents, id) => contents.executeJavaScript(`document.getElementById('${id}').textContent`);
+    const resumeGot = `Smoke Resume.txt|${Buffer.byteLength(resumeText)}|${resumeText.slice(0, 8)}`;
+    await call('open', { url: `${base}/upload-button` });
+    const buttonPage = uploadPageAt('/upload-button');
+    const byChooser = await call('upload');
+    steps.uploadByChooser = byChooser.uploaded.resume === 'Smoke Resume.txt' && byChooser.uploaded.field === 'Browse for résumé' && /own upload button/.test(byChooser.uploaded.through || '')
+      && !byChooser.check && (await wrote(buttonPage, 'got')) === resumeGot && (await wrote(buttonPage, 'asked')) === '1'
+      && (await post('upload')).status === 409 && (await wrote(buttonPage, 'asked')) === '1';
+    const transcriptByChooser = await call('transcript');
+    steps.transcriptByChooser = transcriptByChooser.uploaded.transcripts[0]?.name === 'Smoke Transcript.pdf' && /own upload button/.test(transcriptByChooser.uploaded.through || '')
+      && (await wrote(buttonPage, 'got2')) === `Smoke Transcript.pdf|${pdf('one').length}|%PDF-1.4` && (await wrote(buttonPage, 'got')) === resumeGot;
+    const handedNow = handedFolders().filter(name => !handedBefore.includes(name));
+    // A page that only takes a file dropped on it: the file is dropped there, and counts once its name shows.
+    await call('open', { url: `${base}/upload-zone` });
+    const byDrop = await call('upload');
+    steps.uploadByDrop = byDrop.uploaded.resume === 'Smoke Resume.txt' && /dropped/.test(byDrop.uploaded.through || '') && (await wrote(uploadPageAt('/upload-zone'), 'got')) === resumeGot;
+    // A page whose button cannot be answered and whose box takes nothing: whoever asked is told which button the
+    // user has to press and which file to choose, and a form that could otherwise be sent is not sent without it.
+    await call('open', { url: `${base}/upload-closed` });
+    const closedPage = uploadPageAt('/upload-closed');
+    const handOver = await post('upload');
+    const handOverSaid = (await handOver.json()).error || '';
+    const closedFill = await browser.autofill({ submit: true });
+    steps.uploadByHand = handOver.status === 409 && handOverSaid.includes('click “Browse for résumé” in the Dayjob window and choose “Smoke Resume.txt”')
+      && closedFill.resume?.reason === 'by-hand' && /Do not send the form without it/.test(closedFill.resume.note || '') && closedFill.resume.needed === true
+      && closedFill.transcript?.reason === 'by-hand' && closedFill.transcript.needed === false && /go on without it/.test(closedFill.transcript.note || '')
+      && closedFill.filled.some(item => item.key === 'firstName') && closedFill.submitted === false && closedPage.getURL().startsWith(`${base}/upload-closed`)
+      && (await wrote(closedPage, 'got')) === '';
+    browser.command('closeAll');
+    steps.uploadCopiesCleared = handedNow.length === 2 && !handedFolders().some(name => handedNow.includes(name));
     for (const item of transcriptList) await send(`/api/transcripts/${item.id}`, 'DELETE');
     steps.transcriptsGone = !fs.existsSync(path.join(dataDir, 'transcripts', 'Smoke Transcript.pdf')) && !fs.existsSync(path.join(dataDir, 'transcripts', 'Put By Hand.pdf'));
     await send(`/api/resumes/${kept.id}`, 'DELETE');
@@ -1518,6 +1590,34 @@ async function smokeBrowser(token) {
     await browser.agent('open', { url: `${elsewhere}/login` }, byAssistant);
     steps.signupOnlyNew = again.status === 'has-account' && leftEmpty && (await browser.agent('signup', {}, handedOver)).status === 'login'
       && (await newBoxes(`${elsewhere}/login`)).join('') === '' && !vault.has('other.localhost', 'asst@example.com');
+    // 共用网址的招聘门户: one host for many employers (see SHARED_LOGIN_PAGE). The vault has a sign-in for the host
+    // with no employer on record, which is another employer's. Tried on this employer's part it is refused, and
+    // the answer says an account may be made here. The link to the sign-up form is pressed a second time when the
+    // page moves it from under the first press. The new account is kept for this employer's part beside the old
+    // sign-in, under the same email, though the sign-up page's address no longer names the employer; and it is
+    // the one used there from then on, while another employer's part never gets it.
+    vault.save({ site: 'portal.localhost', username: 'asst@example.com', password: 'Other-pass!' });
+    const sharedPortalAt = `http://portal.localhost:${site.address().port}`;
+    await browser.agent('open', { url: `${sharedPortalAt}/career?company=Acme` }, byAssistant);
+    const sharedFirst = await browser.agent('signin', {}, byAssistant);
+    steps.sharedRefused = sharedFirst.status === 'failed' && sharedFirst.sharedPortal === true && /browser_sign_up/.test(sharedFirst.note || '') && !/Other-pass|asst@example/.test(JSON.stringify(sharedFirst));
+    const sharedPage = await browser.agent('read', {}, byAssistant);
+    const sharedLink = await browser.agent('click', { ref: sharedPage.elements.find(item => item.name === 'Create an account').ref }, byAssistant);
+    steps.linkPressedTwice = sharedLink.clicked.pressedTwice === true && sharedLink.page.url === `${sharedPortalAt}/signup`;
+    const sharedSignupPage = await browser.agent('read', {}, byAssistant);
+    await browser.agent('type', { ref: sharedSignupPage.elements.find(item => item.name === 'Email').ref, text: 'asst@example.com' }, byAssistant);
+    const sharedMade = await browser.agent('signup', {}, handedOver);
+    const sharedKept = vault.list().entries.filter(entry => entry.site === 'portal.localhost');
+    const sharedId = vault.has('portal.localhost', 'asst@example.com', 'company=acme');
+    steps.sharedSignup = sharedMade.status === 'set' && sharedKept.length === 2 && sharedKept.filter(entry => entry.scope === 'company=acme' && entry.made).length === 1
+      && sharedKept.filter(entry => !entry.scope && !entry.made).length === 1 && Boolean(sharedId) && vault.password(sharedId).length === 20;
+    await browser.agent('open', { url: `${sharedPortalAt}/career?company=acme` }, byAssistant);
+    const sharedIn = await browser.agent('signin', {}, byAssistant);
+    steps.sharedSignedIn = sharedIn.status === 'signed-in' && await until(() => signedInAs('asst@example.com', `${sharedPortalAt}/portal-signin`), 5000)
+      && (await pageAt(`${sharedPortalAt}/portal-signin`).executeJavaScript('document.body.innerText')).includes('20-character password');
+    await browser.agent('open', { url: `${sharedPortalAt}/career?company=other` }, byAssistant);
+    const sharedThere = await browser.agent('signin', {}, byAssistant);
+    steps.sharedOther = sharedThere.status === 'failed' && sharedThere.sharedPortal === true && !(await signedInAs('asst@example.com', `${sharedPortalAt}/portal-signin`));
     // 邮箱验证码: asked by the assistant, Dayjob says whether the page waits for a code sent by mail (in manual
     // confirm the user is asked before any mail is read, and a "no" stops it), and types the code it is given into
     // the one box or across the row of boxes. A code that does not fit is not typed, a box that holds something is
@@ -1866,7 +1966,7 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'uploadByDrop', 'uploadByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
