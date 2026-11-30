@@ -336,7 +336,7 @@ function Passwords({ login, autoLogin, openItem }) {
         <ul className="assist-accounts">
           {login.accounts.map(account => (
             <li key={account.id}>
-              <KeyRound size={13} /><span>{account.username}</span>
+              <KeyRound size={13} /><span>{account.username}{account.scope ? <small> {t('这家公司的', 'for this employer')}</small> : null}</span>
               {login.filled === account.id ? <em className="chip">{t('已填入', 'Filled in')}</em>
                 : login.form === 'login' ? <button className="link" onClick={() => fill(account.id)}>{autoLogin !== false ? t('登录', 'Sign in') : t('填入', 'Fill in')}</button> : null}
             </li>

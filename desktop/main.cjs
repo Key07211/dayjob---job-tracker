@@ -1456,7 +1456,8 @@ async function smokeBrowser(token) {
     const handOverSaid = (await handOver.json()).error || '';
     const closedFill = await browser.autofill({ submit: true });
     steps.uploadByHand = handOver.status === 409 && handOverSaid.includes('click “Browse for résumé” in the Dayjob window and choose “Smoke Resume.txt”')
-      && closedFill.resume?.reason === 'by-hand' && /Do not send the form without it/.test(closedFill.resume.note || '') && closedFill.transcript?.reason === 'by-hand'
+      && closedFill.resume?.reason === 'by-hand' && /Do not send the form without it/.test(closedFill.resume.note || '') && closedFill.resume.needed === true
+      && closedFill.transcript?.reason === 'by-hand' && closedFill.transcript.needed === false && /go on without it/.test(closedFill.transcript.note || '')
       && closedFill.filled.some(item => item.key === 'firstName') && closedFill.submitted === false && closedPage.getURL().startsWith(`${base}/upload-closed`)
       && (await wrote(closedPage, 'got')) === '';
     browser.command('closeAll');

@@ -368,7 +368,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // 上传按钮, the last way (see giveFile): what whoever asked is told when the page's own button could not be
   // answered for the user. The file's name is Dayjob's; the button's words are the page's.
   const byHand = (outcome, file, kind) => `This page takes the ${kind} only through its own ${outcome.button ? `button “${outcome.button}”` : 'upload box'}, and Dayjob could not hand it the file (neither through the file dialog nor by dropping it). `
-    + `Stop here and ask the user to ${outcome.button ? `click “${outcome.button}”` : 'click that box'} in the Dayjob window and choose “${file || `their ${kind}`}” themselves; when they say it is in, read the page again and go on. Do not send the form without it, and do not try to click the button yourself.`;
+    + (outcome.needed === false
+      ? `The form does not say it requires one: go on without it, and tell the user that they can ${outcome.button ? `click “${outcome.button}”` : 'click that box'} in the Dayjob window and choose “${file || `their ${kind}`}” themselves before the form is sent. Do not try to click the button yourself.`
+      : `Stop here and ask the user to ${outcome.button ? `click “${outcome.button}”` : 'click that box'} in the Dayjob window and choose “${file || `their ${kind}`}” themselves; when they say it is in, read the page again and go on. Do not send the form without it, and do not try to click the button yourself.`);
   const viaOf = outcome => (outcome.via ? { through: outcome.via === 'chooser' ? 'the page\'s own upload button' : 'dropped on the page\'s upload box' } : {});
   const NOT_SHOWN = 'The page took the file but does not show its name. Read the page to see that it is there before sending.';
   const SHARED_PORTAL_NOTE = 'This portal serves many employers from one address, and the saved sign-in that was refused has no employer on record: it may be the user\'s account with another employer there. '
@@ -501,7 +503,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!vault) return null;
     // A locked vault still fills; only passwords saved before 0.20.0 wait for the vault password to be typed once.
     const locked = !vault.fillable();
-    const accounts = login.site && !locked ? vault.forHost(login.site, login.scope).map(({ id, username }) => ({ id, username })) : [];
+    // scope: on a shared portal, the sign-in saved for this employer's part (beside one with no employer on record).
+    const accounts = login.site && !locked ? vault.forHost(login.site, login.scope).map(({ id, username, scope }) => ({ id, username, ...(login.scope && scope ? { scope: true } : {}) })) : [];
     // While they wait, only whether anything is saved at all, for the strip that asks to open the vault.
     // closed: the vault itself is locked, so keeping a new password asks for the vault password first.
     return { site: login.site, form: login.form, accounts, filled: login.filled, locked, stored: locked && vault.list().count > 0, closed: vault.locked(),
@@ -1270,6 +1273,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     try { spots = await page(tab, 'uploaders'); } catch { return null; }
     return pickUploader(Array.isArray(spots) ? spots : [], want, { loose });
   }
+  // Whether the form wants the file: what the words around the place say. A resume is wanted unless they call it
+  // optional; any other file only when they say so.
+  const neededFile = (spot, want) => {
+    const said = `${spot.name} ${spot.about}`;
+    const optional = /\boptional\b|if (available|applicable)|选填|可选|非必填/i.test(said);
+    return !optional && (want === 'resume' || /\*|\brequired\b|必填/i.test(said));
+  };
   const namesOf = files => files.flatMap(file => [file.name, safeFileName(file.name, '')]).filter(Boolean);
   async function fileShown(tab, files, wait = 0) {
     const until = Date.now() + wait;
@@ -1340,7 +1350,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const files = picked.transcripts.map(item => transcripts.file(item.id)).filter(Boolean);
       if (files.length !== picked.transcripts.length) return { attached: false, reason: 'no-transcript', field, others: picked.others || [] };
       const done = await taken(tab, () => giveFile(tab, spot, files));
-      if (!done.attached) return { attached: false, reason: done.reason, field, button: spot.ref ? spot.name : '', transcripts: picked.transcripts, others: picked.others || [] };
+      if (!done.attached) return { attached: false, reason: done.reason, field, button: spot.ref ? spot.name : '', needed: neededFile(spot, 'transcript'), transcripts: picked.transcripts, others: picked.others || [] };
       return { attached: true, field, via: done.via, shown: done.shown, transcripts: picked.transcripts, by: picked.reason, others: picked.others || [] };
     }
     const field = fieldName(target) || 'Transcript';
@@ -1374,7 +1384,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (!file) return { attached: false, reason: 'no-file', field };
       const done = await taken(tab, () => giveFile(tab, spot, [file]));
       const told = { field, resume: { id: file.id, name: file.name }, ...(picked.better ? { better: picked.better } : {}) };
-      if (!done.attached) return { attached: false, reason: done.reason, button: spot.ref ? spot.name : '', ...told };
+      if (!done.attached) return { attached: false, reason: done.reason, button: spot.ref ? spot.name : '', needed: neededFile(spot, 'resume'), ...told };
       return { attached: true, via: done.via, shown: done.shown, by: picked.reason, ...(picked.posting ? { posting: picked.posting } : {}), ...told };
     }
     const field = fieldName(target) || 'Resume';
@@ -1451,7 +1461,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         ? { transcript: transcript.reason === 'by-hand' ? { ...transcript, note: byHand(transcript, (transcript.transcripts || []).map(item => item.name).join('”, “'), 'transcript') } : transcript } : {}),
       optionalLeft: fields.filter(field => !field.required && !field.filled && field.kind !== 'checkbox' && !isTrap(field)).length, submitted: false };
     // A file the page wants from the user's own hand is still missing: the form is not sent without it.
-    const waits = attachment?.reason === 'by-hand' || transcript?.reason === 'by-hand';
+    const waits = [attachment, transcript].some(item => item?.reason === 'by-hand' && item.needed !== false);
     if (!submit || left.length || waits) return { ...outcome, page: info(tab) };
     // The form's button is in the frame that holds most of its fields.
     const order = roots.map((root, frame) => ({ root, count: fields.filter(field => field.frame === frame).length }))
@@ -2300,7 +2310,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // On a portal many employers share (see scopeOf in vault.cjs), a sign-in saved for another employer's part of
     // it is not used. One with no part on record is tried, since it may be this employer's; when it is refused,
     // "failed" says so (sharedPortal, note): nothing says the account was ever this employer's, so making one
-    // here is open to the assistant.
+    // here is open to the assistant. (Only where the employer is known: without it a new account could not be
+    // kept apart from the old sign-in.)
     async signin(_input, context) {
       const tab = mine(context);
       await reveal(context);
@@ -2309,7 +2320,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const scope = scopeIn(tab);
       let loose = false;
       const done = status => ({ status, site: site || host(tab.view.webContents.getURL()),
-        ...(status === 'failed' && loose && sharedPortal(site) ? { sharedPortal: true, note: SHARED_PORTAL_NOTE } : {}), page: info(tab) });
+        ...(status === 'failed' && loose && scope ? { sharedPortal: true, note: SHARED_PORTAL_NOTE } : {}), page: info(tab) });
       if (!vault || !site) return done('unavailable');
       // Dayjob's own look at the page (自动登录) may be filling it in this very moment: it finishes first, and
       // stays out of the way until this is done.
