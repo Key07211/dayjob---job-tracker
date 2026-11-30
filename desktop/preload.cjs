@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   setTitleBar: colors => ipcRenderer.invoke('dayjob:title-bar', { color: String(colors?.color || ''), symbolColor: String(colors?.symbolColor || '') }),
   openDataFolder: what => ipcRenderer.invoke('dayjob:open-data-folder', ['feedback', 'usage', 'cover-letters', 'transcripts'].includes(what) ? what : undefined),
   openCoverLetter: id => ipcRenderer.invoke('dayjob:open-cover-letter', String(id)),
+  // 投递留档: an application's pages kept as PDFs (before and after it was sent).
+  hasRecord: id => ipcRenderer.invoke('dayjob:has-record', String(id)),
+  openRecord: id => ipcRenderer.invoke('dayjob:open-record', String(id)),
   getClaudeStatus: () => ipcRenderer.invoke('dayjob:claude-status'),
   checkClaude: () => ipcRenderer.invoke('dayjob:check-claude'),
   connectClaude: () => ipcRenderer.invoke('dayjob:connect-claude'),

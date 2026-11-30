@@ -23,6 +23,16 @@ const smoke = Boolean(smokeOutput);
 const profileDir = smoke ? path.join(path.dirname(smokeOutput), 'dayjob-smoke-profile') : path.join(app.getPath('appData'), 'Dayjob');
 app.setPath('userData', profileDir);
 const dataDir = path.join(profileDir, 'data');
+const recordsDir = path.join(dataDir, 'records');
+// 投递留档: the folder kept for an application, found by the id its name ends with, or null.
+function recordFolder(id) {
+  const tail = `_${String(id || '').replace(/[^\w-]/g, '')}`;
+  if (tail === '_') return null;
+  try {
+    const found = fs.readdirSync(recordsDir, { withFileTypes: true }).find(entry => entry.isDirectory() && entry.name.endsWith(tail));
+    return found ? path.join(recordsDir, found.name) : null;
+  } catch { return null; }
+}
 const parsedPort = Number(process.env.DAYJOB_PORT || 4318);
 const port = Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 4318;
 const icon = path.join(__dirname, 'assets', 'icon.png');
@@ -134,6 +144,15 @@ function setupIpc() {
     const file = service.letters.filePath(String(id || ''));
     if (!file) throw new Error('This letter\'s file is no longer in the cover letter folder.');
     const error = await shell.openPath(file);
+    if (error) throw new Error(error);
+  });
+  // 投递留档: whether an application has its pages kept as PDFs, and opening that folder.
+  ipcMain.handle('dayjob:has-record', (event, id) => { verifiedSender(event); return Boolean(recordFolder(id)); });
+  ipcMain.handle('dayjob:open-record', async (event, id) => {
+    verifiedSender(event);
+    const folder = recordFolder(id);
+    if (!folder) throw new Error('No pages are kept for this application.');
+    const error = await shell.openPath(folder);
     if (error) throw new Error(error);
   });
   ipcMain.handle('dayjob:claude-status', event => { verifiedSender(event); return claude.getStatus(); });
@@ -320,6 +339,8 @@ async function createWindow() {
     resumes: { pick: input => service.repo.pickResumeFile(input), file: id => service.repo.getResumeFile(id) },
     transcripts: { pick: input => service.transcripts.pick(input), file: id => service.transcripts.file(id) },
     track: { applied: input => service.trackApplied(input), posting: url => service.postingAt(url) },
+    // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
+    recordsDir,
     // The check waits for a page that is still sending a form for a few seconds, not for a minute.
     // And a stand-in for Handshake, whose job pages are read in a way of their own.
     ...(smoke ? { sendingMs: 6000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'] } : {}),

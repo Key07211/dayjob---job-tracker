@@ -52,6 +52,8 @@ const GUARD_MS = 2 * 60 * 1000;
 const WATCH_MS = 2500;
 const FORM_MS = 45 * 60 * 1000;
 const SENT_MS = 10 * 60 * 1000;
+// 投递留档: how long a PDF of the page may take before Dayjob goes on without it.
+const RECORD_MS = 4000;
 // How long a click that sent a form waits for a page that is still sending it.
 const SENDING_MS = 60 * 1000;
 // How long of that when the page is waiting for a check that the visitor is a person, which most pass by themselves
@@ -105,7 +107,7 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS }) {
   const browserSession = session.fromPartition(PARTITION);
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
@@ -786,6 +788,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // browser-page.cjs), in the page and in each of its frames; a frame that cannot be veiled means no picture.
   // A frame that checks the visitor is a person gets no script of Dayjob's, and holds no such field.
   async function veiledCapture(tab) {
+    return withVeil(tab, async () => {
+      const image = await tab.view.webContents.capturePage();
+      if (image.isEmpty()) fail(502, 'The page could not be captured. Ask the user to restore the Dayjob window if it is minimized.');
+      return image;
+    });
+  }
+  // fn runs while the page's password, code and card fields are painted over; a part of the page that cannot be
+  // checked for them means fn does not run (an error).
+  async function withVeil(tab, fn) {
     const main = tab.view.webContents.mainFrame;
     const frames = main.framesInSubtree.filter(frame => frame !== main && !frame.detached && !HUMAN_FRAMES.some(([address]) => address.test(frame.url)));
     const inFrame = (frame, on) => frame.executeJavaScript(`${PAGE_SOURCE}.veil(${JSON.stringify({ on })})`).catch(() => null);
@@ -801,10 +812,36 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
       // Painted before it is captured.
       await delay(80);
-      const image = await tab.view.webContents.capturePage();
-      if (image.isEmpty()) fail(502, 'The page could not be captured. Ask the user to restore the Dayjob window if it is minimized.');
-      return image;
+      return await fn();
     } finally { await unveil(); }
+  }
+  // 投递留档: the page as a PDF, with its password, code and card fields painted over, or null when that cannot be
+  // done within RECORD_MS (it never holds a send up for longer, and never fails it).
+  async function pagePdf(tab) {
+    if (!recordsDir || !tabs.includes(tab)) return null;
+    let timer = null;
+    const printing = withVeil(tab, () => tab.view.webContents.printToPDF({ printBackground: true, pageSize: 'A4' })).catch(() => null);
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), RECORD_MS); });
+    try { return await Promise.race([printing, late]); } finally { clearTimeout(timer); }
+  }
+  // Both pages of an application Dayjob recorded, in a folder of its own: records/<date>_<company>_<id>/, with
+  // before-send.pdf (taken just before Claude, the assistant or the side panel sent it: a send of the user's own
+  // gives Dayjob no moment before) and after-send.pdf (the page that confirms it). No model ever gets them.
+  async function keepRecord(tab, application) {
+    if (!recordsDir || !application?.id) return null;
+    try {
+      const before = tab.before && Date.now() - tab.before.at < SENT_MS ? tab.before.pdf : null;
+      tab.before = null;
+      const after = await pagePdf(tab);
+      if (!before && !after) return null;
+      const day = new Date();
+      const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+      const folder = path.join(recordsDir, safeFileName(`${date}_${String(application.company || 'company').slice(0, 60)}_${application.id}`, `${date}_${application.id}`).replace(/\.+$/, ''));
+      await fs.promises.mkdir(folder, { recursive: true });
+      if (before) await fs.promises.writeFile(path.join(folder, 'before-send.pdf'), before);
+      if (after) await fs.promises.writeFile(path.join(folder, 'after-send.pdf'), after);
+      return folder;
+    } catch { return null; }
   }
   async function settle(tab, wait = 250) {
     await delay(wait);
@@ -1670,6 +1707,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // Before a click or key that sends: the form is read while it is still there, and the send is this sender's.
   async function beforeSend(tab, by) {
     await lastLook(tab);
+    if (recordsDir && track && autoTrack) tab.before = { at: Date.now(), pdf: await pagePdf(tab) };
     sending = { tab, by, until: Date.now() + 20000 };
   }
   // The posting Dayjob holds for the page a tab shows, looked up again when the page changes or after a while (a
@@ -1736,6 +1774,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // On the job's own page the address says which job it was, so its words need not name it.
       try { outcome = await track.applied({ urls, draft, by, ...(open.own ? {} : { words }), page }); } catch { return null; }
       if (outcome?.status === 'recorded') {
+        await keepRecord(tab, outcome.application);
         setApplied({ id: randomUUID(), state: 'recorded', tabId: tab.id, by, company: outcome.application.company, title: outcome.application.title,
           applicationId: outcome.application.id, postingId: outcome.posting?.id || null });
       } else if ((outcome?.status === 'unknown' || outcome?.status === 'unsure') && by === 'user') {
