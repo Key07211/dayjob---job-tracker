@@ -1099,7 +1099,7 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .formula-line { font-family: var(--mono); font-size: 12.5px; line-height: 1.7; background: var(--soft); border-radius: 10px; padding: 9px 12px; color: var(--muted); overflow-wrap: anywhere; }
 .formula-line b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .formula-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 8px 22px; }
-.formula-row { display: grid; grid-template-columns: minmax(84px, 1fr) 76px minmax(40px, 1.4fr) 38px; align-items: center; gap: 10px; font-size: 13.5px; min-width: 0; }
+.formula-row { display: grid; grid-template-columns: minmax(84px, 1fr) 76px minmax(40px, 1.4fr) 46px; align-items: center; gap: 10px; font-size: 13.5px; min-width: 0; }
 .formula-name { min-width: 0; overflow-wrap: anywhere; }
 .formula-row input, .formula-cap input { width: 76px; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .formula-bar, .part-bar { height: 8px; border-radius: 999px; background: var(--lo); overflow: hidden; min-width: 0; }
@@ -1113,7 +1113,7 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .score-formula .notice { margin: 0; }
 .formula-reset { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; margin-left: 0; font-size: 12.5px; }
 .score-parts ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 6px 22px; }
-.score-parts li { display: grid; grid-template-columns: minmax(64px, 1fr) minmax(40px, 1.3fr) 30px 46px; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.score-parts li { display: grid; grid-template-columns: minmax(64px, 1fr) minmax(40px, 1.3fr) 30px 58px; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
 .score-parts .part-name { min-width: 0; overflow-wrap: anywhere; }
 .score-parts .part-value { font-family: var(--mono); font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 .score-parts li.unrated { color: var(--muted); }

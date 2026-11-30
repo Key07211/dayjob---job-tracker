@@ -1,5 +1,5 @@
 import { RotateCcw, Scale, TriangleAlert } from 'lucide-react';
-import { ADJUST_LIMIT, DEFAULT_ADJUST_MAX, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, SCORE_PARTS, WEIGHT_MAX, adjustMaxOf, adjustWithin, capOf, shares, totalScore, weightsOf } from '../../server/jobs/scoring/formula.mjs';
+import { ADJUST_LIMIT, DEFAULT_ADJUST_MAX, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, SCORE_PARTS, WEIGHT_MAX, adjustMaxOf, adjustWithin, capOf, shareShown, shares, totalScore, weightsOf } from '../../server/jobs/scoring/formula.mjs';
 import { useI18n } from '../i18n.jsx';
 import { Tip } from './Tip.jsx';
 
@@ -27,7 +27,7 @@ export function formulaFrom(form) {
 }
 export const formulaForm = ai => ({ scoreWeights: weightsOf(ai?.scoreWeights), blockerCap: capOf(ai?.blockerCap), scoreAdjust: adjustMaxOf(ai?.scoreAdjust) });
 
-const percent = share => `${Math.round(share)}%`;
+const percent = share => `${shareShown(share)}%`;
 
 // The formula as it is edited, in the AI scoring card: one weight per part with the share it gives, the cap, and
 // how far the AI may move a total for a special statement in the posting.
@@ -40,17 +40,19 @@ export function ScoreFormula({ value, onChange }) {
   const share = sum ? shares(weights) : Object.fromEntries(SCORE_PARTS.map(part => [part, 0]));
   const isDefault = SCORE_PARTS.every(part => weights[part] === DEFAULT_WEIGHTS[part]) && whole(value.blockerCap) === DEFAULT_BLOCKER_CAP && whole(value.scoreAdjust) === DEFAULT_ADJUST_MAX;
   const leeway = Math.max(0, whole(value.scoreAdjust) ?? 0);
+  // The line shows what each part comes to once the weights are shared out: change one box, and every coefficient
+  // in it moves with the shares beside the boxes. A part weighted 0 does not count, and is not in the line.
+  const counted = SCORE_PARTS.filter(part => weights[part] > 0);
   const setWeight = (part, next) => onChange({ ...value, scoreWeights: { ...value.scoreWeights, [part]: next } });
   return (
     <div className="score-formula">
       <h3 className="choice-title">{t('评分公式', 'Score formula')}
-        <Tip>{t('AI 给每个分项打 0 到 100 分，Dayjob 按这里的权重加权平均算出总分。权重填 0 的分项，以及岗位没有提到的分项，都不计入，它的份额由其余分项按各自的权重分摊。公式只是参考：岗位描述里有特殊说明时，AI 可以在下面允许的范围内加减分。改动保存后，已有的分数按新公式重新计算，不会再调用 AI；没有分项的旧分数保持原样。',
-          'The AI rates each part from 0 to 100, and Dayjob works the total out as the weighted mean with these weights. A part weighted 0, like a part the posting says nothing about, is left out, and the others share what it had in proportion to their own weights. The formula is a reference: when the posting says something special, the AI may add or take away points within the range allowed below. After a change is saved, the scores you have are worked out again by the new formula with no AI call; older scores that have no parts stay as they are.')}</Tip>
+        <Tip>{t('AI 给每个分项打 0 到 100 分，Dayjob 按这里的权重加权平均算出总分。权重不必加起来等于 100：上面的公式和每项右边的百分比，是这一项按权重分摊后实际占的比例，改一个框，其余各项跟着变。权重填 0 的分项，以及岗位没有提到的分项，都不计入，它的份额由其余分项按各自的权重分摊。公式只是参考：岗位描述里有特殊说明时，AI 可以在下面允许的范围内加减分。改动保存后，已有的分数按新公式重新计算，不会再调用 AI；没有分项的旧分数保持原样。',
+          'The AI rates each part from 0 to 100, and Dayjob works the total out as the weighted mean with these weights. The weights need not add up to 100: the formula above and the percentage beside each box show what the part comes to once the weights are shared out, and changing one box moves all of them. A part weighted 0, like a part the posting says nothing about, is left out, and the others share what it had in proportion to their own weights. The formula is a reference: when the posting says something special, the AI may add or take away points within the range allowed below. After a change is saved, the scores you have are worked out again by the new formula with no AI call; older scores that have no parts stay as they are.')}</Tip>
       </h3>
       <p className="formula-line" aria-label={t('总分的算法', 'How the total is worked out')}>
-        <span>{t('总分', 'Total')} = (</span>
-        {SCORE_PARTS.map((part, index) => <span key={part}>{index ? ' + ' : ''}<b>{weights[part]}</b> × {partName(t, part)}</span>)}
-        <span>) ÷ <b>{sum}</b></span>
+        <span>{t('总分', 'Total')} = </span>
+        {counted.length ? counted.map((part, index) => <span key={part}>{index ? ' + ' : ''}<b>{percent(share[part])}</b> × {partName(t, part)}</span>) : <span>?</span>}
         {leeway ? <span> ± {t('AI 调整', 'AI adjustment')}</span> : null}
       </p>
       <div className="formula-rows">

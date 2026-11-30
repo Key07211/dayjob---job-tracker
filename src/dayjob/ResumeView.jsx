@@ -214,6 +214,10 @@ function AiSettings({ boot, reload, status, openItem }) {
     effort: ai.effort || '', language: ai.language, scoreMode: ai.scoreMode, maxPerRun: ai.maxPerRun });
   // 评分公式: the weights and the cap as typed, saved with the rest of this card.
   const [formula, setFormula] = useState(() => formulaForm(ai));
+  // The formula changed somewhere else (the assistant set it): the boxes show it, so that saving this card does
+  // not put the old one back.
+  const keptFormula = JSON.stringify(formulaForm(ai));
+  useEffect(() => { setFormula(JSON.parse(keptFormula)); }, [keptFormula]);
   const [custom, setCustom] = useState(Boolean(ai.model) && !listed(ai.provider, ai.model));
   const [scoring, setScoring] = useState(boot.scoring);
   const [checking, setChecking] = useState(false);
