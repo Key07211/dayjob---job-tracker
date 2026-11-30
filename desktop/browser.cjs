@@ -52,6 +52,8 @@ const GUARD_MS = 2 * 60 * 1000;
 const WATCH_MS = 2500;
 const FORM_MS = 45 * 60 * 1000;
 const SENT_MS = 10 * 60 * 1000;
+// The name under which the input of a page's file dialog is held until its file is set (see giveFile).
+const UPLOAD_HOLD = 'dayjob-upload';
 // How long a click that sent a form waits for a page that is still sending it.
 const SENDING_MS = 60 * 1000;
 // How long of that when the page is waiting for a check that the visitor is a person, which most pass by themselves
@@ -1391,25 +1393,42 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const wire = spot.ref ? wired(tab) : null;
     if (wire) {
       let opened = null;
-      const hear = (event, method, params) => { if (method === 'Page.fileChooserOpened' && !opened) opened = params || {}; };
+      // The input a page makes for its dialog is often one it keeps no hold of (made on the spot, never put in the
+      // page), so the page's memory may be tidied and the input gone before the file is set. It is held from the
+      // moment the dialog is asked for; and when it is gone all the same, the button is pressed once more.
+      let held = null;
+      const hear = (event, method, params) => {
+        if (method !== 'Page.fileChooserOpened' || opened) return;
+        opened = params || {};
+        if (opened.backendNodeId) held = wire.sendCommand('DOM.resolveNode', { backendNodeId: opened.backendNodeId, objectGroup: UPLOAD_HOLD }).catch(() => null);
+      };
       wire.on('message', hear);
       let on = false;
+      let places = null;
       try {
         await wire.sendCommand('Page.enable');
         await wire.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
         on = true;
-        const target = await page(tab, 'target', { ref: spot.ref }).catch(() => null);
-        if (target && !target.error && !target.coveredBy && !target.disabled && !target.risky) {
-          engage(tab);
-          await mouse(tab, target);
-          for (let waited = 0; waited < 2500 && !opened && tabs.includes(tab) && tab.documents === documents; waited += 100) await delay(100);
-        }
-        if (opened?.backendNodeId) {
+        for (let attempt = 0; attempt < 2 && tabs.includes(tab) && tab.documents === documents; attempt += 1) {
+          opened = null;
+          held = null;
+          const target = await page(tab, 'target', { ref: spot.ref }).catch(() => null);
+          if (target && !target.error && !target.coveredBy && !target.disabled && !target.risky) {
+            engage(tab);
+            await mouse(tab, target);
+            for (let waited = 0; waited < 2500 && !opened && tabs.includes(tab) && tab.documents === documents; waited += 100) await delay(100);
+          }
+          if (!opened?.backendNodeId) break;
           if (files.length > 1 && opened.mode !== 'selectMultiple') return { attached: false, reason: 'one-only' };
-          await wire.sendCommand('DOM.setFileInputFiles', { files: onDisk(tab, files), backendNodeId: opened.backendNodeId });
+          const objectId = (await held)?.object?.objectId;
+          places ||= onDisk(tab, files);
+          try {
+            await wire.sendCommand('DOM.setFileInputFiles', { files: places, ...(objectId ? { objectId } : { backendNodeId: opened.backendNodeId }) });
+          } catch { continue; }
           return { attached: true, via: 'chooser', shown: await fileShown(tab, files, 3000) };
         }
       } catch { /* the next way */ } finally {
+        void wire.sendCommand('Runtime.releaseObjectGroup', { objectGroup: UPLOAD_HOLD }).catch(() => {});
         if (on) await wire.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
         wire.removeListener('message', hear);
       }
