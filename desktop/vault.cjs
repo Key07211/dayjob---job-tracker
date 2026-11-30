@@ -48,6 +48,35 @@ function siteOf(value) {
 }
 const covers = (site, host) => host === site || host.endsWith(`.${site}`);
 
+// 共用网址的招聘门户. Some hiring portals serve every employer from one host and tell them apart by a part of the
+// address (SuccessFactors: career4.successfactors.com/career?company=acme). An account there belongs to one
+// employer's part of the portal, so the host alone does not say whose sign-in a saved one is: tried on another
+// employer's part it is refused, and it would stand in the way of making an account there. A sign-in saved on such
+// a page carries the part as its scope ("company=acme"). Only portals known to keep accounts apart are listed: on a
+// portal with one account for all employers, a scope would hide the sign-in from the others.
+const SHARED_PORTALS = [
+  { host: /(^|\.)(successfactors\.(com|eu)|sapsf\.(com|eu|cn))$/, param: 'company' },
+  // This computer's own, for the smoke test.
+  { host: /^portal\.localhost$/, param: 'company' },
+];
+const SCOPE = /^[a-z][a-z0-9_]{0,20}=[a-z0-9._~-]{1,60}$/;
+const scopeText = value => (typeof value === 'string' && SCOPE.test(value) ? value : '');
+// Whether a host is one of those portals, whatever its page's address says.
+function sharedPortal(host) {
+  const name = String(host || '').toLowerCase().replace(/^www\./, '');
+  return SHARED_PORTALS.some(portal => portal.host.test(name));
+}
+// The employer's part of a shared portal an address is in, or '' (not such a portal, or the address does not say).
+function scopeOf(value) {
+  let url;
+  try { url = new URL(String(value ?? '').trim()); } catch { return ''; }
+  if (!['http:', 'https:'].includes(url.protocol)) return '';
+  const portal = SHARED_PORTALS.find(item => item.host.test(url.hostname.toLowerCase().replace(/^www\./, '')));
+  if (!portal) return '';
+  for (const [key, held] of url.searchParams) if (key.toLowerCase() === portal.param) return scopeText(`${portal.param}=${held.trim().toLowerCase()}`);
+  return '';
+}
+
 // A CSV file as rows of fields: quoted fields may hold commas, line breaks and doubled quotes.
 function parseCsv(text) {
   const rows = [];
@@ -138,6 +167,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   try {
     const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
     entries = (Array.isArray(stored.entries) ? stored.entries : []).filter(entry => entry && typeof entry.id === 'string' && siteOf(entry.site) && typeof entry.secret === 'string');
+    for (const entry of entries) { if (scopeText(entry.scope)) entry.scope = scopeText(entry.scope); else delete entry.scope; }
     if (typeof stored.lock?.salt === 'string' && typeof stored.lock?.check === 'string') lock = { salt: stored.lock.salt, check: stored.lock.check };
   } catch { /* none saved yet */ }
 
@@ -159,7 +189,10 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     return entry.wrapped ? unwrap(withKey, opened) : opened;
   };
   // made: Dayjob made this password up for a new account (the user never typed it).
-  const shown = ({ id, site, username, createdAt, updatedAt, usedAt, madeAt }) => ({ id, site, username, createdAt, updatedAt, usedAt: usedAt || null, ...(madeAt ? { made: true } : {}) });
+  // scope: the employer's part of a shared portal the sign-in was saved on (see scopeOf).
+  const shown = ({ id, site, username, createdAt, updatedAt, usedAt, madeAt, scope }) => ({ id, site, username, createdAt, updatedAt, usedAt: usedAt || null, ...(madeAt ? { made: true } : {}), ...(scope ? { scope } : {}) });
+  // The same sign-in: the same site, user name and part of a shared portal.
+  const twin = (site, username, scope) => entry => entry.site === site && entry.username === username && (entry.scope || '') === scope;
   // A saved password from before 0.20.0 still sealed with the vault password: it fills only once that has opened it.
   const waiting = entry => entry.wrapped && !key;
   // Opened with the vault password once, every password from before 0.20.0 is sealed by the system alone.
@@ -185,9 +218,11 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     const password = typeof input?.password === 'string' ? input.password : '';
     if (password.length > 500) fail('The password must be 500 characters or fewer.');
     const at = now().toISOString();
-    const existing = input.id ? find(input.id) : entries.find(entry => entry.site === site && entry.username === username);
+    // A sign-in changed in Settings keeps its scope; a new one gets the scope of the page it was typed on, if any.
+    const scope = input.id ? find(input.id).scope || '' : scopeText(input?.scope);
+    const existing = input.id ? find(input.id) : entries.find(twin(site, username, scope));
     if (existing) {
-      if (entries.some(entry => entry !== existing && entry.site === site && entry.username === username)) fail('That site already has a saved password for this user name.');
+      if (entries.some(entry => entry !== existing && twin(site, username, scope)(entry))) fail('That site already has a saved password for this user name.');
       if (password) delete existing.wrapped;
       Object.assign(existing, { site, username, updatedAt: at }, password ? { secret: seal(password) } : {});
       persist();
@@ -195,7 +230,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     }
     if (!password) fail('Enter the password.');
     if (entries.length >= MAX_ENTRIES) fail(`Up to ${MAX_ENTRIES} passwords can be saved.`);
-    const entry = { id: randomUUID(), site, username, secret: seal(password), createdAt: at, updatedAt: at, usedAt: null };
+    const entry = { id: randomUUID(), site, username, secret: seal(password), createdAt: at, updatedAt: at, usedAt: null, ...(scope ? { scope } : {}) };
     entries.push(entry);
     persist();
     return shown(entry);
@@ -204,13 +239,14 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   // form. It is kept whether the vault is open or not: nothing saved is shown or changed by it, because a sign-in
   // the vault already has for that site and user name is never written over. again: the id of a sign-in this
   // made a moment ago, to give it another password (the site did not take the first).
-  function create({ site: where, username: who, password, again = null } = {}) {
+  function create({ site: where, username: who, password, again = null, scope: part = '' } = {}) {
     const site = siteOf(where) || fail('That is not a site a password can be kept for.');
     const username = typeof who === 'string' ? who.trim() : '';
     if (!username || username.length > 200) fail('The account needs a user name or email, up to 200 characters.');
     if (typeof password !== 'string' || !password || password.length > 500) fail('The password must be 1 to 500 characters.');
     const at = now().toISOString();
-    const existing = entries.find(entry => entry.site === site && entry.username === username);
+    const scope = scopeText(part);
+    const existing = entries.find(twin(site, username, scope));
     if (existing) {
       if (!again || existing.id !== again) fail('The vault already has a sign-in for this site and user name.');
       delete existing.wrapped;
@@ -219,16 +255,19 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
       return shown(existing);
     }
     if (entries.length >= MAX_ENTRIES) fail(`Up to ${MAX_ENTRIES} passwords can be saved.`);
-    const entry = { id: randomUUID(), site, username, secret: seal(password), createdAt: at, updatedAt: at, usedAt: null, madeAt: at };
+    const entry = { id: randomUUID(), site, username, secret: seal(password), createdAt: at, updatedAt: at, usedAt: null, madeAt: at, ...(scope ? { scope } : {}) };
     entries.push(entry);
     persist();
     return shown(entry);
   }
   // Whether a sign-in is saved for this host and user name (user names of emails are compared without case).
-  function has(host, username) {
+  // scope: on an employer's part of a shared portal, only a sign-in saved for that part counts: one saved for
+  // another employer's, or with no part on record, is not an account here.
+  function has(host, username, scope = '') {
     const name = String(host || '').toLowerCase();
     const who = String(username || '').trim().toLowerCase();
-    return entries.find(entry => covers(entry.site, name) && entry.username.toLowerCase() === who)?.id || null;
+    const part = scopeText(scope);
+    return entries.find(entry => covers(entry.site, name) && entry.username.toLowerCase() === who && (!part || entry.scope === part))?.id || null;
   }
   // Many sign-ins at once, from a browser's export. Each new one is added, a saved one with another password is
   // updated, and the counts say what was left out and why. Only the counts go back.
@@ -244,7 +283,8 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
       if (!site) { result.skipped.site += 1; continue; }
       if (!username || username.length > 200) { result.skipped.username += 1; continue; }
       if (!password || password.length > 500) { result.skipped.password += 1; continue; }
-      const existing = entries.find(entry => entry.site === site && entry.username === username);
+      const scope = scopeOf(row?.url);
+      const existing = entries.find(twin(site, username, scope));
       if (existing) {
         let known = false;
         try { known = plain(existing) === password; } catch { known = false; }
@@ -254,7 +294,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
         result.updated += 1;
       } else if (entries.length >= MAX_ENTRIES) result.skipped.full += 1;
       else {
-        entries.push({ id: randomUUID(), site, username, secret: seal(password), createdAt: at, updatedAt: at, usedAt: null });
+        entries.push({ id: randomUUID(), site, username, secret: seal(password), createdAt: at, updatedAt: at, usedAt: null, ...(scope ? { scope } : {}) });
         result.added += 1;
       }
     }
@@ -283,11 +323,14 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   // Whether the Dayjob browser can fill saved passwords now: always, unless some are from before 0.20.0 and the
   // vault has not been opened since.
   const fillable = () => !entries.some(waiting);
-  // The sign-ins for a page's host, the most recently used first.
-  function forHost(host) {
+  // The sign-ins for a page's host, the most recently used first. scope: on an employer's part of a shared portal,
+  // the ones saved for that part come first, then the ones with no part on record (saved before parts were kept,
+  // or typed in by hand); one saved for another employer's part is left out.
+  function forHost(host, scope = '') {
     const name = String(host || '').toLowerCase();
-    return entries.filter(entry => covers(entry.site, name))
-      .sort((a, b) => (b.usedAt || '').localeCompare(a.usedAt || '') || b.updatedAt.localeCompare(a.updatedAt)).map(shown);
+    const part = scopeText(scope);
+    return entries.filter(entry => covers(entry.site, name) && (!part || !entry.scope || entry.scope === part))
+      .sort((a, b) => (part ? Number(b.scope === part) - Number(a.scope === part) : 0) || (b.usedAt || '').localeCompare(a.usedAt || '') || b.updatedAt.localeCompare(a.updatedAt)).map(shown);
   }
   // Only for filling a login form in the Dayjob browser, locked or not.
   function password(id) {
@@ -297,8 +340,9 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   }
   // Whether this password is already saved for the host, so it is not offered again. One from before 0.20.0 that
   // the vault password has not opened yet counts by its user name.
-  function knows(host, username, typed) {
-    const same = entries.filter(entry => covers(entry.site, host) && entry.username === username);
+  function knows(host, username, typed, scope = '') {
+    const part = scopeText(scope);
+    const same = entries.filter(entry => covers(entry.site, host) && entry.username === username && (!part || !entry.scope || entry.scope === part));
     return same.some(entry => { if (waiting(entry)) return true; try { return plain(entry) === typed; } catch { return false; } });
   }
 
@@ -367,4 +411,4 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   return { available, locked, fillable, list, save, create, has, importMany, remove, clear, reveal, forHost, password, knows, used, unlock, close, setLock, removeLock, reset };
 }
 
-module.exports = { createVault, siteOf, parseCsv, readPasswordCsv, generatePassword, NEW_PASSWORD, VaultError, LOCK_RULE };
+module.exports = { createVault, siteOf, scopeOf, sharedPortal, parseCsv, readPasswordCsv, generatePassword, NEW_PASSWORD, VaultError, LOCK_RULE };

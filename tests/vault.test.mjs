@@ -7,7 +7,7 @@ import { createCipheriv, randomBytes, scryptSync } from 'node:crypto';
 import vaultModule from '../desktop/vault.cjs';
 import loginModule from '../desktop/login.cjs';
 
-const { createVault, siteOf, parseCsv, readPasswordCsv, generatePassword, NEW_PASSWORD } = vaultModule;
+const { createVault, siteOf, scopeOf, sharedPortal, parseCsv, readPasswordCsv, generatePassword, NEW_PASSWORD } = vaultModule;
 const { loginScript } = loginModule;
 
 // Stands in for Electron's safeStorage: the stored text must not be the password.
@@ -357,4 +357,74 @@ test('the page script for a sign-up form is plain script text with the password 
   const script = loginScript('setNew', { password: 'a"b</script>\'x' });
   assert.match(script, /\.setNew\(\{"password":"a\\"b<\/script>'x"\}\)$/);
   assert.doesNotThrow(() => new Function(script));
+});
+
+test('a portal many employers share is told by its address, and its employer by company=', () => {
+  assert.equal(scopeOf('https://career4.successfactors.com/career?company=AcmeCo&career_ns=job_listing'), 'company=acmeco');
+  assert.equal(scopeOf('https://career2.successfactors.eu/sfcareer/jobreqcareer?jobId=7&Company=acme_T1'), 'company=acme_t1');
+  // An address of the portal that does not name the employer says nothing; nor does any other site's.
+  assert.equal(scopeOf('https://career4.successfactors.com/career?_s.crb=abc'), '');
+  assert.equal(scopeOf('https://jobs.example.com/apply?company=acme'), '');
+  assert.equal(scopeOf('https://notsuccessfactors.com/career?company=acme'), '');
+  assert.equal(scopeOf('https://career4.successfactors.com/career?company=' + 'x'.repeat(80)), '');
+  assert.equal(scopeOf('https://career4.successfactors.com/career?company=a%20b'), '');
+  for (const none of ['', null, 'career4.successfactors.com', 'javascript:alert(1)', 'ftp://career4.successfactors.com/?company=acme']) assert.equal(scopeOf(none), '');
+  assert.deepEqual(['career4.successfactors.com', 'www.successfactors.com', 'performancemanager.sapsf.eu', 'example.com', 'successfactors.com.example.org'].map(sharedPortal),
+    [true, true, true, false, false]);
+});
+
+test('on a shared portal a sign-in belongs to one employer: another employer gets its own beside it', async () => {
+  const file = vaultFile();
+  const safeStorage = fakeSafeStorage();
+  const vault = createVault({ file, safeStorage, now });
+  const host = 'career4.successfactors.com';
+  // Saved before employers were kept apart: no scope on record.
+  const old = vault.save({ site: host, username: 'yuan@example.com', password: 'first-employer' });
+  assert.equal(old.scope, undefined);
+
+  // That is no account at Acme: one can be made there under the same email, and is kept beside the old one.
+  assert.equal(vault.has(host, 'yuan@example.com'), old.id);
+  assert.equal(vault.has(host, 'yuan@example.com', 'company=acme'), null);
+  const acme = vault.create({ site: host, username: 'yuan@example.com', password: 'Made-For-Acme-1!', scope: 'company=acme' });
+  assert.deepEqual([acme.scope, acme.made, vault.list().count], ['company=acme', true, 2]);
+  assert.equal(vault.has(host, 'YUAN@example.com', 'company=acme'), acme.id);
+  assert.equal(vault.has(host, 'yuan@example.com', 'company=other'), null);
+  assert.throws(() => vault.create({ site: host, username: 'yuan@example.com', password: 'Again-1!', scope: 'company=acme' }), /already has a sign-in/);
+  assert.deepEqual([vault.password(old.id), vault.password(acme.id)], ['first-employer', 'Made-For-Acme-1!']);
+
+  // At Acme its own sign-in comes first, then the one with no employer on record. Another employer's part is not
+  // given Acme's; a page that does not say whose it is gets them all, as before.
+  vault.used(old.id);
+  assert.deepEqual(vault.forHost(host, 'company=acme').map(entry => entry.id), [acme.id, old.id]);
+  assert.deepEqual(vault.forHost(host, 'company=other').map(entry => entry.id), [old.id]);
+  assert.deepEqual(vault.forHost(host).map(entry => entry.id).sort(), [acme.id, old.id].sort());
+  assert.deepEqual(vault.forHost(host, 'not a scope').map(entry => entry.id).sort(), [acme.id, old.id].sort());
+
+  // A password typed at another employer is kept for that employer; one already known there is not offered again.
+  assert.equal(vault.knows(host, 'yuan@example.com', 'first-employer', 'company=other'), true);
+  assert.equal(vault.knows(host, 'yuan@example.com', 'Made-For-Acme-1!', 'company=other'), false);
+  const other = vault.save({ site: host, username: 'yuan@example.com', password: 'typed-at-other', scope: 'company=other' });
+  assert.deepEqual([other.scope, vault.list().count], ['company=other', 3]);
+  assert.deepEqual(vault.forHost(host, 'company=other').map(entry => entry.id), [other.id, old.id]);
+  // Changed in Settings, a sign-in keeps its employer.
+  const edited = vault.save({ id: other.id, site: host, username: 'yuan@example.com', password: 'changed-by-hand' });
+  assert.deepEqual([edited.id, edited.scope, vault.password(other.id), vault.list().count], [other.id, 'company=other', 'changed-by-hand', 3]);
+
+  // A browser's export names the employer in its address: its sign-in is kept for that employer.
+  const imported = vault.importMany([
+    { url: 'https://career4.successfactors.com/career?company=Globex&x=1', username: 'yuan@example.com', password: 'from-export' },
+    { url: 'https://career4.successfactors.com/career?company=acme', username: 'yuan@example.com', password: 'Made-For-Acme-1!' },
+  ]);
+  assert.deepEqual([imported.added, imported.same, imported.updated], [1, 1, 0]);
+  assert.equal(vault.password(vault.has(host, 'yuan@example.com', 'company=globex')), 'from-export');
+
+  // The scope is kept on disk as it is, and nothing else is: no password, and a scope that is not one is dropped.
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(stored.entries.map(entry => entry.scope || '').sort(), ['', 'company=acme', 'company=globex', 'company=other']);
+  assert.ok(!/first-employer|Made-For-Acme|typed-at-other|from-export/.test(fs.readFileSync(file, 'utf8')));
+  stored.entries.find(entry => entry.id === acme.id).scope = '<script>';
+  fs.writeFileSync(file, JSON.stringify(stored));
+  const later = createVault({ file, safeStorage, now });
+  assert.equal(later.list().entries.find(entry => entry.id === acme.id).scope, undefined);
+  assert.equal(later.list().entries.find(entry => entry.id === other.id).scope, 'company=other');
 });

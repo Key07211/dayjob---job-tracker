@@ -576,7 +576,7 @@ function PasswordVault() {
               <span className="vault-site">{entry.site}</span>
               <span className="vault-user">{entry.username}</span>
               {secrets ? <code className="vault-pass">{secrets[entry.id] ?? ''}</code> : null}
-              <small>{entry.made ? t('Dayjob 生成 · ', 'Made by Dayjob · ') : ''}{entry.usedAt ? t(`上次填写 ${formatTime(entry.usedAt)}`, `Last filled ${formatTime(entry.usedAt)}`) : t('还没填写过', 'Not filled yet')}</small>
+              <small>{entry.scope ? t(`公司代号 ${entry.scope.split('=')[1]} · `, `Company ${entry.scope.split('=')[1]} · `) : ''}{entry.made ? t('Dayjob 生成 · ', 'Made by Dayjob · ') : ''}{entry.usedAt ? t(`上次填写 ${formatTime(entry.usedAt)}`, `Last filled ${formatTime(entry.usedAt)}`) : t('还没填写过', 'Not filled yet')}</small>
               <button className="icon-button" title={t('修改', 'Edit')} onClick={() => setEditing(entry)}><Pencil size={14} /></button>
               <button className="icon-button" title={t('删除', 'Delete')} onClick={event => remove(entry, event.currentTarget.closest('li'))}><Trash2 size={14} /></button>
             </li>

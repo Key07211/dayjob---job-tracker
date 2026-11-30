@@ -727,13 +727,16 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_sign_in', tier: 'browser', view: 'browser',
       description: 'Ask Dayjob to sign in on the page open in the Dayjob browser, with the sign-in the user\'s password vault has for this site. Dayjob fills it in on this computer; you learn '
-        + 'only how it went (status), never a user name or a password, and you never type one yourself. One try per site: after "failed" the user signs in themselves.',
+        + 'only how it went (status), never a user name or a password, and you never type one yourself. One try per site: after "failed" the user signs in themselves, unless the result says '
+        + 'sharedPortal (a portal many employers share, where the refused sign-in may be for another employer): then do what its "what" says.',
       shape: {},
       label: (input, result) => SIGN_IN[result.status][1](result.site || '…'),
       async run(input, context) {
         const outcome = await inBrowser('signin', {}, context);
         const known = SIGN_IN[outcome.status] ? outcome.status : 'unavailable';
-        return { result: { status: known, site: outcome.site, what: SIGN_IN[known][0], page: outcome.page }, ...(known === 'signed-in' ? { step: 'login' } : {}) };
+        // On a portal many employers share, a refused sign-in may have been another employer's: the browser says what is open then.
+        const shared = known === 'failed' && outcome.sharedPortal === true && typeof outcome.note === 'string';
+        return { result: { status: known, site: outcome.site, ...(shared ? { sharedPortal: true } : {}), what: shared ? outcome.note : SIGN_IN[known][0], page: outcome.page }, ...(known === 'signed-in' ? { step: 'login' } : {}) };
       },
     },
     {

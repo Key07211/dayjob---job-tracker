@@ -1041,6 +1041,17 @@ const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><
 const SIGNUP_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Create account · Smoke Co</title></head>
 <body><h1>Create account</h1><form action="/signed-in" method="post"><label>Email <input name="email" type="email"></label>
 <label>Password <input name="password" type="password"></label> <label>Confirm password <input name="confirm" type="password"></label> <button>Create account</button></form></body></html>`;
+// A hiring portal that many employers share (see scopeOf in vault.cjs): one host, the employer told by company=
+// in the address on the way in and by nothing in the addresses after that. Its sign-in form checks its boxes the
+// moment the mouse goes down outside them, and the message that brings pushes the "Create an account" link from
+// under the mouse: the first click on it ends beside it. The portal refuses the one password that is another
+// employer's (see the POST route).
+const SHARED_LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in · Shared Careers</title></head>
+<body><h1>Sign in</h1><form action="/portal-signin" method="post"><label>Email <input name="email" type="email" autocomplete="username"></label>
+<label>Password <input name="password" type="password" autocomplete="current-password"></label> <button>Sign in</button></form>
+<p id="check" style="display:none;height:70px">Enter your email address and your password.</p>
+<p><a id="create" href="/signup">Create an account</a></p>
+<script>document.addEventListener('mousedown', event => { if (!event.target.closest('form')) document.getElementById('check').style.display = 'block'; }, true);</script></body></html>`;
 // 邮箱验证码: a page that waits for a code it sent by mail (one box, or a row of boxes that take a character each),
 // one whose code comes by text message, and one whose only "codes" are a promo code and a postal code.
 const VERIFY_PAGE = kind => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${kind === 'sms' ? 'Verify your phone' : 'Verify your email'} · Smoke Co</title></head>
@@ -1082,11 +1093,13 @@ async function smokeBrowser(token) {
       request.on('data', chunk => { body += chunk; });
       request.on('end', () => {
         const form = new URLSearchParams(body);
+        if (url.pathname === '/portal-signin' && form.get('password') === 'Other-pass!') return void response.end(SHARED_LOGIN_PAGE);
         response.end(`<!doctype html><title>Signed in</title><h1>Signed in as ${escape(form.get('email'))}</h1><p>${(form.get('password') || '').length}-character password</p>`);
       });
       return undefined;
     }
     if (url.pathname === '/login') return response.end(LOGIN_PAGE);
+    if (url.pathname === '/career') return response.end(SHARED_LOGIN_PAGE);
     if (url.pathname === '/signup') return response.end(SIGNUP_PAGE);
     if (url.pathname === '/verify') return response.end(VERIFY_PAGE(url.searchParams.get('kind') || 'one'));
     if (url.pathname === '/checkout') return response.end(CHECKOUT_PAGE);
@@ -1576,6 +1589,34 @@ async function smokeBrowser(token) {
     await browser.agent('open', { url: `${elsewhere}/login` }, byAssistant);
     steps.signupOnlyNew = again.status === 'has-account' && leftEmpty && (await browser.agent('signup', {}, handedOver)).status === 'login'
       && (await newBoxes(`${elsewhere}/login`)).join('') === '' && !vault.has('other.localhost', 'asst@example.com');
+    // 共用网址的招聘门户: one host for many employers (see SHARED_LOGIN_PAGE). The vault has a sign-in for the host
+    // with no employer on record, which is another employer's. Tried on this employer's part it is refused, and
+    // the answer says an account may be made here. The link to the sign-up form is pressed a second time when the
+    // page moves it from under the first press. The new account is kept for this employer's part beside the old
+    // sign-in, under the same email, though the sign-up page's address no longer names the employer; and it is
+    // the one used there from then on, while another employer's part never gets it.
+    vault.save({ site: 'portal.localhost', username: 'asst@example.com', password: 'Other-pass!' });
+    const sharedPortalAt = `http://portal.localhost:${site.address().port}`;
+    await browser.agent('open', { url: `${sharedPortalAt}/career?company=Acme` }, byAssistant);
+    const sharedFirst = await browser.agent('signin', {}, byAssistant);
+    steps.sharedRefused = sharedFirst.status === 'failed' && sharedFirst.sharedPortal === true && /browser_sign_up/.test(sharedFirst.note || '') && !/Other-pass|asst@example/.test(JSON.stringify(sharedFirst));
+    const sharedPage = await browser.agent('read', {}, byAssistant);
+    const sharedLink = await browser.agent('click', { ref: sharedPage.elements.find(item => item.name === 'Create an account').ref }, byAssistant);
+    steps.linkPressedTwice = sharedLink.clicked.pressedTwice === true && sharedLink.page.url === `${sharedPortalAt}/signup`;
+    const sharedSignupPage = await browser.agent('read', {}, byAssistant);
+    await browser.agent('type', { ref: sharedSignupPage.elements.find(item => item.name === 'Email').ref, text: 'asst@example.com' }, byAssistant);
+    const sharedMade = await browser.agent('signup', {}, handedOver);
+    const sharedKept = vault.list().entries.filter(entry => entry.site === 'portal.localhost');
+    const sharedId = vault.has('portal.localhost', 'asst@example.com', 'company=acme');
+    steps.sharedSignup = sharedMade.status === 'set' && sharedKept.length === 2 && sharedKept.filter(entry => entry.scope === 'company=acme' && entry.made).length === 1
+      && sharedKept.filter(entry => !entry.scope && !entry.made).length === 1 && Boolean(sharedId) && vault.password(sharedId).length === 20;
+    await browser.agent('open', { url: `${sharedPortalAt}/career?company=acme` }, byAssistant);
+    const sharedIn = await browser.agent('signin', {}, byAssistant);
+    steps.sharedSignedIn = sharedIn.status === 'signed-in' && await until(() => signedInAs('asst@example.com', `${sharedPortalAt}/portal-signin`), 5000)
+      && (await pageAt(`${sharedPortalAt}/portal-signin`).executeJavaScript('document.body.innerText')).includes('20-character password');
+    await browser.agent('open', { url: `${sharedPortalAt}/career?company=other` }, byAssistant);
+    const sharedThere = await browser.agent('signin', {}, byAssistant);
+    steps.sharedOther = sharedThere.status === 'failed' && sharedThere.sharedPortal === true && !(await signedInAs('asst@example.com', `${sharedPortalAt}/portal-signin`));
     // 邮箱验证码: asked by the assistant, Dayjob says whether the page waits for a code sent by mail (in manual
     // confirm the user is asked before any mail is read, and a "no" stops it), and types the code it is given into
     // the one box or across the row of boxes. A code that does not fit is not typed, a box that holds something is
@@ -1924,7 +1965,7 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'uploadByDrop', 'uploadByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'uploadByDrop', 'uploadByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
