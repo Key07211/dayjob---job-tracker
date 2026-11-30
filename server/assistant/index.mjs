@@ -13,6 +13,8 @@ import { createBills, holder, runIdOf, sizeOf } from './bill.mjs';
 import { APPLY_STEPS, createTools } from './tools.mjs';
 import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, mailRules, mailSince, pagesFor } from './check.mjs';
 import { createMailCodes } from './mail-code.mjs';
+import { FALLBACK_MODEL, HELPER_TOOLS, fillWithHelper } from './helper.mjs';
+import { allMatch } from './fill-plan.mjs';
 import { localDay, scheduledAt } from '../jobs/scheduler.mjs';
 import { message } from '../messages.mjs';
 
@@ -26,6 +28,9 @@ const MODE_NOTES = {
 // 同时申请: how many applications the assistant works on at the same time (the rest wait their turn), and how many
 // it keeps in its list before the oldest that are over make room.
 export const PARALLEL = { min: 1, max: 5, default: 3 };
+// 跑腿模型: the model the routine filling-in of a form is handed to (helper.mjs), or off.
+export const HELPER_MODELS = ['off', 'claude-haiku-5-5', 'claude-sonnet-5-5'];
+export const HELPER_DEFAULT = 'claude-haiku-5-5';
 const MAX_RUNS = 40;
 const MAX_LIVE = 8;
 const MAX_TEXT = 8000;
@@ -75,7 +80,8 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
-    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input) } });
+    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input) },
+    planner: { enabled: () => settings().helper !== 'off', fill: (plan, context) => fillPlan(plan, context) } });
   const store = createConversationStore(db);
   const getSettings = () => repo.getSettings();
   const available = engines || {
@@ -90,9 +96,10 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   const conversations = new Map();
   const iso = () => now().toISOString();
   // 邮箱验证码 (mail-code.mjs): the small conversations that read a code from the user's mail, while they run.
-  // They are known to the tool endpoint and are offered none of Dayjob's tools.
-  const helpers = new Set();
-  const mailCodes = createMailCodes({ engine: available['claude-cli'], hold: id => helpers.add(id), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
+  // They are known to the tool endpoint and are offered none of Dayjob's tools (null). 跑腿 (helper.mjs): the
+  // helper model's conversation on Claude Code, offered its few tools ({ tools, callTool }).
+  const helpers = new Map();
+  const mailCodes = createMailCodes({ engine: available['claude-cli'], hold: id => helpers.set(id, null), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
   const need = (value, label = 'Conversation') => {
     if (!value) throw new HttpError(404, `${label} not found.`);
     return value;
@@ -105,7 +112,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       apply: APPLY_MODES.includes(saved.apply) ? saved.apply : 'confirm',
       parallel: Number.isInteger(saved.parallel) && saved.parallel >= PARALLEL.min && saved.parallel <= PARALLEL.max ? saved.parallel : PARALLEL.default,
       // 邮箱验证码: whether Dayjob may read a verification code from the user's mail. Off until the user says so.
-      mailCodes: saved.mailCodes === true };
+      mailCodes: saved.mailCodes === true,
+      // 跑腿模型: on (Claude Haiku 5.5) until the user says otherwise.
+      helper: HELPER_MODELS.includes(saved.helper) ? saved.helper : HELPER_DEFAULT };
   }
   function saveSettings(input) {
     const current = settings();
@@ -124,8 +133,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       throw new HttpError(400, `parallel must be a whole number from ${PARALLEL.min} to ${PARALLEL.max}.`);
     }
     if (input.mailCodes !== undefined && typeof input.mailCodes !== 'boolean') throw new HttpError(400, 'mailCodes must be true or false.');
+    if (input.helper !== undefined && !HELPER_MODELS.includes(input.helper)) throw new HttpError(400, `helper must be one of: ${HELPER_MODELS.join(', ')}.`);
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
-      mailCodes: input.mailCodes ?? current.mailCodes });
+      mailCodes: input.mailCodes ?? current.mailCodes, helper: input.helper ?? current.helper });
     // More room at once: the applications that were waiting for it start.
     if (input.parallel !== undefined) pump();
     return settings();
@@ -199,7 +209,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
         usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)), bill: turn.bill || null, billing: Boolean(turn.billing) })) });
 
   // ---------- tools ----------
-  async function runTool(conversation, name, input) {
+  // helper: the id of the helper conversation (helper.mjs) that asked for this call, which runs on this reply:
+  // its calls never send (see desktop/browser.cjs), and the engine's quiet watch is held for the helper's own process.
+  async function runTool(conversation, name, input, { helper = null } = {}) {
     const live = conversation.live;
     if (!live) return { ok: false, content: JSON.stringify({ error: 'No reply is in progress.' }) };
     const callId = randomUUID().slice(0, 12);
@@ -211,10 +223,11 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     // A tool may wait on the user (the card that asks before an application is sent): the engine does not take
     // that silence for a reply gone quiet.
     const engine = available[conversation.engine];
-    engine?.hold?.(conversation.id, true);
+    const holding = helper || conversation.id;
+    engine?.hold?.(holding, true);
     // run: whose step in the Dayjob browser this is. An application with a conversation of its own works in a tab
     // of its own (own); any other conversation works in the tab on show.
-    const context = { signal: conversation.flight?.signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check),
+    const context = { signal: conversation.flight?.signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : '') } };
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
@@ -222,7 +235,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     try { outcome = refused ? { ok: false, error: refused, tier, view: null } : await tools.run(name, input, context); } catch (error) {
       log(`[dayjob] assistant tool ${name}: ${error.stack || error.message}`);
       outcome = { ok: false, error: 'Dayjob could not do that.', tier, view: null };
-    } finally { engine?.hold?.(conversation.id, false); }
+    } finally { engine?.hold?.(holding, false); }
     const content = clip(JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
     // A reading of a page comes with the line that stands for it once it is old: in the engine's copy when newer
     // readings have come, and in the turns kept here, which are what a conversation is handed over from.
@@ -236,7 +249,37 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     if (outcome.ok && outcome.undo) conversation.actions.set(callId, outcome.undo);
     live.turn.tools.push(record);
     live.emit({ type: 'tool', phase: 'done', id: callId, tool: toolView(conversation, record), changed: Boolean(outcome.changed), applied: Boolean(outcome.applied), ui: outcome.ui || null });
-    return { ok: outcome.ok, content, ...(stale ? { stale } : {}) };
+    // 看页面: a picture goes to the engine beside the words, and nowhere else (not on the record, not in the bill's text).
+    const image = outcome.ok && outcome.image?.data ? { data: outcome.image.data, mimeType: outcome.image.mimeType || 'image/jpeg' } : null;
+    return { ok: outcome.ok, content, ...(stale ? { stale } : {}), ...(image ? { image } : {}) };
+  }
+
+  // 跑腿 (helper.mjs, fill-plan.mjs): browser_fill_plan. The helper model carries the plan out in a conversation of
+  // its own on the same engine, its calls running on this reply; then Dayjob reads the form and compares it with the
+  // plan; and when all match and the plan names the button to the next page, Dayjob clicks it (never one that sends).
+  // Nothing of it is the helper's to decide: what it left, and what differs, goes back to the main model.
+  async function fillPlan(plan, context) {
+    const conversation = conversations.get(context?.conversationId);
+    const live = conversation?.live;
+    if (!live) throw new HttpError(409, 'No reply is in progress.');
+    const model = settings().helper;
+    if (model === 'off') throw new HttpError(409, 'The helper model is switched off.');
+    const engine = available[conversation.engine];
+    const own = tools.list.filter(tool => HELPER_TOOLS.includes(tool.name));
+    const runs = await fillWithHelper({ engine, model, fallback: FALLBACK_MODEL, plan, signal: context.signal,
+      definitions: tools.definitions(HELPER_TOOLS), offered: own,
+      callTool: (name, input, id) => runTool(conversation, name, input, { helper: id }),
+      onStep: step => live.step?.(step),
+      offer: (id, entry) => helpers.set(id, entry), withdraw: id => helpers.delete(id) });
+    const { outcome, result } = await tools.checkPlan(plan, context);
+    const helper = runs.map(item => ({ model: item.model, ended: item.status, rounds: item.rounds, ...(item.why ? { why: item.why } : {}), ...(item.left.length ? { left: item.left } : {}) }));
+    let next = null;
+    if (plan.next && allMatch(outcome)) {
+      const went = await tools.run('browser_click', plan.next, { ...context, noSend: true });
+      next = went.ok ? { clicked: went.result.clicked?.name || plan.next.text || plan.next.ref, page: went.result.page ? { title: went.result.page.title, url: went.result.page.url } : null,
+        note: 'Read the new page before planning it.' } : { notClicked: went.error };
+    } else if (plan.next) next = { notClicked: 'Dayjob goes on to the next page only when everything matches.' };
+    return { ...result, helper, ...(next ? { next } : {}) };
   }
 
   // The groups of tools a conversation plainly needs from its first request (the others load when the model asks,
@@ -530,9 +573,10 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
         } catch (error) { log(`[dayjob] assistant: could not log a step: ${error.message}`); }
       }
     };
-    const onStep = ({ kind = 'reply', model: served = null, usage }) => {
+    // run: 跑腿, which run of a helper model a step of kind 'helper' belongs to (helper.mjs).
+    const onStep = ({ kind = 'reply', model: served = null, usage, run: helperRun = null }) => {
       if (!usage) return;
-      const step = { n: turn.steps.length + 1, at: iso(), ...(kind === 'reply' ? {} : { kind }), model: served || model || null, tools: [],
+      const step = { n: turn.steps.length + 1, at: iso(), ...(kind === 'reply' ? {} : { kind }), ...(helperRun ? { run: String(helperRun) } : {}), model: served || model || null, tools: [],
         inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0, cacheReadTokens: usage.cacheReadTokens || 0, cacheWriteTokens: usage.cacheWriteTokens || 0 };
       step.cost = costOf(step.model, step, 1);
       turn.steps.push(step);
@@ -577,7 +621,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
         }
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1))}\n\n${message}`;
       }
-      conversation.live = { turn, emit, ...(counting ? { hold: counting.hold } : {}) };
+      conversation.live = { turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
       const outcome = await engine.send({
         id: conversation.id, text: message, system: SYSTEM_PROMPT, model, tools: tools.definitions(), signal: controller.signal,
         groups: tools.groups(), preload: preload(conversation, text), open: conversation.check?.open || null,
@@ -847,6 +891,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     const token = /^Bearer (.+)$/.exec(request.headers.authorization || '')?.[1] || '';
     const session = token ? available['claude-cli'].conversationFor?.(token) || '' : '';
     const helper = helpers.has(session);
+    const own = helpers.get(session) || null;
     const conversation = conversations.get(session);
     if (!token || (!conversation && !helper)) return rpcError(401, 'Unknown assistant session.');
     let size = 0;
@@ -858,7 +903,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     }
     let body;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return rpcError(400, 'Request body must contain valid JSON.'); }
-    // The helper that reads a code from the mail has the mail connector's reading tools and none of Dayjob's.
+    // The helper that reads a code from the mail has the mail connector's reading tools and none of Dayjob's; the
+    // helper that fills in a form (helper.mjs) has its own few, run on the reply it works for.
+    if (own) return handleMcp({ request, response, body, tools: own.tools, callTool: own.callTool });
     if (helper) return handleMcp({ request, response, body, tools: { list: [] }, callTool: async () => ({ ok: false, content: JSON.stringify({ error: 'No tools here.' }) }) });
     const offered = conversation.check ? { list: tools.list.filter(tool => checkTools(conversation).has(tool.name)) } : tools;
     return handleMcp({ request, response, body, tools: offered, callTool: (name, input) => runTool(conversation, name, input) });

@@ -11,6 +11,8 @@ const TOO_LONG = /prompt is too long|too many tokens|context (window|length)|exc
 const CACHE_MS = 5 * 60 * 1000;
 // How many readings of a page stay in the conversation as they were; older ones are cut to a line.
 const READS_KEPT = 2;
+// 看页面: of the pictures of the page, only the newest stays (cut like the readings, at the same moments).
+const PICTURES_KEPT = 1;
 // The tool the model asks for a group of tools with.
 export const LOADER = 'load_tools';
 // What the API says when it will not take tools that load later, or a thinking block that no longer fits.
@@ -18,7 +20,10 @@ const NO_DEFERRAL = /defer_loading|tool_reference|deferred/i;
 const BAD_THINKING = /thinking|signature/i;
 
 const eager = tool => ({ ...tool, eager_input_streaming: true });
-const sizeOf = content => (typeof content === 'string' ? estimateTokens(content) : 20 * (content?.length || 0));
+// A picture (看页面) is counted at what browser_look makes it cost; any other block (a tool's name) at 20.
+const PICTURE_TOKENS = 1500;
+const sizeOf = content => (typeof content === 'string' ? estimateTokens(content)
+  : (content || []).reduce((sum, block) => sum + (block?.type === 'image' ? PICTURE_TOKENS : block?.type === 'text' ? estimateTokens(block.text) : 20), 0));
 const isThinking = block => block.type === 'thinking' || block.type === 'redacted_thinking';
 function loaderTool(hidden) {
   return {
@@ -110,8 +115,11 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
     const there = new Set(session.messages.flatMap(message => (message.role === 'user' && Array.isArray(message.content) ? message.content : []))
       .filter(block => block.type === 'tool_result').map(block => block.tool_use_id));
     session.reads = session.reads.filter(read => there.has(read.id));
-    const old = new Map(session.reads.slice(0, -READS_KEPT).map(read => [read.id, read.stale]));
-    session.reads = session.reads.slice(-READS_KEPT);
+    const readings = session.reads.filter(read => !read.picture);
+    const pictures = session.reads.filter(read => read.picture);
+    const gone = [...readings.slice(0, -READS_KEPT), ...pictures.slice(0, -PICTURES_KEPT)];
+    const old = new Map(gone.map(read => [read.id, read.stale]));
+    session.reads = session.reads.filter(read => !old.has(read.id));
     if (!old.size) return 0;
     let first = -1;
     let saved = 0;
@@ -137,7 +145,8 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
     session.hidden = null;
     for (const message of session.messages) {
       if (message.role !== 'user' || !Array.isArray(message.content)) continue;
-      message.content = message.content.map(block => (block.type === 'tool_result' && Array.isArray(block.content) ? { ...block, content: 'These tools are loaded.' } : block));
+      message.content = message.content.map(block => (block.type === 'tool_result' && Array.isArray(block.content) && block.content.some(item => item.type === 'tool_reference')
+        ? { ...block, content: 'These tools are loaded.' } : block));
     }
     unthink(session);
   }
@@ -293,8 +302,10 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
               continue;
             }
             const outcome = await callTool(call.name, call.input);
-            results.push({ type: 'tool_result', tool_use_id: call.id, content: outcome.content, ...(outcome.ok ? {} : { is_error: true }) });
-            if (outcome.ok && outcome.stale) session.reads.push({ id: call.id, stale: outcome.stale });
+            // 看页面: a picture comes as an image block after the words.
+            const content = outcome.image ? [{ type: 'text', text: outcome.content }, { type: 'image', source: { type: 'base64', media_type: outcome.image.mimeType, data: outcome.image.data } }] : outcome.content;
+            results.push({ type: 'tool_result', tool_use_id: call.id, content, ...(outcome.ok ? {} : { is_error: true }) });
+            if (outcome.ok && outcome.stale) session.reads.push({ id: call.id, stale: outcome.stale, ...(outcome.image ? { picture: true } : {}) });
           }
           session.messages.push({ role: 'user', content: results });
           session.context += results.reduce((sum, result) => sum + sizeOf(result.content), 0);

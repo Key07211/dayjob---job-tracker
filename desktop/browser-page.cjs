@@ -958,7 +958,7 @@ function install(makeHidden, pickOption, makeOverlays) {
     // The rows of the list a dropdown drawn by the page has open: those of the list it names, else what came on
     // show since it was clicked. option: the row meant, when one fits. search: a box in the list to type in.
     // ranked: the rows are what a search found (see pickOption).
-    options({ ref, option = '', keep = false, ranked = false }) {
+    options({ ref, option = '', keep = false, ranked = false, all: every = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       const found = roots().found;
@@ -1022,7 +1022,7 @@ function install(makeHidden, pickOption, makeOverlays) {
       const count = Math.max(names.length, ...sizes);
       // keep: the whole list as it opened (nothing typed to narrow it), for the readings that follow.
       if (keep && names.length) peeked.set(element, [...new Set(names.filter(Boolean))].slice(0, 40));
-      return { options: names.slice(0, 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index], close } } : {}),
+      return { options: names.slice(0, every ? 1000 : 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index], close } } : {}),
         ...(search ? { search: refFor(search) } : {}), ...(notice && !names.length ? { notice } : {}), ...(busy ? { busy: true } : {}), ...stateOf(element) };
     },
     // Whether the field now shows the option meant: a list that finds one row only may take it by itself.
@@ -1035,12 +1035,14 @@ function install(makeHidden, pickOption, makeOverlays) {
 
     // What kind of field this is, for the tools that fill it in: a real select, a dropdown the page draws (opens),
     // or neither.
-    kind({ ref }) {
+    // all: every option (up to 1000), for a list Dayjob ranks against a wanted value.
+    kind({ ref, all = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       const info = aim(element);
-      const known = element.tagName === 'SELECT' ? [...element.options].slice(0, 40).map(option => clean(option.text, 80)) : info.opens ? listed(element) : null;
-      return { ...info, ...(known ? { options: known.slice(0, 40) } : {}) };
+      const most = all ? 1000 : 40;
+      const known = element.tagName === 'SELECT' ? [...element.options].slice(0, most).map(option => clean(option.text, 80)) : info.opens ? listed(element) : null;
+      return { ...info, ...(known ? { options: known.slice(0, most), ...(element.tagName === 'SELECT' ? { count: element.options.length } : {}) } : {}) };
     },
     // The fields 自动填写 hands over (its script runs beside this one, in the same world; see hand in autofill.cjs):
     // for each box that suggests, its ref here and what it holds.
@@ -1155,16 +1157,20 @@ function install(makeHidden, pickOption, makeOverlays) {
       return { value: value(element) ?? '' };
     },
 
-    choose({ ref, option }) {
+    // exact: only the option that is the answer as written, tidied (case, spaces, accents, punctuation), as the
+    // helper model of a fill plan chooses (see browser.cjs).
+    choose({ ref, option, exact = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       if (element.tagName !== 'SELECT') return { error: 'not-select', role: role(element) };
       if (disabled(element)) return { error: 'disabled' };
       const wanted = clean(option, 200).toLowerCase();
       const options = [...element.options];
-      const match = options.find(item => clean(item.text).toLowerCase() === wanted || item.value.toLowerCase() === wanted)
+      const tidy = text => String(text ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’‘`´]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const match = exact ? options.find(item => tidy(item.text) && tidy(item.text) === tidy(option))
+        : options.find(item => clean(item.text).toLowerCase() === wanted || item.value.toLowerCase() === wanted)
         || options.find(item => clean(item.text).toLowerCase().includes(wanted));
-      if (!match) return { error: 'no-option', options: options.slice(0, 40).map(item => clean(item.text, 80)) };
+      if (!match) return { error: 'no-option', name: name(element), options: options.slice(0, 40).map(item => clean(item.text, 80)), all: options.slice(0, 1000).map(item => clean(item.text, 80)), count: options.length };
       element.focus();
       element.value = match.value;
       element.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1246,9 +1252,78 @@ function install(makeHidden, pickOption, makeOverlays) {
       return { shown };
     },
 
+    // 跑腿的核对: what the form on show holds, field by field, for Dayjob to compare with a fill plan
+    // (server/assistant/fill-plan.mjs): each field's ref, label, kind (text | choice | check | radio | file | secret),
+    // what it holds (value, or checked; the files a file field holds), its question (group) and whether it is
+    // required. A password, card or code field never says what it holds, only whether it holds something.
+    // names: file names to look for; shown says for each whether the page shows it.
+    values({ names = [] } = {}) {
+      const { found } = roots();
+      const kindOf = element => {
+        if (secret(element)) return 'secret';
+        if (element.tagName === 'INPUT' && element.type === 'file') return 'file';
+        const said = role(element);
+        if (said === 'radio' || said === 'menuitemradio') return 'radio';
+        if (said === 'checkbox' || said === 'switch' || said === 'menuitemcheckbox') return 'check';
+        if (element.tagName === 'SELECT' || opensList(element) || suggests(element) || searchPrompt(element)) return 'choice';
+        return editable(element) ? 'text' : null;
+      };
+      const fields = [];
+      for (const element of controls(found)) {
+        const kind = kindOf(element);
+        if (!kind || pill(element)) continue;
+        const item = { ref: refFor(element), label: name(element), kind };
+        if (kind === 'check' || kind === 'radio') {
+          item.checked = choice(element) ? element.checked : element.getAttribute('aria-checked') === 'true';
+          const group = question(element);
+          if (group && group !== item.label) item.group = group;
+        } else if (kind === 'secret') item.filled = Boolean(element.value);
+        else if (kind === 'file') item.files = [...(element.files || [])].map(file => clean(file.name, 120));
+        else {
+          const now = value(element);
+          if (now) item.value = now;
+        }
+        if (element.required || element.getAttribute('aria-required') === 'true') item.required = true;
+        fields.push(item);
+        if (fields.length >= 300) break;
+      }
+      const shown = {};
+      for (const fileName of names.slice(0, 24)) shown[fileName] = globalThis.dayjobPage.fileShown({ names: [fileName] }).shown;
+      return { fields, shown };
+    },
+
     position() {
       const scroller = document.scrollingElement || document.documentElement;
       return { scrollY: Math.round(scroller.scrollTop), scrollHeight: scroller.scrollHeight, viewportHeight: window.innerHeight };
+    },
+
+    // 看页面: before a picture of the page is taken, every password, one-time-code and card field (secret) is
+    // painted over, so that its value is not in the picture; on: false takes the paint off again. The style the
+    // field had is kept on the field itself, so that a frame veiled twice (from the page and on its own) comes
+    // back as it was. -> { veiled: how many fields }
+    veil({ on = true } = {}) {
+      const KEY = 'data-dayjob-veil';
+      const PAINT = { color: 'transparent', '-webkit-text-fill-color': 'transparent', '-webkit-text-security': 'disc', 'text-shadow': 'none', 'caret-color': 'transparent',
+        background: '#8a8f98', 'background-image': 'none' };
+      let count = 0;
+      for (const root of roots().found) {
+        if (!on) {
+          for (const element of root.querySelectorAll(`[${KEY}]`)) {
+            let was = null;
+            try { was = JSON.parse(element.getAttribute(KEY)); } catch { /* a mark the page changed: the paint goes with the style */ }
+            if (typeof was === 'string') element.setAttribute('style', was); else element.removeAttribute('style');
+            element.removeAttribute(KEY);
+          }
+          continue;
+        }
+        for (const element of root.querySelectorAll('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]')) {
+          if (!secret(element)) continue;
+          count += 1;
+          if (!element.hasAttribute(KEY)) element.setAttribute(KEY, JSON.stringify(element.getAttribute('style')));
+          for (const [property, value] of Object.entries(PAINT)) element.style.setProperty(property, value, 'important');
+        }
+      }
+      return { veiled: count };
     },
 
     // 读岗位: where a link in a list of jobs leads (the link itself, the one around it, or the one inside it).

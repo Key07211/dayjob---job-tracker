@@ -356,6 +356,21 @@ In both modes the assistant is told to stop and hand over to you at a captcha or
 
 Applying for you exists in the desktop app only (it needs the Dayjob browser). As with its other conversations, the text of the page, your application profile and the text of your resume are sent to Claude; passwords and resume files are not.
 
+### Helper model
+
+Most of filling in a form is routine: your name from the application profile, a country from a long list, the button to the next page. Every step sends the whole conversation again, and doing that on Claude Opus 5.5 is costly. So by default the conversation's model directs and a cheaper helper model does the legwork:
+
+1. The conversation's model reads the page as before and writes a **fill plan**: what each field gets (by its label and ref, an option exactly as the list writes it), which files go in, and the button to the form's next page (never one that sends).
+2. The plan goes to a cheaper helper model, in a short conversation of its own on the same engine. It has only the tools to read the page and a list's options, answer, type, choose, tick, scroll and attach the resume or a transcript; in code it cannot send or submit, follow a link, sign in, or touch the password vault, the memory or the application profile. It chooses an option only when it is the plan's answer as written (case, spaces, accents and punctuation aside); otherwise it leaves the field and reports the closest options. It has 25 rounds and 4 minutes; when it breaks off (an error, its rounds used up, nothing filled in), Claude Sonnet 5.5 tries once more, and then what is left goes back to the conversation's model.
+3. When the helper is done, Dayjob reads the form's values back itself and compares them with the plan, field by field, at no token cost: when all match it says one line ("all 14 match") and clicks on to the next page; otherwise it lists only what differs (planned and actual), required fields the plan left out, and attachments whose file name the page does not show. Typed text is compared loosely (case, spaces, phone and date shapes), choices exactly.
+4. What differs, the questions for you, the cover letter, accounts and the decision to send stay with the conversation's model, as before.
+
+**Settings → Assistant → Helper model**: **Off**, **Claude Haiku 5.5** (default) or **Claude Sonnet 5.5**. Off, everything is as before. Every request of the helper is a row of its own in a reply's steps, marked as the helper's with its model (see [Tokens for every step](#tokens-for-every-step)). The values typed into a form go neither into the feedback file nor into the bill.
+
+A long list (hundreds of countries) no longer goes to the model whole: reading the options with a wanted value gives back only the 3 to 5 closest and how many there are in all, and an option that is not there is refused with the closest ones. Dayjob itself only ever chooses the option that is the answer as written, never "the closest" on its own.
+
+For what text cannot tell (a control drawn on a canvas, something without words lying over a button, a frame that cannot be read, a last look before sending), the conversation's model can ask for one small picture of the page (a JPEG of about 1,500 tokens). Before it is taken, password, one-time-code and card fields are painted over in the page and in each of its frames; when that cannot be done, no picture is taken. Only the newest picture stays in the conversation, older ones become a line, and a conversation handed over keeps a line too. The helper never gets pictures.
+
 ### Codes by mail
 
 A new account, or a sign-in from a new device, often has the site send a verification code to your email. Once you tick **Fetch them and type them in** under **Settings → Assistant → Codes by mail**, the assistant asks Dayjob to fetch such a code (off by default):
@@ -438,7 +453,7 @@ The file is `feedback\apply-feedback.md` in the data folder (`%APPDATA%\Dayjob\d
 
 ### Tokens for every step
 
-Each request the assistant makes to the model is a step. Under every reply a small line says how many steps it took, the input (and how much of it was read from the cache), the output, and what that comes to in dollars. Open it for each step by itself: the tools it called, and its input, cache read, cache write and output tokens, with the cost. The request that compacts a conversation is a step of its own.
+Each request the assistant makes to the model is a step. Under every reply a small line says how many steps it took, the input (and how much of it was read from the cache), the output, and what that comes to in dollars. Open it for each step by itself: the tools it called, and its input, cache read, cache write and output tokens, with the cost. The request that compacts a conversation is a step of its own, and so is every request of the [helper model](#helper-model), marked as the helper's with its own model.
 
 - The same numbers go into the database on this computer (table `assistant_steps`) and into the feedback file.
 - Claude Code runs on a subscription, so its dollars are what the tokens would cost at API prices (marked ≈).
@@ -605,6 +620,7 @@ When an application is sent in the Dayjob browser, whether you clicked Submit yo
 - Dayjob records by itself only when it is sure: the form or the confirming page has to name the job's title or its company. When it does not, or the page never said which job it was, and you sent it yourself, the strip asks **Was that an application?**: enter the title and the company and click **Record it**, or **Not an application**. The assistant and Claude are not asked this way; they record it themselves.
 - Some sites take an application in a small dialog over the job's own page, with no application form and no change of address (Handshake does). There, when the page is a job Dayjob already has, you pressed the sending button on that page, and only afterwards the page says "Application submitted" or the like, the application is recorded for that job and counts toward the weekly and monthly goals. The job's page is recognised by the job's number, so Handshake's several link shapes all work.
 - An application is never recorded twice, and a job that is already tracked is left as it is.
+- **Saved pages**: for an application it records, Dayjob also keeps two pages as PDFs in the data folder, under `records/<date>_<company>_<id>/`: `before-send.pdf`, the page just before the assistant, Claude or auto-submit pressed the sending button, and `after-send.pdf`, the page that confirmed it (a send of your own has no moment before, so only the confirming page is kept). Password, code and card fields are painted over; printing gives up after a few seconds and never holds a send up. **Open the saved pages** on the application's page in Applications opens the folder. No model ever gets these files.
 - To turn this off, untick **Record applications by itself** under This page in the browser assistant panel.
 
 It goes by the words on the page, so some sites will not be recognized (no confirmation after sending, or an unusual one): click **Mark applied** there as before.

@@ -90,12 +90,19 @@ function pricesAt(step) {
 //   the conversation is compacted (the compacting step reads it once more; the steps after it work from the summary).
 // Within one reply nothing else takes a result out: the lean-context rule (engine-api.mjs prune) cuts old page readings
 // only when a new message comes after the cache ran out, never in the middle of a reply.
+// 跑腿 (helper.mjs): a call the helper model asked for (its step is of kind 'helper') is read by that helper's own next
+// step and carried by its later steps of the same run (step.run; without one, the helper steps that follow on one
+// another with the same model), at the helper model's prices, and never by the main model, which reads only the
+// result of browser_fill_plan itself.
 // calls: [{ name, stepNo, tokens }]. Returns each call's estimate in dollars (null when the reading step's model has
 // no price, or no step read it), in the same order.
 export function callCosts(steps, calls) {
-  const ordered = [...(steps || [])].filter(mainStep).sort((a, b) => a.n - b.n);
+  const all = [...(steps || [])].sort((a, b) => a.n - b.n);
+  const ordered = all.filter(mainStep);
   return calls.map(call => {
     const tokens = Number(call.tokens) || 0;
+    const asker = all.find(step => step.n === (Number(call.stepNo) || 0));
+    if (asker?.kind === 'helper') return helperCost(all, asker, tokens);
     const at = ordered.findIndex(step => step.n > (Number(call.stepNo) || 0));
     if (at < 0) return null;
     const reader = ordered[at];
@@ -112,6 +119,24 @@ export function callCosts(steps, calls) {
     }
     return cost / 1e6;
   });
+}
+// A helper's call: the steps of the same helper run after the one that asked, the first reading it as new input and
+// the others from the cache.
+function helperCost(all, asker, tokens) {
+  const mine = [];
+  for (const step of all.slice(all.indexOf(asker) + 1)) {
+    if (step.kind !== 'helper' || (asker.run ? step.run !== asker.run : step.model !== asker.model)) break;
+    mine.push(step);
+  }
+  const [reader, ...later] = mine;
+  const first = reader ? pricesAt(reader) : null;
+  if (!first) return null;
+  let cost = tokens * ((reader.cacheWriteTokens || 0) > 0 && first.write ? first.write : first.input);
+  for (const step of later) {
+    const price = pricesAt(step);
+    if (price) cost += tokens * price.read;
+  }
+  return cost / 1e6;
 }
 // The tools of a run, dearest first: calls, result tokens, the estimate, its share of all tools' estimates, basis.
 // calls: [{ name, stepNo, tokens, basis }]; tokens null for an application from before sizes were kept.

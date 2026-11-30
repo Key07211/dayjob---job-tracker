@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BellRing, BriefcaseBusiness, ExternalLink, Ghost, Globe, Hourglass, Plus, Trash2, X } from 'lucide-react';
+import { BellRing, BriefcaseBusiness, ExternalLink, FolderOpen, Ghost, Globe, Hourglass, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
 import { OPEN_STATUSES, dateInputToIso, daysSince, formatDay, formatTime, label, labels, localDateInput, relativeDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
@@ -14,6 +14,9 @@ import { StatusCheck } from './assistant/StatusCheck.jsx';
 import { DateField } from './groove/Picker.jsx';
 import { Tip } from './Tip.jsx';
 import { SLOW_MS, usePageHold } from './detail-swap.js';
+
+// 投递留档: the desktop app keeps the pages of an application sent in its browser as PDFs, in a folder of its own.
+const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : undefined;
 
 const TABS = [
   { id: 'open', label: ['进行中', 'Active'], match: item => OPEN_STATUSES.includes(item.status) },
@@ -136,6 +139,13 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
   const card = useRef(null);
   const noteInput = useRef(null);
   const followInput = useRef(null);
+  // Whether the desktop app kept this application's pages (before and after it was sent).
+  const [record, setRecord] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (desktop?.hasRecord) desktop.hasRecord(id).then(kept => { if (live) setRecord(Boolean(kept)); }).catch(() => {});
+    return () => { live = false; };
+  }, [id]);
 
   // A status that ends the application lets its moment play on the card before the list moves it to Closed.
   async function patch(body, { linger = 0 } = {}) {
@@ -213,6 +223,8 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
           {item.score !== undefined && item.score !== null ? t(` · 匹配度 ${item.score}`, ` · match ${item.score}`) : ''}</p>
         {item.jobUrl && hasBrowser ? <button className="button" data-fx="open" onClick={() => openInBrowser(item.jobUrl, setView)}><Globe size={15} />{t('打开岗位页面', 'Open posting')}</button> : null}
         {item.jobUrl && !hasBrowser ? <a className="button" data-fx="external" href={item.jobUrl} target="_blank" rel="noreferrer"><ExternalLink size={15} />{t('打开岗位页面', 'Open posting')}</a> : null}
+        {record ? <button className="button" data-fx="folder" title={t('提交前和提交后的页面，各存成一个 PDF', 'The page before and after sending, each kept as a PDF')}
+          onClick={() => desktop.openRecord(id).catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开投递留档', 'Open the saved pages')}</button> : null}
       </header>
       {item.flags.includes('follow-up-due') ? (
         <div className="banner attention"><BellRing size={16} /><span>{t('该跟进了：可以给招聘方发一封简短的跟进邮件。', 'Time to follow up: a short email to the recruiter helps.')}</span>

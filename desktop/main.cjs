@@ -23,6 +23,16 @@ const smoke = Boolean(smokeOutput);
 const profileDir = smoke ? path.join(path.dirname(smokeOutput), 'dayjob-smoke-profile') : path.join(app.getPath('appData'), 'Dayjob');
 app.setPath('userData', profileDir);
 const dataDir = path.join(profileDir, 'data');
+const recordsDir = path.join(dataDir, 'records');
+// 投递留档: the folder kept for an application, found by the id its name ends with, or null.
+function recordFolder(id) {
+  const tail = `_${String(id || '').replace(/[^\w-]/g, '')}`;
+  if (tail === '_') return null;
+  try {
+    const found = fs.readdirSync(recordsDir, { withFileTypes: true }).find(entry => entry.isDirectory() && entry.name.endsWith(tail));
+    return found ? path.join(recordsDir, found.name) : null;
+  } catch { return null; }
+}
 const parsedPort = Number(process.env.DAYJOB_PORT || 4318);
 const port = Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 4318;
 const icon = path.join(__dirname, 'assets', 'icon.png');
@@ -134,6 +144,15 @@ function setupIpc() {
     const file = service.letters.filePath(String(id || ''));
     if (!file) throw new Error('This letter\'s file is no longer in the cover letter folder.');
     const error = await shell.openPath(file);
+    if (error) throw new Error(error);
+  });
+  // 投递留档: whether an application has its pages kept as PDFs, and opening that folder.
+  ipcMain.handle('dayjob:has-record', (event, id) => { verifiedSender(event); return Boolean(recordFolder(id)); });
+  ipcMain.handle('dayjob:open-record', async (event, id) => {
+    verifiedSender(event);
+    const folder = recordFolder(id);
+    if (!folder) throw new Error('No pages are kept for this application.');
+    const error = await shell.openPath(folder);
     if (error) throw new Error(error);
   });
   ipcMain.handle('dayjob:claude-status', event => { verifiedSender(event); return claude.getStatus(); });
@@ -320,6 +339,8 @@ async function createWindow() {
     resumes: { pick: input => service.repo.pickResumeFile(input), file: id => service.repo.getResumeFile(id) },
     transcripts: { pick: input => service.transcripts.pick(input), file: id => service.transcripts.file(id) },
     track: { applied: input => service.trackApplied(input), posting: url => service.postingAt(url) },
+    // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
+    recordsDir,
     // The check waits for a page that is still sending a form for a few seconds, not for a minute.
     // And a stand-in for Handshake, whose job pages are read in a way of their own.
     ...(smoke ? { sendingMs: 6000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'] } : {}),
@@ -933,6 +954,19 @@ for (const host of document.querySelectorAll('[data-select]')) {
   draw();
 }
 </script></body></html>`;
+// 跑腿 and 长列表: a form of two pages for the helper path, with lists of 250 places (a select, and a list the page
+// draws itself and narrows as you type, built like BOXED_PAGE's), and on its second page a password and a card
+// field for the picture. Next goes on by itself; nothing here sends anything.
+const PLAN_PLACES = ['United States', 'United States Minor Outlying Islands', 'United Kingdom', 'United Arab Emirates', 'Korea, Republic of', 'Canada', 'Mexico', 'France', 'Germany', 'Japan']
+  .concat(Array.from({ length: 240 }, (_, index) => `Land ${String(index + 1).padStart(3, '0')}`));
+const planSelect = (id, label) => `<p><label for="${id}">${label}</label> <select id="${id}" name="${id}"><option value="">Select…</option>${PLAN_PLACES.map(name => `<option>${name}</option>`).join('')}</select></p>`;
+const planDrawn = (id, label) => `<div data-select="${id}" data-label="${label}" data-options="${PLAN_PLACES.join('|')}"></div>`;
+const PLAN_PAGE = step => `${BOXED_PAGE.slice(0, BOXED_PAGE.indexOf('<body>')).replace('Apply · Boxed Co', `Apply · Northwind Plan · step ${step}`)}<body><h2>Step ${step} of 2</h2><form id="plan-form" onsubmit="return false">`
+  + (step === 1 ? `<p><label for="first">First name</label> <input id="first" name="first" required></p>${planSelect('residence', 'Country of residence')}${planDrawn('home', 'Home country')}`
+    + '<p><label><input type="checkbox" id="agree" name="agree"> I agree to the terms</label></p><p><button type="button" id="next" onclick="location.href=\'/plan-form?step=2\'">Next</button></p>'
+    : `<p><label for="city">City</label> <input id="city" name="city"></p>${planSelect('citizen', 'Citizenship')}${planDrawn('nation', 'Nationality')}`
+    + '<p><label for="pw">Create a password</label> <input id="pw" type="password" autocomplete="new-password"></p><p><label for="card">Card number</label> <input id="card" autocomplete="cc-number" style="width:260px;height:40px;font-size:26px"></p>')
+  + `</form>${BOXED_PAGE.slice(BOXED_PAGE.indexOf('<script>'))}`;
 const SECOND_JOB_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Research Analyst · Smoke Co</title>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Research Analyst","hiringOrganization":{"@type":"Organization","name":"Smoke Co"},
 "description":"Read the market and write it up."}</script></head><body><h1>Research Analyst</h1><p>Read the market and write it up.</p><a href="/apply">Apply for this job</a></body></html>`;
@@ -1205,6 +1239,7 @@ async function smokeBrowser(token) {
     if (url.pathname === '/widgets') return response.end(WIDGET_PAGE);
     if (url.pathname === '/workday') return response.end(WORKDAY_PAGE);
     if (url.pathname === '/boxed') return response.end(BOXED_PAGE);
+    if (url.pathname === '/plan-form') return response.end(PLAN_PAGE(Number(url.searchParams.get('step')) === 2 ? 2 : 1));
     if (url.pathname === '/jobs/9') return response.end(SECOND_JOB_PAGE);
     if (url.pathname === '/board') return response.end(BOARD_PAGE);
     if (url.pathname === '/jobs/long') return response.end(LONG_JOB_PAGE);
@@ -1308,6 +1343,13 @@ async function smokeBrowser(token) {
       && fromPage?.events?.[0]?.source === 'auto' && fromPage.jobUrl === `${base}/jobs/7`
       && browser.state().applied?.state === 'recorded' && browser.state().applied.applicationId === fromPage.id && browser.state().applied.by === 'user';
     steps.autoRecordedShown = await until(() => window.webContents.executeJavaScript("Boolean(document.querySelector('.browser-applied'))"), 5000);
+    // 投递留档: the page before Dayjob sent it and the page that confirmed it, each a PDF in the application's folder.
+    const recordOf = id => { const folder = (fs.existsSync(recordsDir) ? fs.readdirSync(recordsDir) : []).find(name => name.endsWith(`_${id}`)); return folder ? path.join(recordsDir, folder) : null; };
+    const isPdf = file => fs.existsSync(file) && fs.readFileSync(file).subarray(0, 5).toString() === '%PDF-';
+    const autoRecord = fromPage ? recordOf(fromPage.id) : null;
+    steps.recordPdfs = Boolean(autoRecord) && /^\d{4}-\d\d-\d\d_Smoke Co_/.test(path.basename(autoRecord)) && isPdf(path.join(autoRecord, 'before-send.pdf')) && isPdf(path.join(autoRecord, 'after-send.pdf'))
+      && await window.webContents.executeJavaScript(`window.dayjobDesktop.hasRecord(${JSON.stringify(fromPage.id)})`) === true
+      && await window.webContents.executeJavaScript("window.dayjobDesktop.hasRecord('no-such-application')") === false || String(autoRecord);
     await browser.answerApplied(null);
     // An application the user sends by hand is recorded the same way. Another job's page was opened in the tab
     // since, so it is that job, and the form (which names the company) bears it out.
@@ -1318,6 +1360,9 @@ async function smokeBrowser(token) {
     await sendByHand('Hand');
     steps.userRecorded = await until(() => browser.state().applied?.state === 'recorded', 8000) && browser.state().applied.title === 'Research Analyst'
       && browser.state().applied.by === 'user' && tracked().length === 2;
+    // Sent by the user's own hand, Dayjob had no moment before it: only the page that confirmed it is kept.
+    const handRecord = recordOf(browser.state().applied?.applicationId || '');
+    steps.recordByHand = Boolean(handRecord) && isPdf(path.join(handRecord, 'after-send.pdf')) && !fs.existsSync(path.join(handRecord, 'before-send.pdf')) || String(handRecord);
     await browser.answerApplied(null);
     // A form that names neither the job nor the company: Dayjob will not guess from the pages before it. It asks,
     // offering the last job page as a start, and records what the user answers as a job of its own.
@@ -2067,6 +2112,79 @@ async function smokeBrowser(token) {
     steps.billWritten = billOver && billRows.length === 2 && billRows[0].startsWith('\uFEFFrun_id,started_at,') && billRows[1].includes(',Northwind Bill,Bill Analyst,')
       && billFolders.length === 1 && billFolders[0].includes('_Northwind Bill_') && ['steps.csv', 'tools.csv'].every(name => fs.existsSync(path.join(billDir, 'runs', billFolders[0], name)))
       && Boolean(billRun.turns.at(-1)?.bill);
+
+    // 跑腿: the stand-in for the conversation's model writes a plan, a stand-in helper carries it out in the Dayjob
+    // browser (no model anywhere), and Dayjob checks the form itself and goes on to the next page. Lists of 250:
+    // the planned value is chosen as written, one that is not an option ("United") is refused with the closest.
+    const planChat = async message => {
+      const answer = await fetch(`${origin}/api/assistant/chat`, { method: 'POST', body: JSON.stringify({ text: message }), headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } });
+      const lines = (await answer.text()).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+      return { reply: lines.at(-1)?.conversation?.turns?.at(-1) || null, seen: smokePlanSeen.calls.at(-1) || null };
+    };
+    const planRefs = async () => Object.fromEntries((await browser.agent('read', {}, byAssistant)).elements.map(item => [item.name, item.ref]));
+    await call('open', { url: `${base}/plan-form?step=1` });
+    const planOne = await planRefs();
+    const planFirst = { fields: [{ label: 'First name', ref: planOne['First name'], value: 'Mei' }, { label: 'Country of residence', ref: planOne['Country of residence'], value: 'United States' },
+      { label: 'Home country', ref: planOne['Home country'], value: 'United States' }, { label: 'I agree to the terms', ref: planOne['I agree to the terms'], checked: true }], next: { text: 'Next' } };
+    const planWent = await planChat(`smoke-call browser_fill_plan ${JSON.stringify(planFirst)}`);
+    const planHelperSteps = (planWent.reply?.steps || []).filter(item => item.kind === 'helper');
+    steps.planFilled = planWent.seen?.name === 'browser_fill_plan' && planWent.seen.value.check === 'all 4 match' && planWent.seen.value.helper?.[0]?.ended === 'done'
+      && planWent.seen.value.helper[0].model === 'claude-haiku-5-5' && planWent.seen.value.next?.clicked === 'Next' && /step=2$/.test(planWent.seen.value.next.page?.url || '')
+      && planHelperSteps.length === 2 && planHelperSteps.every(item => item.model === 'claude-haiku-5-5') || JSON.stringify({ seen: planWent.seen, steps: planWent.reply?.steps });
+    // The second page: all match, then the page changes a value and the check says only that.
+    const planTwo = await planRefs();
+    const planSecond = { fields: [{ label: 'City', ref: planTwo.City, value: 'Oakland' }, { label: 'Citizenship', ref: planTwo.Citizenship, value: 'United States' },
+      { label: 'Nationality', ref: planTwo.Nationality, value: 'Korea, Republic of' }] };
+    const planAll = (await planChat(`smoke-call browser_fill_plan ${JSON.stringify(planSecond)}`)).seen;
+    await pageAt(`${base}/plan-form?step=2`).executeJavaScript("(() => { const city = document.getElementById('city'); city.value = 'Berkeley'; city.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
+    const planOff = (await planChat(`smoke-call browser_check_plan ${JSON.stringify(planSecond)}`)).seen;
+    steps.planCheck = planAll?.value?.check === 'all 3 match' && planOff?.value?.check === '2 of 3 match' && planOff.value.differ?.length === 1
+      && planOff.value.differ[0].label === 'City' && planOff.value.differ[0].planned === 'Oakland' && planOff.value.differ[0].actual === 'Berkeley' || JSON.stringify({ planAll, planOff });
+    // "United" is no option of either list: the helper is refused with the closest ones, leaves it, and the check says so.
+    const planOptions = (await planChat(`smoke-call browser_options ${JSON.stringify({ refs: [planTwo.Citizenship], wanted: 'United' })}`)).seen;
+    const planVague = { fields: [{ label: 'Citizenship', ref: planTwo.Citizenship, value: 'United' }, { label: 'Nationality', ref: planTwo.Nationality, value: 'United' }] };
+    const planNot = (await planChat(`smoke-call browser_fill_plan ${JSON.stringify(planVague)}`)).seen;
+    const planRefused = smokePlanSeen.helper.at(-1)?.entries || [];
+    steps.planLongList = [250, 251].includes(planOptions?.value?.dropdowns?.[0]?.of) && (planOptions.value.dropdowns[0].closest || []).slice(0, 4).sort().join('|') === 'United Arab Emirates|United Kingdom|United States|United States Minor Outlying Islands'
+      && planRefused.length === 2 && planRefused.every(entry => /Closest to “United” \(of 25[01]\): .*United States/.test(entry.error || ''))
+      && planNot?.value?.helper?.[0]?.ended === 'left' && planNot.value.helper[0].left?.length === 2
+      && (planNot.value.differ || []).map(item => `${item.label}:${item.planned}`).sort().join('|') === 'Citizenship:United|Nationality:United'
+      && (await pageAt(`${base}/plan-form?step=2`).executeJavaScript("document.getElementById('citizen').value")) === 'United States'
+      || JSON.stringify({ planOptions: planOptions?.value, planRefused, planNot: planNot?.value });
+    // 看页面: a picture for the conversation's model, with the password and the card number painted over, and the
+    // page as it was afterwards.
+    const planPage = pageAt(`${base}/plan-form?step=2`);
+    await planPage.executeJavaScript("document.getElementById('pw').value = 'Hunter-two-secret'; document.getElementById('card').value = '4111 1111 1111 1111'; true");
+    const planPwStyle = () => planPage.executeJavaScript("String(document.getElementById('pw').getAttribute('style'))");
+    const planPwBefore = await planPwStyle();
+    const planLook = (await planChat('smoke-call browser_look {}')).seen;
+    const planBoxes = await planPage.executeJavaScript("(() => { const box = id => { const rect = document.getElementById(id).getBoundingClientRect(); return { x: rect.left, y: rect.top, width: rect.width, height: rect.height }; }; return { width: innerWidth, pw: box('pw'), card: box('card'), city: box('city') }; })()");
+    let planPainted = 'no picture';
+    if (planLook?.image?.data) {
+      const shot = nativeImage.createFromBuffer(Buffer.from(planLook.image.data, 'base64'));
+      fs.writeFileSync(smokeOutput.replace(/\.json$/i, '') + '-look.jpg', Buffer.from(planLook.image.data, 'base64'));
+      const { width: shotWidth, height: shotHeight } = shot.getSize();
+      const bits = shot.toBitmap();
+      const scale = shotWidth / planBoxes.width;
+      // How much of a box's inside is the paint's grey (BGRA, JPEG: a little off either way).
+      const grey = box => {
+        let all = 0;
+        let paint = 0;
+        for (let y = Math.ceil((box.y + 5) * scale); y < Math.floor((box.y + box.height - 5) * scale) && y < shotHeight; y += 1) {
+          for (let x = Math.ceil((box.x + 5) * scale); x < Math.floor((box.x + box.width - 5) * scale) && x < shotWidth; x += 1) {
+            const at = (y * shotWidth + x) * 4;
+            all += 1;
+            if (Math.abs(bits[at + 2] - 0x8a) < 28 && Math.abs(bits[at + 1] - 0x8f) < 28 && Math.abs(bits[at] - 0x98) < 28) paint += 1;
+          }
+        }
+        return all ? paint / all : 0;
+      };
+      planPainted = { pw: grey(planBoxes.pw), card: grey(planBoxes.card), city: grey(planBoxes.city), size: planLook.image.data.length, shotWidth, shotHeight };
+    }
+    const planAfterLook = await planPage.executeJavaScript("document.getElementById('card').value + '|' + document.getElementById('card').getAttribute('style') + '|' + document.querySelectorAll('[data-dayjob-veil]').length");
+    steps.planPicture = typeof planPainted === 'object' && planPainted.pw > 0.9 && planPainted.card > 0.9 && planPainted.city < 0.5 && planPainted.shotWidth * planPainted.shotHeight <= 1100000
+      && planLook.value.note === 'The picture of the page is attached.' && !JSON.stringify(planLook.value).includes(planLook.image.data.slice(0, 40))
+      && planAfterLook === '4111 1111 1111 1111|width:260px;height:40px;font-size:26px|0' && [planPwBefore, planPwBefore === 'null' ? '' : planPwBefore].includes(await planPwStyle()) || JSON.stringify({ planPainted, planAfterLook, planPwBefore, planPwAfter: await planPwStyle() });
     // 遮挡 (desktop/page-overlays.cjs): what lies over a button is cleared the way a person clears it, and the click
     // says so. A cookie banner's backdrop: the banner's "Reject all" (not "Accept all") is pressed.
     const coverAt = start => pageAt(`${base}${start}`);
@@ -2179,7 +2297,7 @@ async function smokeBrowser(token) {
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
-    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten',
+    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
     'wideAtLaunch', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow'].every(step => steps[step] === true);
   return steps;
@@ -2261,12 +2379,37 @@ async function smokeFrame() {
 
 // The smoke run's assistant: stand-ins for both engines, so that no model is ever asked. An application's reply
 // takes three steps, looks its posting up and reports that it needs the user.
+// 跑腿 in the smoke: what the stand-in engines were given back, for the smoke to look at (no model is called).
+const smokePlanSeen = { calls: [], helper: [] };
 function smokeAssistantEngines() {
   const stand = id => ({
     id, status: async () => ({ available: true, detail: 'smoke' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
-    async send({ text, callTool, onStep = () => {}, onText, onRound }) {
+    async send({ id: talk, text, model, callTool, onStep = () => {}, onText, onRound }) {
       onRound();
       const used = (input, read) => ({ inputTokens: input, outputTokens: 40, cacheReadTokens: read, cacheWriteTokens: read ? 0 : 3000 });
+      // The helper: it answers every field of the plan at once, as written, and says which ones did not go in.
+      if (String(talk).startsWith('helper-')) {
+        const planned = JSON.parse(/The plan, as JSON:\s*(\{.*\})\s*Carry it out/s.exec(text)?.[1] || '{}');
+        const fields = planned.fields || [];
+        onStep({ model, usage: used(700, 0) });
+        const answered = await callTool('browser_answers', { answers: fields.map(field => (field.checked !== undefined ? { ref: field.ref, checked: field.checked } : { ref: field.ref, value: field.value })) });
+        const entries = JSON.parse(answered.content).answers || [];
+        smokePlanSeen.helper.push({ model, ok: answered.ok, entries });
+        onStep({ model, usage: used(200, 700) });
+        const left = entries.filter(entry => entry.error).map(entry => `LEFT ${fields.find(field => field.ref === entry.ref)?.label || entry.ref}: ${String(entry.error).slice(0, 80)}`);
+        onText(left.length ? left.join('\n') : 'DONE');
+        return { usage: used(900, 700), model, rounds: 2 };
+      }
+      // "smoke-call <tool> <json>": the conversation's model calls that tool once.
+      const asked = /smoke-call (\w+) (\{.*\})\s*$/s.exec(text);
+      if (asked) {
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+        const outcome = await callTool(asked[1], JSON.parse(asked[2]));
+        smokePlanSeen.calls.push({ name: asked[1], ok: outcome.ok, value: JSON.parse(outcome.content), image: outcome.image || null });
+        onStep({ model: 'claude-opus-5-5', usage: used(100, 300) });
+        onText('Done.');
+        return { usage: used(400, 300), model: 'claude-opus-5-5', rounds: 2 };
+      }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
       onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
       if (postingId) await callTool('get_posting', { id: postingId });
