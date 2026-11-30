@@ -1634,6 +1634,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const order = roots.map((root, frame) => ({ root, count: fields.filter(field => field.frame === frame).length }))
       .filter(item => item.count).sort((a, b) => b.count - a.count);
     let button = null;
+    // 投递留档: the page as it stands before Dayjob sends it.
+    if (recordsDir && track && autoTrack) tab.before = { at: Date.now(), pdf: await pagePdf(tab) };
     sending = { tab, by: 'user', until: Date.now() + 20000 };
     for (const { root } of order) {
       button = (await inFrame(tab, root, name, 'submit'))?.clicked ?? null;

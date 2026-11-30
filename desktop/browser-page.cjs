@@ -1309,8 +1309,9 @@ function install(makeHidden, pickOption, makeOverlays) {
       for (const root of roots().found) {
         if (!on) {
           for (const element of root.querySelectorAll(`[${KEY}]`)) {
-            const was = element.getAttribute(KEY);
-            if (was === '\u0000') element.removeAttribute('style'); else element.setAttribute('style', was);
+            let was = null;
+            try { was = JSON.parse(element.getAttribute(KEY)); } catch { /* a mark the page changed: the paint goes with the style */ }
+            if (typeof was === 'string') element.setAttribute('style', was); else element.removeAttribute('style');
             element.removeAttribute(KEY);
           }
           continue;
@@ -1318,7 +1319,7 @@ function install(makeHidden, pickOption, makeOverlays) {
         for (const element of root.querySelectorAll('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]')) {
           if (!secret(element)) continue;
           count += 1;
-          if (!element.hasAttribute(KEY)) element.setAttribute(KEY, element.getAttribute('style') ?? '\u0000');
+          if (!element.hasAttribute(KEY)) element.setAttribute(KEY, JSON.stringify(element.getAttribute('style')));
           for (const [property, value] of Object.entries(PAINT)) element.style.setProperty(property, value, 'important');
         }
       }
