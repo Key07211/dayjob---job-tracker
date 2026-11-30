@@ -48,6 +48,13 @@ test('a notice is left by its plain way out, never by a button that does somethi
   assert.ok(aboutConsent('Your privacy choices'));
   assert.ok(aboutConsent('本网站使用 Cookie'));
   assert.equal(aboutConsent('Get alerts for jobs like this?'), false);
+  // A hiring site's own question about the applicant's data is not a cookie banner, and no notice to close.
+  assert.equal(aboutConsent('I consent to the processing of my personal data.'), false);
+  assert.equal(aboutConsent('Candidate privacy notice: we use cookies and store your application.'), false);
+  assert.equal(aboutConsent('应聘者隐私声明：本网站使用 Cookie'), false);
+  assert.equal(overlays.asksDecision(['Decline', 'I agree']), true);
+  assert.equal(overlays.asksDecision(['同意', '×']), true);
+  assert.equal(overlays.asksDecision(['Turn on alerts', 'Not now']), false);
 });
 
 test('the page reader carries what clears a cover, and knows the consent tools and chat boxes by their boxes', () => {

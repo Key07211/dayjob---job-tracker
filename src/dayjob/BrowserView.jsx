@@ -792,8 +792,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
   }
   // 关闭浏览器: with pages open, closing asks first. 确定 closes every tab; 取消 keeps them, also for the next
   // time Dayjob starts. Either way the browser is put away. With nothing open there is nothing to ask. Where the
-  // browser is a fixed part of the window (no onClose), the same button and question close its tabs only. Where the
-  // browser is a fixed part of the window (no onClose) the same button and question close its tabs only.
+  // browser is a fixed part of the window (no onClose), the same button and question close its tabs only.
   const section = useRef(null);
   const [asking, setAsking] = useState(false);
   const pages = (state?.tabs || []).filter(tab => tab.url && tab.url !== 'about:blank').length;

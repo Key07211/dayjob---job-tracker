@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ASSISTANT_WIDTH, PANE_MIN, SIDEBAR, SIDE_MIN_WINDOW, VIEW_MIN, panesFor, paneLimits } from '../src/dayjob/panes.js';
+import { ASSISTANT_WIDTH, PANE_MIN, PANE_SHOWN, SIDEBAR, SIDE_MIN_WINDOW, VIEW_MIN, panesFor, paneLimits } from '../src/dayjob/panes.js';
 
 // From left to right: the sidebar, the page, the assistant's side chat, the browser. What the page keeps is the
 // window less the sidebar, the side chat and the browser. In the desktop app the browser is always there
@@ -10,7 +10,10 @@ const pageWidth = (windowWidth, panes) => windowWidth - SIDEBAR - panes.beside -
 test('the browser alone stands beside the page', () => {
   const alone = panesFor({ windowWidth: 1440, browserOpen: true });
   assert.deepEqual([alone.beside, alone.wide, alone.pageHidden, alone.canSide], [0, false, false, true]);
-  assert.equal(alone.width, Math.round((1440 - SIDEBAR) * 0.58));
+  // Until it is dragged it takes the larger of its share and the width pages still read well at, as far as the page can spare.
+  assert.equal(alone.width, 1440 - SIDEBAR - VIEW_MIN);
+  assert.equal(panesFor({ windowWidth: 1840, browserOpen: true }).width, Math.round((1840 - SIDEBAR) * 0.58));
+  assert.equal(panesFor({ windowWidth: 1840, browserOpen: true, chatOpen: true }).width, PANE_SHOWN);
   // Dragged, it keeps the width it was given, between the narrowest it works at and what the page needs.
   assert.equal(panesFor({ windowWidth: 1440, browserOpen: true, paneWidth: 500 }).width, 500);
   assert.equal(panesFor({ windowWidth: 1440, browserOpen: true, paneWidth: 100 }).width, PANE_MIN);

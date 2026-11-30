@@ -701,6 +701,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     for (const name of ['did-start-loading', 'did-stop-loading', 'page-title-updated', 'did-navigate-in-page', 'render-process-gone']) contents.on(name, broadcast);
     // A new document starts a fresh isolated world, so refs read before it are gone.
     contents.on('did-navigate', (_event, address) => { tab.documents += 1; fit(tab); remember(tab, address); broadcast(); });
+    // Once more when the page is there: the factor Chromium keeps for a site is put back as the page goes to it.
+    contents.on('dom-ready', () => fit(tab));
     contents.on('did-navigate-in-page', (_event, address, isMainFrame) => { if (isMainFrame) remember(tab, address); });
     // A password typed just before the page goes on (Enter, or a sign-in button) is read while the form is still there.
     // So is a form the user just sent, for 自动收录.

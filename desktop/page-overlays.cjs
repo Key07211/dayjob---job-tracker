@@ -12,6 +12,7 @@
 //           is put out of sight for the click and brought back after it.
 //   notice  a dialog the field is not in that holds nothing to fill in (no input, list, text box, file field), only
 //           buttons and links, and has a plain way out ("No thanks", "Not now", ×, ...). That way out is pressed.
+//           One that asks the user to agree to or accept something is theirs (or the model's) to answer.
 //           A dialog with a field in it is never closed: it may be the application form with the user's answers.
 //   list    a list that dropped down (a dropdown's, a menu) left open over the next field: closed without Escape,
 //           which on some sites closes the dialog the form is in.
@@ -26,7 +27,13 @@ function installOverlays() {
   const CLOSE_LABEL = /^(close|dismiss)( (this|the))?( (dialog|banner|notice|message|window|popup|pop-up|modal|notification|panel|overlay))?$|^关闭/i;
   const OKAY = /^(ok|okay|got it|understood|i understand|ok,? got it|知道了|我知道了|好的|好)[!.！。]?$/i;
   const ACCEPT = /\b(accept|agree|allow|consent)\b|同意|接受|允许/i;
-  const CONSENT = /\bcookies?\b|\bconsent\b|privacy (preferences|choices|settings)|\bgdpr\b|tracking technolog|隐私(政策|设置|偏好|选项)|网站使用.{0,6}(cookie|跟踪)/i;
+  // A box is a cookie banner by what it says of cookies. "Consent" or "GDPR" alone is not enough: a hiring site asks
+  // the applicant to consent to its handling of their data in a box of the same shape, and declining that for the
+  // user would end the application. A box that speaks of the applicant is never taken for a cookie banner.
+  const CONSENT = /\bcookies?\b|privacy (preferences|choices)|tracking technolog|cookie|网站使用.{0,6}跟踪/i;
+  const APPLICANT = /\b(candidates?|applicants?|recruit\w*|job ?seekers?|your application)\b|候选人|应聘|申请人|求职者|简历/i;
+  // A dialog that asks for a decision (to agree, to accept, to consent) is no notice to be closed for the user.
+  const DECISION = /\b(accept|agree|consent|authori[sz]e)\b|同意|接受|授权/i;
   const EXIT = /^(×|✕|✖|╳|x|close|dismiss|no,? thanks|no thank you|not now|not right now|skip|skip for now|maybe later|later|remind me later|关闭|稍后|稍后再说|以后再说|不用了|暂不|跳过)[!.！。]?$/i;
   const CHAT_CLOSE = /\b(close|minimi[sz]e|dismiss|hide)\b|关闭|最小化|收起|隐藏/i;
 
@@ -47,7 +54,8 @@ function installOverlays() {
   }
   // Whether a chat box's button closes or folds it.
   const chatCloses = label => CHAT_CLOSE.test(String(label ?? '')) && String(label).length <= 40;
-  const aboutConsent = text => CONSENT.test(String(text ?? ''));
+  const aboutConsent = text => CONSENT.test(String(text ?? '')) && !APPLICANT.test(String(text ?? ''));
+  const asksDecision = labels => labels.some(label => DECISION.test(String(label ?? '')));
 
   // ---------- known boxes ----------
   const KNOWN_CONSENT = ['#onetrust-consent-sdk', '#onetrust-banner-sdk', '#CybotCookiebotDialog', '#CybotCookiebotDialogBodyUnderlay', '#truste-consent-track', '#truste-consent-content',
@@ -164,6 +172,7 @@ function installOverlays() {
       const boxes = inside && !inside.contains(element) ? [inside] : floating(hit) ? noticesBeside(doc, element).reverse() : [];
       for (const box of boxes) {
         if (hasField(box) || box.querySelector(HUMAN)) continue;
+        if (asksDecision(pressesIn(box).map(node => labelOf(node, ctx.name)))) continue;
         const plan = press(box, exitButton, 'notice', 'a notice over the page');
         if (plan) return plan;
       }
@@ -245,7 +254,7 @@ function installOverlays() {
     return point.x < 0 || point.y < 0 || point.x > view.innerWidth || point.y > view.innerHeight ? 'window' : null;
   }
 
-  return { consentButton, exitButton, chatCloses, aboutConsent, look, hide, restore, bring, outOfView, scrollers, floating, KNOWN_CONSENT, KNOWN_CHAT };
+  return { consentButton, exitButton, chatCloses, aboutConsent, asksDecision, look, hide, restore, bring, outOfView, scrollers, floating, KNOWN_CONSENT, KNOWN_CHAT };
 }
 
 module.exports = { installOverlays, OVERLAYS_SOURCE: installOverlays.toString() };

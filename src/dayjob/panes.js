@@ -13,6 +13,11 @@ export const ASSISTANT_WIDTH = 360;
 // the start, and while the page is on show it goes on working unseen.
 export const SIDE_MIN_WINDOW = 1000;
 
+// Pages in the browser are laid out 1280 wide and shown smaller in a narrower pane (desktop/browser.cjs). Until the
+// user drags it, the pane takes at least this much when the page beside it can spare it: pages are then shown at
+// about 0.7, which still reads well.
+export const PANE_SHOWN = 896;
+
 // The widths the browser may be dragged to, in a window that is windowWidth wide once the side chat is taken off.
 export const paneLimits = windowWidth => [PANE_MIN, Math.max(PANE_MIN, windowWidth - SIDEBAR - VIEW_MIN)];
 
@@ -47,6 +52,6 @@ export function panesFor({ windowWidth, browserOpen = false, browserWide = false
   const canSide = room >= SIDE_MIN_WINDOW;
   const wide = browserOpen && !folded && (browserWide || !canSide);
   const [minPane, maxPane] = paneLimits(room);
-  const width = Math.min(maxPane, Math.max(minPane, paneWidth || Math.round((room - SIDEBAR) * 0.58)));
+  const width = Math.min(maxPane, Math.max(minPane, paneWidth || Math.max(Math.round((room - SIDEBAR) * 0.58), PANE_SHOWN)));
   return { assistantFull, assistantOpen, beside, room, canSide, tight, folded, wide, width, minPane, maxPane, pageHidden: wide || assistantFull };
 }
