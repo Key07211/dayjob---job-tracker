@@ -480,7 +480,8 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       engine: engineId, model: turn.model || turn.steps.at(-1)?.model || null, durationMs: Date.now() - started, steps: turn.steps, again: Boolean(memo.entries?.has(key)) });
     memo.entries = (memo.entries || new Set()).add(key);
     if (run) Object.assign(run, { outcome, reason: scrub(reason, 200) });
-    billFor(conversation, turn, { engineId, outcome, posting, site, held, job: run?.job || '' });
+    // The bill is beside the point of how the application went: it never takes the outcome with it.
+    try { billFor(conversation, turn, { engineId, outcome, posting, site, held, job: run?.job || '' }); } catch (error) { log(`[dayjob] assistant: could not write the token bill: ${error.message}`); }
     return outcome;
   }
   // 申请账单: the bill of the same reply, from the same facts. It is written at once when there is nothing to count;

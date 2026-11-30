@@ -84,7 +84,8 @@ function pricesAt(step) {
 }
 // The API bills steps, not tools: a tool costs through its result. The rule, for one call asked for by step s:
 // - the next step of the reply (the first after s that is a request of the reply itself, not a step of another kind)
-//   reads the result as new input: tokens × that step's price of new input;
+//   reads the result as new input: tokens × that step's price of new input, or of input written to the cache when
+//   that step wrote to the cache (which is how an engine that caches the conversation sends a fresh result);
 // - every later step of that same model reads it again from the cache: tokens × that step's cache-read price, until
 //   the conversation is compacted (the compacting step reads it once more; the steps after it work from the summary).
 // Within one reply nothing else takes a result out: the lean-context rule (engine-api.mjs prune) cuts old page readings
@@ -100,7 +101,7 @@ export function callCosts(steps, calls) {
     const reader = ordered[at];
     const first = pricesAt(reader);
     if (!first) return null;
-    let cost = tokens * first.input;
+    let cost = tokens * ((reader.cacheWriteTokens || 0) > 0 && first.write ? first.write : first.input);
     if (reader.kind !== 'compact') {
       for (const later of ordered.slice(at + 1)) {
         if (later.model !== reader.model) continue;

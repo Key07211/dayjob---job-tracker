@@ -93,6 +93,9 @@ test('what a tool cost: new input for the step that reads it, then a cache read 
   // A step of another kind (a second model's own work) neither reads it first nor carries it.
   const helped = [steps[0], stepOf(2, 'claude-haiku-4-5', usage(500, 20), [], { kind: 'helper' }), stepOf(3, opus, usage(10000, 50, 3000)), stepOf(4, opus, usage(100, 50, 13000))];
   assert.ok(Math.abs(callCosts(helped, [{ name: 'browser_read', stepNo: 1, tokens: 10000 }])[0] - (10000 * 4 + 10000 * 0.2) / 1e6) < 1e-12);
+  // A step that wrote to the cache read the fresh result at the price of a cache write.
+  const cached = [steps[0], stepOf(2, opus, usage(200, 50, 3000, 10000)), stepOf(3, opus, usage(100, 50, 13200))];
+  assert.ok(Math.abs(callCosts(cached, [{ name: 'browser_read', stepNo: 1, tokens: 10000 }])[0] - (10000 * 5 + 10000 * 0.2) / 1e6) < 1e-12);
   // A model without a price has no estimate.
   assert.deepEqual(callCosts([stepOf(1, 'made-up-model', usage(1, 1)), stepOf(2, 'made-up-model', usage(1, 1))], [{ name: 'x', stepNo: 1, tokens: 10 }]), [null]);
 
