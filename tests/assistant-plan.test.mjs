@@ -109,3 +109,60 @@ test('a choice that finds no option like it gives the closest ones back, and tak
   assert.match(entry.error, /^No option like “United” in e7 \(“Country”\)\. Options: … Closest to “United” \(of 250\): United States \| United Kingdom \| United Arab Emirates \| United States Minor Outlying Islands/);
   assert.equal(entry.choices, undefined, 'the options found are not handed on whole');
 });
+
+// What Dayjob reads back from a form (the "values" of desktop/browser.cjs).
+const FORM = (changes = {}) => ({ fields: [
+  { ref: 'e1', label: 'First name', kind: 'text', value: 'Mei', required: true },
+  { ref: 'e2', label: 'Country', kind: 'choice', value: changes.country ?? 'United States', required: true },
+  { ref: 'e3', label: 'I agree', kind: 'check', checked: true },
+  { ref: 'e4', label: 'Password', kind: 'secret', filled: true },
+  { ref: 'e5', label: 'Salary', kind: 'text', required: true },
+], shown: Object.fromEntries((changes.names || []).map(name => [name, changes.shown ?? true])) });
+const PLAN = { fields: [{ label: 'First name', ref: 'e1', value: 'Mei' }, { label: 'Country', ref: 'e2', value: 'United States' }, { label: 'I agree', ref: 'e3', checked: true },
+  { label: 'Salary', ref: 'e5', value: '80000' }], resume: true };
+
+test('browser_check_plan reads the form itself and says only what differs; its values stay out of the feedback file and the bill', async t => {
+  let form = FORM();
+  const browser = fakeBrowser({ values: input => ({ ...form, shown: Object.fromEntries(input.names.map(name => [name, true])) }),
+    upload: () => ({ uploaded: { resume: 'Mei Lin Resume.pdf', field: 'Resume' } }) });
+  const { app, chat, call, engines } = await start({ browser });
+  t.after(() => app.close());
+  const first = await chat(`call:browser_check_plan ${JSON.stringify(PLAN)}`);
+  // No file went in here, and no resume is kept: the resume is "no file went in".
+  assert.deepEqual(last(engines).value, { check: '3 of 5 match', differ: [{ label: 'Salary', ref: 'e5', planned: '80000', actual: null, why: 'empty' }],
+    uploads: [{ what: 'resume', names: [], why: 'no file went in' }] });
+  assert.deepEqual(browser.calls.at(-1).input, { names: [] });
+  await chat('call:browser_upload_resume {}', first.id);
+  form = { ...FORM(), fields: FORM().fields.map(field => (field.ref === 'e5' ? { ...field, value: '80,000' } : field)) };
+  await chat(`call:browser_check_plan ${JSON.stringify(PLAN)}`, first.id);
+  assert.deepEqual(browser.calls.at(-1).input, { names: ['Mei Lin Resume.pdf'] }, 'the file is looked for by the name it went in with');
+  assert.deepEqual(last(engines).value, { check: 'all 5 match' });
+  form = FORM({ country: 'United States Minor Outlying Islands' });
+  const third = await chat(`call:browser_check_plan ${JSON.stringify(PLAN)}`, first.id);
+  assert.equal(last(engines).value.check, '3 of 5 match');
+  assert.deepEqual(last(engines).value.differ.map(item => [item.label, item.planned, item.actual]), [['Country', 'United States', 'United States Minor Outlying Islands'], ['Salary', '80000', null]]);
+  assert.equal(third.reply.tools[0].label[1], 'Checked the form: 3 of 5 match');
+  // A mismatch is an answer, not a failure: nothing of it goes to the feedback file.
+  assert.ok(!JSON.stringify((await call('/api/assistant/feedback')).body).includes('Minor Outlying'));
+  // An empty plan is refused before anything is read.
+  await chat('call:browser_check_plan {}', first.id);
+  assert.match(last(engines).value.error, /nothing to fill in/);
+});
+
+test('with the helper model off, the plan tools are not offered and cannot be called', async t => {
+  const browser = fakeBrowser({ values: () => FORM() });
+  const { app, chat, call, engines } = await start({ browser });
+  t.after(() => app.close());
+  assert.equal((await call('/api/assistant')).body.settings.helper, 'claude-haiku-5-5', 'on by default');
+  await chat('hello');
+  assert.ok(engines['claude-cli'].sent.at(-1).tools.some(tool => tool.name === 'browser_check_plan'));
+  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'off' } })).body.helper, 'off');
+  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'claude-opus-5-5' } })).status, 400);
+  await chat('hello again');
+  const offered = engines['claude-cli'].sent.at(-1).tools.map(tool => tool.name);
+  assert.ok(!offered.includes('browser_check_plan') && !offered.includes('browser_fill_plan'));
+  assert.ok(!(await call('/api/assistant')).body.tools.some(tool => tool.name.endsWith('_plan')));
+  await chat(`call:browser_check_plan ${JSON.stringify(PLAN)}`);
+  assert.equal(last(engines).value.error, 'There is no tool named browser_check_plan.');
+  assert.ok(!browser.calls.some(item => item.action === 'values'));
+});

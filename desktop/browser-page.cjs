@@ -1248,6 +1248,46 @@ function install(makeHidden, pickOption, makeOverlays) {
       return { shown };
     },
 
+    // 跑腿的核对: what the form on show holds, field by field, for Dayjob to compare with a fill plan
+    // (server/assistant/fill-plan.mjs): each field's ref, label, kind (text | choice | check | radio | file | secret),
+    // what it holds (value, or checked; the files a file field holds), its question (group) and whether it is
+    // required. A password, card or code field never says what it holds, only whether it holds something.
+    // names: file names to look for; shown says for each whether the page shows it.
+    values({ names = [] } = {}) {
+      const { found } = roots();
+      const kindOf = element => {
+        if (secret(element)) return 'secret';
+        if (element.tagName === 'INPUT' && element.type === 'file') return 'file';
+        const said = role(element);
+        if (said === 'radio' || said === 'menuitemradio') return 'radio';
+        if (said === 'checkbox' || said === 'switch' || said === 'menuitemcheckbox') return 'check';
+        if (element.tagName === 'SELECT' || opensList(element) || suggests(element) || searchPrompt(element)) return 'choice';
+        return editable(element) ? 'text' : null;
+      };
+      const fields = [];
+      for (const element of controls(found)) {
+        const kind = kindOf(element);
+        if (!kind || pill(element)) continue;
+        const item = { ref: refFor(element), label: name(element), kind };
+        if (kind === 'check' || kind === 'radio') {
+          item.checked = choice(element) ? element.checked : element.getAttribute('aria-checked') === 'true';
+          const group = question(element);
+          if (group && group !== item.label) item.group = group;
+        } else if (kind === 'secret') item.filled = Boolean(element.value);
+        else if (kind === 'file') item.files = [...(element.files || [])].map(file => clean(file.name, 120));
+        else {
+          const now = value(element);
+          if (now) item.value = now;
+        }
+        if (element.required || element.getAttribute('aria-required') === 'true') item.required = true;
+        fields.push(item);
+        if (fields.length >= 300) break;
+      }
+      const shown = {};
+      for (const fileName of names.slice(0, 24)) shown[fileName] = globalThis.dayjobPage.fileShown({ names: [fileName] }).shown;
+      return { fields, shown };
+    },
+
     position() {
       const scroller = document.scrollingElement || document.documentElement;
       return { scrollY: Math.round(scroller.scrollTop), scrollHeight: scroller.scrollHeight, viewportHeight: window.innerHeight };

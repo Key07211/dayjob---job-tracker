@@ -26,6 +26,9 @@ const MODE_NOTES = {
 // 同时申请: how many applications the assistant works on at the same time (the rest wait their turn), and how many
 // it keeps in its list before the oldest that are over make room.
 export const PARALLEL = { min: 1, max: 5, default: 3 };
+// 跑腿模型: the model the routine filling-in of a form is handed to (helper.mjs), or off.
+export const HELPER_MODELS = ['off', 'claude-haiku-5-5', 'claude-sonnet-5-5'];
+export const HELPER_DEFAULT = 'claude-haiku-5-5';
 const MAX_RUNS = 40;
 const MAX_LIVE = 8;
 const MAX_TEXT = 8000;
@@ -75,7 +78,8 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
-    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input) } });
+    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input) },
+    planner: { enabled: () => settings().helper !== 'off' } });
   const store = createConversationStore(db);
   const getSettings = () => repo.getSettings();
   const available = engines || {
@@ -105,7 +109,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       apply: APPLY_MODES.includes(saved.apply) ? saved.apply : 'confirm',
       parallel: Number.isInteger(saved.parallel) && saved.parallel >= PARALLEL.min && saved.parallel <= PARALLEL.max ? saved.parallel : PARALLEL.default,
       // 邮箱验证码: whether Dayjob may read a verification code from the user's mail. Off until the user says so.
-      mailCodes: saved.mailCodes === true };
+      mailCodes: saved.mailCodes === true,
+      // 跑腿模型: on (Claude Haiku 5.5) until the user says otherwise.
+      helper: HELPER_MODELS.includes(saved.helper) ? saved.helper : HELPER_DEFAULT };
   }
   function saveSettings(input) {
     const current = settings();
@@ -124,8 +130,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       throw new HttpError(400, `parallel must be a whole number from ${PARALLEL.min} to ${PARALLEL.max}.`);
     }
     if (input.mailCodes !== undefined && typeof input.mailCodes !== 'boolean') throw new HttpError(400, 'mailCodes must be true or false.');
+    if (input.helper !== undefined && !HELPER_MODELS.includes(input.helper)) throw new HttpError(400, `helper must be one of: ${HELPER_MODELS.join(', ')}.`);
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
-      mailCodes: input.mailCodes ?? current.mailCodes });
+      mailCodes: input.mailCodes ?? current.mailCodes, helper: input.helper ?? current.helper });
     // More room at once: the applications that were waiting for it start.
     if (input.parallel !== undefined) pump();
     return settings();
