@@ -801,12 +801,14 @@ function install(makeHidden, pickOption, makeOverlays) {
       // a bar or a badge may lie over one end of it only. null when none does.
       const SPOTS = [[null, 0.5], [0.5, 0.5], [null, 0.25], [null, 0.75], [0.8, 0.5], [0.2, 0.5]];
       // (Another part counts only when what is there is the element or in it: a box around it says nothing of where
-      // its rows are drawn.)
+      // its rows are drawn. Nor does the usual spot count by a box around it when the spot lies outside a box that
+      // cuts away what overflows it: the page shows the box there, not the element.)
       const reached = () => {
         const rect = point.getBoundingClientRect();
         for (const [index, [fx, fy]] of (rect.width >= 16 && rect.height >= 12 ? SPOTS : SPOTS.slice(0, 1)).entries()) {
           const at = spot(fx, fy);
-          if (reaches(element, point, at.hit) && (!index || !(at.hit !== point && at.hit.contains(point)))) return at;
+          const around = Boolean(at.hit) && at.hit !== point && at.hit.contains(point);
+          if (reaches(element, point, at.hit) && !(around && (index || overlays.outOfView(point, at)))) return at;
         }
         return null;
       };
