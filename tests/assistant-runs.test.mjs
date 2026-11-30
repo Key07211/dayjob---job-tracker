@@ -455,3 +455,32 @@ test('the assistant can start several applications itself, and is told how each 
   const there = (await call('/api/assistant')).body.tools.map(tool => tool.name);
   assert.ok(['start_applications', 'report_application', 'list_application_runs'].every(name => there.includes(name)));
 });
+
+test('one call starts up to fifteen applications: a few work at once and the rest wait; sixteen are refused', async t => {
+  const { app, chat, runs, until, engine, add } = await start();
+  t.after(() => app.close());
+  const jobs = Array.from({ length: 16 }, (_, index) => add(`b${index + 1}`));
+  // Each application stands still until it is let go, so the line can be looked at.
+  engine.plan = ({ said, text }) => (said === 'apply to fifteen' ? [{ call: ['start_applications', { ids: jobs.slice(0, 15).map(job => job.id) }] }, { say: 'Started.' }]
+    : said === 'apply to sixteen' ? [{ call: ['start_applications', { ids: jobs.map(job => job.id) }] }, { say: 'Too many.' }]
+      : postingOf(text) ? [{ wait: postingOf(text) }, { say: 'Stopped.' }] : [{ say: 'Fine.' }]);
+  const many = await chat('apply to sixteen');
+  const refused = engine.results.find(item => item.tool === 'start_applications' && item.conversation === many.id);
+  assert.equal(refused.ok, false, 'sixteen ids do not fit the shape');
+  assert.match(refused.value.error, /ids: Too big: expected array to have <=15 items/);
+  assert.equal((await runs()).length, 0, 'and none of them started');
+
+  const fifteen = await chat('apply to fifteen');
+  const started = engine.results.find(item => item.tool === 'start_applications' && item.conversation === fifteen.id);
+  assert.equal(started.ok, true);
+  const states = started.value.applications.map(item => item.state);
+  assert.equal(states.length, 15);
+  assert.deepEqual(states, [...Array(3).fill('working'), ...Array(12).fill('queued')], 'the first three (the parallel setting) work, the others wait');
+  assert.deepEqual(fifteen.reply.tools[0].label, ['开始了 15 个申请', 'Started 15 applications']);
+  // As each one ends, the next in line starts, until all fifteen are over.
+  for (const job of jobs.slice(0, 15)) {
+    await until(() => engine.waiting(job.id), `${job.id} at work`);
+    engine.open(job.id);
+  }
+  await until(async () => (await runs()).length === 15 && (await runs()).every(run => run.state === 'done'), 'all fifteen ending');
+});

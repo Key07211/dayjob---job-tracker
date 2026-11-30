@@ -30,6 +30,8 @@ export const APPLY_STEPS = ['open', 'login', 'fill', 'resume', 'questions', 'con
 export const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', 'resume', 'settings'];
 
 const id = z.string().min(1).max(200);
+// 同时申请: how many postings one start_applications call takes.
+export const BATCH_MAX = 15;
 const when = z.string().max(40).describe('ISO 8601 with a time zone offset, for example 2026-11-12T09:30:00-08:00.');
 const CHANGED = 'This was changed again afterwards, so it cannot be put back automatically.';
 // A search is still as the assistant left it when everything the user can edit is the same; having run in between does not count.
@@ -811,14 +813,15 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   // ---------- companies' own job boards ----------
   // 同时申请 and the feedback file: several applications at once, each in a conversation of its own, and a word
   // from the model on how an application went (index.mjs writes the entry, with what Dayjob saw itself).
+  // A call starts up to BATCH_MAX of them; a few work at once (Settings, 同时申请) and the rest wait their turn.
   const applyingTools = !browser || !applications ? [] : [
     {
       name: 'start_applications', tier: 'browser', view: 'feed',
       description: 'Start applying to several postings at once. Each gets a conversation and a browser tab of its own and is worked on in the background, a few at a time, the rest waiting their '
-        + 'turn; the user follows them in the assistant pane and is asked there before anything is sent (unless they chose full takeover). Use it when the user asks for more than one job; '
+        + `turn; the user follows them in the assistant pane and is asked there before anything is sent (unless they chose full takeover). Use it when the user asks for more than one job (up to ${BATCH_MAX} in one call); `
         + 'a single job you apply to here yourself, with open_application. Returns, for each posting, whether it started (working), waits (queued), or was refused and why. '
         + 'A later message tells you how each one ended: do not wait for them, and do not open their pages here.',
-      shape: { ids: z.array(id).min(1).max(10) },
+      shape: { ids: z.array(id).min(1).max(BATCH_MAX) },
       label: (input, result) => { const count = result.applications.filter(item => !item.error).length; return [`开始了 ${count} 个申请`, `Started ${count} ${count === 1 ? 'application' : 'applications'}`]; },
       run(input, context) {
         if (context?.run?.own) throw new HttpError(409, 'This conversation is one application already. Work on this one; the user starts the others.');
