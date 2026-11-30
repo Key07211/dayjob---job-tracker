@@ -13,7 +13,7 @@ import { z } from 'zod';
 // What two answers come down to before they are compared: no case, no accents, no punctuation (an apostrophe goes
 // without a trace: "Bachelor's" is "bachelors"), single spaces. Chinese, Japanese and Korean text is kept as it is.
 export function tidy(text) {
-  return String(text ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  return String(text ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/['’‘`´]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 const compact = text => tidy(text).replace(/ /g, '');

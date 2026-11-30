@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { z } from 'zod';
 import { fixture } from './helpers.mjs';
 import { allMatch, checkResult, closest, closeness, compare, exactOption, planProblem, planShape, rankOptions, sameChoice, sameText, tidy } from '../server/assistant/fill-plan.mjs';
@@ -13,6 +14,18 @@ test('tidying takes case, spaces, accents and punctuation away, and keeps Chines
   assert.equal(tidy('Yes,   I am'), 'yes i am');
   assert.equal(tidy('中国（大陆）'), '中国 大陆');
   assert.equal(tidy(null), '');
+});
+
+test('the browser tidies an option as the plan check does, so the helper chooses only what the check will call the same', () => {
+  // browser.cjs and the page code each carry their own copy (they cannot import this module): the same function.
+  const copies = [['desktop/browser.cjs', /const tidyOption = (text => .*);$/m], ['desktop/browser-page.cjs', /const tidy = (text => .*);$/m]].map(([file, pattern]) => {
+    const found = pattern.exec(fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+    assert.ok(found, file);
+    return (0, eval)(found[1]);
+  });
+  for (const sample of ['  Côte d’Ivoire ', "Bachelor's Degree", 'U.S.', '中国（大陆）', 'Ｕｎｉｔｅｄ　States', 'São Tomé and Príncipe', null, 'Yes, I am']) {
+    for (const copy of copies) assert.equal(copy(sample), tidy(sample), String(sample));
+  }
 });
 
 test('the closest options: a country among 250', () => {

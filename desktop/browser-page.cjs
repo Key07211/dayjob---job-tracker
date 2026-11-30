@@ -1157,14 +1157,18 @@ function install(makeHidden, pickOption, makeOverlays) {
       return { value: value(element) ?? '' };
     },
 
-    choose({ ref, option }) {
+    // exact: only the option that is the answer as written, tidied (case, spaces, accents, punctuation), as the
+    // helper model of a fill plan chooses (see browser.cjs).
+    choose({ ref, option, exact = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       if (element.tagName !== 'SELECT') return { error: 'not-select', role: role(element) };
       if (disabled(element)) return { error: 'disabled' };
       const wanted = clean(option, 200).toLowerCase();
       const options = [...element.options];
-      const match = options.find(item => clean(item.text).toLowerCase() === wanted || item.value.toLowerCase() === wanted)
+      const tidy = text => String(text ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’‘`´]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const match = exact ? options.find(item => tidy(item.text) && tidy(item.text) === tidy(option))
+        : options.find(item => clean(item.text).toLowerCase() === wanted || item.value.toLowerCase() === wanted)
         || options.find(item => clean(item.text).toLowerCase().includes(wanted));
       if (!match) return { error: 'no-option', name: name(element), options: options.slice(0, 40).map(item => clean(item.text, 80)), all: options.slice(0, 1000).map(item => clean(item.text, 80)), count: options.length };
       element.focus();

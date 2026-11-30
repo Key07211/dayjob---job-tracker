@@ -105,6 +105,40 @@ test('what a tool cost: new input for the step that reads it, then a cache read 
   assert.ok(Math.abs(rows[0].share + rows[1].share - 1) < 1e-12 && rows[0].share > rows[1].share);
 });
 
+test('跑腿: a call the helper made is read by the helper\'s own steps at the helper\'s prices, never by the main model', () => {
+  const opus = 'claude-opus-5-5';
+  const haiku = 'claude-haiku-5-5';
+  const sonnet = 'claude-sonnet-5-5';
+  // 1 main (asks browser_fill_plan) · 2-4 a Haiku run · 5-6 a Sonnet run after it broke off · 7-8 main again.
+  const steps = [stepOf(1, opus, usage(2000, 100, 0, 8000), ['browser_fill_plan']),
+    stepOf(2, haiku, usage(3000, 40, 0, 0), ['browser_answers'], { kind: 'helper', run: 'aaaa' }), stepOf(3, haiku, usage(500, 40, 0, 4000), ['browser_read'], { kind: 'helper', run: 'aaaa' }),
+    stepOf(4, haiku, usage(100, 20, 9000), [], { kind: 'helper', run: 'aaaa' }),
+    stepOf(5, sonnet, usage(3000, 40, 0, 0), ['browser_answers'], { kind: 'helper', run: 'bbbb' }), stepOf(6, sonnet, usage(100, 20, 4000), [], { kind: 'helper', run: 'bbbb' }),
+    stepOf(7, opus, usage(500, 50, 8000, 600)), stepOf(8, opus, usage(100, 50, 8600))];
+  const [answers, read, again, plan] = callCosts(steps, [{ name: 'browser_answers', stepNo: 2, tokens: 1000 }, { name: 'browser_read', stepNo: 3, tokens: 6000 },
+    { name: 'browser_answers', stepNo: 5, tokens: 1000 }, { name: 'browser_fill_plan', stepNo: 1, tokens: 300 }]);
+  // Step 3 read the answers as new input (it wrote to the cache: at the cache-write price), step 4 from the cache; Haiku's prices.
+  assert.ok(Math.abs(answers - (1000 * 0.125 + 1000 * 0.01) / 1e6) < 1e-15, String(answers));
+  // The reading is read by step 4 only: the Sonnet run after it is another conversation, and the main model never sees it.
+  assert.ok(Math.abs(read - 6000 * 0.1 / 1e6) < 1e-15, String(read));
+  // The Sonnet run's call is read by its own next step, at Sonnet's price.
+  assert.ok(Math.abs(again - 1000 * 2 / 1e6) < 1e-15, String(again));
+  // The plan's result is the main model's: read by step 7 (a cache write), carried by step 8.
+  assert.ok(Math.abs(plan - (300 * 5 + 300 * 0.2) / 1e6) < 1e-15, String(plan));
+  // A helper's last call, with no helper step after it, has no reader.
+  assert.deepEqual(callCosts(steps, [{ name: 'browser_read', stepNo: 4, tokens: 100 }]), [null]);
+  // Steps from before runs were named: the helper steps that follow on one another with the same model.
+  const unnamed = steps.map(({ run, ...step }) => step);
+  assert.ok(Math.abs(callCosts(unnamed, [{ name: 'browser_read', stepNo: 3, tokens: 6000 }])[0] - read) < 1e-15);
+  // The bill lists both models of the helper beside the main one, and every step with its model.
+  const bill = buildBill({ runId: 'abc1234567', startedAt: new Date(2026, 10, 30, 7, 38, 26), finishedAt: new Date(2026, 10, 30, 7, 41, 2), company: 'Northwind', title: 'Analyst',
+    site: 'jobs.example.com', outcome: 'needs-user', engine: 'anthropic-api', steps, english: true,
+    calls: [{ name: 'browser_fill_plan', stepNo: 1, tokens: 300, basis: 'estimated' }, { name: 'browser_answers', stepNo: 2, tokens: 1000, basis: 'estimated' }] });
+  assert.equal(bill.application.models, `${opus};${haiku};${sonnet}`);
+  assert.deepEqual(bill.steps.map(row => row.model), [opus, haiku, haiku, haiku, sonnet, sonnet, opus, opus]);
+  assert.equal(bill.steps[1].tools, 'browser_answers');
+});
+
 test('a run with two models adds each step up at its own model\'s prices and lists both', () => {
   const opus = 'claude-opus-5-5';
   const haiku = 'claude-haiku-4-5';

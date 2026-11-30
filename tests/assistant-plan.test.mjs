@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createApp } from '../server/app.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { fixture } from './helpers.mjs';
+import { HELPER_SYSTEM, HELPER_TOOLS } from '../server/assistant/helper.mjs';
 
 // 跑腿 and 长列表: the main model plans, a helper model fills in, Dayjob's code checks; and a long list answers with
 // its closest options. No model is called: the engines are stand-ins that play their part.
@@ -29,6 +30,8 @@ function scripted(id) {
       const wanted = /^call:(\w+)\s*(\{.*\})?$/s.exec(said);
       if (!wanted) { onText(`Echo: ${said}`); return { usage: USAGE, model: 'claude-opus-5-5', rounds: 1 }; }
       const outcome = await callTool(wanted[1], JSON.parse(wanted[2] || '{}'));
+      // As the real engines do: a stopped reply ends here.
+      if (request.signal?.aborted) throw request.signal.reason || new Error('Stopped.');
       results.push({ ok: outcome.ok, content: outcome.content, value: JSON.parse(outcome.content), outcome });
       onStep({ model: 'claude-opus-5-5', usage: USAGE });
       onText(outcome.ok ? 'Done.' : 'Failed.');
@@ -44,7 +47,7 @@ function fakeBrowser(answers = {}) {
     calls.push({ action, input, context });
     const answer = answers[action];
     const value = typeof answer === 'function' ? await answer(input, context) : answer;
-    return { ...(value || {}), page: { ...PAGE } };
+    return { page: { ...PAGE }, ...(value || {}) };
   } };
 }
 
@@ -165,4 +168,253 @@ test('with the helper model off, the plan tools are not offered and cannot be ca
   await chat(`call:browser_check_plan ${JSON.stringify(PLAN)}`);
   assert.equal(last(engines).value.error, 'There is no tool named browser_check_plan.');
   assert.ok(!browser.calls.some(item => item.action === 'values'));
+});
+
+// ---------- 跑腿: the helper run ----------
+// The main engine plays "call:" messages; a conversation with the helper's system prompt is played by `play`, which
+// gets the request as the engine would (its tools, its model, callTool, onStep, onText, signal).
+const HUSAGE = { inputTokens: 900, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 };
+function playing(play) {
+  const engine = scripted('claude-cli');
+  const main = engine.send.bind(engine);
+  Object.assign(engine, { helpers: [], closed: [], tokens: new Map() });
+  engine.conversationFor = token => engine.tokens.get(token) || null;
+  engine.close = id => { engine.closed.push(id); };
+  engine.hold = () => {};
+  engine.send = async request => {
+    if (request.system !== HELPER_SYSTEM) return main(request);
+    engine.helpers.push(request);
+    return play(request, engine);
+  };
+  return engine;
+}
+const FILLED = { fields: [
+  { ref: 'e1', label: 'First name', kind: 'text', value: 'Mei', required: true },
+  { ref: 'e2', label: 'Country', kind: 'choice', value: 'United States', required: true },
+  { ref: 'e3', label: 'I agree', kind: 'check', checked: true },
+] };
+const HPLAN = { fields: [{ label: 'First name', ref: 'e1', value: 'Mei' }, { label: 'Country', ref: 'e2', value: 'United States' }, { label: 'I agree', ref: 'e3', checked: true }],
+  resume: true, next: { text: 'Next' } };
+function formBrowser(extra = {}) {
+  const state = { form: { fields: FILLED.fields.map(field => ({ ...field, value: field.kind === 'text' || field.kind === 'choice' ? '' : undefined, checked: field.kind === 'check' ? false : undefined })) } };
+  const browser = fakeBrowser({
+    answers: input => {
+      for (const answer of input.answers) Object.assign(state.form.fields.find(field => field.ref === answer.ref), answer.checked !== undefined ? { checked: answer.checked } : { value: answer.value });
+      return { answered: input.answers.length, failed: 0, answers: input.answers };
+    },
+    upload: () => { state.uploaded = true; return { uploaded: { resume: 'Mei Lin Resume.pdf', field: 'Resume' } }; },
+    values: input => ({ ...state.form, shown: Object.fromEntries(input.names.map(name => [name, Boolean(state.uploaded)])) }),
+    click: (input, context) => {
+      if (context.helper && input.text === 'Submit application') throw Object.assign(new Error('Nothing happened: “Submit application” would send or submit something, and this step only fills in.'), { status: 403 });
+      return { clicked: { name: input.text || input.ref }, page: { title: 'Step 2 of 3', url: 'https://jobs.example.com/apply/42/2' } };
+    },
+    ...extra,
+  });
+  return { browser, state };
+}
+const doneHelper = async ({ callTool, onStep, onText, model }) => {
+  onStep({ model, usage: HUSAGE });
+  await callTool('browser_answers', { answers: [{ ref: 'e1', value: 'Mei' }, { ref: 'e2', value: 'United States' }, { ref: 'e3', checked: true }] });
+  onStep({ model, usage: { ...HUSAGE, cacheReadTokens: 900 } });
+  await callTool('browser_upload_resume', {});
+  onStep({ model, usage: { ...HUSAGE, cacheReadTokens: 1800 } });
+  onText('DONE');
+  return { usage: HUSAGE, model, rounds: 3 };
+};
+const withEngine = engine => ({ 'claude-cli': engine, 'anthropic-api': scripted('anthropic-api') });
+
+test('the helper carries a plan out, Dayjob checks it and goes on to the next page; every request is a helper step of the reply', async t => {
+  const { browser } = formBrowser();
+  const engine = playing(doneHelper);
+  const { app, chat } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  const { reply } = await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  const result = last({ 'claude-cli': engine }).value;
+  assert.deepEqual(result, { check: 'all 4 match', helper: [{ model: 'claude-haiku-5-5', ended: 'done', rounds: 3 }],
+    next: { clicked: 'Next', page: { title: 'Step 2 of 3', url: 'https://jobs.example.com/apply/42/2' }, note: 'Read the new page before planning it.' } });
+  // The helper: a conversation of its own, on the same engine, with the helper model, its own prompt, and only its tools.
+  const asked = engine.helpers[0];
+  assert.equal(asked.model, 'claude-haiku-5-5');
+  assert.match(asked.id, /^helper-/);
+  assert.deepEqual(asked.tools.map(tool => tool.name).sort(), [...HELPER_TOOLS].sort());
+  assert.ok(!asked.text.includes('Next'), 'the helper is not told of the next button: Dayjob clicks it');
+  assert.ok(engine.closed.includes(asked.id), 'its conversation is let go of afterwards');
+  // Its calls ran in the browser as the helper's; Dayjob's click on next was its own, and never sends.
+  const helperCalls = browser.calls.filter(item => ['answers', 'upload'].includes(item.action));
+  assert.ok(helperCalls.length === 2 && helperCalls.every(item => item.context.helper === true));
+  const next = browser.calls.find(item => item.action === 'click');
+  assert.equal(next.context.noSend, true);
+  assert.equal(next.context.helper, undefined);
+  // On the reply: the helper's calls like any other, each on the helper step that asked for it, and the helper's
+  // requests as steps of kind 'helper' with its model.
+  assert.deepEqual(reply.tools.map(tool => tool.name), ['browser_answers', 'browser_upload_resume', 'browser_fill_plan']);
+  assert.deepEqual(reply.steps.map(step => [step.n, step.kind || 'reply', step.model]), [[1, 'reply', 'claude-opus-5-5'], [2, 'helper', 'claude-haiku-5-5'], [3, 'helper', 'claude-haiku-5-5'],
+    [4, 'helper', 'claude-haiku-5-5'], [5, 'reply', 'claude-opus-5-5']]);
+  assert.deepEqual(reply.tools.map(tool => tool.stepNo), [2, 3, 1]);
+  assert.equal(new Set(reply.steps.filter(step => step.kind === 'helper').map(step => step.run)).size, 1);
+  assert.deepEqual(reply.steps[1].tools, ['browser_answers']);
+  // Logged in the step table with the kind and the helper's model.
+  const logged = app.repo.listSteps([...app.assistant.conversations.keys()][0]);
+  assert.ok(logged.some(step => step.kind === 'helper' && step.model === 'claude-haiku-5-5'));
+});
+
+test('the helper stops at what the plan does not settle, and the check says what is left', async t => {
+  const { browser } = formBrowser();
+  const engine = playing(async ({ callTool, onStep, onText, model }) => {
+    onStep({ model, usage: HUSAGE });
+    await callTool('browser_answers', { answers: [{ ref: 'e1', value: 'Mei' }, { ref: 'e3', checked: true }] });
+    onStep({ model, usage: HUSAGE });
+    onText('LEFT Country: no option is “United Statess” as written\nLEFT Salary: not in the plan');
+    return { usage: HUSAGE, model, rounds: 2 };
+  });
+  const { app, chat } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  const result = last({ 'claude-cli': engine }).value;
+  assert.equal(engine.helpers.length, 1, 'a helper that stopped on purpose is not tried again');
+  assert.deepEqual(result.helper, [{ model: 'claude-haiku-5-5', ended: 'left', rounds: 2, left: ['Country: no option is “United Statess” as written', 'Salary: not in the plan'] }]);
+  assert.equal(result.check, '2 of 4 match');
+  assert.deepEqual(result.differ, [{ label: 'Country', ref: 'e2', planned: 'United States', actual: null, why: 'empty' }]);
+  assert.deepEqual(result.uploads, [{ what: 'resume', names: [], why: 'no file went in' }]);
+  assert.deepEqual(result.next, { notClicked: 'Dayjob goes on to the next page only when everything matches.' });
+  assert.ok(!browser.calls.some(item => item.action === 'click'));
+});
+
+test('the helper cannot send, nor use a tool that is not its own', async t => {
+  const { browser } = formBrowser();
+  const tried = [];
+  const engine = playing(async ({ callTool, onStep, onText, model }) => {
+    onStep({ model, usage: HUSAGE });
+    for (const [name, input] of [['browser_sign_in', {}], ['update_profile', { salary: '1' }], ['remember', { text: 'x' }], ['browser_open', { url: 'https://elsewhere.example.com' }],
+      ['browser_navigate', { action: 'back' }], ['start_applications', { ids: ['x'] }], ['report_application', { outcome: 'failed' }], ['browser_mail_code', {}], ['browser_sign_up', {}],
+      ['browser_click', { text: 'Submit application' }], ['browser_answers', { answers: [{ ref: 'e1', value: 'Mei' }] }]]) tried.push([name, await callTool(name, input)]);
+    onStep({ model, usage: HUSAGE });
+    onText('LEFT Country: not done');
+    return { usage: HUSAGE, model, rounds: 2 };
+  });
+  const { app, chat } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  const before = app.repo.getSettings().applicant.salary;
+  await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  for (const [name, outcome] of tried.slice(0, 9)) {
+    assert.equal(outcome.ok, false, name);
+    assert.match(JSON.parse(outcome.content).error, /^The helper cannot use /, name);
+  }
+  const [, send] = tried[9];
+  assert.equal(send.ok, false);
+  assert.match(JSON.parse(send.content).error, /would send or submit something/);
+  assert.equal(tried[10][1].ok, true);
+  assert.equal(app.repo.getSettings().applicant.salary, before);
+  assert.deepEqual(browser.calls.map(item => item.action).filter(action => !['values'].includes(action)), ['click', 'answers'], 'nothing else reached the browser');
+});
+
+test('a helper that breaks off is tried once more with Claude Sonnet 5.5, and one that runs out of rounds counts as broken off', async t => {
+  const { browser } = formBrowser();
+  const engine = playing(async ({ callTool, onStep, onText, model, signal }) => {
+    if (model === 'claude-haiku-5-5') {
+      // Round after round without an end: stopped at 25.
+      for (let round = 0; round < 40; round += 1) {
+        if (signal.aborted) throw signal.reason;
+        onStep({ model, usage: HUSAGE });
+        await callTool('browser_read', {});
+      }
+      onText('DONE');
+      return { usage: HUSAGE, model, rounds: 40 };
+    }
+    return doneHelper({ callTool, onStep, onText, model });
+  });
+  browser.answers.read = () => ({ elements: [] });
+  const { app, chat } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  const { reply } = await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  const result = last({ 'claude-cli': engine }).value;
+  assert.deepEqual(engine.helpers.map(item => item.model), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+  assert.deepEqual(result.helper.map(item => [item.model, item.ended, item.rounds]), [['claude-haiku-5-5', 'broke', 25], ['claude-sonnet-5-5', 'done', 3]]);
+  assert.match(result.helper[0].why, /25 rounds/);
+  assert.equal(result.check, 'all 4 match');
+  const helperSteps = reply.steps.filter(step => step.kind === 'helper');
+  assert.equal(helperSteps.length, 28);
+  assert.equal(new Set(helperSteps.map(step => step.run)).size, 2, 'each run of a helper is told apart');
+  assert.deepEqual([...new Set(helperSteps.map(step => step.model))], ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+});
+
+test('a helper that did nothing, or failed, is tried again with Sonnet; a Sonnet helper is not tried twice', async t => {
+  const { browser } = formBrowser();
+  let mode = 'nothing';
+  const engine = playing(async ({ onStep, onText, model }) => {
+    onStep({ model, usage: HUSAGE });
+    if (mode === 'error') throw new Error('The helper fell over.');
+    onText('DONE');
+    return { usage: HUSAGE, model, rounds: 1 };
+  });
+  const { app, chat, call } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  let result = last({ 'claude-cli': engine }).value;
+  assert.deepEqual(result.helper.map(item => [item.model, item.ended, item.why]), [['claude-haiku-5-5', 'broke', 'it did nothing'], ['claude-sonnet-5-5', 'broke', 'it did nothing']]);
+  assert.equal(result.check, '0 of 4 match');
+  mode = 'error';
+  await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'claude-sonnet-5-5' } });
+  await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  result = last({ 'claude-cli': engine }).value;
+  assert.deepEqual(result.helper.map(item => [item.model, item.ended, item.why]), [['claude-sonnet-5-5', 'broke', 'it ran into a problem']]);
+});
+
+test('the parent\'s stop button stops the helper', async t => {
+  const { browser } = formBrowser();
+  let started = false;
+  let stoppedWith = null;
+  const engine = playing(({ onStep, model, signal }) => new Promise((resolve, reject) => {
+    onStep({ model, usage: HUSAGE });
+    started = true;
+    signal.addEventListener('abort', () => { stoppedWith = signal.reason; reject(signal.reason); }, { once: true });
+  }));
+  const { app, url } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  const boot = await (await fetch(`${url}/api/bootstrap`)).json();
+  const controller = new AbortController();
+  const replying = fetch(`${url}/api/assistant/chat`, { method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json', 'x-dayjob-token': boot.csrfToken },
+    body: JSON.stringify({ text: `call:browser_fill_plan ${JSON.stringify(HPLAN)}` }) }).then(response => response.text()).catch(() => 'aborted');
+  for (let wait = 0; wait < 100 && !started; wait += 1) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(started);
+  controller.abort();
+  await replying;
+  for (let wait = 0; wait < 100 && !stoppedWith; wait += 1) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(stoppedWith, 'the helper\'s signal was aborted');
+  const conversation = [...app.assistant.conversations.values()][0];
+  for (let wait = 0; wait < 100 && conversation.flight; wait += 1) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(conversation.turns.at(-1).stopped, true);
+  assert.ok(!browser.calls.some(item => item.action === 'values'), 'nothing is checked or clicked after a stop');
+  assert.ok(engine.closed.includes(engine.helpers[0].id));
+});
+
+test('on Claude Code the helper\'s process is offered only the helper\'s tools over MCP, run on the parent\'s reply', async t => {
+  const { browser } = formBrowser();
+  let listed = null;
+  let called = null;
+  let base = '';
+  const engine = playing(async ({ id, onStep, onText, model }, self) => {
+    self.tokens.set('tok-helper', id);
+    const rpc = body => fetch(`${base}/api/assistant/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer tok-helper' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }) }).then(response => response.json());
+    onStep({ model, usage: HUSAGE });
+    listed = (await rpc({ method: 'tools/list', params: {} })).result.tools.map(tool => tool.name);
+    called = await rpc({ method: 'tools/call', params: { name: 'browser_answers', arguments: { answers: [{ ref: 'e1', value: 'Mei' }] } } });
+    onStep({ model, usage: HUSAGE });
+    onText('DONE');
+    self.tokens.delete('tok-helper');
+    return { usage: HUSAGE, model, rounds: 2 };
+  });
+  const { app, url, chat } = await start({ browser, engines: withEngine(engine) });
+  base = url;
+  t.after(() => app.close());
+  const { reply } = await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  assert.deepEqual(listed.sort(), [...HELPER_TOOLS].sort());
+  assert.equal(called.result.isError, undefined);
+  assert.equal(browser.calls.find(item => item.action === 'answers').context.helper, true);
+  assert.deepEqual(reply.tools.map(tool => tool.name), ['browser_answers', 'browser_fill_plan']);
+  // Once the helper is done, its token names nothing.
+  const after = await fetch(`${url}/api/assistant/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer tok-helper' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
+  assert.equal(after.status, 401);
 });

@@ -71,6 +71,9 @@ function Memory({ notes, focused }) {
   );
 }
 
+// 跑腿模型: the model the routine filling-in of a form is handed to, or off (server/assistant/helper.mjs).
+const HELPER_CHOICES = [['off', '关', 'Off'], ['claude-haiku-5-5', 'Claude Haiku 5.5（默认）', 'Claude Haiku 5.5 (default)'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'Claude Sonnet 5.5']];
+
 // Settings → Assistant: which engine answers in the pane, and with which model.
 export function AssistantSettings({ hasKey, focus }) {
   const { t } = useI18n();
@@ -125,6 +128,16 @@ export function AssistantSettings({ hasKey, focus }) {
           </label>
           <Tip>{t('网站把验证码发到邮箱、网页上又有填验证码的框时，Dayjob 用这台电脑上 Claude Code 里的 Gmail 连接器，找最近 15 分钟内的那封邮件，把验证码填进网页。只读，不发信、不删信、不改标签；和你对话的助手看不到验证码，也看不到邮件。手动确认时每次都会先问你。读的是 Gmail 连接器登录的那个邮箱；短信和验证器 App 的验证码仍然由你来填。',
             'When a site sends a verification code by email and the page shows a box for it, Dayjob uses the Gmail connector of Claude Code on this computer to find that mail among the last 15 minutes and types the code into the page. It only reads: nothing is sent, deleted or labelled, and the assistant you talk to sees neither the code nor the mail. In Ask me first mode you are asked each time. The mailbox is the one the Gmail connector is signed in to; codes from a text message or an authenticator app stay with you.')}</Tip>
+        </div>
+      ) : null}
+      {info.browser ? (
+        <div className="option-row">
+          <span>{t('跑腿模型', 'Helper model')}</span>
+          <Select value={info.settings.helper || 'claude-haiku-5-5'} onChange={event => assistant.saveSettings({ helper: event.target.value })} aria-label={t('跑腿模型', 'Helper model')}>
+            {HELPER_CHOICES.map(([id, zh, en]) => <option key={id} value={id}>{t(zh, en)}</option>)}
+          </Select>
+          <Tip>{t('填表时，助手读完页面、写好每一项填什么，常规的填写交给这个更便宜的模型去做；填完由 Dayjob 自己逐项核对，对不上的、计划里没有的、要不要提交，仍由助手和你决定。跑腿模型不能提交、不能登录、碰不到密码和文件内容。关掉就和以前一样，全由助手自己填。',
+            'When a form is filled in, the assistant reads the page and writes down what each field gets, and this cheaper model does the routine filling-in; Dayjob then checks every field itself. What does not match, what the plan leaves open and whether to send stay with the assistant and you. The helper cannot send, sign in, or see passwords or files. Off: the assistant fills in everything itself, as before.')}</Tip>
         </div>
       ) : null}
       <ApplyingSettings />

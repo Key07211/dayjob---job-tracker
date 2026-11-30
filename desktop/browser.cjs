@@ -74,6 +74,10 @@ const fail = (status, message) => { throw new BrowserError(status, message); };
 // options, count, short? }), for the in-app assistant to tell the closest of them (see browser_select in
 // server/assistant/tools.mjs). short: the message without its list of options, for a long list.
 const failChoices = (status, message, choices) => { throw Object.assign(new BrowserError(status, message), { choices }); };
+// 跑腿: an option that is the answer as written, once both are tidied (no case, accents, punctuation; single spaces).
+// The same tidying as server/assistant/fill-plan.mjs, which the check compares with.
+const tidyOption = text => String(text ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’‘`´]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const sameOption = (one, two) => Boolean(tidyOption(one)) && tidyOption(one) === tidyOption(two);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const host = url => { try { return new URL(url).host; } catch { return ''; } };
 const AUTO_NOTE = 'Auto-submit is on in Dayjob, so this went ahead without asking the user.';
@@ -907,6 +911,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   async function approve(tab, action, name, context = {}) {
     // 申请状态检查: it runs with nobody there and only looks, whatever auto-submit and takeover say.
     if (context.unattended) fail(409, 'Nothing happened: this is the status check, which only looks. It never sends or submits anything.');
+    // 跑腿: the helper model only fills in, and Dayjob's own click on a fill plan's "next" only goes on: neither
+    // sends, signs up or fetches a code, whatever auto-submit and takeover say, and the user is not asked.
+    if (context.helper || context.noSend) fail(403, `Nothing happened: “${String(name || action).slice(0, 80)}” would send or submit something, and this step only fills in. Sending is the assistant's, not the helper's.`);
     if (autoSubmit || context.takeover) return true;
     const id = randomUUID();
     const byAssistant = context.by === 'assistant';
@@ -1869,6 +1876,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (target.picksFile) fail(409, `${ref} (“${target.name}”) only opens the computer's file dialog, which nobody but the user can answer. ${FILE_BY_HAND}`);
       if (target.role === 'select') fail(409, `${ref} is a dropdown; use dayjob_browser_select.`);
       if (target.disabled) fail(409, `${ref} (“${target.name}”) is disabled right now.`);
+      // 跑腿: the helper stays on the page it fills in.
+      if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
       const asked = Boolean(target.risky);
       // A real checkbox or radio button sends nothing by itself. One that reads like a button that does ("I confirm
@@ -2151,7 +2160,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     async select({ ref, option }, context, within = null) {
       const tab = within || mine(context);
       if (!within) fresh(tab);
-      const real = await page(tab, 'choose', { ref, option });
+      // 跑腿: the helper's choice is only an option that is its answer as written (tidied: case, spaces, accents,
+      // punctuation); anything else comes back with the closest options, for the assistant to settle.
+      const exact = Boolean(context?.helper);
+      const real = await page(tab, 'choose', { ref, option, exact });
       if (real?.error === 'no-option') {
         failChoices(409, `No option like that in ${ref}. Options: ${(real.options || []).join(' | ')}`, { option, options: real.all || real.options || [], count: real.count || 0,
           short: `No option like “${option}” in ${ref} (“${real.name || ''}”), which has ${real.count} options.` });
@@ -2307,6 +2319,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         }
         failChoices(409, `No option like “${option}” in ${ref} (“${target.name}”). ${found.count > found.options.length ? `The first ${found.options.length} of ${found.count} options` : 'Options'}: ${found.options.join(' | ')}. `
           + `The list is still open: choose again with the option as it reads there, or click ${ref} again to close it${target.search ? ' (if it stays open, click an empty part of the page)' : ''}. Do not press Escape when the form is in a dialog: it may close the dialog and lose what is filled in.`, { option, options: found.options || [], count: found.count || 0 });
+      }
+      if (exact && !sameOption(taken || found.match.name, option)) {
+        // A row that only reads like the answer is not taken: a list that is still open is closed again.
+        if (!taken && same()) await shut(tab, ref, searched, true);
+        failChoices(409, `No option in ${ref} (“${target.name}”) is “${option}” as written${taken ? `; the field took “${taken}” by itself, which is not it` : ''}. The helper chooses only an option that is the answer as written.`,
+          { option, options: [...new Set([...(found.options || []), ...(listed?.options || []), ...(sought?.options || [])])], count: Math.max(found.count || 0, listed?.count || 0) });
       }
       if (taken) {
         await settle(tab, 200);

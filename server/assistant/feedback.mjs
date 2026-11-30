@@ -83,7 +83,8 @@ export function entryText(entry, english = false) {
   const heavy = [...(entry.steps || [])].sort((a, b) => weight(b) - weight(a)).slice(0, 3).filter(step => weight(step) > 0);
   if (heavy.length && total.steps > 3) {
     lines.push(`- ${t('用得最多的几步', 'The steps that used the most')}: ${heavy.map(step => {
-      const what = step.kind === 'compact' ? t('压缩上文', 'compacting') : (step.tools || []).join(', ') || t('只回答', 'answer only');
+      const what = step.kind === 'compact' ? t('压缩上文', 'compacting') : step.kind === 'helper' ? [`${t('跑腿', 'helper')} ${plain(step.model || '', 40)}`.trim(), ...(step.tools || [])].join(', ')
+        : (step.tools || []).join(', ') || t('只回答', 'answer only');
       const used = grouped((step.inputTokens || 0) + (step.cacheReadTokens || 0) + (step.cacheWriteTokens || 0));
       return t(`第 ${step.n} 步（${what}）输入 ${used}、输出 ${grouped(step.outputTokens)}${money(step.cost) ? `，${money(step.cost)}` : ''}`,
         `step ${step.n} (${what}) input ${used}, output ${grouped(step.outputTokens)}${money(step.cost) ? `, ${money(step.cost)}` : ''}`);

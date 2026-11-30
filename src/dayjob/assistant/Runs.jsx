@@ -128,6 +128,8 @@ export function RunsStrip({ approvals = [], currentId = null }) {
 
 // Under a reply: what it used, and, unfolded, each step by itself (a step is one request to the model, with the
 // tools it then ran). Claude Code runs on a subscription, so its dollars are only what the tokens would have cost.
+// A step of the helper model (跑腿) says so, with its model: claude-haiku-5-5 is "Haiku 5.5".
+const modelName = id => String(id || '').replace(/^claude-/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/^\w/, letter => letter.toUpperCase());
 export function StepUsage({ turn }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -154,7 +156,8 @@ export function StepUsage({ turn }) {
           {steps.map(step => (
             <li key={step.n}>
               <b>{step.n}</b>
-              <span>{step.kind === 'compact' ? t('压缩上文', 'Compacting') : (step.tools || []).join(', ') || t('只回答', 'Answer only')}</span>
+              <span>{step.kind === 'compact' ? t('压缩上文', 'Compacting') : step.kind === 'helper' ? `${t('跑腿', 'Helper')} · ${modelName(step.model)}${step.tools?.length ? ` · ${step.tools.join(', ')}` : ''}`
+                : (step.tools || []).join(', ') || t('只回答', 'Answer only')}</span>
               <i>{money(step.cost)}</i>
               <small>{t(`输入 ${grouped(step.inputTokens)} · 读缓存 ${grouped(step.cacheReadTokens)} · 写缓存 ${grouped(step.cacheWriteTokens)} · 输出 ${grouped(step.outputTokens)}`,
                 `in ${grouped(step.inputTokens)} · cache read ${grouped(step.cacheReadTokens)} · cache write ${grouped(step.cacheWriteTokens)} · out ${grouped(step.outputTokens)}`)}</small>
