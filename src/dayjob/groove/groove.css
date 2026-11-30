@@ -145,6 +145,8 @@
 .pkey > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pkey em { font-style: normal; font-family: var(--mono); font-weight: 700; font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 999px; background: var(--side); color: var(--side-muted); }
 .pkey:hover { filter: brightness(.97); }
+/* Claude at work in the browser while the page is on show: a still dot on the browser's key (nothing moves while idle). */
+.pkey-busy { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
 .pkey.down { box-shadow: inset -2px 0 0 var(--key-lip), inset 14px 0 16px -12px rgb(0 0 0 / 30%); filter: brightness(.92); transition-duration: 78ms; }
 .pkey.on { background: var(--key-on); color: var(--key-on-text); font-weight: 600; box-shadow: inset -3px 0 0 var(--key-on-lip), inset 12px 0 14px -12px rgb(0 0 0 / 22%); }
 .pkey.on em { background: var(--key-on-text); color: var(--key-on); }

@@ -378,6 +378,32 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4 \(continued\)\n\n- Result: The assistant says it was sent, but Dayjob saw no confirmation page\n/);
 });
 
+test('what Dayjob cleared from over a field is told to the model in words, and only its kinds and counts go into the feedback file, with the size of the browser and its factor', async t => {
+  const browser = fakeBrowser({ click: input => (input.ref === 'e3'
+    ? { clicked: { ref: 'e3', role: 'button', name: 'Next' }, cleared: ['cookie banner (“Reject all”)', 'chat box (“Close”)'], clearedKinds: ['cookie', 'chat'] }
+    : { clicked: { ref: input.ref, role: 'button', name: 'Continue' }, cleared: ['cookie banner (“Reject all”)'], clearedKinds: ['cookie'] }) });
+  // The browser's size and the factor its pages are shown at go in as well.
+  browser.view = () => ({ width: 896, height: 870, zoom: 0.7, tucked: false, shown: true });
+  const { app, call, apply, runs, until, engine, add } = await start({ browser });
+  t.after(() => app.close());
+  const job = add('c1');
+  engine.plan = () => [{ step: step(10, 5) }, { call: ['open_application', { id: job.id }] }, { call: ['browser_click', { ref: 'e3' }] }, { call: ['browser_click', { ref: 'e4' }] },
+    { call: ['report_application', { outcome: 'failed', reason: 'The form would not load.' }] }, { say: 'Failed.' }];
+  await apply(job);
+  await until(async () => (await runs()).at(-1)?.state === 'done', 'the application ending');
+  const clicks = engine.results.filter(item => item.tool === 'browser_click');
+  assert.deepEqual(clicks[0].value.cleared, ['cookie banner (“Reject all”)', 'chat box (“Close”)']);
+  assert.equal('clearedKinds' in clicks[0].value, false, 'the kinds are Dayjob\'s, not the model\'s');
+  const text = (await call('/api/assistant/feedback')).body.text;
+  assert.match(text, /- 网站: www\.linkedin\.com\n- 浏览器: 896 x 870，缩放 0\.70\n- Dayjob 清掉的遮挡: Cookie 横幅 2，聊天框 1\n- 引擎和模型/);
+  assert.equal(text.includes('Reject all'), false, 'what a button said stays out of the file');
+  // In English, and an entry with nothing cleared says nothing of it.
+  assert.match(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', cleared: { notice: 1, list: 2 }, steps: [] }, true), /- Cleared by Dayjob: notice 1, list left open 2\n/);
+  assert.doesNotMatch(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', steps: [] }), /遮挡/);
+  assert.match(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', view: { width: 1280, height: 900, zoom: 1 }, steps: [] }, true), /- Browser: 1280 x 900, shown at 1\.00\n/);
+  assert.doesNotMatch(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', steps: [] }), /浏览器/);
+});
+
 test('the feedback file: its entries, what is taken out of them, and a long file put aside', () => {
   assert.equal(scrub('  call   me at 415-555-0134 or a.b+c@mail.example.org | now  '), 'call me at [number] or [email] / now');
   assert.equal(scrub('x'.repeat(40), 10), `${'x'.repeat(10)}…`);
@@ -454,4 +480,33 @@ test('the assistant can start several applications itself, and is told how each 
   assert.equal((await bare.call('/api/assistant/applications', { method: 'POST', body: { postingId: bare.add('x').id } })).status, 409);
   const there = (await call('/api/assistant')).body.tools.map(tool => tool.name);
   assert.ok(['start_applications', 'report_application', 'list_application_runs'].every(name => there.includes(name)));
+});
+
+test('one call starts up to fifteen applications: a few work at once and the rest wait; sixteen are refused', async t => {
+  const { app, chat, runs, until, engine, add } = await start();
+  t.after(() => app.close());
+  const jobs = Array.from({ length: 16 }, (_, index) => add(`b${index + 1}`));
+  // Each application stands still until it is let go, so the line can be looked at.
+  engine.plan = ({ said, text }) => (said === 'apply to fifteen' ? [{ call: ['start_applications', { ids: jobs.slice(0, 15).map(job => job.id) }] }, { say: 'Started.' }]
+    : said === 'apply to sixteen' ? [{ call: ['start_applications', { ids: jobs.map(job => job.id) }] }, { say: 'Too many.' }]
+      : postingOf(text) ? [{ wait: postingOf(text) }, { say: 'Stopped.' }] : [{ say: 'Fine.' }]);
+  const many = await chat('apply to sixteen');
+  const refused = engine.results.find(item => item.tool === 'start_applications' && item.conversation === many.id);
+  assert.equal(refused.ok, false, 'sixteen ids do not fit the shape');
+  assert.match(refused.value.error, /ids: Too big: expected array to have <=15 items/);
+  assert.equal((await runs()).length, 0, 'and none of them started');
+
+  const fifteen = await chat('apply to fifteen');
+  const started = engine.results.find(item => item.tool === 'start_applications' && item.conversation === fifteen.id);
+  assert.equal(started.ok, true);
+  const states = started.value.applications.map(item => item.state);
+  assert.equal(states.length, 15);
+  assert.deepEqual(states, [...Array(3).fill('working'), ...Array(12).fill('queued')], 'the first three (the parallel setting) work, the others wait');
+  assert.deepEqual(fifteen.reply.tools[0].label, ['开始了 15 个申请', 'Started 15 applications']);
+  // As each one ends, the next in line starts, until all fifteen are over.
+  for (const job of jobs.slice(0, 15)) {
+    await until(() => engine.waiting(job.id), `${job.id} at work`);
+    engine.open(job.id);
+  }
+  await until(async () => (await runs()).length === 15 && (await runs()).every(run => run.state === 'done'), 'all fifteen ending');
 });
