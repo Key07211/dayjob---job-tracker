@@ -256,7 +256,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     contents.setZoomFactor(zoom);
   }
   // The browser as it stands, for the feedback file: its size in the window and the factor its pages are shown at.
-  // tucked: its pane is out of sight (the page has its place in a small window).
+  // tucked: it is out of sight (the browser is a page of its own, and another page is on show).
   function view() {
     const place = bounds || fallbackBounds();
     return { width: place.width, height: place.height, zoom: Math.round(zoom * 100) / 100, tucked, shown: Boolean(bounds) };
@@ -414,7 +414,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const SHARED_PORTAL_NOTE = 'This portal serves many employers from one address, and the saved sign-in that was refused has no employer on record: it may be the user\'s account with another employer there. '
     + 'If the application cannot go on without an account, you may create one for this employer with browser_sign_up. If the site then says the email already has an account, stop and tell the user to reset the password there.';
   const FILE_BY_HAND = 'Attach the resume with dayjob_browser_upload_resume and a transcript with dayjob_browser_upload_transcript (Dayjob picks the file); any other file is chosen by the user in the Dayjob window.';
-  // tucked: in a small window the page has the browser's place, and the browser goes on working unseen. No page is
+  // tucked: another page is on show in the browser's place, and the browser goes on working unseen. No page is
   // on show, and none is asked for (see reveal). Its pages keep the size they had on show, so nothing is laid out
   // anew when the user goes back and forth.
   function setBounds(rect) {
@@ -960,7 +960,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
 
   // Shows the browser (without taking focus) so the user sees what Claude does. An application in a tab of its own
   // does not: the user started it and went on with something else, and looks in when they want to. Nor does a
-  // browser folded into its bar in a small window: the bar says Claude is at work, and the user opens it to look.
+  // browser out of sight behind another page: its key in the sidebar says Claude is at work, and the user goes there to look.
   async function reveal(context) {
     if (window.isDestroyed() || context?.run?.own) return;
     if (!window.isVisible()) window.showInactive();

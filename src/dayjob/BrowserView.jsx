@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, KeyRound, LoaderCircle, Lock, LockOpen, Maximize2,
-  Minimize2, PanelRightClose, Plus, RotateCw, ShieldAlert, Square, WandSparkles, X } from 'lucide-react';
+  PanelRightOpen, Plus, RotateCw, ShieldAlert, Square, WandSparkles, X } from 'lucide-react';
 import { api } from '../api.js';
 import { formatDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
@@ -33,7 +33,7 @@ export function addressUrl(value) {
 }
 const hostOf = url => { try { return new URL(url).host; } catch { return ''; } };
 
-// Opens a job page in the Dayjob browser (beside the current view) when the
+// Opens a job page in the Dayjob browser, and shows the browser, when the
 // desktop app has one.
 export function openInBrowser(url, setView) {
   if (!desktop) { window.open(url, '_blank', 'noopener'); return; }
@@ -695,7 +695,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
 // Under this width of page and helper together, the open helper would leave the page less than about 300 px.
 const TIGHT_BODY = 540;
 
-export function BrowserView({ state, covered, folded = false, boot, dataVersion, openItem, wide, canSide, onWide, onFold = null, onClose, closeAsked = 0 }) {
+export function BrowserView({ state, covered, folded = false, boot, dataVersion, openItem, docked = false, canSide = false, onDock = null, onClose, closeAsked = 0 }) {
   const { t } = useI18n();
   const frame = useRef(null);
   const address = useRef(null);
@@ -755,7 +755,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     const node = frame.current;
     if (!node || !desktop) return;
     const rect = node.getBoundingClientRect();
-    // While the page has its place (a small window) the browser is not shown, but it is still there: Dayjob is told
+    // While another page has its place the browser is not shown, but it is still there: Dayjob is told
     // so ("tucked"), and does not wait for the page to come up each time Claude does something in it.
     const next = folded ? { tucked: true }
       : covered || arriving || closing || !active || rect.width < 40 || rect.height < 40 ? null
@@ -842,9 +842,9 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
         </div>
         <div className="browser-window">
           {state.agentBusy ? <span className="agent-pill" title={t('Claude 正在操作', 'Claude is working')}><Bot size={14} /></span> : null}
-          {canSide ? <button className="icon-button" data-fx="pop" title={wide ? t('和当前页面并排显示', 'Show beside the current page') : t('铺满窗口', 'Fill the window')} onClick={() => onWide(!wide)}>
-            {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button> : null}
-          {onFold ? <button className="icon-button" data-fx="pop" title={t('回到页面，浏览器在后台照常工作', 'Show the page; the browser goes on working unseen')} onClick={onFold}><PanelRightClose size={16} /></button> : null}
+          {/* 切出: the browser is a page of its own until the user puts it at the side, beside the page; 收回 takes it back. */}
+          {onDock && docked ? <button className="icon-button" data-fx="pop" data-dock="page" title={t('收回：浏览器回到自己的页面，占满整页', 'Take it back: the browser is a page of its own again')} aria-label={t('收回', 'Take back')} onClick={() => onDock(false)}><Maximize2 size={15} /></button> : null}
+          {onDock && !docked && canSide ? <button className="icon-button" data-fx="pop" data-dock="side" title={t('切出：把浏览器放到右侧，和页面并排', 'Put the browser at the right, beside the page')} aria-label={t('切出', 'Put at the side')} onClick={() => onDock(true)}><PanelRightOpen size={16} /></button> : null}
           {onClose || pages ? <button className="icon-button" title={onClose ? t('关闭浏览器', 'Close the browser') : t('关闭全部标签页', 'Close all tabs')} aria-expanded={asking} onClick={close}><X size={16} /></button> : null}
         </div>
       </div>
