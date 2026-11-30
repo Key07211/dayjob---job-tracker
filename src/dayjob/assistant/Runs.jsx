@@ -6,6 +6,7 @@ import { Select } from '../groove/Picker.jsx';
 import { assistant, useAssistant } from './store.js';
 import { Gramophone } from './Gramophone.jsx';
 import { Tip } from '../Tip.jsx';
+import { billLine } from './bill.js';
 
 // 同时申请: the applications that have a conversation of their own, as the window shows them. A button at the top of
 // a job's details starts one; the pane lists them and looks in on any of them; a reply shows what each of its steps
@@ -161,7 +162,21 @@ export function StepUsage({ turn }) {
           ))}
         </ol>
       ) : null}
+      {turn.bill ? <BillLine bill={turn.bill} /> : null}
     </div>
+  );
+}
+
+// 申请账单: one line once Dayjob has written the bill of the application this reply worked on, and the bills' folder.
+function BillLine({ bill }) {
+  const { t } = useI18n();
+  const plan = bill.engine === 'claude-cli';
+  return (
+    <p className="asst-bill" title={plan ? t('Claude Code 走订阅，金额是按 API 价格折算的参考数', 'Claude Code runs on a subscription; the dollars are what it would cost at API prices') : undefined}>
+      <span>{billLine(bill, t)}</span>
+      {desktop?.openDataFolder ? <button type="button" className="icon-button" data-fx="folder" title={t('打开账单文件夹', 'Open the bills folder')} aria-label={t('打开账单文件夹', 'Open the bills folder')}
+        onClick={() => desktop.openDataFolder('usage').catch(() => {})}><FolderOpen size={13} /></button> : null}
+    </p>
   );
 }
 
@@ -200,6 +215,16 @@ export function ApplyingSettings() {
           ? <pre className="feedback-text" tabIndex={0} aria-label={t('问题反馈文件的内容', 'What the feedback file says')}>{feedback.cut ? t('（文件很长，这里是最后一部分）\n\n', '(The file is long; this is its last part.)\n\n') : ''}{feedback.text}</pre>
           : <p className="hint"><Check size={14} />{t('还没有记录。助手做完第一次申请后，这里就会有内容。', 'Nothing yet. There will be an entry after the first application the assistant works on.')}</p>) : null}
       </div>
+      {desktop?.openDataFolder && info.usage?.folder ? (
+        <div className="option-row" data-guide="assistant">
+          <span>{t('申请账单', 'Token bills')}</span>
+          <div className="form-actions">
+            <button type="button" className="button" data-fx="folder" onClick={() => desktop.openDataFolder('usage').catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开文件夹', 'Open folder')}</button>
+          </div>
+          <Tip>{t('助手每做完一次申请，Dayjob 自动记一份 token 账单（CSV，Excel 可以打开）：applications.csv 是总表，一行一次申请，有公司、总花费和最费的三个工具；runs 文件夹里每次申请一个文件夹，steps.csv 是每一步，tools.csv 是每个工具。工具的花费是估算。',
+            'After each application the assistant works on, Dayjob writes a token bill (CSV files that Excel opens): applications.csv is the summary, one row per application with the company, the total and the three dearest tools; in runs, each application has a folder with steps.csv (each step) and tools.csv (each tool). What a tool cost is an estimate.')}</Tip>
+        </div>
+      ) : null}
     </>
   );
 }

@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   // title bar stays, on macOS), and the colours those buttons are drawn in. The same number is in desktop/main.cjs.
   titleBar: process.platform === 'darwin' ? 0 : 32,
   setTitleBar: colors => ipcRenderer.invoke('dayjob:title-bar', { color: String(colors?.color || ''), symbolColor: String(colors?.symbolColor || '') }),
-  openDataFolder: what => ipcRenderer.invoke('dayjob:open-data-folder', ['feedback', 'cover-letters', 'transcripts'].includes(what) ? what : undefined),
+  openDataFolder: what => ipcRenderer.invoke('dayjob:open-data-folder', ['feedback', 'usage', 'cover-letters', 'transcripts'].includes(what) ? what : undefined),
   openCoverLetter: id => ipcRenderer.invoke('dayjob:open-cover-letter', String(id)),
   getClaudeStatus: () => ipcRenderer.invoke('dayjob:claude-status'),
   checkClaude: () => ipcRenderer.invoke('dayjob:check-claude'),
