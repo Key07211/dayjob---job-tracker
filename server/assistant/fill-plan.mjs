@@ -165,7 +165,12 @@ export function sameText(planned, actual) {
   if (!String(actual ?? '').trim()) return false;
   const one = dateOf(planned);
   const two = dateOf(actual);
-  if (one && two) return one.year === two.year && one.pairs.some(pair => two.pairs.includes(pair));
+  if (one && two) {
+    if (one.year !== two.year) return false;
+    // Both written in the shape that reads two ways (01/05 and 05/01): the same only when the same way round.
+    if (one.pairs.length === 2 && two.pairs.length === 2) return one.pairs[0] === two.pairs[0];
+    return one.pairs.some(pair => two.pairs.includes(pair));
+  }
   if (phoneLike(planned) && phoneLike(actual)) {
     const [a, b] = [digitsOf(planned), digitsOf(actual)].sort((x, y) => x.length - y.length);
     return a === b || (b.endsWith(a) && b.length - a.length <= 3);

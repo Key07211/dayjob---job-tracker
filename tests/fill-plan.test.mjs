@@ -106,6 +106,8 @@ test('text is compared loosely where sites reformat it, choices exactly', () => 
   assert.ok(sameText('2027-01-05', '5 Jan 2027'));
   assert.ok(!sameText('2027-01-05', '2027-01-06'));
   assert.ok(!sameText('2027-01-13', '01/12/2027'));
+  assert.ok(!sameText('01/05/2027', '05/01/2027'), 'day and month the other way round, in the same shape');
+  assert.ok(sameText('01/05/2027', '1/5/2027'));
   assert.ok(sameText('https://www.linkedin.com/in/example', 'linkedin.com/in/example/'));
   assert.ok(!sameText('Mei Lin', ''));
   assert.ok(!sameText('Data analyst', 'Data analytics'));
