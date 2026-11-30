@@ -31,6 +31,9 @@ const JOBS_PAUSE = [900, 2200];
 const OPTIONS_MAX = 30;
 // 一次答多题: how many fields one call answers.
 const ANSWERS_MAX = 40;
+// 网页宽度: every page is laid out at least this wide (CSS px), and shown smaller when the pane is narrower, so that
+// sites keep their desktop layout instead of the one for phones and what they lay over the page does not fill it.
+const PAGE_WIDTH = 1280;
 const CHOICE_ROLES = ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'];
 const PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
 const KEY_CODES = { ArrowDown: 'Down', ArrowUp: 'Up', ArrowLeft: 'Left', ArrowRight: 'Right' };
@@ -49,6 +52,8 @@ const GUARD_MS = 2 * 60 * 1000;
 const WATCH_MS = 2500;
 const FORM_MS = 45 * 60 * 1000;
 const SENT_MS = 10 * 60 * 1000;
+// The name under which the input of a page's file dialog is held until its file is set (see giveFile).
+const UPLOAD_HOLD = 'dayjob-upload';
 // How long a click that sent a form waits for a page that is still sending it.
 const SENDING_MS = 60 * 1000;
 // How long of that when the page is waiting for a check that the visitor is a person, which most pass by themselves
@@ -103,6 +108,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let active = null;
   let bounds = null;
   let tucked = false;
+  let lastBounds = null;
   let counter = 0;
   // The questions waiting for the user before something is sent, oldest first. There is one at most for each tab.
   const approvals = new Map();
@@ -214,6 +220,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // Until the interface reports where the page goes, size it to the main area
   // so pages Claude opens in the background still lay out normally.
   function fallbackBounds() {
+    if (tucked && lastBounds) return lastBounds;
     const [width, height] = window.getContentSize();
     return { x: 216, y: 96, width: Math.max(320, width - 216), height: Math.max(240, height - 96) };
   }
@@ -225,12 +232,30 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // their content up only once the page is on show.
   const readers = new Set();
   const PAGE_RADIUS = 14;
+  // 网页宽度: the factor pages are shown at: the pane's width over PAGE_WIDTH when it is narrower, else 1 (the page
+  // is then laid out as wide as the pane). Every tab is the pane's size, the ones at work unseen too (see layout),
+  // so one factor holds for all. Chromium keeps a zoom for each site and puts it back when a tab goes to another
+  // site, so it is set again on every navigation (see openTab) as well as here.
+  let zoom = 1;
+  function fit(tab) {
+    const contents = tab.view.webContents;
+    if (contents.isDestroyed() || Math.abs(contents.getZoomFactor() - zoom) < 0.001) return;
+    contents.setZoomFactor(zoom);
+  }
+  // The browser as it stands, for the feedback file: its size in the window and the factor its pages are shown at.
+  // tucked: its pane is out of sight (the page has its place in a small window).
+  function view() {
+    const place = bounds || fallbackBounds();
+    return { width: place.width, height: place.height, zoom: Math.round(zoom * 100) / 100, tucked, shown: Boolean(bounds) };
+  }
   function layout() {
     // The tab on show loads now, if it was kept from the last run.
     if (bounds) wake(active);
     const place = bounds || fallbackBounds();
+    zoom = Math.max(0.25, Math.min(1, place.width / PAGE_WIDTH));
     const [width, height] = window.getContentSize();
     for (const tab of tabs) {
+      fit(tab);
       const shown = tab === active && Boolean(bounds);
       const unseen = !shown && (atWork(tab) || readers.has(tab) || Boolean(tab.engaged));
       tab.view.setBounds(unseen ? { ...place, x: width - 1, y: height - 1 } : place);
@@ -376,12 +401,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const SHARED_PORTAL_NOTE = 'This portal serves many employers from one address, and the saved sign-in that was refused has no employer on record: it may be the user\'s account with another employer there. '
     + 'If the application cannot go on without an account, you may create one for this employer with browser_sign_up. If the site then says the email already has an account, stop and tell the user to reset the password there.';
   const FILE_BY_HAND = 'Attach the resume with dayjob_browser_upload_resume and a transcript with dayjob_browser_upload_transcript (Dayjob picks the file); any other file is chosen by the user in the Dayjob window.';
-  // tucked: the window has the browser open, folded into its bar for want of room. No page is on show, and none is
-  // asked for (see reveal).
+  // tucked: in a small window the page has the browser's place, and the browser goes on working unseen. No page is
+  // on show, and none is asked for (see reveal). Its pages keep the size they had on show, so nothing is laid out
+  // anew when the user goes back and forth.
   function setBounds(rect) {
     tucked = Boolean(rect?.tucked);
     const valid = rect && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key])) && rect.width > 0 && rect.height > 0;
     bounds = valid ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null;
+    if (bounds) lastBounds = bounds;
     layout();
   }
 
@@ -675,7 +702,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     secure(contents);
     for (const name of ['did-start-loading', 'did-stop-loading', 'page-title-updated', 'did-navigate-in-page', 'render-process-gone']) contents.on(name, broadcast);
     // A new document starts a fresh isolated world, so refs read before it are gone.
-    contents.on('did-navigate', (_event, address) => { tab.documents += 1; remember(tab, address); broadcast(); });
+    contents.on('did-navigate', (_event, address) => { tab.documents += 1; fit(tab); remember(tab, address); broadcast(); });
+    // Once more when the page is there: the factor Chromium keeps for a site is put back as the page goes to it.
+    contents.on('dom-ready', () => fit(tab));
     contents.on('did-navigate-in-page', (_event, address, isMainFrame) => { if (isMainFrame) remember(tab, address); });
     // A password typed just before the page goes on (Enter, or a sign-in button) is read while the form is still there.
     // So is a form the user just sent, for 自动收录.
@@ -973,7 +1002,70 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     await settle(tab);
     return true;
   }
-  const covered = target => `${target.ref} (“${target.name}”) is covered by ${target.coveredBy}. Close or scroll past it first.`;
+  // cleared: what Dayjob took out of the way before giving up (see uncover).
+  const covered = (target, cleared = []) => (target.offView
+    ? `${target.ref} (“${target.name}”) is not in view, and Dayjob could not scroll it into view${target.offView === 'the window' ? '' : ` inside ${target.offView}`}. Scroll that part of the page `
+      + `(dayjob_browser_scroll), or read the page again: it may be on a step or in a section that is not open.`
+    : `${target.ref} (“${target.name}”) is covered by ${target.coveredBy}.${cleared.length ? ` Dayjob cleared ${cleared.map(item => item.what).join(' and ')} first, and it is still covered.` : ''} `
+      + 'Close or scroll past it first.');
+  // 遮挡 (page-overlays.cjs). Something lies over what is about to be clicked: a cookie banner, a site's chat box, a
+  // notice with nothing to fill in, a list left open. Dayjob clears it the way a person would (the banner's "Reject
+  // all", the notice's "Not now", the list closed without Escape) and looks again: each kind once, two at most for
+  // one click. Not for the status check, which only looks. cleared: what was cleared is added to it ({ kind, what }),
+  // for the result to tell (see clearedOf). -> the target as it stands now.
+  const UNCOVER_MAX = 2;
+  async function uncover(tab, target, context, cleared = []) {
+    if (!target?.coveredBy || target.offView || !target.ref || context?.unattended) return target;
+    const tried = [];
+    for (let round = 0; round < UNCOVER_MAX && target.coveredBy && !target.offView; round += 1) {
+      let plan = null;
+      try { plan = await page(tab, 'cover', { ref: target.ref, tried }); } catch { break; }
+      if (!plan?.kind || tried.includes(plan.kind)) break;
+      tried.push(plan.kind);
+      const done = await clearCover(tab, plan, target);
+      if (!done) break;
+      cleared.push({ kind: plan.kind, what: done === true ? plan.what : done });
+      let now = null;
+      try { now = await page(tab, 'target', { ref: target.ref }); } catch { break; }
+      // What was cleared took the element with it (a dialog it was in closed): said as it is.
+      if (!now || now.error) fail(409, `${target.ref} (“${target.name}”) went away when Dayjob cleared ${cleared.at(-1).what} from over it. Read the page again.`);
+      target = { ...target, ...now };
+      if (!now.coveredBy) { delete target.coveredBy; delete target.offView; }
+    }
+    return target;
+  }
+  // Does what a plan of cover() says. -> true, a line saying what was done when it differs from the plan's, or false.
+  async function clearCover(tab, plan, target) {
+    if (plan.hidden) { tab.aside = true; return true; }
+    if (plan.press) {
+      let button = null;
+      try { button = await page(tab, 'target', { ref: plan.press }); } catch { return false; }
+      if (!button || button.error || button.coveredBy || button.disabled || button.risky) return false;
+      await mouse(tab, button);
+      await settle(tab, 200);
+      return true;
+    }
+    if (plan.kind !== 'list') return false;
+    // A list left open: closed by its own dropdown, or by taking the keyboard away, or by a click beside it; never
+    // by Escape, which closes the whole dialog on some sites. What the dropdown shows must still be there after.
+    const shows = async () => { try { return plan.owner ? (await page(tab, 'read', { ref: plan.owner })).value ?? '' : ''; } catch { return ''; } };
+    const was = await shows();
+    const free = async () => { try { const now = await page(tab, 'target', { ref: target.ref }); return !now.error && !now.coveredBy; } catch { return false; } };
+    if (plan.owner) await shut(tab, plan.owner, false, true);
+    if (!(await free())) {
+      try { await page(tab, 'letGo'); } catch { /* the next way */ }
+      await delay(200);
+    }
+    if (!(await free())) {
+      let spot = null;
+      try { spot = await page(tab, 'blank', plan.owner ? { ref: plan.owner } : {}); } catch { /* none */ }
+      if (spot && !spot.error) { await mouse(tab, spot); await delay(250); }
+    }
+    const now = await shows();
+    return plan.owner && now !== was ? `${plan.what} (the dropdown ${plan.owner} showed “${was}” and now shows “${now || 'nothing'}”: check it)` : true;
+  }
+  // What a result says of what was cleared: the words for the model and the kinds for the feedback file.
+  const clearedOf = cleared => (cleared.length ? { cleared: cleared.map(item => item.what), clearedKinds: cleared.map(item => item.kind) } : {});
   // What a click or a hover goes for: an element by its ref, by the words on it, or whatever is at a point of the
   // screenshot taken just before (x and y are pixels in that picture).
   async function aim(tab, { ref, text, x, y }) {
@@ -1077,7 +1169,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // dropdown, or a press of Escape. Escape is kept away from a page a dialog holds, which might take it for its own;
   // and a dropdown that a row of its list now lies over is not clicked, since that would choose the row. A list
   // that stays open through both (Workday's search prompts do) is closed by a click on an empty spot beside it.
-  async function shut(tab, ref, typed) {
+  // gentle: never Escape (a list left open over a field of a form that may be in a dialog, see clearCover).
+  async function shut(tab, ref, typed, gentle = false) {
     const state = async () => { try { return await page(tab, 'listOpen', { ref }); } catch { return { open: false }; } };
     const again = async () => {
       const target = await page(tab, 'target', { ref });
@@ -1098,7 +1191,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       await delay(250);
     };
     let now = await state();
-    for (const way of typed ? [escape, again, away] : [again, escape, away]) {
+    for (const way of gentle ? [again, away] : typed ? [escape, again, away] : [again, escape, away]) {
       if (!now.open) return true;
       await way(now.modal);
       now = await state();
@@ -1300,25 +1393,42 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const wire = spot.ref ? wired(tab) : null;
     if (wire) {
       let opened = null;
-      const hear = (event, method, params) => { if (method === 'Page.fileChooserOpened' && !opened) opened = params || {}; };
+      // The input a page makes for its dialog is often one it keeps no hold of (made on the spot, never put in the
+      // page), so the page's memory may be tidied and the input gone before the file is set. It is held from the
+      // moment the dialog is asked for; and when it is gone all the same, the button is pressed once more.
+      let held = null;
+      const hear = (event, method, params) => {
+        if (method !== 'Page.fileChooserOpened' || opened) return;
+        opened = params || {};
+        if (opened.backendNodeId) held = wire.sendCommand('DOM.resolveNode', { backendNodeId: opened.backendNodeId, objectGroup: UPLOAD_HOLD }).catch(() => null);
+      };
       wire.on('message', hear);
       let on = false;
+      let places = null;
       try {
         await wire.sendCommand('Page.enable');
         await wire.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
         on = true;
-        const target = await page(tab, 'target', { ref: spot.ref }).catch(() => null);
-        if (target && !target.error && !target.coveredBy && !target.disabled && !target.risky) {
-          engage(tab);
-          await mouse(tab, target);
-          for (let waited = 0; waited < 2500 && !opened && tabs.includes(tab) && tab.documents === documents; waited += 100) await delay(100);
-        }
-        if (opened?.backendNodeId) {
+        for (let attempt = 0; attempt < 2 && tabs.includes(tab) && tab.documents === documents; attempt += 1) {
+          opened = null;
+          held = null;
+          const target = await page(tab, 'target', { ref: spot.ref }).catch(() => null);
+          if (target && !target.error && !target.coveredBy && !target.disabled && !target.risky) {
+            engage(tab);
+            await mouse(tab, target);
+            for (let waited = 0; waited < 2500 && !opened && tabs.includes(tab) && tab.documents === documents; waited += 100) await delay(100);
+          }
+          if (!opened?.backendNodeId) break;
           if (files.length > 1 && opened.mode !== 'selectMultiple') return { attached: false, reason: 'one-only' };
-          await wire.sendCommand('DOM.setFileInputFiles', { files: onDisk(tab, files), backendNodeId: opened.backendNodeId });
+          const objectId = (await held)?.object?.objectId;
+          places ||= onDisk(tab, files);
+          try {
+            await wire.sendCommand('DOM.setFileInputFiles', { files: places, ...(objectId ? { objectId } : { backendNodeId: opened.backendNodeId }) });
+          } catch { continue; }
           return { attached: true, via: 'chooser', shown: await fileShown(tab, files, 3000) };
         }
       } catch { /* the next way */ } finally {
+        void wire.sendCommand('Runtime.releaseObjectGroup', { objectGroup: UPLOAD_HOLD }).catch(() => {});
         if (on) await wire.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
         wire.removeListener('message', hear);
       }
@@ -1771,9 +1881,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         target = await aim(tab, again);
         if (sends) await beforeSend(tab, sender(context));
       }
-      // Something else is on top. A real checkbox or radio button is set directly instead (see below); anything
-      // else is left alone, since the click would land on whatever covers it.
-      if (target.coveredBy && !target.choice) fail(409, covered(target));
+      // Something else is on top. A real checkbox or radio button is set directly instead (see below); for anything
+      // else Dayjob first clears what covers it (see uncover), and leaves it alone if that does not help, since the
+      // click would land on whatever covers it.
+      const cleared = [];
+      if (target.coveredBy && !target.choice) target = await uncover(tab, target, context, cleared);
+      if (target.coveredBy && !target.choice) fail(409, covered(target, cleared));
       const documents = tab.documents;
       // For a click that sends: how the button stands before, and what the page sends from here on (see afterSend).
       const base = sends ? await page(tab, 'sending', { ref }).catch(() => null) : null;
@@ -1843,7 +1956,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // A link whose click changed nothing Dayjob can see: said, so that it is not taken for done.
       const idle = target.role === 'link' && !sends && !target.coveredBy && tabs.includes(tab) && tabs.length === others && tab.documents === documents
         && tab.view.webContents.getURL() === address && !after.appeared && state?.expanded === target.expanded;
-      return result(tab, before, { clicked: { ref, role: target.role, name: target.name, ...state, ...(set === undefined ? {} : { checked: set }), ...(twice ? { pressedTwice: true } : {}) }, ...after,
+      return result(tab, before, { clicked: { ref, role: target.role, name: target.name, ...state, ...(set === undefined ? {} : { checked: set }), ...(twice ? { pressedTwice: true } : {}) }, ...after, ...clearedOf(cleared),
         ...(idle ? { unchanged: 'Nothing on the page changed after this click, as far as Dayjob can see. If it should have opened something, click it once more, then read the page.' } : {}),
         ...(asked ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked, ...(auto ? { note: autoNote(context) } : {}) }, context);
     },
@@ -1851,13 +1964,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     async hover(input, context) {
       const tab = mine(context);
       await reveal(context);
-      const target = await aim(tab, input);
-      if (target.coveredBy) fail(409, covered(target));
+      const cleared = [];
+      const target = await uncover(tab, await aim(tab, input), context, cleared);
+      if (target.coveredBy) fail(409, covered(target, cleared));
       const documents = tab.documents;
       await mouse(tab, target, { press: false });
       await delay(450);
       const { state, ...after } = await brought(tab, documents, target.ref);
-      return { hovered: { ref: target.ref, role: target.role, name: target.name, ...state }, ...after, page: info(standing(context) || tab) };
+      return { hovered: { ref: target.ref, role: target.role, name: target.name, ...state }, ...after, ...clearedOf(cleared), page: info(standing(context) || tab) };
     },
     async type({ ref, text, append, pressEnter }, context) {
       const tab = mine(context);
@@ -1923,6 +2037,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const same = () => tabs.includes(tab) && tab.documents === documents;
       const wanted = refs?.length ? refs : (await page(tab, 'dropdowns')).map(item => item.ref);
       const dropdowns = [];
+      const cleared = [];
       let stopped = '';
       for (const ref of wanted.slice(0, OPTIONS_MAX)) {
         if (!same()) { stopped = 'The page changed while Dayjob was reading its dropdowns. Read the page again.'; break; }
@@ -1934,8 +2049,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         if (kind.options) { entry.options = kind.options; continue; }
         if (!kind.opens) { entry.note = `Not a dropdown (${kind.role}).`; continue; }
         if (kind.disabled) { entry.note = 'Disabled right now.'; continue; }
-        const target = await page(tab, 'target', { ref });
-        if (target.error || target.coveredBy) { entry.note = target.error ? 'No such element on this page any more.' : `Covered by ${target.coveredBy}.`; continue; }
+        let target = await page(tab, 'target', { ref });
+        if (!target.error && target.coveredBy) target = await uncover(tab, target, context, cleared);
+        if (target.error || target.coveredBy) { entry.note = target.error ? 'No such element on this page any more.' : covered(target); continue; }
         let found;
         if (kind.opens === 'suggestions') found = await unfold(tab, ref, target, '', same, true);
         else {
@@ -1959,7 +2075,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         }
       }
       const left = wanted.length - dropdowns.length;
-      return result(tab, before, { dropdowns, ...(left > 0 ? { left: wanted.slice(dropdowns.length, dropdowns.length + 30) } : {}), ...(stopped ? { note: stopped } : {}) }, context);
+      return result(tab, before, { dropdowns, ...(left > 0 ? { left: wanted.slice(dropdowns.length, dropdowns.length + 30) } : {}), ...clearedOf(cleared), ...(stopped ? { note: stopped } : {}) }, context);
     },
     // 一次答多题. Several fields of a form answered in one go, each the way its kind takes an answer: a text box is
     // typed in, a dropdown chosen from, a checkbox or radio button clicked. A field that cannot be answered says why
@@ -1972,6 +2088,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const documents = tab.documents;
       const same = () => tabs.includes(tab) && tab.documents === documents;
       const done = [];
+      // What was cleared from over the fields on the way (see uncover), told once for the whole call.
+      const cleared = { cleared: [], clearedKinds: [] };
+      const noteCleared = outcome => { for (const key of ['cleared', 'clearedKinds']) cleared[key].push(...(outcome?.[key] || [])); };
       let stopped = '';
       for (const { ref, value, checked: tick } of answers.slice(0, ANSWERS_MAX)) {
         if (context.signal?.aborted) break;
@@ -1994,6 +2113,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             if (now.checked === want) { entry.checked = want; continue; }
             if (!want && (kind.choice === 'radio' || /radio/.test(kind.role))) { entry.error = 'A radio button cannot be cleared: choose another option of its question instead.'; continue; }
             const clicked = await actions.click({ ref }, context);
+            noteCleared(clicked);
             // How it stands once the page has drawn the click, which is what the next reading will say.
             let stands = clicked.clicked?.checked;
             if (same()) {
@@ -2008,6 +2128,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           else if (kind.select || kind.opens || kind.search) {
             if (!value.trim()) { entry.error = 'A dropdown: give the option to choose as value.'; continue; }
             const chosen = await actions.select({ ref, option: value }, context);
+            noteCleared(chosen);
             entry.value = chosen.selected.shows || chosen.selected.value;
             if (chosen.further) Object.assign(entry, { further: chosen.further, note: 'That row opened a further list and nothing is chosen yet: choose from it with dayjob_browser_select on this ref.' });
           } else if (kind.editable) {
@@ -2024,7 +2145,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
       const failed = done.filter(entry => entry.error).length;
       const left = answers.slice(done.length).map(item => item.ref);
-      return result(tab, before, { answered: done.length - failed, failed, answers: done, ...(left.length ? { left } : {}), ...(stopped ? { note: stopped } : {}) }, context);
+      return result(tab, before, { answered: done.length - failed, failed, answers: done, ...(left.length ? { left } : {}), ...(cleared.cleared.length ? cleared : {}), ...(stopped ? { note: stopped } : {}) }, context);
     },
     // within: a tab Dayjob itself is filling in (自动填写), which has no reading to be fresh against.
     async select({ ref, option }, context, within = null) {
@@ -2046,8 +2167,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const documents = tab.documents;
       const same = () => tabs.includes(tab) && tab.documents === documents;
       const contents = tab.view.webContents;
+      const cleared = [];
       const open = async (at = target) => {
-        if (at.coveredBy) fail(409, covered(at));
+        if (at.coveredBy) at = await uncover(tab, at, context, cleared);
+        if (at.coveredBy) fail(409, covered(at, cleared));
         await mouse(tab, at);
       };
       const type = async (text = option) => {
@@ -2107,8 +2230,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         // must be found as the list writes it, so when the whole answer finds nothing, its leading part and then
         // its most telling word are looked for, and the row is still picked by the whole answer.
         boxed = true;
-        if (target.coveredBy) fail(409, covered(target));
-        found = await unfold(tab, ref, target, option, same);
+        const free = target.coveredBy ? await uncover(tab, target, context, cleared) : target;
+        if (free.coveredBy) fail(409, covered(free, cleared));
+        found = await unfold(tab, ref, free, option, same);
         // A long list may be only the start of what the site holds (a school list opens with a hundred of its
         // thousands). A row of it that merely holds the words asked for ("… College - Berkeley" for "Berkeley") is
         // then no answer yet: the list is searched first, and that row is the answer only if the search has none.
@@ -2182,12 +2306,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
       if (taken) {
         await settle(tab, 200);
-        return result(tab, before, { selected: { ref, name: target.name, value: taken } }, context);
+        return result(tab, before, { selected: { ref, name: target.name, value: taken }, ...clearedOf(cleared) }, context);
       }
-      const row = checked(await page(tab, 'target', { ref: found.match.ref }), found.match.ref);
+      let row = checked(await page(tab, 'target', { ref: found.match.ref }), found.match.ref);
       // A row of a list is a choice, like an option of a real dropdown; anything else that opened (a menu's "Delete") may be an action.
       if (row.risky && row.role !== 'option') fail(409, `“${row.name}” looks like something that sends or deletes. Click it with dayjob_browser_click (${row.ref}), which asks the user first.`);
-      if (row.coveredBy) fail(409, `The option ${covered(row)}`);
+      if (row.coveredBy) row = await uncover(tab, row, context, cleared);
+      if (row.coveredBy) fail(409, `The option ${covered(row, cleared)}`);
       await mouse(tab, row);
       await settle(tab, 200);
       let now = {};
@@ -2203,8 +2328,19 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           if (next.count && next.options.join('|') !== found.options.join('|')) further = next;
         }
       }
+      // 遮挡: a list still open once its row is taken lies over the fields under it (an answer got lost after one
+      // did). It is closed before the call returns, gently (no Escape: see shut), unless it is a further list to
+      // choose from.
+      if (same() && !further) {
+        let stands = { shown: false };
+        try { stands = await page(tab, 'listOpen', { ref }); } catch { /* the page went on */ }
+        if (stands.shown) {
+          await shut(tab, ref, false, true);
+          if (same()) try { now = await page(tab, 'read', { ref }); } catch { /* the page drew the control again */ }
+        }
+      }
       return result(tab, before, { selected: { ref, name: target.name, value: found.match.name, ...(now.value && now.value !== found.match.name ? { shows: now.value } : {}),
-        ...(now.expanded || further ? { open: true } : {}) },
+        ...(now.expanded || further ? { open: true } : {}) }, ...clearedOf(cleared),
         ...(further ? { further: further.options, ...(further.count > further.options.length ? { furtherCount: further.count } : {}),
           note: `“${found.match.name}” opened a further list, and nothing is chosen yet: choose from it with dayjob_browser_select on ${ref} again, giving one of these options as it reads.` } : {}) }, context);
     },
@@ -2675,6 +2811,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.
       if (action !== 'screenshot') for (const tab of context.run?.own ? runOf(call)?.tabs || [] : tabs) tab.shot = null;
+      // A chat box put out of sight for a click (see uncover) comes back once the action is over.
+      for (const tab of tabs.filter(item => item.aside)) { tab.aside = false; await page(tab, 'unhide').catch(() => {}); }
       working -= 1;
       busy = working > 0;
       broadcast();
@@ -2741,7 +2879,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { state, setBounds, agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin,
+  return { state, setBounds, view, agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin,
     answerApplied, setAutoTrack,
     refreshLogin: () => broadcast(),
     autofill: options => autofill(current(), { submit: Boolean(options?.submit) && autoSubmit, resume: typeof options?.resume === 'string' ? options.resume : 'auto' }),

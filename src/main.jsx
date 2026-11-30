@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Bell, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, FileUser, Globe, Inbox, LayoutDashboard, Pause, Play, Search, Settings, Volume2, VolumeX } from 'lucide-react';
+import { Bell, Bookmark, BriefcaseBusiness, FileUser, Globe, Inbox, LayoutDashboard, Pause, Play, Search, Settings, Volume2, VolumeX } from 'lucide-react';
 import { api, setToken } from './api.js';
 import { I18nProvider, LanguageSwitch, currentLanguage, tr, useI18n } from './i18n.jsx';
 import { inOrder } from './dayjob/in-order.js';
@@ -104,11 +104,12 @@ function App() {
     const saved = read(sessionStorage, 'dayjob-view');
     return saved !== 'browser' && VIEWS.some(item => item.id === saved) ? saved : 'home';
   });
-  const [browserOpen, setBrowserOpen] = useState(() => hasBrowser && (read(sessionStorage, 'dayjob-browser') === 'open' || read(sessionStorage, 'dayjob-view') === 'browser'));
+  // The desktop app's browser is a fixed part of the window, there from the start: it is not opened or put away.
+  const [browserOpen, setBrowserOpen] = useState(() => hasBrowser);
   const [browserWide, setBrowserWide] = useState(false);
-  // With no room for the browser beside what is open, it is a thin bar at the window's edge (true) or was opened
-  // from there and has the page's place (false). It only counts while there is no room (panes.js).
-  const [browserFolded, setBrowserFolded] = useState(false);
+  // With no room for the browser beside what is open, the page and the browser share one place: the page is on show
+  // (true) and the browser works unseen, or the browser is (false). It only counts while there is no room (panes.js).
+  const [browserFolded, setBrowserFolded] = useState(true);
   const [paneWidth, setPaneWidth] = useState(() => Number(read(localStorage, 'dayjob-browser-width')) || null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const [resizing, setResizing] = useState(false);
@@ -118,15 +119,12 @@ function App() {
   const [focus, setFocus] = useState(null);
   // Going to a page while the assistant has the whole one: the page comes forward and the chat docks at the side.
   const dockAssistant = () => { if (assistant.get().form === 'full') assistant.setForm('side'); };
-  // The browser, asked for by the user: it opens, and comes out of its bar if it was folded there.
+  // The browser, asked for by the user (its key in the sidebar): with no room for both, it takes the page's place.
   const showBrowser = useCallback(() => { setBrowserOpen(true); setBrowserFolded(false); }, []);
-  // Claude or the assistant started on a page: a closed browser opens so the work can be looked at. With no room
-  // beside the page it opens as its bar, and one already folded stays folded: the page the user is on is not
-  // taken away from them.
-  const browserIsOpen = useRef(browserOpen);
-  browserIsOpen.current = browserOpen;
-  const revealBrowser = useCallback(() => { if (!browserIsOpen.current) setBrowserFolded(true); setBrowserOpen(true); }, []);
-  // Going to a page brings it forward: a browser that had its place folds into its bar.
+  // Claude or the assistant started on a page: nothing pops up or moves. The browser is in the window already; with
+  // no room for both it works unseen while the page is on show, and its key in the sidebar says so.
+  const revealBrowser = useCallback(() => {}, []);
+  // Going to a page brings it forward: a browser that had its place gives it back and works on unseen.
   const goTo = useCallback(target => {
     if (target === 'browser') { showBrowser(); return; }
     setFocus(null);
@@ -149,9 +147,8 @@ function App() {
   // or opened from its bar in a window too narrow for both), the chat goes to the side so it stays in sight.
   const { assistantFull, assistantOpen, beside, canSide, tight, folded, wide, width, minPane, maxPane } = panesFor({
     windowWidth, browserOpen, browserWide, browserFolded, chatOpen: chat.open, chatForm: chat.form, paneWidth });
-  // The room beside the page went away under an open browser (the window was made smaller, or the chat opened;
-  // also a browser kept from last time, at the start): it folds into its bar by itself. One the user opens when
-  // there is no room is left open.
+  // The room beside the page went away (the window was made smaller, or the chat opened): the page is on show and
+  // the browser works on unseen. One the user brings forward when there is no room stays forward.
   const before = useRef({ tight: false, open: browserOpen });
   useLayoutEffect(() => {
     if (tight && !before.current.tight && before.current.open) setBrowserFolded(true);
@@ -205,9 +202,6 @@ function App() {
 
   useEffect(() => { void reload(); }, [reload]);
   useEffect(() => { keep(sessionStorage, 'dayjob-view', view); }, [view]);
-  useEffect(() => { keep(sessionStorage, 'dayjob-browser', browserOpen ? 'open' : 'closed'); }, [browserOpen]);
-  // The sidebar's browser key, pressed while the browser is open: the browser closes as its own × does, asking first.
-  const [closeAsked, setCloseAsked] = useState(0);
   useEffect(() => {
     const resize = () => setWindowWidth(window.innerWidth);
     window.addEventListener('resize', resize);
@@ -403,19 +397,22 @@ function App() {
   const track = groove.followMusic ? nowPlaying.track : null;
   const trackSub = track ? [track.artist, appName(track.app, t)].filter(Boolean).join(' · ') : '';
   const openApplications = ['applied', 'oa', 'interview', 'offer'].reduce((sum, key) => sum + (stats.applications[key] || 0), 0);
-  const badges = { feed: stats.newPostings, saved: stats.savedPostings, applications: openApplications, browser: browser?.approval ? '!' : null };
+  const browserPages = (browser?.tabs || []).filter(tab => tab.url && tab.url !== 'about:blank').length;
+  // The browser's key carries what is going on in a browser that is not on show: a step waiting for the user (never
+  // out of sight), how many pages it has open, and Claude at work.
+  const badges = { feed: stats.newPostings, saved: stats.savedPostings, applications: openApplications, browser: browser?.approval ? '!' : folded && browserPages ? browserPages : null };
   const shared = { boot, reload, setView: goTo, dataVersion, refreshStatus: async () => setStatus(await api('/api/status')), runStarted };
   const focusFor = target => (focus?.view === target ? focus.id : null);
   const assistantForm = assistantFull ? 'full' : assistantOpen ? 'side' : 'closed';
-  const browserPages = (browser?.tabs || []).filter(tab => tab.url && tab.url !== 'about:blank').length;
   // A question from the assistant waits for the user (several can, one for each application it works on).
   const asking = (browser?.approvals || (browser?.approval ? [browser.approval] : [])).some(item => item.by === 'assistant');
   const pianoKeys = VIEWS.map(item => ({
-    id: item.id, icon: item.icon, label: t(...item.label), note: item.note, alert: item.id === 'browser',
-    active: item.id === 'browser' ? browserOpen : view === item.id && !wide && !assistantFull,
+    id: item.id, icon: item.icon, label: t(...item.label), note: item.note, alert: item.id === 'browser' && Boolean(browser?.approval),
+    active: item.id === 'browser' ? browserOpen && !folded : view === item.id && !wide && !assistantFull,
     badge: badges[item.id] ? (badges[item.id] > 999 ? '999+' : badges[item.id]) : null,
-    // The browser's key: it opens the browser (out of its bar too); pressed while the browser is in sight, it closes it.
-    onSelect: () => (item.id === 'browser' ? (browserOpen && !folded ? setCloseAsked(count => count + 1) : showBrowser()) : goTo(item.id)),
+    busy: item.id === 'browser' && folded && Boolean(browser?.agentBusy) ? t('Claude 正在操作', 'Claude is working') : null,
+    // The browser's key brings the browser forward; it never puts it away.
+    onSelect: () => (item.id === 'browser' ? showBrowser() : goTo(item.id)),
   }));
   // On: sound waves grow out of the button and it turns yellow. Off: the waves draw back.
   function toggleSound(event) {
@@ -510,20 +507,9 @@ function App() {
           <>
             {!wide && !folded ? <div className="pane-resizer" role="separator" aria-orientation="vertical" aria-label={t('拖动调整浏览器宽度', 'Drag to resize the browser')} tabIndex={0}
               onPointerDown={startResize} onKeyDown={nudge} onDoubleClick={() => { setPaneWidth(null); keep(localStorage, 'dayjob-browser-width', ''); }} /> : null}
-            {/* No room beside the page: the browser is a bar at the window's edge until it is opened from there. */}
-            {folded ? (
-              <button className="browser-fold" data-fx="pop" title={t('展开浏览器', 'Open the browser')} aria-label={t(`展开浏览器，${browserPages} 个网页`, `Open the browser, ${browserPages} page${browserPages === 1 ? '' : 's'}`)} onClick={showBrowser}>
-                <ChevronsLeft size={16} aria-hidden="true" />
-                <Globe size={16} aria-hidden="true" />
-                <span className="browser-fold-name">{t('浏览器', 'Browser')}</span>
-                {browserPages ? <span className="browser-fold-count" aria-hidden="true">{browserPages}</span> : null}
-                {browser?.agentBusy ? <Bot size={15} className="browser-fold-busy" aria-label={t('Claude 正在操作', 'Claude is working')} /> : null}
-                {browser?.approval ? <span className="browser-fold-alert" aria-label={t('有一步等你确认', 'A step is waiting for you')}>!</span> : null}
-              </button>
-            ) : null}
             <div className={`browser-pane${folded ? ' folded' : ''}`} style={wide || folded ? undefined : { width }}>
               <BrowserView state={browser} covered={showNotifications || resizing || tour.on} folded={folded} boot={boot} dataVersion={dataVersion} openItem={openItem}
-                wide={wide} canSide={canSide} onWide={setBrowserWide} onFold={tight ? () => setBrowserFolded(true) : null} onClose={() => setBrowserOpen(false)} closeAsked={closeAsked} />
+                wide={wide} canSide={canSide} onWide={setBrowserWide} onFold={tight ? () => setBrowserFolded(true) : null} onClose={null} />
             </div>
           </>
         ) : null}

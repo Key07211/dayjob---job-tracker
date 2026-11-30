@@ -1069,6 +1069,100 @@ const STEP_TWO_PAGE = email => `<!doctype html><html lang="en"><head><meta chars
 <body><h1>Welcome back, ${email}</h1><form action="/signed-in" method="post"><input type="hidden" name="email" value="${email}">
 <label>Password <input name="password" type="password" autocomplete="current-password"></label> <button>Sign in</button></form></body></html>`;
 
+// 遮挡 (desktop/page-overlays.cjs): what lies over a field or a button, as seen in real applications. A cookie
+// banner with the wordless backdrop it lays over the page.
+const COVER_COOKIE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Cookie Co</title><style>
+body{margin:0;font:16px sans-serif}main{padding:40px}#backdrop{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:10}
+#consent{position:fixed;left:0;right:0;bottom:0;padding:24px;background:#fff;z-index:11;border-top:1px solid #ccc}</style></head><body>
+<main><h1>Apply</h1><p>Step one of three.</p><button type="button" id="next">Next step</button><p id="done"></p></main>
+<div id="backdrop"></div>
+<div id="consent" role="region" aria-label="Cookie consent"><p>We use cookies to make this site work and to see how it is used.</p>
+<button type="button">Accept all</button> <button type="button" id="reject">Reject all</button> <button type="button">Cookie settings</button></div>
+<script>
+document.getElementById('next').addEventListener('click', function () { document.getElementById('done').textContent = 'next'; });
+document.getElementById('reject').addEventListener('click', function () { document.getElementById('backdrop').remove(); document.getElementById('consent').remove(); document.body.dataset.consent = 'rejected'; });
+</script></body></html>`;
+// A site's chat box over a button: one with a close button of its own, and one drawn by another site (nothing in
+// it can be reached), which is moved out of the way for the click.
+const COVER_CHAT_PAGE = port => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Chat Co</title><style>
+body{margin:0;font:16px sans-serif}#later{position:fixed;right:40px;bottom:60px}#help{position:fixed;left:40px;top:160px}
+.intercom-lightweight-app{position:fixed;right:0;bottom:0;width:360px;height:220px;background:#eef;z-index:20}
+#drift-widget-container{position:fixed;left:0;top:80px;width:300px;height:200px;z-index:20}#drift-widget-container iframe{width:100%;height:100%;border:0}</style></head><body>
+<h1>Apply</h1><button type="button" id="later">Keep for later</button><button type="button" id="help">Get help</button>
+<div class="intercom-lightweight-app"><p>Hi! Questions about the role?</p><button type="button" aria-label="Close" id="chat-close">×</button></div>
+<div id="drift-widget-container"><iframe src="http://127.0.0.1:${port}/chat" title="Chat"></iframe></div>
+<script>
+document.getElementById('later').addEventListener('click', function () { this.textContent = 'Kept'; });
+document.getElementById('help').addEventListener('click', function () { this.textContent = 'Helped'; });
+document.getElementById('chat-close').addEventListener('click', function () { this.parentElement.remove(); });
+</script></body></html>`;
+// A notice that comes up after "Apply" (Handshake asks about job alerts), with only buttons in it: its "Not now" is
+// pressed. With a field in it (?field) it is never closed: it may be the form.
+const COVER_NOTICE_PAGE = field => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Insights Analyst · Notice Co</title><style>
+body{margin:0;font:16px sans-serif}main{padding:40px}.veil{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:30}
+.box{position:fixed;top:120px;left:50%;transform:translateX(-50%);width:360px;padding:24px;background:#fff;z-index:31}</style></head><body>
+<main><h1>Insights Analyst</h1><p><button type="button" id="apply">Apply</button></p><p><button type="button" id="go">Continue to the form</button></p><p id="went"></p></main>
+<script>
+document.getElementById('go').addEventListener('click', function () { document.getElementById('went').textContent = 'form'; });
+document.getElementById('apply').addEventListener('click', function () {
+  var veil = document.createElement('div'); veil.className = 'veil'; document.body.append(veil);
+  var box = document.createElement('div'); box.className = 'box'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+  box.innerHTML = '<h2>Get alerts for jobs like this?</h2>' + (${field ? 'true' : 'false'} ? '<label>Email <input name="email"></label>' : '') + '<button type="button" id="alerts">Turn on alerts</button> <button type="button" id="later">Not now</button>';
+  document.body.append(box);
+  document.getElementById('later').addEventListener('click', function () { veil.remove(); box.remove(); document.body.dataset.alerts = 'no'; });
+});
+</script></body></html>`;
+// A form in a dialog that closes on Escape, with a dropdown that keeps its list open after a choice, over the
+// fields under it.
+const COVER_LIST_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · List Co</title><style>
+body{margin:0;font:16px sans-serif}.sheet{position:fixed;top:40px;left:40px;width:520px;padding:24px;background:#fff;border:1px solid #999}
+.field{margin:14px 0;position:relative}#term-list{position:absolute;top:100%;left:0;width:300px;margin:0;padding:0;list-style:none;background:#fff;border:1px solid #888;z-index:5}
+#term-list li{padding:10px}</style></head><body><p id="closed"></p>
+<div class="sheet" role="dialog" aria-modal="true" aria-label="Application"><form>
+<div class="field"><label id="term-label">Start term</label> <button type="button" id="term" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="term-label">Select…</button><input type="hidden" name="term" id="term-value"></div>
+<div class="field"><button type="button" id="another">Add another school</button> <span id="more"></span></div>
+<div class="field"><label>Start date <input name="start" id="start"></label></div>
+</form></div>
+<script>
+var button = document.getElementById('term');
+var list = null;
+function close() { if (list) list.remove(); list = null; button.setAttribute('aria-expanded', 'false'); button.removeAttribute('aria-controls'); }
+button.addEventListener('click', function () {
+  if (list) { close(); return; }
+  list = document.createElement('ul'); list.id = 'term-list'; list.setAttribute('role', 'listbox');
+  ['Fall 2026', 'Spring 2027', 'Summer 2027'].forEach(function (text) {
+    var row = document.createElement('li'); row.setAttribute('role', 'option'); row.textContent = text;
+    row.addEventListener('click', function () { button.textContent = text; document.getElementById('term-value').value = text; });
+    list.append(row);
+  });
+  button.parentElement.append(list); button.setAttribute('aria-expanded', 'true'); button.setAttribute('aria-controls', 'term-list');
+});
+document.getElementById('another').addEventListener('click', function () { document.getElementById('more').textContent = 'another'; });
+document.addEventListener('keydown', function (event) { if (event.key === 'Escape') { document.querySelector('.sheet').remove(); document.getElementById('closed').textContent = 'dialog closed'; } });
+</script></body></html>`;
+// Out of view: a bar the page keeps over the middle of the window, a button in a strip that scrolls sideways in a
+// box that scrolls, and one in a box that cuts off what overflows it and cannot be scrolled.
+const COVER_SCROLL_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Scroll Co</title><style>
+body{margin:0;font:16px sans-serif}#bar{position:fixed;left:0;right:0;top:40%;height:20%;background:#234;color:#fff;z-index:9}.gap{height:900px}
+#box{height:260px;overflow:auto;border:1px solid #999}#strip{overflow-x:auto;white-space:nowrap;width:400px}#strip span{display:inline-block;width:300px}
+#clip{width:300px;overflow:clip;white-space:nowrap;border:1px solid #999}</style></head><body><div id="bar">Your progress is kept as you go</div>
+<div class="gap"></div><button type="button" id="keep">Keep this section</button><div class="gap"></div>
+<div id="box"><div style="height:600px"></div><div id="strip"><span>Monday</span><span>Tuesday</span><span>Wednesday</span><button type="button" id="slot">Thursday 10:00</button></div><div style="height:600px"></div></div>
+<div class="gap"></div><div id="clip"><span style="display:inline-block;width:900px">First slide</span><button type="button" id="far">Hidden slide</button></div><div class="gap"></div>
+<script>
+document.getElementById('keep').addEventListener('click', function () { this.textContent = 'Kept'; });
+document.getElementById('slot').addEventListener('click', function () { this.textContent = 'Slot taken'; });
+</script></body></html>`;
+
+// 网页宽度: a page as wide as a computer's screen, with a small button far to the right and one fixed at the bottom.
+const WIDE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Wide · Northwind</title><style>
+body{margin:0;font:16px sans-serif;min-height:900px}#far{position:absolute;left:1100px;top:200px;width:80px;height:24px}
+#low{position:fixed;left:300px;bottom:8px;width:80px;height:24px}</style></head><body><h1>Northwind</h1><p id="said"></p>
+<button type="button" id="far">Far right</button><button type="button" id="low">Down low</button>
+<script>
+for (const id of ['far', 'low']) document.getElementById(id).addEventListener('click', function () { document.getElementById('said').textContent += id + ';'; });
+</script></body></html>`;
+
 async function until(check, ms) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -1127,6 +1221,12 @@ async function smokeBrowser(token) {
     // The answer of whatever reads a resume: it takes its time.
     if (url.pathname === '/parsed') return void setTimeout(() => response.end('{}'), 1200);
     if (url.pathname === '/upload-fabric') return response.end(FABRIC_UPLOAD_PAGE);
+    if (url.pathname === '/cover-cookie') return response.end(COVER_COOKIE_PAGE);
+    if (url.pathname === '/cover-chat') return response.end(COVER_CHAT_PAGE(embed.address().port));
+    if (url.pathname === '/cover-notice') return response.end(COVER_NOTICE_PAGE(url.searchParams.has('field')));
+    if (url.pathname === '/cover-list') return response.end(COVER_LIST_PAGE);
+    if (url.pathname === '/cover-scroll') return response.end(COVER_SCROLL_PAGE);
+    if (url.pathname === '/wide') return response.end(WIDE_PAGE);
     if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
     if (url.pathname === '/applied') return response.end(`<!doctype html><title>Applied</title><h1>Thank you for applying, ${escape(url.searchParams.get('first'))}</h1>`);
     return response.end(url.pathname === '/submitted'
@@ -1955,6 +2055,101 @@ async function smokeBrowser(token) {
       && (await pageAt(`${shake}/jobs/7001`).executeJavaScript("document.getElementById('fold').getAttribute('aria-label')")).startsWith('Show less (')
       && shakeAdd.title === 'Data Analyst Intern, Summer 2027' && shakeAdd.company === 'Larkspur Robotics' && shakeAdd.structured && shakeWhole(shakeAdd) && shakeAdd.url === `${shake}/jobs/7001`
       && (await post('handshake', { url: `${base}/jobs/long` })).status === 409;
+    // 遮挡 (desktop/page-overlays.cjs): what lies over a button is cleared the way a person clears it, and the click
+    // says so. A cookie banner's backdrop: the banner's "Reject all" (not "Accept all") is pressed.
+    const coverAt = start => pageAt(`${base}${start}`);
+    await call('open', { url: `${base}/cover-cookie` });
+    const coverCookie = await call('click', { ref: (await call('read')).elements.find(item => item.name === 'Next step').ref });
+    steps.coverCookie = (coverCookie.cleared || []).join('|') === 'cookie banner (“Reject all”)'
+      && (await coverAt('/cover-cookie').executeJavaScript("document.body.dataset.consent + '|' + document.getElementById('done').textContent")) === 'rejected|next';
+    // A chat box: its own close button; one drawn by another site is moved out of the way for the click and comes back.
+    await call('open', { url: `${base}/cover-chat` });
+    const coverChatRead = await call('read');
+    const coverLater = await call('click', { ref: coverChatRead.elements.find(item => item.name === 'Keep for later').ref });
+    const coverHelp = await call('click', { ref: coverChatRead.elements.find(item => item.name === 'Get help').ref });
+    steps.coverChat = (coverLater.cleared || []).join('|') === 'chat box (“Close”)' && (coverHelp.cleared || []).join('|') === 'chat box (moved out of the way for this click)'
+      && (await coverAt('/cover-chat').executeJavaScript("document.getElementById('later').textContent + '|' + document.getElementById('help').textContent + '|' + !document.querySelector('.intercom-lightweight-app') + '|' + getComputedStyle(document.getElementById('drift-widget-container')).visibility + '|' + document.querySelectorAll('[data-dayjob-aside]').length"))
+        === 'Kept|Helped|true|visible|0';
+    // A notice after "Apply" with only buttons in it: its "Not now". One with a field in it stays, and the click
+    // is refused with what covers it.
+    await call('open', { url: `${base}/cover-notice` });
+    const coverNotice = await call('read');
+    await call('click', { ref: coverNotice.elements.find(item => item.name === 'Apply').ref });
+    const coverOn = await call('click', { ref: coverNotice.elements.find(item => item.name === 'Continue to the form').ref });
+    steps.coverNotice = (coverOn.cleared || []).join('|') === 'a notice over the page (“Not now”)'
+      && (await coverAt('/cover-notice').executeJavaScript("document.body.dataset.alerts + '|' + document.getElementById('went').textContent")) === 'no|form';
+    await call('open', { url: `${base}/cover-notice?field=1` });
+    const coverForm = await call('read');
+    await call('click', { ref: coverForm.elements.find(item => item.name === 'Apply').ref });
+    const coverKept = await post('click', { ref: coverForm.elements.find(item => item.name === 'Continue to the form').ref });
+    const coverKeptSaid = (await coverKept.json()).error || '';
+    steps.coverFormKept = coverKept.status === 409 && /^e\d+ \(“Continue to the form”\) is covered by /.test(coverKeptSaid) && !/Dayjob cleared/.test(coverKeptSaid)
+      && (await coverAt('/cover-notice?field=1').executeJavaScript("Boolean(document.querySelector('[role=dialog] input')) + '|' + document.getElementById('went').textContent")) === 'true|';
+    // A dropdown that keeps its list open after a choice, in a dialog that closes on Escape: Dayjob closes the list
+    // before the call returns, without Escape; and a list the page left open over the next button is closed first.
+    await call('open', { url: `${base}/cover-list` });
+    const coverList = await call('read');
+    const coverTerm = coverList.elements.find(item => item.name === 'Start term').ref;
+    const coverChosen = await call('select', { ref: coverTerm, option: 'Spring 2027' });
+    const coverListState = () => coverAt('/cover-list').executeJavaScript("document.getElementById('closed').textContent + '|' + Boolean(document.querySelector('.sheet')) + '|' + document.querySelectorAll('#term-list').length + '|' + (document.getElementById('term-value') || {}).value + '|' + ((document.getElementById('more') || {}).textContent || '')");
+    steps.coverListClosed = coverChosen.selected.value === 'Spring 2027' && !coverChosen.selected.open && (await coverListState()) === '|true|0|Spring 2027|';
+    await call('click', { ref: coverTerm });
+    const coverAnother = await call('click', { ref: coverList.elements.find(item => item.name === 'Add another school').ref });
+    steps.coverListCleared = (coverAnother.cleared || []).join('|') === 'a list left open over it' && (await coverListState()) === '|true|0|Spring 2027|another';
+    // Out of view: under a bar over the middle of the window it is tried higher up; in a strip that scrolls sideways
+    // in a box that scrolls it is brought into view; in a box that cannot scroll the answer says so, and where.
+    await call('open', { url: `${base}/cover-scroll` });
+    const coverScroll = await call('read');
+    const coverRef = name => coverScroll.elements.find(item => item.name === name).ref;
+    const coverKeep = await call('click', { ref: coverRef('Keep this section') });
+    const coverSlot = await call('click', { ref: coverRef('Thursday 10:00') });
+    const coverFar = await post('click', { ref: coverRef('Hidden slide') });
+    const coverFarSaid = (await coverFar.json()).error || '';
+    steps.coverScroll = coverKeep.clicked.name === 'Keep this section' && coverSlot.clicked.name === 'Thursday 10:00'
+      && (await coverAt('/cover-scroll').executeJavaScript("document.getElementById('keep').textContent + '|' + document.getElementById('slot').textContent")) === 'Kept|Slot taken'
+      && coverFar.status === 409 && /not in view, and Dayjob could not scroll it into view inside div “First slide/.test(coverFarSaid) && !/covered by nothing/.test(coverFarSaid) || coverFarSaid;
+    // 网页宽度: the browser is in the window from the start. Pages are laid out 1280 wide and shown smaller in a
+    // narrower pane, on another site too and in a tab at work unseen; the mouse and a point of a picture still land.
+    const wideAtLaunch = browser.view();
+    steps.wideAtLaunch = wideAtLaunch.shown === true && wideAtLaunch.tucked === false || JSON.stringify(wideAtLaunch);
+    browser.setBounds({ x: 300, y: 120, width: 640, height: 600 });
+    const wideInner = start => until(async () => (await pageAt(start)?.executeJavaScript('innerWidth').catch(() => 0)) === 1280, 4000);
+    await browser.agent('open', { url: `${base}/wide` }, byAssistant);
+    steps.wideLaidOut = browser.view().zoom === 0.5 && await wideInner(`${base}/wide`) || JSON.stringify(browser.view());
+    const wideOther = `http://localhost:${site.address().port}`;
+    await browser.agent('open', { url: `${wideOther}/wide?other=1` }, byAssistant);
+    steps.wideOtherSite = await wideInner(`${wideOther}/wide?other=1`);
+    const wideRead = await browser.agent('read', {}, byAssistant);
+    const wideRef = name => wideRead.elements.find(item => item.name === name).ref;
+    const wideFar = await browser.agent('click', { ref: wideRef('Far right') }, byAssistant);
+    const wideLow = await browser.agent('click', { ref: wideRef('Down low') }, byAssistant);
+    const wideSaid = () => pageAt(`${wideOther}/wide?other=1`).executeJavaScript("document.getElementById('said').textContent");
+    steps.wideClicks = wideFar.clicked.name === 'Far right' && wideLow.clicked.name === 'Down low' && (await wideSaid()) === 'far;low;' || await wideSaid();
+    const wideShot = await call('screenshot');
+    const wideBox = await pageAt(`${wideOther}/wide?other=1`).executeJavaScript("(() => { const box = document.getElementById('far').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2, width: innerWidth }; })()");
+    const widePoint = await call('click', { x: Math.round(wideBox.x * wideShot.width / wideBox.width), y: Math.round(wideBox.y * wideShot.width / wideBox.width) });
+    steps.widePicture = wideBox.x > 640 && wideShot.width <= 640 && widePoint.clicked.name === 'Far right' && (await wideSaid()) === 'far;low;far;' || `${wideShot.width} ${JSON.stringify(wideBox)}`;
+    const wideRun = { by: 'assistant', run: { key: 'run-wide', own: true, job: 'Northwind · Analyst' } };
+    const wideRunOpen = await browser.agent('open', { url: `${wideOther}/wide?run=1` }, wideRun);
+    steps.wideUnseen = wideRunOpen.page.id !== browser.state().activeId && await wideInner(`${wideOther}/wide?run=1`);
+    browser.endRun('run-wide', { close: true });
+    // A window too small for the page and the browser side by side: they share one place. The browser's key shows
+    // the browser there, not tucked away for want of room; another key shows the page, and the browser's key keeps
+    // count of its pages.
+    const [wideWidth, wideHeight] = window.getContentSize();
+    const wideKey = key => window.webContents.executeJavaScript(`document.querySelector('.pkey[data-view=${key}]').click(); true`);
+    window.setContentSize(980, wideHeight);
+    const wideTucked = await until(() => browser.view().tucked === true, 5000);
+    const wideCount = await window.webContents.executeJavaScript("(document.querySelector('.pkey[data-view=browser] em') || {}).textContent || ''");
+    await wideKey('browser');
+    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown && now.width > 640; }, 5000);
+    const wideInNarrow = await wideInner(`${wideOther}/wide?other=1`);
+    await wideKey('home');
+    const wideBack = await until(() => browser.view().tucked === true, 5000);
+    window.setContentSize(wideWidth, wideHeight);
+    const wideRoom = await until(() => { const now = browser.view(); return now.tucked === false && now.shown; }, 5000);
+    steps.wideNarrow = wideTucked && Number(wideCount) > 0 && wideShownNarrow && wideInNarrow && wideBack && wideRoom
+      || JSON.stringify({ wideTucked, wideCount, wideShownNarrow, wideInNarrow, wideBack, wideRoom, view: browser.view() });
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {
@@ -1972,7 +2167,9 @@ async function smokeBrowser(token) {
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
-    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat'].every(step => steps[step] === true);
+    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat',
+    'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
+    'wideAtLaunch', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow'].every(step => steps[step] === true);
   return steps;
 }
 
@@ -2204,7 +2401,9 @@ async function boot() {
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined,
     browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
-      endRun: (key, options) => browser?.endRun(key, options) } });
+      endRun: (key, options) => browser?.endRun(key, options),
+      // The browser's size and the factor its pages are shown at, for the feedback file.
+      view: () => browser?.view() || null } });
   applyLoginItem(service.repo.getSettings());
   // What the window speaks when it opens: the language saved earlier, or the system's on a first launch.
   language = service.repo.languageChosen() ? service.repo.getSettings().language : null;

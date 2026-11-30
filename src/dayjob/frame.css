@@ -34,7 +34,6 @@
 .assistant-pane { border-left: 0; border-radius: var(--screen); overflow: hidden; }
 .assistant-pane.full { border-radius: 0; }
 .browser-pane { border-radius: var(--screen); overflow: hidden; }
-.browser-fold { border-left: 0; border-radius: var(--screen); }
 /* The page in the browser is a card of its own inside the pane (the native view is given the same corners,
    desktop/browser.cjs). */
 .browser-frame { margin: 0 6px 6px; border-radius: 14px; }

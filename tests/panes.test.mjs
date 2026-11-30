@@ -1,15 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ASSISTANT_WIDTH, FOLD_WIDTH, PANE_MIN, SIDEBAR, SIDE_MIN_WINDOW, VIEW_MIN, panesFor, paneLimits } from '../src/dayjob/panes.js';
+import { ASSISTANT_WIDTH, PANE_MIN, PANE_SHOWN, SIDEBAR, SIDE_MIN_WINDOW, VIEW_MIN, panesFor, paneLimits } from '../src/dayjob/panes.js';
 
 // From left to right: the sidebar, the page, the assistant's side chat, the browser. What the page keeps is the
-// window less the sidebar, the side chat and the browser.
+// window less the sidebar, the side chat and the browser. In the desktop app the browser is always there
+// (browserOpen); without room for both, the page and the browser share one place (browserFolded: the page has it).
 const pageWidth = (windowWidth, panes) => windowWidth - SIDEBAR - panes.beside - (panes.wide ? Infinity : panes.width);
 
 test('the browser alone stands beside the page', () => {
   const alone = panesFor({ windowWidth: 1440, browserOpen: true });
   assert.deepEqual([alone.beside, alone.wide, alone.pageHidden, alone.canSide], [0, false, false, true]);
-  assert.equal(alone.width, Math.round((1440 - SIDEBAR) * 0.58));
+  // Until it is dragged it takes the larger of its share and the width pages still read well at, as far as the page can spare.
+  assert.equal(alone.width, 1440 - SIDEBAR - VIEW_MIN);
+  assert.equal(panesFor({ windowWidth: 1840, browserOpen: true }).width, Math.round((1840 - SIDEBAR) * 0.58));
+  assert.equal(panesFor({ windowWidth: 1840, browserOpen: true, chatOpen: true }).width, PANE_SHOWN);
   // Dragged, it keeps the width it was given, between the narrowest it works at and what the page needs.
   assert.equal(panesFor({ windowWidth: 1440, browserOpen: true, paneWidth: 500 }).width, 500);
   assert.equal(panesFor({ windowWidth: 1440, browserOpen: true, paneWidth: 100 }).width, PANE_MIN);
@@ -17,8 +21,8 @@ test('the browser alone stands beside the page', () => {
   // Asked to take the page's place, it does.
   const filling = panesFor({ windowWidth: 1440, browserOpen: true, browserWide: true });
   assert.deepEqual([filling.wide, filling.pageHidden], [true, true]);
-  // Under the narrowest window that holds both there is no room beside the page: opened by hand the browser has
-  // the page's place, folded it is the bar and the page stays.
+  // Under the narrowest window that holds both there is no room beside the page: chosen in the sidebar the browser
+  // has the page's place; otherwise the page is on show and the browser works unseen (no bar is left of it).
   assert.deepEqual([panesFor({ windowWidth: SIDE_MIN_WINDOW, browserOpen: true }).wide, panesFor({ windowWidth: SIDE_MIN_WINDOW, browserOpen: true }).tight], [false, false]);
   const small = panesFor({ windowWidth: SIDE_MIN_WINDOW - 1, browserOpen: true });
   assert.deepEqual([small.tight, small.folded, small.wide, small.pageHidden], [true, false, true, true]);
@@ -26,12 +30,12 @@ test('the browser alone stands beside the page', () => {
   assert.deepEqual([bar.tight, bar.folded, bar.wide, bar.pageHidden], [true, true, false, false]);
 });
 
-test('folding only happens for want of room: in a window wide enough the browser stands beside the page again', () => {
+test('the page and the browser share one place only for want of room: in a window wide enough they stand side by side again', () => {
   for (const chatOpen of [false, true]) {
     const roomy = panesFor({ windowWidth: 1440, browserOpen: true, browserFolded: true, chatOpen });
     assert.deepEqual([roomy.tight, roomy.folded, roomy.wide, roomy.pageHidden], [false, false, false, false], `chat ${chatOpen}`);
   }
-  // A browser that is not open is never the bar.
+  // Without a browser (the web version) nothing is folded.
   assert.equal(panesFor({ windowWidth: 960, browserFolded: true }).folded, false);
 });
 
@@ -45,13 +49,13 @@ test('with both open the page, the side chat and the browser stand side by side 
     const dragged = panesFor({ windowWidth, browserOpen: true, chatOpen: true, paneWidth: 5000 });
     assert.ok(pageWidth(windowWidth, dragged) >= VIEW_MIN, `dragged at ${windowWidth}`);
   }
-  // Not room for all three. Folded, the browser is the bar and the page and the side chat stay; opened from the
-  // bar it takes the page's place, and the side chat is still at its left.
+  // Not room for all three. With the page on show the browser is out of sight and the page and the side chat
+  // stay; chosen in the sidebar the browser takes the page's place, and the side chat is still at its left.
   for (const windowWidth of [SIDE_MIN_WINDOW + ASSISTANT_WIDTH - 1, 1280, 1100, 960]) {
     const bar = panesFor({ windowWidth, browserOpen: true, browserFolded: true, chatOpen: true });
     assert.deepEqual([bar.assistantOpen, bar.beside, bar.tight, bar.folded, bar.wide, bar.pageHidden], [true, ASSISTANT_WIDTH, true, true, false, false], `the bar at ${windowWidth}`);
-    // The page keeps what the bar leaves: 340 px in the smallest window (960), a little under its least width beside an open browser.
-    assert.ok(windowWidth - SIDEBAR - bar.beside - FOLD_WIDTH >= 340, `the page has room at ${windowWidth}`);
+    // No bar takes any of it: the page keeps the window less the sidebar and the side chat.
+    assert.ok(windowWidth - SIDEBAR - bar.beside >= VIEW_MIN, `the page has room at ${windowWidth}`);
     const opened = panesFor({ windowWidth, browserOpen: true, chatOpen: true });
     assert.deepEqual([opened.assistantOpen, opened.beside, opened.canSide, opened.folded, opened.wide, opened.pageHidden], [true, ASSISTANT_WIDTH, false, false, true, true], `opened at ${windowWidth}`);
   }
@@ -76,9 +80,23 @@ test('the full-page chat stands where the page does, and goes to the side when t
   assert.deepEqual([filled.assistantFull, filled.assistantOpen, filled.beside, filled.wide], [false, true, ASSISTANT_WIDTH, true]);
   const narrow = panesFor({ windowWidth: 980, browserOpen: true, chatOpen: true, chatForm: 'full' });
   assert.deepEqual([narrow.assistantFull, narrow.assistantOpen, narrow.wide], [false, true, true]);
-  // With the browser folded into its bar the full-page chat keeps the page's place.
+  // With the page on show and the browser out of sight, the full-page chat keeps the page's place.
   const bar = panesFor({ windowWidth: 980, browserOpen: true, browserFolded: true, chatOpen: true, chatForm: 'full' });
   assert.deepEqual([bar.assistantFull, bar.assistantOpen, bar.folded, bar.wide], [true, false, true, false]);
+});
+
+test('the browser on show is never out of sight for want of room: it has the page\'s place instead', () => {
+  for (const windowWidth of [700, 960, SIDE_MIN_WINDOW - 1, SIDE_MIN_WINDOW, 1440, 1920]) {
+    for (const chatOpen of [false, true]) {
+      const shown = panesFor({ windowWidth, browserOpen: true, browserFolded: false, chatOpen });
+      assert.equal(shown.folded, false, `at ${windowWidth}, chat ${chatOpen}`);
+      assert.ok(shown.wide || (shown.canSide && shown.width >= PANE_MIN), `at ${windowWidth}, chat ${chatOpen}: beside the page, or in its place`);
+      // Asked for the page, the browser is out of sight only where there is no room for both.
+      const page = panesFor({ windowWidth, browserOpen: true, browserFolded: true, chatOpen });
+      assert.equal(page.folded, !page.canSide && page.tight, `the page at ${windowWidth}, chat ${chatOpen}`);
+      assert.equal(page.pageHidden && !page.assistantFull, false);
+    }
+  }
 });
 
 test('paneLimits never lets the browser under its least width', () => {
