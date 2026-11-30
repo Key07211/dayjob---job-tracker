@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { fixture } from './helpers.mjs';
 import { allMatch, checkResult, closest, closeness, compare, exactOption, planProblem, planShape, rankOptions, sameChoice, sameText, tidy } from '../server/assistant/fill-plan.mjs';
 
-const COUNTRIES = fixture('countries.txt').trim().split('\n');
+// On Windows git may hand the file out with CRLF line ends.
+const COUNTRIES = fixture('countries.txt').trim().split(/\r?\n/);
 
 test('tidying takes case, spaces, accents and punctuation away, and keeps Chinese as it is', () => {
   assert.equal(tidy('  Côte d’Ivoire '), 'cote divoire');

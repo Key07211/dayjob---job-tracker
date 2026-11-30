@@ -13,7 +13,8 @@ import { createApiEngine } from '../server/assistant/engine-api.mjs';
 // its closest options. No model is called: the engines are stand-ins that play their part.
 const USAGE = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const PAGE = { url: 'https://jobs.example.com/apply/42', title: 'Apply · Data Analyst' };
-const COUNTRIES = fixture('countries.txt').trim().split('\n');
+// On Windows git may hand the file out with CRLF line ends.
+const COUNTRIES = fixture('countries.txt').trim().split(/\r?\n/);
 
 // A stand-in engine: "call:<tool> <json>" runs that tool, and the result is kept.
 function scripted(id) {
