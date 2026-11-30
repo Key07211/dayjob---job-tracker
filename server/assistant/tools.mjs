@@ -691,8 +691,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
     {
       name: 'browser_upload_resume', tier: 'browser', view: 'browser',
-      description: 'Attach a resume to the application form on the current page, also into a field hidden behind an “Attach” button or in a form embedded from another site. Dayjob puts the '
-        + 'file in; you get its name and the field\'s label, never the file. Without resumeId it is the resume matched to the posting from open_application, else the one that fits the page. '
+      description: 'Attach a resume to the application form on the current page, also into a field hidden behind an “Attach” button or in a form embedded from another site, and on a form '
+        + 'with no file field that takes the file through its own upload button or drop box (Dayjob presses the button and hands the file over; no file dialog shows). Dayjob puts the '
+        + 'file in; you get its name and the field\'s label, never the file. When it answers that the user has to choose the file themselves, stop and ask them; do not send the form without it. Without resumeId it is the resume matched to the posting from open_application, else the one that fits the page. '
         + 'Only resumes whose file Dayjob keeps can be attached (hasFile in list_resumes). It never submits.',
       shape: { resumeId: id.optional() },
       label: (input, result) => [`附上简历：${short(result.uploaded.resume, 40)}`, `Attached the resume: ${short(result.uploaded.resume, 40)}`],
@@ -714,7 +715,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'Attach a transcript to the application form on the current page, into the field that asks for one (“Transcript”, “Academic record”, 成绩单), also when it is hidden '
         + 'behind a button or in a form embedded from another site. Dayjob puts the PDF in; you get its name and the field\'s label, never the file. Without transcriptIds Dayjob picks one: '
         + 'the only one there is, else the one whose note or name says what the field asks for (a level of study, a school), else the one the user marked as the default. Give '
-        + 'transcriptIds (from list_transcripts) when the form says which one it wants and Dayjob could not know; several only for a field that takes several files. It never submits.',
+        + 'transcriptIds (from list_transcripts) when the form says which one it wants and Dayjob could not know; several only for a field that takes several files. A form that takes the file through its own upload button is handled as in '
+        + 'browser_upload_resume. It never submits.',
       shape: { transcriptIds: z.array(id).min(1).max(4).optional() },
       label: (input, result) => [`附上成绩单：${short(result.uploaded.transcripts.map(item => item.name).join('、'), 40)}`, `Attached the transcript: ${short(result.uploaded.transcripts.map(item => item.name).join(', '), 40)}`],
       async run(input, context) {

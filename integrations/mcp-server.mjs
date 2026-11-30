@@ -347,7 +347,7 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
     resume: z.boolean().optional().describe('false leaves the resume field alone.'),
   }, input => browser('autofill', input), web);
 
-  tool('dayjob_browser_upload_resume', 'Attach a resume to the application form on the current page. Dayjob finds the form\'s resume field (also one hidden behind an “Attach” button, or in a form embedded from another site) and puts the file in; you get the file\'s name and the field\'s label, never the file. Without resumeId it is the resume that fits the job: the one the page\'s posting is matched to, or the best match for the page\'s own text. Only resumes whose file Dayjob keeps can be attached (hasFile in dayjob_list_resumes). It never submits.', {
+  tool('dayjob_browser_upload_resume', 'Attach a resume to the application form on the current page. Dayjob finds the form\'s resume field (also one hidden behind an “Attach” button, or in a form embedded from another site) and puts the file in; on a form with no file field, which takes the file through its own upload button or drop box, Dayjob presses the button and hands the file over without the file dialog showing. You get the file\'s name and the field\'s label, never the file. When it answers that the user has to choose the file themselves, ask them to and wait. Without resumeId it is the resume that fits the job: the one the page\'s posting is matched to, or the best match for the page\'s own text. Only resumes whose file Dayjob keeps can be attached (hasFile in dayjob_list_resumes). It never submits.', {
     resumeId: id.optional().describe('A resume id from dayjob_list_resumes, to attach that one.'),
   }, input => browser('upload', input), web);
 

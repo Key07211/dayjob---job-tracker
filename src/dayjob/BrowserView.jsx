@@ -473,6 +473,10 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
     } catch { setError(t('没能在这个页面附上成绩单，等它加载完再试一次。', 'Could not attach the transcript on this page. Try again once it has loaded.')); }
     finally { setAttaching(false); }
   }
+  // A page that takes the file only through a button of its own, which Dayjob could not answer for the user.
+  const byHandText = (outcome, file) => (outcome.button
+    ? t(`这个页面只能用它自己的按钮上传。请点一下“${outcome.button}”，自己选${file ? ` ${file}` : '文件'}。`, `This page takes the file only through its own button. Click “${outcome.button}” and choose ${file || 'the file'} yourself.`)
+    : t(`这个页面只能在它的上传框里放文件。请自己把${file ? ` ${file} ` : '文件'}放进去。`, `This page takes the file only in its own upload box. Put ${file || 'the file'} in yourself.`));
   // How attaching a transcript went, in a line.
   const transcriptLine = outcome => {
     if (!outcome) return null;
@@ -488,6 +492,8 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
       'no-transcript': t(`${field} 要成绩单，但 Dayjob 里还没有存。`, `${field} asks for a transcript, and Dayjob keeps none yet.`),
       type: t(`${field} 只收 ${outcome.accept}，不收 PDF，没有附上。`, `${field} takes ${outcome.accept} only, not a PDF, so nothing was attached.`),
       failed: t(`页面没有收下文件。请在 ${field} 里自己选一次。`, `The page did not take the file. Choose it yourself in ${field}.`),
+      'one-only': t(`${field} 只收一个文件，没有附上。`, `${field} takes one file, so nothing was attached.`),
+      'by-hand': byHandText(outcome, (outcome.transcripts || []).map(item => item.name).join(', ')),
     }[outcome.reason];
     return text ? { ok: false, text, fix: outcome.reason === 'no-transcript' } : null;
   };
@@ -504,6 +510,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
       'no-file': t('Dayjob 里只有简历的文字，没有原件，所以没有附上。', 'Dayjob has only the text of your resume, not its file, so none was attached.'),
       type: t(`${field} 只收 ${outcome.accept}，${outcome.resume?.name || ''} 不是这种格式，没有附上。`, `${field} takes ${outcome.accept} only, and ${outcome.resume?.name || 'the resume'} is not one, so it was not attached.`),
       failed: t(`页面没有收下文件。请在 ${field} 里自己选一次。`, `The page did not take the file. Choose it yourself in ${field}.`),
+      'by-hand': byHandText(outcome, outcome.resume?.name || ''),
     }[outcome.reason];
     return text ? { ok: false, text, fix: outcome.reason === 'no-file' || outcome.reason === 'no-resume' } : null;
   };

@@ -705,6 +705,47 @@ function install(makeHidden, pickOption) {
     return { main, heads, head, sections, fold: fold && { node: fold.node, open: /^show less/i.test(fold.label) } };
   }
 
+  // 上传按钮. A page may take a file with no file field in it at all: a button of its own makes the field the
+  // moment it is pressed, or the page waits for a file to be dropped on it. Such places are told by their words.
+  const UPLOAD_WORDS = /\b(upload|browse|attach|(choose|select|add|pick)\s+(an?\s+|your\s+|the\s+)?(file|document|r[eé]sum[eé]|cv)|drop or select)\b|上传|选择文件|浏览文件|添加附件/i;
+  const DROP_WORDS = /\bdrag\s*(and|&|or|n)\s*drop\b|\bdrop\s+(it|them|files?|your|an?|the)\b|拖放|拖拽|拖到|拖入/i;
+  function uploadButton(element) {
+    if (element.matches('select, textarea, input:not([type="button"])') || disabled(element) || picksFile(element) || risky(element)) return false;
+    if (element.matches('a[href]') && /^https?:/i.test(element.getAttribute('href') || '')) return false;
+    const said = `${name(element)} ${element.getAttribute('title') || ''}`;
+    return said.length <= 200 && UPLOAD_WORDS.test(said);
+  }
+  // The innermost box whose words ask for a file to be dropped: whatever listens for the drop is it or around it.
+  function dropZones(found) {
+    const zones = [];
+    for (const root of found) {
+      if (!DROP_WORDS.test((root.body || root).textContent || '')) continue;
+      for (const element of root.querySelectorAll('*')) {
+        if (element.matches('script, style, input, textarea, select, option') || !DROP_WORDS.test(element.textContent || '')) continue;
+        if ((element.textContent || '').length > 400 || !visible(element)) continue;
+        if ([...element.children].some(child => DROP_WORDS.test(child.textContent || '') && visible(child))) continue;
+        zones.push(element);
+      }
+    }
+    return zones;
+  }
+  // The words of the part of the form a button or a drop zone is in: as far out as no other one of them is inside.
+  function uploadGroup(element, all) {
+    let group = element;
+    for (let box = element.parentElement, depth = 0; box && depth < 6 && !box.matches('form, body, main'); box = box.parentElement, depth += 1) {
+      if (all.some(other => other !== element && !element.contains(other) && !other.contains(element) && box.contains(other))) break;
+      if (wholeText(box).length > 400) break;
+      group = box;
+    }
+    return group;
+  }
+  function bytesOf(data) {
+    const binary = atob(data);
+    const bytes = new Uint8Array(binary.length);
+    for (let at = 0; at < binary.length; at += 1) bytes[at] = binary.charCodeAt(at);
+    return bytes;
+  }
+
   return (globalThis.dayjobPage = {
     snapshot({ query = '', maxChars = 15000, maxElements = 250 } = {}) {
       const { found, frames } = roots();
@@ -1069,6 +1110,63 @@ function install(makeHidden, pickOption) {
       const field = element.tagName === 'INPUT' && editable(element);
       const risk = (key === 'Enter' || key === 'Space') && buttonLike ? risky(element) : key === 'Enter' && field ? heavyForm(element.form) : false;
       return { risky: risk, name: name(element) };
+    },
+
+    // 上传按钮: the places of the page a file is given to without a file field (see uploadButton and dropZones).
+    // Each has the button to press (ref, name) and the box to drop on (zone), whichever there is, and the words of
+    // its part of the form (about), which say what the file is.
+    uploaders() {
+      const { found } = roots();
+      const buttons = controls(found).filter(uploadButton).slice(0, 12);
+      const zones = dropZones(found).slice(0, 12);
+      const all = [...buttons, ...zones];
+      const spots = [];
+      const used = new Set();
+      for (const button of buttons) {
+        const group = uploadGroup(button, buttons);
+        const zone = zones.find(item => !used.has(item) && (group.contains(item) || item.contains(button))) || null;
+        if (zone) used.add(zone);
+        spots.push({ ref: refFor(button), name: name(button), about: clean(wholeText(zone && !group.contains(zone) ? zone : group), 300), ...(zone ? { zone: refFor(zone) } : {}) });
+      }
+      for (const zone of zones) {
+        if (used.has(zone)) continue;
+        spots.push({ ref: null, name: clean(wholeText(zone), 120), about: clean(wholeText(uploadGroup(zone, all)), 300), zone: refFor(zone) });
+      }
+      return spots;
+    },
+    // Drops files on a box of the page, as from a folder of the computer. taken: the page said it takes what is
+    // dropped there (it answered the drop itself, instead of leaving it to the browser).
+    dropFile({ ref, files = [] }) {
+      const element = find(ref);
+      if (!element) return { error: 'missing' };
+      try {
+        const transfer = new DataTransfer();
+        for (const item of files) transfer.items.add(new File([bytesOf(item.data)], item.name, { type: item.mime, lastModified: Date.now() }));
+        const rect = element.getBoundingClientRect();
+        const at = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+        const send = type => {
+          const event = new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: transfer, ...at });
+          element.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+        send('dragenter');
+        const over = send('dragover');
+        const dropped = send('drop');
+        send('dragleave');
+        return { taken: dropped, over };
+      } catch (error) { return { error: String(error?.message || error).slice(0, 200) }; }
+    },
+    // Whether the page shows a file's name (a form that has taken a file says which).
+    fileShown({ names = [] }) {
+      const { found } = roots();
+      const text = pageText(found).toLowerCase();
+      const held = found.flatMap(root => [...root.querySelectorAll('input[type="file"]')]).flatMap(input => [...(input.files || [])].map(file => file.name.toLowerCase()));
+      const shown = names.filter(Boolean).some(fileName => {
+        const whole = String(fileName).toLowerCase();
+        const stem = whole.replace(/\.[a-z0-9]+$/, '');
+        return held.includes(whole) || text.includes(whole) || (stem.length >= 8 && text.includes(stem));
+      });
+      return { shown };
     },
 
     position() {
