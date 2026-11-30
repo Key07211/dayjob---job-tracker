@@ -86,6 +86,15 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && applyMode() === 'takeover', signal: context?.signal,
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}) });
       if (outcome?.page) delete outcome.page.favicon;
+      // 遮挡: what Dayjob cleared from over a field (a cookie banner, a chat box, ...) is told to the model in words
+      // (cleared); its kinds are kept for the feedback file instead (memo.cleared: how many of each), see index.mjs.
+      if (outcome && Array.isArray(outcome.clearedKinds)) {
+        if (context?.memo) {
+          const tally = (context.memo.cleared ||= {});
+          for (const kind of outcome.clearedKinds) tally[kind] = (tally[kind] || 0) + 1;
+        }
+        delete outcome.clearedKinds;
+      }
       return outcome;
     } catch (error) {
       if (error instanceof HttpError) throw error;

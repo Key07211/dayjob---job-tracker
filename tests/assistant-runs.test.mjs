@@ -378,6 +378,28 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4 \(continued\)\n\n- Result: The assistant says it was sent, but Dayjob saw no confirmation page\n/);
 });
 
+test('what Dayjob cleared from over a field is told to the model in words, and only its kinds and counts go into the feedback file', async t => {
+  const browser = fakeBrowser({ click: input => (input.ref === 'e3'
+    ? { clicked: { ref: 'e3', role: 'button', name: 'Next' }, cleared: ['cookie banner (“Reject all”)', 'chat box (“Close”)'], clearedKinds: ['cookie', 'chat'] }
+    : { clicked: { ref: input.ref, role: 'button', name: 'Continue' }, cleared: ['cookie banner (“Reject all”)'], clearedKinds: ['cookie'] }) });
+  const { app, call, apply, runs, until, engine, add } = await start({ browser });
+  t.after(() => app.close());
+  const job = add('c1');
+  engine.plan = () => [{ step: step(10, 5) }, { call: ['open_application', { id: job.id }] }, { call: ['browser_click', { ref: 'e3' }] }, { call: ['browser_click', { ref: 'e4' }] },
+    { call: ['report_application', { outcome: 'failed', reason: 'The form would not load.' }] }, { say: 'Failed.' }];
+  await apply(job);
+  await until(async () => (await runs()).at(-1)?.state === 'done', 'the application ending');
+  const clicks = engine.results.filter(item => item.tool === 'browser_click');
+  assert.deepEqual(clicks[0].value.cleared, ['cookie banner (“Reject all”)', 'chat box (“Close”)']);
+  assert.equal('clearedKinds' in clicks[0].value, false, 'the kinds are Dayjob\'s, not the model\'s');
+  const text = (await call('/api/assistant/feedback')).body.text;
+  assert.match(text, /- 网站: www\.linkedin\.com\n- Dayjob 清掉的遮挡: Cookie 横幅 2，聊天框 1\n- 引擎和模型/);
+  assert.equal(text.includes('Reject all'), false, 'what a button said stays out of the file');
+  // In English, and an entry with nothing cleared says nothing of it.
+  assert.match(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', cleared: { notice: 1, list: 2 }, steps: [] }, true), /- Cleared by Dayjob: notice 1, list left open 2\n/);
+  assert.doesNotMatch(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', steps: [] }), /遮挡/);
+});
+
 test('the feedback file: its entries, what is taken out of them, and a long file put aside', () => {
   assert.equal(scrub('  call   me at 415-555-0134 or a.b+c@mail.example.org | now  '), 'call me at [number] or [email] / now');
   assert.equal(scrub('x'.repeat(40), 10), `${'x'.repeat(10)}…`);

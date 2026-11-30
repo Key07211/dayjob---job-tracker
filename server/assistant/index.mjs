@@ -443,6 +443,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     const run = conversation.run;
     const report = memo.report || null;
     memo.report = null;
+    // 遮挡: what Dayjob cleared from over fields in this reply (kinds and counts, see tools.mjs).
+    const cleared = memo.cleared || null;
+    memo.cleared = null;
     const last = name => turn.tools.findLast(tool => tool.ok && tool.name === name);
     const postingId = run?.postingId || last('open_application')?.facts?.postingId || last('mark_applied')?.input?.id || memo.posting?.id || null;
     const browsed = turn.tools.some(tool => tool.tier === 'browser');
@@ -465,7 +468,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     try { site = new URL(posting?.applyUrl || posting?.jobUrl || '').host; } catch { /* no link */ }
     const key = postingId || '';
     feedback.add({ at: now(), job: run?.job || (posting ? jobName(posting) : ''), site, outcome, stoppedAt: report?.stoppedAt || APPLY_STEPS[reached] || null, reason, problems: report?.problems || [], failures: failed,
-      engine: engineId, model: turn.model || turn.steps.at(-1)?.model || null, durationMs: Date.now() - started, steps: turn.steps, again: Boolean(memo.entries?.has(key)) });
+      engine: engineId, model: turn.model || turn.steps.at(-1)?.model || null, durationMs: Date.now() - started, steps: turn.steps, again: Boolean(memo.entries?.has(key)), cleared });
     memo.entries = (memo.entries || new Set()).add(key);
     if (run) Object.assign(run, { outcome, reason: scrub(reason, 200) });
     return outcome;

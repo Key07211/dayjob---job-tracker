@@ -51,7 +51,9 @@ export function sumSteps(steps = []) {
 }
 
 // One entry as Markdown. entry: { at (Date), job, site, outcome, stoppedAt, reason, problems: [{ at, what, why }],
-// failures: [{ tool, error, count }], engine, model, durationMs, steps: [...], again }.
+// failures: [{ tool, error, count }], engine, model, durationMs, steps: [...], again, cleared }.
+// cleared: what Dayjob cleared from over fields, as { kind: count } (desktop/page-overlays.cjs).
+const CLEARED = { cookie: ['Cookie 横幅', 'cookie banner'], chat: ['聊天框', 'chat box'], notice: ['提示框', 'notice'], list: ['没收起的列表', 'list left open'] };
 export function entryText(entry, english = false) {
   const t = (zh, en) => (english ? en : zh);
   const pair = pairOf => (pairOf ? pairOf[english ? 1 : 0] : '');
@@ -67,6 +69,7 @@ export function entryText(entry, english = false) {
     ...(entry.stoppedAt && entry.outcome !== 'submitted' ? [`- ${t('停在', 'Stopped at')}: ${pair(STEPS[entry.stoppedAt]) || entry.stoppedAt}`] : []),
     ...(entry.reason ? [`- ${t('原因', 'Why')}: ${scrub(entry.reason)}`] : []),
     ...(entry.site ? [`- ${t('网站', 'Site')}: ${plain(entry.site, 80)}`] : []),
+    ...(entry.cleared && Object.keys(entry.cleared).length ? [`- ${t('Dayjob 清掉的遮挡', 'Cleared by Dayjob')}: ${Object.entries(entry.cleared).map(([kind, count]) => `${pair(CLEARED[kind]) || plain(kind, 20)} ${Math.round(Number(count) || 0)}`).join(t('，', ', '))}`] : []),
     `- ${t('引擎和模型', 'Engine and model')}: ${ENGINES[entry.engine] || entry.engine || '?'}${entry.model ? ` · ${entry.model}` : ''}`,
     `- ${t('用时', 'Time')}: ${took}${t(`，共 ${total.steps} 步`, `, ${total.steps} ${total.steps === 1 ? 'step' : 'steps'}`)}`,
     `- Token: ${t(`输入 ${grouped(input)}（其中读缓存 ${grouped(total.cacheReadTokens)}，写缓存 ${grouped(total.cacheWriteTokens)}），输出 ${grouped(total.outputTokens)}`,

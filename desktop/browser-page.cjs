@@ -4,12 +4,15 @@
 // read a page once and then act on what it read.
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
 const { PICK_SOURCE } = require('./page-pick.cjs');
+const { OVERLAYS_SOURCE } = require('./page-overlays.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // pickOption: page-pick.cjs, which says which row of a list some words mean.
-function install(makeHidden, pickOption) {
+// makeOverlays: page-overlays.cjs, which says what lies over a spot and how it is cleared.
+function install(makeHidden, pickOption, makeOverlays) {
   if (globalThis.dayjobPage) return globalThis.dayjobPage;
   const hidden = makeHidden();
+  const overlays = makeOverlays();
   const refs = new Map();
   const ids = new WeakMap();
   let next = 0;
@@ -787,22 +790,92 @@ function install(makeHidden, pickOption) {
       if (!element) return { error: 'missing' };
       const info = aim(element);
       const point = clickable(element);
-      const spot = () => {
+      // fx, fy: where in the element, from its left and top (fx null: 40 px in, or the middle of a narrow one).
+      const spot = (fx = null, fy = 0.5) => {
         const rect = point.getBoundingClientRect();
-        const x = rect.left + Math.min(rect.width / 2, 40);
-        const y = rect.top + rect.height / 2;
+        const x = rect.left + (fx === null ? Math.min(rect.width / 2, 40) : rect.width * fx);
+        const y = rect.top + rect.height * fy;
         return { x, y, hit: point.getRootNode().elementFromPoint?.(x, y) || point.ownerDocument.elementFromPoint(x, y) };
       };
-      let at = inViewport(point) ? spot() : null;
-      if (!at || !reaches(element, point, at.hit)) {
+      // Where the mouse reaches the element: the usual spot, else (for a box large enough) another part of it, since
+      // a bar or a badge may lie over one end of it only. null when none does.
+      const SPOTS = [[null, 0.5], [0.5, 0.5], [null, 0.25], [null, 0.75], [0.8, 0.5], [0.2, 0.5]];
+      // (Another part counts only when what is there is the element or in it: a box around it says nothing of where
+      // its rows are drawn.)
+      const reached = () => {
+        const rect = point.getBoundingClientRect();
+        for (const [index, [fx, fy]] of (rect.width >= 16 && rect.height >= 12 ? SPOTS : SPOTS.slice(0, 1)).entries()) {
+          const at = spot(fx, fy);
+          if (reaches(element, point, at.hit) && (!index || !(at.hit !== point && at.hit.contains(point)))) return at;
+        }
+        return null;
+      };
+      let at = inViewport(point) ? reached() : null;
+      if (!at) {
         point.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-        at = spot();
+        at = reached();
         info.moved = true;
+        // 遮挡 (page-overlays.cjs): scrollIntoView does not always bring it into the part that shows of the boxes that
+        // scroll around it (a strip that scrolls sideways, a list in a box of its own), and a bar the page keeps over
+        // the middle stays where it is. Each box is scrolled so the spot is in its part that shows; then the spot is
+        // tried a third of the way down and two thirds, and put back in the middle if neither is free.
+        for (const [fy, force] of [[0.5, false], [0.33, true], [0.67, true], [0.5, true]]) {
+          if (at) break;
+          overlays.bring(point, () => spot(), fy, force);
+          at = reached();
+        }
       }
-      if (!reaches(element, point, at.hit)) info.coveredBy = at.hit ? `${at.hit.tagName.toLowerCase()} “${textOf(at.hit).slice(0, 80) || name(at.hit) || at.hit.className}”` : 'nothing (outside the window)';
+      if (!at) {
+        at = spot();
+        const out = overlays.outOfView(point, at);
+        const what = box => `${box.tagName.toLowerCase()} “${textOf(box).slice(0, 60) || box.getAttribute('aria-label') || box.id || String(box.className?.baseVal ?? box.className).slice(0, 60)}”`;
+        if (out || !at.hit) {
+          info.coveredBy = 'nothing: it is out of view';
+          info.offView = out && out !== 'window' ? what(out) : 'the window';
+        } else info.coveredBy = `${at.hit.tagName.toLowerCase()} “${textOf(at.hit).slice(0, 80) || name(at.hit) || at.hit.className}”`;
+      }
       const offset = frameOffset(point);
       // aimed: the spot is the element's own, and can be looked up again by its ref (see mouse in browser.cjs).
       return { ...info, aimed: true, x: at.x + offset.x, y: at.y + offset.y };
+    },
+
+    // 遮挡 (page-overlays.cjs): what lies over the element where the mouse would press it, and how it is cleared.
+    // -> { kind, what, press?: the ref of the button to press, owner?: the ref of the dropdown whose list it is,
+    // hidden?: a chat box was put out of sight for the click } or { kind: null }. tried: kinds cleared already.
+    cover({ ref, tried = [] }) {
+      const element = find(ref);
+      if (!element) return { error: 'missing' };
+      const point = clickable(element);
+      const rect = point.getBoundingClientRect();
+      const x = rect.left + Math.min(rect.width / 2, 40);
+      const y = rect.top + rect.height / 2;
+      const hit = point.getRootNode().elementFromPoint?.(x, y) || point.ownerDocument.elementFromPoint(x, y);
+      if (!hit || reaches(element, point, hit)) return { kind: null };
+      // The lists Dayjob knows to be open, and the dropdown each is of.
+      const known = () => [...refs.values()].map(item => item.deref()).filter(item => item?.isConnected);
+      const lists = () => known().flatMap(item => [rootOf(item), ...promptLists(item).filter(visible)]).filter(Boolean);
+      const ownerOf = list => {
+        const named = list.id ? [...list.ownerDocument.querySelectorAll('[aria-controls], [aria-owns]')]
+          .find(item => ['aria-controls', 'aria-owns'].some(attribute => String(item.getAttribute(attribute) || '').split(/\s+/).includes(list.id))) : null;
+        if (named) return named.matches(FIELDS) ? named : named.querySelector('input, [role="combobox"], button') || named;
+        return known().find(item => rootOf(item) === list || promptLists(item).includes(list) || (shownRows.get(item) || []).some(row => list.contains(row.deref() || null))) || null;
+      };
+      const plan = overlays.look(element, hit, tried, { name, textOf, risky: item => riskyAt(item, item), lists, ownerOf });
+      if (!plan) return { kind: null };
+      if (plan.hide) overlays.hide(plan.hide);
+      return { kind: plan.kind, what: plan.what, ...(plan.press ? { press: refFor(plan.press) } : {}), ...(plan.owner ? { owner: refFor(plan.owner) } : {}), ...(plan.hide ? { hidden: true } : {}) };
+    },
+    // A chat box put out of sight for a click comes back.
+    unhide() {
+      return { shown: roots().found.filter(root => root.nodeType === 9).reduce((count, doc) => count + overlays.restore(doc), 0) };
+    },
+    // Takes the keyboard away from whatever has it (a dropdown whose list closes when it is left), without a key
+    // press: Escape may close the dialog a form is in.
+    letGo() {
+      const element = focused();
+      if (!element) return { left: false };
+      element.blur();
+      return { left: focused() !== element };
     },
 
     // What is at a point of the window (as in a picture of the page): the control there, or the bare thing itself.
@@ -989,9 +1062,11 @@ function install(makeHidden, pickOption) {
       const element = find(ref);
       if (!element) return { open: false };
       const rows = (shownRows.get(element) || []).map(row => row.deref()).filter(Boolean);
-      const open = element.getAttribute('aria-expanded') === 'true' || rows.some(row => row.isConnected && visible(row)) || Boolean(rootOf(element)) || promptLists(element).some(visible);
+      // shown: rows of it are on show, whatever the dropdown says of itself.
+      const shown = rows.some(row => row.isConnected && visible(row)) || Boolean(rootOf(element)) || promptLists(element).some(visible);
+      const open = element.getAttribute('aria-expanded') === 'true' || shown;
       const modal = [...document.querySelectorAll('dialog[open], [aria-modal="true"]')].some(box => visible(box));
-      return { open, modal };
+      return { open, shown, modal };
     },
     // A spot of the window with nothing on it to click, for closing a list the way a person does when a second
     // click on the dropdown and Escape both leave it open: a click beside it. With a dialog open the spot is in
@@ -1242,4 +1317,4 @@ function install(makeHidden, pickOption) {
   });
 }
 
-exports.PAGE_SOURCE = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE})`;
+exports.PAGE_SOURCE = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE})`;
