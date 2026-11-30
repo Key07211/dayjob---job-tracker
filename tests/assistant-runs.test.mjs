@@ -378,10 +378,12 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4 \(continued\)\n\n- Result: The assistant says it was sent, but Dayjob saw no confirmation page\n/);
 });
 
-test('what Dayjob cleared from over a field is told to the model in words, and only its kinds and counts go into the feedback file', async t => {
+test('what Dayjob cleared from over a field is told to the model in words, and only its kinds and counts go into the feedback file, with the size of the browser and its factor', async t => {
   const browser = fakeBrowser({ click: input => (input.ref === 'e3'
     ? { clicked: { ref: 'e3', role: 'button', name: 'Next' }, cleared: ['cookie banner (“Reject all”)', 'chat box (“Close”)'], clearedKinds: ['cookie', 'chat'] }
     : { clicked: { ref: input.ref, role: 'button', name: 'Continue' }, cleared: ['cookie banner (“Reject all”)'], clearedKinds: ['cookie'] }) });
+  // The browser's size and the factor its pages are shown at go in as well.
+  browser.view = () => ({ width: 896, height: 870, zoom: 0.7, tucked: false, shown: true });
   const { app, call, apply, runs, until, engine, add } = await start({ browser });
   t.after(() => app.close());
   const job = add('c1');
@@ -393,11 +395,13 @@ test('what Dayjob cleared from over a field is told to the model in words, and o
   assert.deepEqual(clicks[0].value.cleared, ['cookie banner (“Reject all”)', 'chat box (“Close”)']);
   assert.equal('clearedKinds' in clicks[0].value, false, 'the kinds are Dayjob\'s, not the model\'s');
   const text = (await call('/api/assistant/feedback')).body.text;
-  assert.match(text, /- 网站: www\.linkedin\.com\n- Dayjob 清掉的遮挡: Cookie 横幅 2，聊天框 1\n- 引擎和模型/);
+  assert.match(text, /- 网站: www\.linkedin\.com\n- 浏览器: 896 x 870，缩放 0\.70\n- Dayjob 清掉的遮挡: Cookie 横幅 2，聊天框 1\n- 引擎和模型/);
   assert.equal(text.includes('Reject all'), false, 'what a button said stays out of the file');
   // In English, and an entry with nothing cleared says nothing of it.
   assert.match(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', cleared: { notice: 1, list: 2 }, steps: [] }, true), /- Cleared by Dayjob: notice 1, list left open 2\n/);
   assert.doesNotMatch(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', steps: [] }), /遮挡/);
+  assert.match(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', view: { width: 1280, height: 900, zoom: 1 }, steps: [] }, true), /- Browser: 1280 x 900, shown at 1\.00\n/);
+  assert.doesNotMatch(entryText({ at: new Date(2026, 10, 16, 9, 5), job: 'Acme', outcome: 'failed', steps: [] }), /浏览器/);
 });
 
 test('the feedback file: its entries, what is taken out of them, and a long file put aside', () => {

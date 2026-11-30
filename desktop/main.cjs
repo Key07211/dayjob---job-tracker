@@ -1154,6 +1154,15 @@ document.getElementById('keep').addEventListener('click', function () { this.tex
 document.getElementById('slot').addEventListener('click', function () { this.textContent = 'Slot taken'; });
 </script></body></html>`;
 
+// 网页宽度: a page as wide as a computer's screen, with a small button far to the right and one fixed at the bottom.
+const WIDE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Wide · Northwind</title><style>
+body{margin:0;font:16px sans-serif;min-height:900px}#far{position:absolute;left:1100px;top:200px;width:80px;height:24px}
+#low{position:fixed;left:300px;bottom:8px;width:80px;height:24px}</style></head><body><h1>Northwind</h1><p id="said"></p>
+<button type="button" id="far">Far right</button><button type="button" id="low">Down low</button>
+<script>
+for (const id of ['far', 'low']) document.getElementById(id).addEventListener('click', function () { document.getElementById('said').textContent += id + ';'; });
+</script></body></html>`;
+
 async function until(check, ms) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -1217,6 +1226,7 @@ async function smokeBrowser(token) {
     if (url.pathname === '/cover-notice') return response.end(COVER_NOTICE_PAGE(url.searchParams.has('field')));
     if (url.pathname === '/cover-list') return response.end(COVER_LIST_PAGE);
     if (url.pathname === '/cover-scroll') return response.end(COVER_SCROLL_PAGE);
+    if (url.pathname === '/wide') return response.end(WIDE_PAGE);
     if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
     if (url.pathname === '/applied') return response.end(`<!doctype html><title>Applied</title><h1>Thank you for applying, ${escape(url.searchParams.get('first'))}</h1>`);
     return response.end(url.pathname === '/submitted'
@@ -2098,6 +2108,48 @@ async function smokeBrowser(token) {
     steps.coverScroll = coverKeep.clicked.name === 'Keep this section' && coverSlot.clicked.name === 'Thursday 10:00'
       && (await coverAt('/cover-scroll').executeJavaScript("document.getElementById('keep').textContent + '|' + document.getElementById('slot').textContent")) === 'Kept|Slot taken'
       && coverFar.status === 409 && /not in view, and Dayjob could not scroll it into view inside div “First slide/.test(coverFarSaid) && !/covered by nothing/.test(coverFarSaid) || coverFarSaid;
+    // 网页宽度: the browser is in the window from the start. Pages are laid out 1280 wide and shown smaller in a
+    // narrower pane, on another site too and in a tab at work unseen; the mouse and a point of a picture still land.
+    const wideAtLaunch = browser.view();
+    steps.wideAtLaunch = wideAtLaunch.shown === true && wideAtLaunch.tucked === false || JSON.stringify(wideAtLaunch);
+    browser.setBounds({ x: 300, y: 120, width: 640, height: 600 });
+    const wideInner = start => until(async () => (await pageAt(start)?.executeJavaScript('innerWidth').catch(() => 0)) === 1280, 4000);
+    await browser.agent('open', { url: `${base}/wide` }, byAssistant);
+    steps.wideLaidOut = browser.view().zoom === 0.5 && await wideInner(`${base}/wide`) || JSON.stringify(browser.view());
+    const wideOther = `http://localhost:${site.address().port}`;
+    await browser.agent('open', { url: `${wideOther}/wide?other=1` }, byAssistant);
+    steps.wideOtherSite = await wideInner(`${wideOther}/wide?other=1`);
+    const wideRead = await browser.agent('read', {}, byAssistant);
+    const wideRef = name => wideRead.elements.find(item => item.name === name).ref;
+    const wideFar = await browser.agent('click', { ref: wideRef('Far right') }, byAssistant);
+    const wideLow = await browser.agent('click', { ref: wideRef('Down low') }, byAssistant);
+    const wideSaid = () => pageAt(`${wideOther}/wide?other=1`).executeJavaScript("document.getElementById('said').textContent");
+    steps.wideClicks = wideFar.clicked.name === 'Far right' && wideLow.clicked.name === 'Down low' && (await wideSaid()) === 'far;low;' || await wideSaid();
+    const wideShot = await call('screenshot');
+    const wideBox = await pageAt(`${wideOther}/wide?other=1`).executeJavaScript("(() => { const box = document.getElementById('far').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2, width: innerWidth }; })()");
+    const widePoint = await call('click', { x: Math.round(wideBox.x * wideShot.width / wideBox.width), y: Math.round(wideBox.y * wideShot.width / wideBox.width) });
+    steps.widePicture = wideBox.x > 640 && wideShot.width <= 640 && widePoint.clicked.name === 'Far right' && (await wideSaid()) === 'far;low;far;' || `${wideShot.width} ${JSON.stringify(wideBox)}`;
+    const wideRun = { by: 'assistant', run: { key: 'run-wide', own: true, job: 'Northwind · Analyst' } };
+    const wideRunOpen = await browser.agent('open', { url: `${wideOther}/wide?run=1` }, wideRun);
+    steps.wideUnseen = wideRunOpen.page.id !== browser.state().activeId && await wideInner(`${wideOther}/wide?run=1`);
+    browser.endRun('run-wide', { close: true });
+    // A window too small for the page and the browser side by side: they share one place. The browser's key shows
+    // the browser there, not tucked away for want of room; another key shows the page, and the browser's key keeps
+    // count of its pages.
+    const [wideWidth, wideHeight] = window.getContentSize();
+    const wideKey = key => window.webContents.executeJavaScript(`document.querySelector('.pkey[data-view=${key}]').click(); true`);
+    window.setContentSize(980, wideHeight);
+    const wideTucked = await until(() => browser.view().tucked === true, 5000);
+    const wideCount = await window.webContents.executeJavaScript("(document.querySelector('.pkey[data-view=browser] em') || {}).textContent || ''");
+    await wideKey('browser');
+    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown && now.width > 640; }, 5000);
+    const wideInNarrow = await wideInner(`${wideOther}/wide?other=1`);
+    await wideKey('home');
+    const wideBack = await until(() => browser.view().tucked === true, 5000);
+    window.setContentSize(wideWidth, wideHeight);
+    const wideRoom = await until(() => { const now = browser.view(); return now.tucked === false && now.shown; }, 5000);
+    steps.wideNarrow = wideTucked && Number(wideCount) > 0 && wideShownNarrow && wideInNarrow && wideBack && wideRoom
+      || JSON.stringify({ wideTucked, wideCount, wideShownNarrow, wideInNarrow, wideBack, wideRoom, view: browser.view() });
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {
@@ -2116,7 +2168,8 @@ async function smokeBrowser(token) {
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat',
-    'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll'].every(step => steps[step] === true);
+    'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
+    'wideAtLaunch', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow'].every(step => steps[step] === true);
   return steps;
 }
 
@@ -2348,7 +2401,9 @@ async function boot() {
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined,
     browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
-      endRun: (key, options) => browser?.endRun(key, options) } });
+      endRun: (key, options) => browser?.endRun(key, options),
+      // The browser's size and the factor its pages are shown at, for the feedback file.
+      view: () => browser?.view() || null } });
   applyLoginItem(service.repo.getSettings());
   // What the window speaks when it opens: the language saved earlier, or the system's on a first launch.
   language = service.repo.languageChosen() ? service.repo.getSettings().language : null;

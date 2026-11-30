@@ -24,7 +24,7 @@
    chat) and scrolls inside what is left; the card stands in that column. The browser and the chat, if they were
    open beside the page, are out of the way until the guide ends. */
 .main.with-guide .main-view { display: block; }
-.main.with-guide > .browser-pane, .main.with-guide > .pane-resizer, .main.with-guide > .browser-fold, .main.with-guide > .assistant-pane { display: none; }
+.main.with-guide > .browser-pane, .main.with-guide > .pane-resizer, .main.with-guide > .assistant-pane { display: none; }
 .guide-dock { flex: none; width: 404px; }
 @media (max-width: 1180px) {
   .guide-dock { width: 356px; }

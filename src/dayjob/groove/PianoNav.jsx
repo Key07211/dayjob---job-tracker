@@ -26,6 +26,8 @@ export function PianoNav({ items, theme, label }) {
           <item.icon size={18} />
           <span>{item.label}</span>
           {item.badge ? <em key={item.badge} className={item.alert ? 'alert' : undefined}>{item.badge}</em> : null}
+          {/* busy: what goes on behind the key while its page is not on show (Claude at work in the browser), in words for a screen reader. */}
+          {item.busy ? <i className="pkey-busy" role="img" aria-label={item.busy} title={item.busy} /> : null}
         </button>
       ))}
     </nav>

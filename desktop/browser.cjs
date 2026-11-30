@@ -31,6 +31,9 @@ const JOBS_PAUSE = [900, 2200];
 const OPTIONS_MAX = 30;
 // 一次答多题: how many fields one call answers.
 const ANSWERS_MAX = 40;
+// 网页宽度: every page is laid out at least this wide (CSS px), and shown smaller when the pane is narrower, so that
+// sites keep their desktop layout instead of the one for phones and what they lay over the page does not fill it.
+const PAGE_WIDTH = 1280;
 const CHOICE_ROLES = ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'];
 const PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
 const KEY_CODES = { ArrowDown: 'Down', ArrowUp: 'Up', ArrowLeft: 'Left', ArrowRight: 'Right' };
@@ -103,6 +106,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let active = null;
   let bounds = null;
   let tucked = false;
+  let lastBounds = null;
   let counter = 0;
   // The questions waiting for the user before something is sent, oldest first. There is one at most for each tab.
   const approvals = new Map();
@@ -214,6 +218,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // Until the interface reports where the page goes, size it to the main area
   // so pages Claude opens in the background still lay out normally.
   function fallbackBounds() {
+    if (tucked && lastBounds) return lastBounds;
     const [width, height] = window.getContentSize();
     return { x: 216, y: 96, width: Math.max(320, width - 216), height: Math.max(240, height - 96) };
   }
@@ -225,12 +230,30 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // their content up only once the page is on show.
   const readers = new Set();
   const PAGE_RADIUS = 14;
+  // 网页宽度: the factor pages are shown at: the pane's width over PAGE_WIDTH when it is narrower, else 1 (the page
+  // is then laid out as wide as the pane). Every tab is the pane's size, the ones at work unseen too (see layout),
+  // so one factor holds for all. Chromium keeps a zoom for each site and puts it back when a tab goes to another
+  // site, so it is set again on every navigation (see openTab) as well as here.
+  let zoom = 1;
+  function fit(tab) {
+    const contents = tab.view.webContents;
+    if (contents.isDestroyed() || Math.abs(contents.getZoomFactor() - zoom) < 0.001) return;
+    contents.setZoomFactor(zoom);
+  }
+  // The browser as it stands, for the feedback file: its size in the window and the factor its pages are shown at.
+  // tucked: its pane is out of sight (the page has its place in a small window).
+  function view() {
+    const place = bounds || fallbackBounds();
+    return { width: place.width, height: place.height, zoom: Math.round(zoom * 100) / 100, tucked, shown: Boolean(bounds) };
+  }
   function layout() {
     // The tab on show loads now, if it was kept from the last run.
     if (bounds) wake(active);
     const place = bounds || fallbackBounds();
+    zoom = Math.max(0.25, Math.min(1, place.width / PAGE_WIDTH));
     const [width, height] = window.getContentSize();
     for (const tab of tabs) {
+      fit(tab);
       const shown = tab === active && Boolean(bounds);
       const unseen = !shown && (atWork(tab) || readers.has(tab) || Boolean(tab.engaged));
       tab.view.setBounds(unseen ? { ...place, x: width - 1, y: height - 1 } : place);
@@ -376,12 +399,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const SHARED_PORTAL_NOTE = 'This portal serves many employers from one address, and the saved sign-in that was refused has no employer on record: it may be the user\'s account with another employer there. '
     + 'If the application cannot go on without an account, you may create one for this employer with browser_sign_up. If the site then says the email already has an account, stop and tell the user to reset the password there.';
   const FILE_BY_HAND = 'Attach the resume with dayjob_browser_upload_resume and a transcript with dayjob_browser_upload_transcript (Dayjob picks the file); any other file is chosen by the user in the Dayjob window.';
-  // tucked: the window has the browser open, folded into its bar for want of room. No page is on show, and none is
-  // asked for (see reveal).
+  // tucked: in a small window the page has the browser's place, and the browser goes on working unseen. No page is
+  // on show, and none is asked for (see reveal). Its pages keep the size they had on show, so nothing is laid out
+  // anew when the user goes back and forth.
   function setBounds(rect) {
     tucked = Boolean(rect?.tucked);
     const valid = rect && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key])) && rect.width > 0 && rect.height > 0;
     bounds = valid ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null;
+    if (bounds) lastBounds = bounds;
     layout();
   }
 
@@ -675,7 +700,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     secure(contents);
     for (const name of ['did-start-loading', 'did-stop-loading', 'page-title-updated', 'did-navigate-in-page', 'render-process-gone']) contents.on(name, broadcast);
     // A new document starts a fresh isolated world, so refs read before it are gone.
-    contents.on('did-navigate', (_event, address) => { tab.documents += 1; remember(tab, address); broadcast(); });
+    contents.on('did-navigate', (_event, address) => { tab.documents += 1; fit(tab); remember(tab, address); broadcast(); });
     contents.on('did-navigate-in-page', (_event, address, isMainFrame) => { if (isMainFrame) remember(tab, address); });
     // A password typed just before the page goes on (Enter, or a sign-in button) is read while the form is still there.
     // So is a form the user just sent, for 自动收录.
@@ -2833,7 +2858,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { state, setBounds, agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin,
+  return { state, setBounds, view, agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin,
     answerApplied, setAutoTrack,
     refreshLogin: () => broadcast(),
     autofill: options => autofill(current(), { submit: Boolean(options?.submit) && autoSubmit, resume: typeof options?.resume === 'string' ? options.resume : 'auto' }),

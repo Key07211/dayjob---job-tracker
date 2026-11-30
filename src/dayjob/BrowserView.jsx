@@ -720,8 +720,9 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     observer.observe(node);
     return () => observer.disconnect();
   }, [Boolean(state)]);
-  // The browser slides in from the right and out to the right; the page itself is a native view, so it waits until the slide is done.
-  const [arriving, setArriving] = useState(() => !reducedMotion());
+  // The browser is a fixed part of the window: it does not slide in. (closing: put away, which only a browser that
+  // can be closed is; the page itself is a native view, so it waits until the slide is done.)
+  const [arriving, setArriving] = useState(false);
   const [closing, setClosing] = useState(false);
   // A short word once a password went into the vault, where the question was.
   const [kept, setKept] = useState('');
@@ -754,8 +755,8 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     const node = frame.current;
     if (!node || !desktop) return;
     const rect = node.getBoundingClientRect();
-    // Folded into its bar the page is not shown, but the browser is still there: Dayjob is told so ("tucked"), and
-    // does not wait for the page to come up each time Claude does something in it.
+    // While the page has its place (a small window) the browser is not shown, but it is still there: Dayjob is told
+    // so ("tucked"), and does not wait for the page to come up each time Claude does something in it.
     const next = folded ? { tucked: true }
       : covered || arriving || closing || !active || rect.width < 40 || rect.height < 40 ? null
         : { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
@@ -790,12 +791,15 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     desktop.go(url).catch(() => setError(t('这个地址打不开。', 'That address cannot be opened.')));
   }
   // 关闭浏览器: with pages open, closing asks first. 确定 closes every tab; 取消 keeps them, also for the next
-  // time Dayjob starts. Either way the browser is put away. With nothing open there is nothing to ask.
+  // time Dayjob starts. Either way the browser is put away. With nothing open there is nothing to ask. Where the
+  // browser is a fixed part of the window (no onClose), the same button and question close its tabs only. Where the
+  // browser is a fixed part of the window (no onClose) the same button and question close its tabs only.
   const section = useRef(null);
   const [asking, setAsking] = useState(false);
   const pages = (state?.tabs || []).filter(tab => tab.url && tab.url !== 'about:blank').length;
   const putAway = () => {
     setAsking(false);
+    if (!onClose) return;
     setClosing(true);
     leave(section.current, 'right', onClose);
   };
@@ -841,8 +845,8 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
           {state.agentBusy ? <span className="agent-pill" title={t('Claude 正在操作', 'Claude is working')}><Bot size={14} /></span> : null}
           {canSide ? <button className="icon-button" data-fx="pop" title={wide ? t('和当前页面并排显示', 'Show beside the current page') : t('铺满窗口', 'Fill the window')} onClick={() => onWide(!wide)}>
             {wide ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button> : null}
-          {onFold ? <button className="icon-button" data-fx="pop" title={t('收成右边的细栏，把页面露出来', 'Fold into a bar at the right, and show the page')} onClick={onFold}><PanelRightClose size={16} /></button> : null}
-          <button className="icon-button" title={t('关闭浏览器', 'Close the browser')} aria-expanded={asking} onClick={close}><X size={16} /></button>
+          {onFold ? <button className="icon-button" data-fx="pop" title={t('回到页面，浏览器在后台照常工作', 'Show the page; the browser goes on working unseen')} onClick={onFold}><PanelRightClose size={16} /></button> : null}
+          {onClose || pages ? <button className="icon-button" title={onClose ? t('关闭浏览器', 'Close the browser') : t('关闭全部标签页', 'Close all tabs')} aria-expanded={asking} onClick={close}><X size={16} /></button> : null}
         </div>
       </div>
       <form className="browser-bar" onSubmit={go}>
@@ -857,8 +861,9 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
       {asking ? (
         <div className="browser-offer browser-close-ask" role="alertdialog" aria-live="polite">
           <X size={18} />
-          <p>{t(`关闭浏览器？确定会关掉打开的 ${pages} 个标签页；取消则保留它们，下次打开浏览器时还在，重启 Dayjob 也在。`,
-            `Close the browser? OK closes the ${pages} open ${pages === 1 ? 'tab' : 'tabs'}. Cancel keeps ${pages === 1 ? 'it' : 'them'}: ${pages === 1 ? 'it is' : 'they are'} here when you open the browser again, also after Dayjob restarts.`)}
+          <p>{onClose ? t(`关闭浏览器？确定会关掉打开的 ${pages} 个标签页；取消则保留它们，下次打开浏览器时还在，重启 Dayjob 也在。`,
+            `Close the browser? OK closes the ${pages} open ${pages === 1 ? 'tab' : 'tabs'}. Cancel keeps ${pages === 1 ? 'it' : 'them'}: ${pages === 1 ? 'it is' : 'they are'} here when you open the browser again, also after Dayjob restarts.`)
+            : t(`关闭全部 ${pages} 个标签页？`, `Close all ${pages} ${pages === 1 ? 'tab' : 'tabs'}?`)}
             {state.agentBusy ? t(' 助手正在这些页面里操作，关掉会打断它。', ' The assistant is working in these pages; closing them stops it.') : ''}</p>
           <div className="form-actions">
             <button type="button" className="button" onClick={putAway}>{t('取消，保留标签页', 'Cancel, keep the tabs')}</button>
