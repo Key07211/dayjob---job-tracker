@@ -53,6 +53,20 @@ export const contextWindow = model => (modelInfo('anthropic-api', model) && !/ha
 // stops at 200,000 is compacted earlier, with room for one more round of tool results and the summary request.
 export const compactLine = model => Math.min(167_000, contextWindow(model) - 93_000);
 
+// 申请账单 (bill.mjs): how many tokens a tool's results came to, from the API's free token count, with the key saved
+// in Dayjob and the same client as the engine. Only asked after a reply is over, with a short timeout and no retries;
+// the bill estimates whatever this does not answer.
+export function createTokenCounter({ getSettings, createClient = options => new Anthropic(options), timeoutMs = 8000 }) {
+  return {
+    ready: () => Boolean(getSettings().ai?.apiKey),
+    async count({ model, text, signal }) {
+      const client = createClient(clientOptions(keyInUse(getSettings().ai), { maxRetries: 0, timeout: timeoutMs }));
+      const counted = await client.messages.countTokens({ model: modelFor('anthropic-api', model), messages: [{ role: 'user', content: String(text) }] }, { signal });
+      return counted.input_tokens;
+    },
+  };
+}
+
 // The assistant on the Claude API, with the user's own key. Dayjob holds the conversation (the API keeps nothing)
 // and runs the tool loop itself: each round streams a reply, runs the tools it asked for, and sends the results back.
 // An application worked through in the Dayjob browser takes a few dozen rounds, so the limit on them is generous.

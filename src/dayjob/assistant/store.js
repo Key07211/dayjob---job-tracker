@@ -130,7 +130,30 @@ function handle(event) {
   else if (event.type === 'compact') {
     const conversation = state.conversation;
     if (conversation) set({ conversation: { ...conversation, turns: [...conversation.turns.slice(0, event.index), event.turn, ...conversation.turns.slice(event.index)] } });
-  } else if (event.type === 'end') set({ conversation: event.conversation, ...(event.failure ? { failure: event.failure } : {}) });
+  } else if (event.type === 'end') {
+    set({ conversation: event.conversation, ...(event.failure ? { failure: event.failure } : {}) });
+    if (event.conversation?.turns?.some(turn => turn.billing)) awaitBill(event.conversation.id);
+  }
+  // 申请账单: the bill of a reply that was over already, written once its tool results were counted.
+  else if (event.type === 'bill') billed(event.at, event.bill);
+}
+const billed = (at, bill) => {
+  const conversation = state.conversation;
+  if (conversation?.turns?.some(turn => turn.at === at && turn.role === 'assistant')) {
+    set({ conversation: { ...conversation, turns: conversation.turns.map(turn => (turn.at === at && turn.role === 'assistant' ? { ...turn, bill, billing: false } : turn)) } });
+  }
+};
+// The reply is over and its stream with it, but its bill is still being counted: asked for a few times until it is there.
+function awaitBill(id, tries = 6) {
+  setTimeout(() => {
+    const open = state.conversation;
+    if (open?.id !== id || !open.turns.some(turn => turn.billing)) return;
+    api(`/api/assistant/conversations/${id}`).then(conversation => {
+      const turn = conversation.turns.find(item => item.role === 'assistant' && item.bill && open.turns.some(was => was.billing && was.at === item.at));
+      if (turn && state.conversation?.id === id) billed(turn.at, turn.bill);
+      else if (tries > 1 && conversation.turns.some(item => item.billing)) awaitBill(id, tries - 1);
+    }).catch(() => {});
+  }, 2000);
 }
 
 export const assistant = {

@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { HttpError, readJson, respond } from '../http.mjs';
 import { CLAUDE_MODELS, PROVIDERS } from '../jobs/scoring/models.mjs';
 import { costOf } from '../jobs/scoring/prices.mjs';
-import { createApiEngine } from './engine-api.mjs';
+import { createApiEngine, createTokenCounter } from './engine-api.mjs';
 import { createCliEngine } from './engine-cli.mjs';
 import { handleMcp } from './mcp-http.mjs';
 import { AssistantError, SUMMARISE_MAX, SYSTEM_PROMPT, compactPrompt, cutFor, handover, isMarker, lastSummary, summaryOf, withNotes } from './prompt.mjs';
 import { createConversationStore } from './store.mjs';
 import { createMemory, MEMORY_EMPTY } from './memory.mjs';
 import { createFeedback, scrub, sumSteps } from './feedback.mjs';
+import { createBills, holder, runIdOf, sizeOf } from './bill.mjs';
 import { APPLY_STEPS, createTools } from './tools.mjs';
 import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, mailRules, mailSince, pagesFor } from './check.mjs';
 import { createMailCodes } from './mail-code.mjs';
@@ -65,7 +66,10 @@ const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return 
 // applying tools work in; without it (plain `npm start`) those tools are not offered.
 // feedbackDir: the folder the feedback file lives in (none: its entries are only held in memory).
 // companies: { find, follow } from the app, which look a company's own job board up and put it on the daily list.
-export function createAssistant({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, feedbackDir = null, notify = () => {}, now = () => new Date(), log = console.warn }) {
+// usageDir: the folder of the token bills (bill.mjs; none: no bills are written). tokenCounter: { ready(), count({ model,
+// text, signal }) } that counts tool results for a bill on the Claude API engine (by default the API's own, see
+// engine-api.mjs, except when the engines are stand-ins); countTimeoutMs: how long counting may take.
+export function createAssistant({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, now = () => new Date(), log = console.warn }) {
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
@@ -78,6 +82,11 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     'claude-cli': createCliEngine({ getSettings, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
     'anthropic-api': createApiEngine({ getSettings }),
   };
+  // 申请账单: what each application cost, as CSV files beside the feedback file. The applications from before there
+  // were bills are added once.
+  const bills = createBills({ dir: usageDir, english, now, log, ...(countTimeoutMs ? { timeoutMs: countTimeoutMs } : {}) });
+  const counter = tokenCounter !== undefined ? tokenCounter : engines ? null : createTokenCounter({ getSettings });
+  try { bills.backfill({ db, repo }); } catch (error) { log(`[dayjob] assistant: could not add the earlier applications to the token bills: ${error.message}`); }
   const conversations = new Map();
   const iso = () => now().toISOString();
   // 邮箱验证码 (mail-code.mjs): the small conversations that read a code from the user's mail, while they run.
@@ -187,7 +196,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     context: conversation.context || null, compactable: compactable(conversation), run: runView(conversation), check: Boolean(conversation.check),
     turns: conversation.turns.map(turn => (isMarker(turn) ? markerView(turn) : turn.role === 'user' ? { role: 'user', text: turn.text, at: turn.at }
       : { role: 'assistant', text: turn.text, at: turn.at, engine: turn.engine, model: turn.model || null, stopped: Boolean(turn.stopped), error: turn.error || null, errorCode: turn.errorCode || null,
-        usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)) })) });
+        usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)), bill: turn.bill || null, billing: Boolean(turn.billing) })) });
 
   // ---------- tools ----------
   async function runTool(conversation, name, input) {
@@ -218,8 +227,11 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     // A reading of a page comes with the line that stands for it once it is old: in the engine's copy when newer
     // readings have come, and in the turns kept here, which are what a conversation is handed over from.
     const stale = outcome.ok && outcome.stale ? JSON.stringify(outcome.stale) : null;
+    // For the token bill: the result's size is kept on the record (never its text); the text itself only while the
+    // reply runs, when the bill is to count it with the API.
+    live.hold?.(callId, name, content);
     const record = { id: callId, name, tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error,
-      input: input ?? {}, summary: stale || clip(content, SUMMARY_CAP), offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}),
+      input: input ?? {}, summary: stale || clip(content, SUMMARY_CAP), offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}), ...sizeOf(content),
       ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) };
     if (outcome.ok && outcome.undo) conversation.actions.set(callId, outcome.undo);
     live.turn.tools.push(record);
@@ -438,7 +450,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   // Dayjob writes the entry from what it saw itself (whether the application was recorded, where the tools got to,
   // which of them failed) and from what the model reported, if it did. Returns the outcome, or null when the reply
   // was about something else.
-  function wrapUp(conversation, turn, { engineId, started }) {
+  function wrapUp(conversation, turn, { engineId, started, held = null }) {
     const memo = conversation.memo;
     const run = conversation.run;
     const report = memo.report || null;
@@ -468,7 +480,25 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       engine: engineId, model: turn.model || turn.steps.at(-1)?.model || null, durationMs: Date.now() - started, steps: turn.steps, again: Boolean(memo.entries?.has(key)) });
     memo.entries = (memo.entries || new Set()).add(key);
     if (run) Object.assign(run, { outcome, reason: scrub(reason, 200) });
+    billFor(conversation, turn, { engineId, outcome, posting, site, held, job: run?.job || '' });
     return outcome;
+  }
+  // 申请账单: the bill of the same reply, from the same facts. It is written at once when there is nothing to count;
+  // when the results are counted with the API, once that is done (the reply does not wait), and the pane hears of it then.
+  function billFor(conversation, turn, { engineId, outcome, posting, site, held, job }) {
+    if (!bills.folder) return;
+    const calls = turn.tools.map(tool => ({ id: tool.id, name: tool.name, stepNo: tool.stepNo || 0, chars: tool.resultChars || 0, tokens: tool.resultTokens || 0 }));
+    const input = { runId: runIdOf(conversation.id, turn.at), startedAt: turn.at, finishedAt: now(), company: posting?.company || '', title: posting?.title || job, site, outcome, engine: engineId, steps: turn.steps, calls };
+    const model = turn.steps.findLast(step => !step.kind)?.model || turn.model || '';
+    const done = bills.settle(input, held?.size ? { counter, model, held } : null);
+    if (!done?.then) { if (done) turn.bill = done; return; }
+    turn.billing = true;
+    void done.then(summary => {
+      delete turn.billing;
+      if (summary) turn.bill = summary;
+      try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${error.message}`); }
+      cast(conversation, { type: 'bill', at: turn.at, bill: summary || null });
+    });
   }
 
   async function reply(conversation, text, emit, controller) {
@@ -526,6 +556,8 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     let mark = 0;
     let gap = false;
     const started = Date.now();
+    // 申请账单: on the Claude API with a key saved in Dayjob, the tool results are counted once the reply is over.
+    const counting = engineId === 'anthropic-api' && bills.folder && counter?.ready?.() ? holder() : null;
     try {
       if (cold && earlier) {
         // Too long to hand over whole: the older turns are summarised first, and stay summarised from then on.
@@ -539,7 +571,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
         }
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1))}\n\n${message}`;
       }
-      conversation.live = { turn, emit };
+      conversation.live = { turn, emit, ...(counting ? { hold: counting.hold } : {}) };
       const outcome = await engine.send({
         id: conversation.id, text: message, system: SYSTEM_PROMPT, model, tools: tools.definitions(), signal: controller.signal,
         groups: tools.groups(), preload: preload(conversation, text), open: conversation.check?.open || null,
@@ -599,7 +631,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
         try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: turn.model, usage: turn.usage, turns: turn.steps.length, durationMs: Date.now() - started }); } catch { /* optional */ }
       }
       let outcome = null;
-      try { outcome = wrapUp(conversation, turn, { engineId, started }); } catch (error) { log(`[dayjob] assistant: could not note how the application went: ${error.stack || error.message}`); }
+      try { outcome = wrapUp(conversation, turn, { engineId, started, held: counting?.held }); } catch (error) { log(`[dayjob] assistant: could not note how the application went: ${error.stack || error.message}`); }
       if (run) {
         Object.assign(run, { state: 'done', endedAt: iso(), outcome: outcome || run.outcome || 'unclear' });
         // Its tab is given back: closed when the application went through, left for the user when it did not.
@@ -759,7 +791,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     return { settings: settings(), engines: { 'claude-cli': cli, 'anthropic-api': api },
       models: CLAUDE_MODELS.map(model => ({ id: model.id, name: model.name, tag: model.tag || null })),
       defaultModels: Object.fromEntries(ENGINES.map(id => [id, PROVIDERS[id].defaultModel])), kept: store.list(), browser: Boolean(browser), memory: memory.list(),
-      runs: runList().map(runView), parallel: PARALLEL, feedback: { file: feedback.file, folder: feedback.folder }, check: checkView(),
+      runs: runList().map(runView), parallel: PARALLEL, feedback: { file: feedback.file, folder: feedback.folder }, usage: { folder: bills.folder }, check: checkView(),
       tools: tools.list.map(tool => ({ name: tool.name, tier: tool.tier })) };
   }
 

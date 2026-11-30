@@ -576,6 +576,8 @@ export async function createApp(options = {}) {
     browser: options.browser || null, onSettings: settings => options.onSettings?.(settings), notify,
     // 问题反馈文件: beside the database; a database in memory has no folder, and keeps its entries in memory too.
     feedbackDir: dataDir === ':memory:' ? null : path.join(dataDir, 'feedback'),
+    // 申请账单: the token bills beside it, the same way. tokenCounter / countTimeoutMs: stand-ins for tests.
+    usageDir: dataDir === ':memory:' ? null : path.join(dataDir, 'usage'), tokenCounter: options.tokenCounter, countTimeoutMs: options.countTimeoutMs,
     baseUrl: () => `http://127.0.0.1:${server.address().port}` });
 
   // 自动收录: an application the Dayjob browser saw go through (something was sent from an application form and the

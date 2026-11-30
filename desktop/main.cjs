@@ -118,11 +118,11 @@ function setupIpc() {
     verifiedSender(event);
     return { version: app.getVersion(), dataPath: dataDir, isPackaged: app.isPackaged, portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR) };
   });
-  // what: 'feedback' for the folder of the assistant's feedback file, 'cover-letters' for the folder of the cover
+  // what: 'feedback' for the folder of the assistant's feedback file, 'usage' for its token bills, 'cover-letters' for the folder of the cover
   // letters, 'transcripts' for the folder of the transcripts; anything else is the data folder itself.
   ipcMain.handle('dayjob:open-data-folder', async (event, what) => {
     verifiedSender(event);
-    const folder = ['feedback', 'cover-letters', 'transcripts'].includes(what) ? path.join(dataDir, what) : dataDir;
+    const folder = ['feedback', 'usage', 'cover-letters', 'transcripts'].includes(what) ? path.join(dataDir, what) : dataDir;
     if (folder !== dataDir) fs.mkdirSync(folder, { recursive: true });
     const error = await shell.openPath(folder);
     if (error) throw new Error(error);
@@ -1955,6 +1955,18 @@ async function smokeBrowser(token) {
       && (await pageAt(`${shake}/jobs/7001`).executeJavaScript("document.getElementById('fold').getAttribute('aria-label')")).startsWith('Show less (')
       && shakeAdd.title === 'Data Analyst Intern, Summer 2027' && shakeAdd.company === 'Larkspur Robotics' && shakeAdd.structured && shakeWhole(shakeAdd) && shakeAdd.url === `${shake}/jobs/7001`
       && (await post('handshake', { url: `${base}/jobs/long` })).status === 409;
+    // 申请账单: an application the stand-in assistant works on (no model: see smokeAssistantEngines) ends with its token
+    // bill in the usage folder: one row in applications.csv, and its run's folder with both files.
+    const { posting: billPosting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+    const billJob = service.repo.upsertPosting(billPosting({ site: 'manual', externalId: 'smoke-bill', title: 'Bill Analyst', company: 'Northwind Bill', jobUrl: `${base}/jobs/9`, description: 'A job for the token bill.' }));
+    const billRun = service.assistant.startApplication(billJob.id).conversation;
+    const billOver = await until(() => billRun.run?.state === 'done', 15000);
+    const billDir = path.join(dataDir, 'usage');
+    const billRows = fs.existsSync(path.join(billDir, 'applications.csv')) ? fs.readFileSync(path.join(billDir, 'applications.csv'), 'utf8').split('\r\n').filter(Boolean) : [];
+    const billFolders = fs.existsSync(path.join(billDir, 'runs')) ? fs.readdirSync(path.join(billDir, 'runs')) : [];
+    steps.billWritten = billOver && billRows.length === 2 && billRows[0].startsWith('\uFEFFrun_id,started_at,') && billRows[1].includes(',Northwind Bill,Bill Analyst,')
+      && billFolders.length === 1 && billFolders[0].includes('_Northwind Bill_') && ['steps.csv', 'tools.csv'].every(name => fs.existsSync(path.join(billDir, 'runs', billFolders[0], name)))
+      && Boolean(billRun.turns.at(-1)?.bill);
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {
@@ -1972,7 +1984,7 @@ async function smokeBrowser(token) {
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
-    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat'].every(step => steps[step] === true);
+    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten'].every(step => steps[step] === true);
   return steps;
 }
 
@@ -2048,6 +2060,27 @@ async function smokeFrame() {
   return { ...page, background: window.getBackgroundColor(), refusesOthers: paintTitleBar({ color: 'red', symbolColor: '#000000' }) === false,
     ok: page.bar === expected && page.strip === expected && page.top === expected && page.corner === '20px' && page.windowStill && page.panelScrolls && coloured
       && paintTitleBar({ color: 'red', symbolColor: '#000000' }) === false };
+}
+
+// The smoke run's assistant: stand-ins for both engines, so that no model is ever asked. An application's reply
+// takes three steps, looks its posting up and reports that it needs the user.
+function smokeAssistantEngines() {
+  const stand = id => ({
+    id, status: async () => ({ available: true, detail: 'smoke' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
+    async send({ text, callTool, onStep = () => {}, onText, onRound }) {
+      onRound();
+      const used = (input, read) => ({ inputTokens: input, outputTokens: 40, cacheReadTokens: read, cacheWriteTokens: read ? 0 : 3000 });
+      const postingId = /posting (\S+) \(/.exec(text)?.[1];
+      onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+      if (postingId) await callTool('get_posting', { id: postingId });
+      onStep({ model: 'claude-opus-5-5', usage: used(900, 3000) });
+      if (postingId) await callTool('report_application', { outcome: 'needs-user', reason: 'The smoke run stops here.' });
+      onStep({ model: 'claude-opus-5-5', usage: used(100, 3900) });
+      onText('The smoke run stops here.');
+      return { usage: used(1300, 6900), model: 'claude-opus-5-5', rounds: 3 };
+    },
+  });
+  return { 'claude-cli': stand('claude-cli'), 'anthropic-api': stand('anthropic-api') };
 }
 
 // The first time Dayjob opens on a computer, the assistant steps out once the opening has gone, greets the user and
@@ -2197,7 +2230,7 @@ async function boot() {
   await app.whenReady();
   const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
   service = await createApp({ dataDir, distDir: path.join(app.getAppPath(), 'dist'), notify: desktopNotification,
-    allowedOrigins: [], startScheduler: !smoke, onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
+    allowedOrigins: [], startScheduler: !smoke, ...(smoke ? { assistantEngines: smokeAssistantEngines() } : {}), onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
     // 求职信: a letter saved to the cover letter folder is laid out as a PDF here.
     letterPdf,
     // The Python with JobSpy that the installed app carries beside app.asar (scripts/build-jobspy.mjs).
