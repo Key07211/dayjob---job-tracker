@@ -6,6 +6,7 @@ import { SITE_IDS } from '../jobs/scrapers/index.mjs';
 import { APPLICANT_FIELDS } from '../jobs/applicant.mjs';
 import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSER_OPTIONS_MAX, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
+import { closest, exactOption } from './fill-plan.mjs';
 import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
 import { fuller, jobTypeOf, pageIsAbout, siteName, webJob } from '../jobs/web-jobs.mjs';
@@ -60,6 +61,18 @@ export function localIso(date) {
 }
 const cap = (text, max) => (text && text.length > max ? `${text.slice(0, max)}\n[… cut at ${max} characters]` : text || '');
 const named = item => [item.company, item.title].filter(Boolean).join(' · ') || 'job';
+// 长列表: a choice that found no option like the one asked for says which of the options it found are closest
+// (fill-plan.mjs ranks them; Dayjob never takes one of them by itself). A long list's error leaves its first
+// options out for that.
+const CLOSEST = 5;
+function withClosest(message, choices) {
+  const options = [...new Set((choices?.options || []).filter(Boolean))];
+  const near = choices?.option ? closest(options, choices.option, CLOSEST) : [];
+  const base = choices?.short && options.length > 12 ? choices.short : message;
+  if (!near.length) return base;
+  const all = Math.max(choices.count || 0, options.length);
+  return `${base} Closest to “${short(choices.option, 80)}”${all > near.length ? ` (of ${all})` : ''}: ${near.join(' | ')}. None of them is chosen for you: choose again with the one meant, as it reads.`;
+}
 
 // Lists carry a short card for each posting; the description comes with get_posting.
 function card(item) {
@@ -88,6 +101,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       if (outcome?.page) delete outcome.page.favicon;
       // 遮挡: what Dayjob cleared from over a field (a cookie banner, a chat box, ...) is told to the model in words
       // (cleared); its kinds are kept for the feedback file instead (memo.cleared: how many of each), see index.mjs.
+      // A field of browser_answers that found no option like its answer: its error tells the closest ones.
+      if (outcome && Array.isArray(outcome.answers)) {
+        for (const entry of outcome.answers) if (entry.choices) { entry.error = withClosest(entry.error, entry.choices); delete entry.choices; }
+      }
       if (outcome && Array.isArray(outcome.clearedKinds)) {
         if (context?.memo) {
           const tally = (context.memo.cleared ||= {});
@@ -98,7 +115,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       return outcome;
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      throw new HttpError(error.status || 502, (error.status ? error.message : `The Dayjob browser failed: ${error.message}`).replace(/dayjob_browser_/g, 'browser_'));
+      const said = error.status && error.choices ? withClosest(error.message, error.choices) : error.message;
+      throw new HttpError(error.status || 502, (error.status ? said : `The Dayjob browser failed: ${error.message}`).replace(/dayjob_browser_/g, 'browser_'));
     }
   }
   // The resume that goes with the job being applied to (from open_application), when Dayjob keeps its file.
@@ -627,10 +645,24 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'closes it again. Without refs it does every dropdown on the page whose options the reading does not show (up to 30 a call; "left" names the rest); with refs, those. '
         + 'For each: its options as they read (the first 40; "more" says how many others), "search" when the list is narrowed by typing, or a note when it listed nothing '
         + '(a list that is searched: give it the answer as you know it). Then choose, giving an option exactly as listed: all of them in one call with browser_answers, or one '
-        + 'with browser_select. Later readings of the page show these options too.',
-      shape: { refs: z.array(ref).min(1).max(BROWSER_OPTIONS_MAX).optional() },
+        + 'with browser_select. Later readings of the page show these options too. For a long list (countries, schools, hundreds of rows) give wanted, the answer you have in '
+        + 'mind, with the refs of the lists it is for: each then comes back with only the options closest to it (closest, best first), how many it has in all (of), and exact '
+        + 'when one of them is the answer as written. A select element\'s options are in the reading already; wanted works for it too.',
+      shape: { refs: z.array(ref).min(1).max(BROWSER_OPTIONS_MAX).optional(),
+        wanted: z.string().min(1).max(200).optional().describe('The answer you have in mind, for a long list: only the options closest to it come back.') },
       label: (input, result) => [`看了 ${result.dropdowns.length} 个下拉框的选项`, `Read the options of ${result.dropdowns.length} ${result.dropdowns.length === 1 ? 'dropdown' : 'dropdowns'}`],
-      run: async (input, context) => ({ result: await inBrowser('options', input.refs?.length ? { refs: input.refs } : {}, context) }),
+      async run(input, context) {
+        if (input.wanted && !input.refs?.length) throw new HttpError(400, 'Give the refs of the lists wanted is for.');
+        const outcome = await inBrowser('options', { ...(input.refs?.length ? { refs: input.refs } : {}), ...(input.wanted ? { all: true } : {}) }, context);
+        if (!input.wanted) return { result: outcome };
+        // 长列表: only the options closest to the wanted value, and how many there are in all.
+        const narrowed = ({ options, more, ...entry }) => {
+          if (!options) return entry;
+          const exact = exactOption(options, input.wanted);
+          return { ...entry, closest: closest(options, input.wanted, CLOSEST), of: options.length + (more || 0), ...(exact !== null ? { exact } : {}) };
+        };
+        return { result: { ...outcome, dropdowns: outcome.dropdowns.map(narrowed) } };
+      },
     },
     {
       name: 'browser_answers', tier: 'browser', view: 'browser',

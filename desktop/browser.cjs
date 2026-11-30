@@ -70,6 +70,10 @@ class BrowserError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 const fail = (status, message) => { throw new BrowserError(status, message); };
+// A choice that found no option like the one asked for: the options it did find go with the error ({ option,
+// options, count, short? }), for the in-app assistant to tell the closest of them (see browser_select in
+// server/assistant/tools.mjs). short: the message without its list of options, for a long list.
+const failChoices = (status, message, choices) => { throw Object.assign(new BrowserError(status, message), { choices }); };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const host = url => { try { return new URL(url).host; } catch { return ''; } };
 const AUTO_NOTE = 'Auto-submit is on in Dayjob, so this went ahead without asking the user.';
@@ -1117,7 +1121,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // that has answered them and come to rest, since the rows a site looks up arrive after the ones it had at hand.
   // A list that says it is still looking (a spinner in its box) has not answered yet.
   const listSign = found => `${found.count}|${found.options.join('|')}`;
-  async function rows(tab, ref, option, same, ms, typed = false, keep = false) {
+  // all: every row read (up to 1000), not the first 40.
+  async function rows(tab, ref, option, same, ms, typed = false, keep = false, all = false) {
     const started = Date.now();
     let found = { options: [], count: 0 };
     let held = null;
@@ -1127,7 +1132,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     for (;;) {
       if (!same()) return found;
       let seen = null;
-      try { seen = await page(tab, 'options', { ref, option, keep, ranked: Boolean(typed) }); } catch { return found; }
+      try { seen = await page(tab, 'options', { ref, option, keep, ranked: Boolean(typed), all }); } catch { return found; }
       if (!seen || seen.error) return found;
       found = seen;
       const now = listSign(seen);
@@ -1151,14 +1156,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // Opens the list of a box that suggests, the way a person does: a click on it. Many such boxes are plain lists
   // drawn with a box to type in, and open for the mouse only (typing into one that was not clicked brings nothing).
   // One that says it is still closed after the click is asked with the arrow-down key, in the box.
-  async function unfold(tab, ref, target, option, same, keep = false) {
+  async function unfold(tab, ref, target, option, same, keep = false, all = false) {
     if (!target.expanded) await mouse(tab, target);
-    let found = await rows(tab, ref, option, same, 800, false, keep);
+    let found = await rows(tab, ref, option, same, 800, false, keep, all);
     if (!found.count && !found.notice && found.expanded === false && same()) {
       const box = await page(tab, 'focus', { ref });
       if (!box?.error) {
         press(tab.view.webContents, 'ArrowDown');
-        found = await rows(tab, ref, option, same, 800, false, keep);
+        found = await rows(tab, ref, option, same, 800, false, keep, all);
       }
     }
     return found;
@@ -2009,7 +2014,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // 下拉框. The options of the dropdowns a page draws itself, read in one go before any of them is answered:
     // Dayjob opens each with the mouse, reads its rows and closes it again. refs: the dropdowns meant; none: every
     // one on the page whose options no reading tells. -> { dropdowns: [{ ref, name, options, more?, search?, note? }] }
-    async options({ refs } = {}, context) {
+    // all: every option of each (up to 1000), for the assistant to rank against a wanted value (see browser_options).
+    async options({ refs, all = false } = {}, context) {
       const tab = mine(context);
       const before = tab;
       fresh(tab);
@@ -2023,26 +2029,26 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       for (const ref of wanted.slice(0, OPTIONS_MAX)) {
         if (!same()) { stopped = 'The page changed while Dayjob was reading its dropdowns. Read the page again.'; break; }
         if (context.signal?.aborted) break;
-        const kind = await page(tab, 'kind', { ref });
+        const kind = await page(tab, 'kind', { ref, all: Boolean(all) });
         if (kind.error) { dropdowns.push({ ref, note: 'No such element on this page any more.' }); continue; }
         const entry = { ref, name: kind.name };
         dropdowns.push(entry);
-        if (kind.options) { entry.options = kind.options; continue; }
+        if (kind.options) { entry.options = kind.options; if (all && kind.count > kind.options.length) entry.more = kind.count - kind.options.length; continue; }
         if (!kind.opens) { entry.note = `Not a dropdown (${kind.role}).`; continue; }
         if (kind.disabled) { entry.note = 'Disabled right now.'; continue; }
         let target = await page(tab, 'target', { ref });
         if (!target.error && target.coveredBy) target = await uncover(tab, target, context, cleared);
         if (target.error || target.coveredBy) { entry.note = target.error ? 'No such element on this page any more.' : covered(target); continue; }
         let found;
-        if (kind.opens === 'suggestions') found = await unfold(tab, ref, target, '', same, true);
+        if (kind.opens === 'suggestions') found = await unfold(tab, ref, target, '', same, true, Boolean(all));
         else {
           if (!target.expanded) await mouse(tab, target);
-          found = await rows(tab, ref, '', same, 2500, false, true);
+          found = await rows(tab, ref, '', same, 2500, false, true, Boolean(all));
         }
         // A control that does not say whether it is open was open already, and that click closed it.
         if (!found.count && kind.opens === 'list' && target.expanded === undefined && same()) {
           await mouse(tab, target);
-          found = await rows(tab, ref, '', same, 2500, false, true);
+          found = await rows(tab, ref, '', same, 2500, false, true, Boolean(all));
         }
         if (found.count) {
           entry.options = found.options;
@@ -2120,6 +2126,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           // What one field refuses is that field's; anything else (Claude paused, the page gone) ends the call.
           if (!(error instanceof BrowserError) || ![400, 404, 408, 409].includes(error.status) || context.signal?.aborted || !tabs.includes(tab)) throw error;
           entry.error = error.message;
+          if (error.choices) entry.choices = error.choices;
           // A question to the user that nobody answered ends it there, with what was answered before it told.
           if (error.status === 408) { stopped = `Dayjob stopped at ${ref}, which needs the user's OK and got no answer. The answers after it were not given.`; break; }
         }
@@ -2133,6 +2140,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const tab = within || mine(context);
       if (!within) fresh(tab);
       const real = await page(tab, 'choose', { ref, option });
+      if (real?.error === 'no-option') {
+        failChoices(409, `No option like that in ${ref}. Options: ${(real.options || []).join(' | ')}`, { option, options: real.all || real.options || [], count: real.count || 0,
+          short: `No option like “${option}” in ${ref} (“${real.name || ''}”), which has ${real.count} options.` });
+      }
       if (real?.error !== 'not-select') {
         const chosen = checked(real, ref);
         await settle(tab, 150);
@@ -2269,21 +2280,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const all = listed ? `${whole ? 'Its options' : `The first ${listed.options.length} of its ${listed.count} options`}: ${listed.options.join(' | ')}. ` : '';
           const tried = whole ? '' : sought ? `Searching it for “${sought.term}” found: ${sought.options.join(' | ')}${sought.count > sought.options.length ? ` (and ${sought.count - sought.options.length} more)` : ''}. `
             : searched ? 'Searching it for that, and for parts of it, found nothing. ' : '';
-          fail(409, `No option like “${option}” in ${ref} (“${target.name}”). ${tried}${all}Choose again with an option as it reads there`
-            + `${searched && !whole ? ', or with one word of the name it would be listed under (a list of this kind finds only what is typed as it writes it)' : ''}.${closed ? '' : ` Its list is still open: click an empty part of the page to close it.`}`);
+          failChoices(409, `No option like “${option}” in ${ref} (“${target.name}”). ${tried}${all}Choose again with an option as it reads there`
+            + `${searched && !whole ? ', or with one word of the name it would be listed under (a list of this kind finds only what is typed as it writes it)' : ''}.${closed ? '' : ` Its list is still open: click an empty part of the page to close it.`}`, { option, options: [...(listed?.options || []), ...(sought?.options || [])], count: listed?.count || 0 });
         }
         if (searched) {
           const rest = found.count && found.options.join('|') !== listed.options.join('|') ? `Its search found only: ${found.options.join(' | ')}. ` : 'Its search found nothing like it. ';
-          fail(409, `No option like “${option}” in ${ref} (“${target.name}”). ${rest}${listed.count ? `${listed.count > listed.options.length ? `The first ${listed.options.length} of its ${listed.count} options` : 'Its options'}: ${listed.options.join(' | ')}. ` : ''}`
-            + `Choose again with an option as it reads there (a row may open a further list).${closed ? '' : ' Its list is still open: click an empty part of the page to close it.'}`);
+          failChoices(409, `No option like “${option}” in ${ref} (“${target.name}”). ${rest}${listed.count ? `${listed.count > listed.options.length ? `The first ${listed.options.length} of its ${listed.count} options` : 'Its options'}: ${listed.options.join(' | ')}. ` : ''}`
+            + `Choose again with an option as it reads there (a row may open a further list).${closed ? '' : ' Its list is still open: click an empty part of the page to close it.'}`, { option, options: [...(listed?.options || []), ...(found.options || [])], count: listed?.count || 0 });
         }
         if (!found.count) {
           let stands = {};
           try { stands = await page(tab, 'listOpen', { ref }); } catch { /* the page went on */ }
           fail(409, `${ref} (“${target.name}”) did not open a list with options${found.search || target.search ? ' for that' : ''}${stands.open ? ' (it says it is open, but no rows are on show)' : ''}. Click it with dayjob_browser_click and look at what appears.`);
         }
-        fail(409, `No option like “${option}” in ${ref} (“${target.name}”). ${found.count > found.options.length ? `The first ${found.options.length} of ${found.count} options` : 'Options'}: ${found.options.join(' | ')}. `
-          + `The list is still open: choose again with the option as it reads there, or click ${ref} again to close it${target.search ? ' (if it stays open, click an empty part of the page)' : ''}. Do not press Escape when the form is in a dialog: it may close the dialog and lose what is filled in.`);
+        failChoices(409, `No option like “${option}” in ${ref} (“${target.name}”). ${found.count > found.options.length ? `The first ${found.options.length} of ${found.count} options` : 'Options'}: ${found.options.join(' | ')}. `
+          + `The list is still open: choose again with the option as it reads there, or click ${ref} again to close it${target.search ? ' (if it stays open, click an empty part of the page)' : ''}. Do not press Escape when the form is in a dialog: it may close the dialog and lose what is filled in.`, { option, options: found.options || [], count: found.count || 0 });
       }
       if (taken) {
         await settle(tab, 200);

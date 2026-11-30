@@ -958,7 +958,7 @@ function install(makeHidden, pickOption, makeOverlays) {
     // The rows of the list a dropdown drawn by the page has open: those of the list it names, else what came on
     // show since it was clicked. option: the row meant, when one fits. search: a box in the list to type in.
     // ranked: the rows are what a search found (see pickOption).
-    options({ ref, option = '', keep = false, ranked = false }) {
+    options({ ref, option = '', keep = false, ranked = false, all: every = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       const found = roots().found;
@@ -1022,7 +1022,7 @@ function install(makeHidden, pickOption, makeOverlays) {
       const count = Math.max(names.length, ...sizes);
       // keep: the whole list as it opened (nothing typed to narrow it), for the readings that follow.
       if (keep && names.length) peeked.set(element, [...new Set(names.filter(Boolean))].slice(0, 40));
-      return { options: names.slice(0, 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index], close } } : {}),
+      return { options: names.slice(0, every ? 1000 : 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index], close } } : {}),
         ...(search ? { search: refFor(search) } : {}), ...(notice && !names.length ? { notice } : {}), ...(busy ? { busy: true } : {}), ...stateOf(element) };
     },
     // Whether the field now shows the option meant: a list that finds one row only may take it by itself.
@@ -1035,12 +1035,14 @@ function install(makeHidden, pickOption, makeOverlays) {
 
     // What kind of field this is, for the tools that fill it in: a real select, a dropdown the page draws (opens),
     // or neither.
-    kind({ ref }) {
+    // all: every option (up to 1000), for a list Dayjob ranks against a wanted value.
+    kind({ ref, all = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       const info = aim(element);
-      const known = element.tagName === 'SELECT' ? [...element.options].slice(0, 40).map(option => clean(option.text, 80)) : info.opens ? listed(element) : null;
-      return { ...info, ...(known ? { options: known.slice(0, 40) } : {}) };
+      const most = all ? 1000 : 40;
+      const known = element.tagName === 'SELECT' ? [...element.options].slice(0, most).map(option => clean(option.text, 80)) : info.opens ? listed(element) : null;
+      return { ...info, ...(known ? { options: known.slice(0, most), ...(element.tagName === 'SELECT' ? { count: element.options.length } : {}) } : {}) };
     },
     // The fields 自动填写 hands over (its script runs beside this one, in the same world; see hand in autofill.cjs):
     // for each box that suggests, its ref here and what it holds.
@@ -1164,7 +1166,7 @@ function install(makeHidden, pickOption, makeOverlays) {
       const options = [...element.options];
       const match = options.find(item => clean(item.text).toLowerCase() === wanted || item.value.toLowerCase() === wanted)
         || options.find(item => clean(item.text).toLowerCase().includes(wanted));
-      if (!match) return { error: 'no-option', options: options.slice(0, 40).map(item => clean(item.text, 80)) };
+      if (!match) return { error: 'no-option', name: name(element), options: options.slice(0, 40).map(item => clean(item.text, 80)), all: options.slice(0, 1000).map(item => clean(item.text, 80)), count: options.length };
       element.focus();
       element.value = match.value;
       element.dispatchEvent(new Event('input', { bubbles: true }));
