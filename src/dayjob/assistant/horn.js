@@ -16,6 +16,10 @@ const BACKLOG = TOKENS_PER_NOTE * MAX_PER_PUMP * 4;   // words that came in one 
 const LAST_PUSH = TOKENS_PER_NOTE * MAX_PER_PUMP;     // once the reply has ended, what is left is worth one push at most
 const SMALL = [-1, 1, 1, 0, 0];
 const BIG = [-1, 2, 2, 1, 0];
+// 出现: the side chat just came into view. The horn is pulled in while the card comes out, then swells once the
+// whole way and lets one note go. Seconds from the start, and the horn's size from then on.
+const GREET = [[0, -1], [0.19, 1], [0.268, 2], [0.346, 1], [0.424, 0]];
+const GREET_NOTE = 0.268;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 // Roughly how many tokens a piece of reply text is: one for each Chinese, Japanese or Korean character, one for each
@@ -24,6 +28,7 @@ export const countTokens = text => (String(text || '').match(/[⺀-鿿가-힯　
 
 export function createHorn() {
   let clock = 0, spinTime = 0, crankTime = 0, credit = 0, pump = null, lastPump = -10, speakingSince = 0, phase = 'idle';
+  let hello = null;                  // the greeting under way: { start, fired }
   let heard = [];                    // [time, tokens] for the last second
   let due = [];                      // when the notes of the current push leave
   const rate = () => heard.reduce((sum, item) => sum + item[1], 0) / clamp(clock - speakingSince, 0.3, 1);
@@ -37,6 +42,8 @@ export function createHorn() {
     },
     // Tokens a second over the last second.
     rate,
+    // The gramophone came into view: one swell of the horn and one note, whatever the assistant is doing.
+    greet() { hello = { start: clock, fired: false }; },
     // Moves time on by dt seconds. Returns the frame to show, how many notes left the horn during this step, how
     // hard they were thrown (1 for slow speech, up to 1.6), and whether anything is still in motion.
     step(dt, now = 'idle') {
@@ -72,11 +79,20 @@ export function createHorn() {
           grow = (pump.big ? BIG : SMALL)[0];
         } else if (phase !== 'speaking') credit = 0;
       }
+      // The greeting gives way to a real push: words are more important than a hello.
+      if (hello) {
+        const at = clock - hello.start;
+        if (at >= GREET[GREET.length - 1][0]) hello = null;
+        else {
+          if (!pump) grow = GREET.reduce((size, [from, value]) => (at >= from ? value : size), 0);
+          if (!hello.fired && at >= GREET_NOTE) { hello.fired = true; due.push(clock); }
+        }
+      }
       let notes = 0;
       if (due.length) due = due.filter(time => { if (time > clock) return true; notes += 1; return false; });
 
       return { grow, spin: Math.floor(spinTime / STEP) % 8, crank: phase === 'tool' ? Math.floor(crankTime / STEP) % 4 : -1, notes,
-        boost: 1 + Math.min(rate(), 120) / 200, moving: phase !== 'idle' || Boolean(pump) || due.length > 0 || credit > 0 };
+        boost: 1 + Math.min(rate(), 120) / 200, moving: phase !== 'idle' || Boolean(pump) || Boolean(hello) || due.length > 0 || credit > 0 };
     },
   };
 }
