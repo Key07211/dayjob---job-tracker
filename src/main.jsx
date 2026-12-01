@@ -104,32 +104,39 @@ function App() {
     const saved = read(sessionStorage, 'dayjob-view');
     return saved !== 'browser' && VIEWS.some(item => item.id === saved) ? saved : 'home';
   });
-  // The desktop app's browser is a fixed part of the window, there from the start: it is not opened or put away.
+  // The desktop app's browser is there from the start: it is not opened or put away. It is a page like the others,
+  // as large as the page, chosen with its key in the sidebar.
   const [browserOpen, setBrowserOpen] = useState(() => hasBrowser);
-  const [browserWide, setBrowserWide] = useState(false);
-  // With no room for the browser beside what is open, the page and the browser share one place: the page is on show
-  // (true) and the browser works unseen, or the browser is (false). It only counts while there is no room (panes.js).
+  // 切出: the user put the browser at the side, beside the page (its button in the browser's bar), until they take
+  // it back. Never by itself, and not kept for the next launch.
+  const [browserDocked, setBrowserDocked] = useState(false);
+  // As a page (or at the side of a window with no room for both) the browser shares one place with the page: the
+  // page is on show (true) and the browser works unseen, or the browser is (false). See panes.js.
   const [browserFolded, setBrowserFolded] = useState(true);
   const [paneWidth, setPaneWidth] = useState(() => Number(read(localStorage, 'dayjob-browser-width')) || null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const [resizing, setResizing] = useState(false);
   // A job or application picked on Home or in the browser, for its view to
-  // open with; any other way of changing views clears it. "browser" opens the
-  // browser beside the current view.
+  // open with; any other way of changing views clears it. "browser" shows the
+  // browser: in the page's place, unless it is at the side.
   const [focus, setFocus] = useState(null);
   // Going to a page while the assistant has the whole one: the page comes forward and the chat docks at the side.
   const dockAssistant = () => { if (assistant.get().form === 'full') assistant.setForm('side'); };
-  // The browser, asked for by the user (its key in the sidebar): with no room for both, it takes the page's place.
-  const showBrowser = useCallback(() => { setBrowserOpen(true); setBrowserFolded(false); }, []);
-  // Claude or the assistant started on a page: nothing pops up or moves. The browser is in the window already; with
-  // no room for both it works unseen while the page is on show, and its key in the sidebar says so.
+  // The browser shares the page's place (panes.js, tight): it is a page of its own, or at the side with no room.
+  const shares = useRef(true);
+  // The browser, asked for by the user (its key in the sidebar): it takes the page's place, unless it is at the side.
+  // Like any page it comes forward of an assistant that has the whole page, and the chat docks at the side.
+  const showBrowser = useCallback(() => { setBrowserOpen(true); setBrowserFolded(false); if (shares.current) dockAssistant(); }, []);
+  // Its place: at the side, beside the page (切出), or back as a page of its own, which it then shows.
+  const dockBrowser = useCallback(side => { setBrowserDocked(Boolean(side)); if (!side) { setBrowserFolded(false); dockAssistant(); } }, []);
+  // Claude or the assistant started on a page: nothing pops up or moves. The browser is in the window already; as a
+  // page it works unseen while another page is on show, and its key in the sidebar says so.
   const revealBrowser = useCallback(() => {}, []);
   // Going to a page brings it forward: a browser that had its place gives it back and works on unseen.
   const goTo = useCallback(target => {
     if (target === 'browser') { showBrowser(); return; }
     setFocus(null);
     setView(target);
-    setBrowserWide(false);
     setBrowserFolded(true);
     dockAssistant();
   }, [showBrowser]);
@@ -137,23 +144,30 @@ function App() {
     if (target === 'browser') { showBrowser(); return; }
     setFocus({ view: target, id });
     setView(target);
-    setBrowserWide(false);
     setBrowserFolded(true);
     dockAssistant();
   }, [showBrowser]);
   const chat = useAssistant();
-  // Who stands where (panes.js): the page, then the assistant's side chat, then the browser at the window's edge.
-  // The assistant as a full page stands where the view does; when the browser takes the page instead (made wide,
-  // or opened from its bar in a window too narrow for both), the chat goes to the side so it stays in sight.
-  const { assistantFull, assistantOpen, beside, canSide, tight, folded, wide, width, minPane, maxPane } = panesFor({
-    windowWidth, browserOpen, browserWide, browserFolded, chatOpen: chat.open, chatForm: chat.form, paneWidth });
-  // The room beside the page went away (the window was made smaller, or the chat opened): the page is on show and
-  // the browser works on unseen. One the user brings forward when there is no room stays forward.
-  const before = useRef({ tight: false, open: browserOpen });
+  // Who stands where (panes.js): the page or the browser in its place, then the assistant's side chat, then the
+  // browser when it is at the side. The assistant as a full page stands where the view does; when the browser takes
+  // the page instead, the chat goes to the side so it stays in sight.
+  const { assistantFull, assistantOpen, beside, canSide, docked, tight, folded, wide, width, minPane, maxPane } = panesFor({
+    windowWidth, browserOpen, browserDocked, browserFolded, chatOpen: chat.open, chatForm: chat.form, paneWidth });
+  // A browser at the side lost its room (the window was made smaller, or the chat opened): the page is on show and
+  // the browser works on unseen. One the user brings forward, or takes back from the side, stays forward.
+  const before = useRef({ tight: false, open: browserOpen, docked: browserDocked });
   useLayoutEffect(() => {
-    if (tight && !before.current.tight && before.current.open) setBrowserFolded(true);
-    before.current = { tight, open: browserOpen };
-  }, [tight, browserOpen]);
+    if (tight && !before.current.tight && before.current.open && before.current.docked === browserDocked) setBrowserFolded(true);
+    before.current = { tight, open: browserOpen, docked: browserDocked };
+  }, [tight, browserOpen, browserDocked]);
+  shares.current = tight;
+  // The assistant asked for the whole page while the browser has it: the browser gives the place up, as any page
+  // does, and works on unseen.
+  const formBefore = useRef(chat.form);
+  useLayoutEffect(() => {
+    if (chat.form === 'full' && formBefore.current !== 'full' && tight) setBrowserFolded(true);
+    formBefore.current = chat.form;
+  }, [chat.form, tight]);
   const [status, setStatus] = useState(null);
   const [showNotifications, setShowNotifications] = useState(false);
   const [runMessage, setRunMessage] = useState('');
@@ -501,7 +515,7 @@ function App() {
             </>
           )}
         </div>
-        {/* The side chat stands left of the browser: the browser is always the one at the window's edge. */}
+        {/* The side chat stands left of a browser at the side: that browser is the one at the window's edge. */}
         {assistantOpen ? <AssistantPane form="side" onForm={assistant.setForm} onClose={() => assistant.setForm('closed')} openItem={openItem} browser={browser} /> : null}
         {browserOpen ? (
           <>
@@ -509,7 +523,7 @@ function App() {
               onPointerDown={startResize} onKeyDown={nudge} onDoubleClick={() => { setPaneWidth(null); keep(localStorage, 'dayjob-browser-width', ''); }} /> : null}
             <div className={`browser-pane${folded ? ' folded' : ''}`} style={wide || folded ? undefined : { width }}>
               <BrowserView state={browser} covered={showNotifications || resizing || tour.on} folded={folded} boot={boot} dataVersion={dataVersion} openItem={openItem}
-                wide={wide} canSide={canSide} onWide={setBrowserWide} onFold={tight ? () => setBrowserFolded(true) : null} onClose={null} />
+                docked={docked} canSide={canSide} onDock={dockBrowser} onClose={null} />
             </div>
           </>
         ) : null}

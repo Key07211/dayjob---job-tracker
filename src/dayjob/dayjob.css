@@ -480,7 +480,7 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .notifications li p { font-size: 13px; margin-top: 2px; line-height: 1.45; }
 .notifications li time { font-size: 11.5px; color: var(--muted); }
 
-/* ---------- browser (beside the current view, or filling the window) ---------- */
+/* ---------- browser (a page of its own, or put at the side of the current view) ---------- */
 /* Views size themselves to the space they get, not the window. */
 .main-view { container: view / inline-size; }
 .main.with-browser.wide .main-view { display: none; }
@@ -488,8 +488,11 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .pane-resizer:hover, .pane-resizer:focus-visible { background: var(--line-strong); outline: none; }
 .browser-pane { flex-shrink: 0; min-width: 0; display: flex; flex-direction: column; background: var(--card); container: pane / inline-size; }
 .main.with-browser.wide .browser-pane { flex: 1; }
-/* No room for the browser beside what is open (panes.js): the page and the browser share one place, and while the
-   page is on show the browser is out of sight, working on (its key in the sidebar says what goes on there). */
+/* In the page's place the browser stands where the page does: the assistant's side chat is at its right, as it is
+   beside any page. */
+.main.with-browser.wide .assistant-pane { order: 1; }
+/* The browser is a page of its own (panes.js): it and the page share one place, and while the page is on show the
+   browser is out of sight, working on (its key in the sidebar says what goes on there). */
 .browser-pane.folded { display: none; }
 .nav-item em.alert, .pkey em.alert { background: var(--orange); border-color: var(--orange); color: var(--card); }
 .update-item small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

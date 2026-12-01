@@ -2238,10 +2238,48 @@ async function smokeBrowser(token) {
     steps.coverScroll = coverKeep.clicked.name === 'Keep this section' && coverSlot.clicked.name === 'Thursday 10:00'
       && (await coverAt('/cover-scroll').executeJavaScript("document.getElementById('keep').textContent + '|' + document.getElementById('slot').textContent")) === 'Kept|Slot taken'
       && coverFar.status === 409 && /not in view, and Dayjob could not scroll it into view inside div “First slide/.test(coverFarSaid) && !/covered by nothing/.test(coverFarSaid) || coverFarSaid;
-    // 网页宽度: the browser is in the window from the start. Pages are laid out 1280 wide and shown smaller in a
-    // narrower pane, on another site too and in a tab at work unseen; the mouse and a point of a picture still land.
+    // 浏览器的位置: the browser is a page of its own. Until its key is chosen another page is on show and it works
+    // unseen; chosen, it has the whole page. Only 切出 in its bar puts it at the side, beside the page (going to
+    // another page leaves it there), and 收回 takes it back.
+    const wideKey = key => window.webContents.executeJavaScript(`document.querySelector('.pkey[data-view=${key}]').click(); true`);
+    const wideDock = to => window.webContents.executeJavaScript(`(() => { const button = document.querySelector('[data-dock=${to}]'); if (button) button.click(); return Boolean(button); })()`);
+    const widePlace = () => window.webContents.executeJavaScript(`(() => {
+      const across = name => { const node = document.querySelector(name); return node && getComputedStyle(node).display !== 'none' ? Math.round(node.getBoundingClientRect().width) : 0; };
+      return { page: across('.main-view'), pane: across('.browser-pane'), main: across('.main'), dock: [...document.querySelectorAll('[data-dock]')].map(item => item.dataset.dock).join() };
+    })()`);
+    const wideStands = test => until(async () => { const place = await widePlace(); return test(place, browser.view()); }, 5000);
+    const wideWhole = (place, view) => place.page === 0 && place.pane > place.main - 40 && view.shown && !view.tucked;
     const wideAtLaunch = browser.view();
-    steps.wideAtLaunch = wideAtLaunch.shown === true && wideAtLaunch.tucked === false || JSON.stringify(wideAtLaunch);
+    const widePlaceAtLaunch = await widePlace();
+    steps.pageAtLaunch = wideAtLaunch.tucked === true && wideAtLaunch.shown === false && widePlaceAtLaunch.pane === 0 && widePlaceAtLaunch.page > 0
+      || JSON.stringify({ wideAtLaunch, widePlaceAtLaunch });
+    await wideKey('browser');
+    const wideChosen = await wideStands((place, view) => wideWhole(place, view) && place.dock === 'side');
+    await wideDock('side');
+    const wideAside = (place, view) => place.page >= 300 && place.pane >= 420 && place.page + place.pane <= place.main && view.shown && !view.tucked;
+    const wideAtSide = await wideStands((place, view) => wideAside(place, view) && place.dock === 'page');
+    await wideKey('saved');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const wideStays = await wideStands(wideAside);
+    await wideDock('page');
+    const wideTaken = await wideStands((place, view) => wideWhole(place, view) && place.dock === 'side');
+    // The assistant asked for the whole page there: the browser gives it up like any page, and comes forward again
+    // with its key, the chat then at its side.
+    const wideForm = nth => window.webContents.executeJavaScript(`document.querySelector('.assistant-card-forms button:nth-child(${nth})').click(); true`);
+    const wideChat = () => window.webContents.executeJavaScript("(document.querySelector('.assistant-pane') || {}).className || ''");
+    await wideForm(2);
+    const wideChatFull = await until(async () => /\bfull\b/.test(await wideChat()) && browser.view().tucked === true, 5000);
+    await wideKey('browser');
+    const wideChatSide = await wideStands((place, view) => place.page === 0 && place.pane >= 300 && view.shown && !view.tucked)
+      && await until(async () => { const chat = await wideChat(); return Boolean(chat) && !/\bfull\b/.test(chat); }, 5000);
+    await wideForm(1);
+    const wideChatGone = await until(async () => !(await wideChat()), 5000) && await wideStands(wideWhole);
+    await wideKey('home');
+    const wideAway = await wideStands((place, view) => place.pane === 0 && place.page > 0 && view.tucked === true);
+    steps.pageDocks = wideChosen && wideAtSide && wideStays && wideTaken && wideChatFull && wideChatSide && wideChatGone && wideAway
+      || JSON.stringify({ wideChosen, wideAtSide, wideStays, wideTaken, wideChatFull, wideChatSide, wideChatGone, wideAway, chat: await wideChat(), place: await widePlace(), view: browser.view() });
+    // 网页宽度: pages are laid out 1280 wide and shown smaller in a narrower place, on another site too and in a tab
+    // at work unseen; the mouse and a point of a picture still land.
     browser.setBounds({ x: 300, y: 120, width: 640, height: 600 });
     const wideInner = start => until(async () => (await pageAt(start)?.executeJavaScript('innerWidth').catch(() => 0)) === 1280, 4000);
     await browser.agent('open', { url: `${base}/wide` }, byAssistant);
@@ -2263,23 +2301,30 @@ async function smokeBrowser(token) {
     const wideRunOpen = await browser.agent('open', { url: `${wideOther}/wide?run=1` }, wideRun);
     steps.wideUnseen = wideRunOpen.page.id !== browser.state().activeId && await wideInner(`${wideOther}/wide?run=1`);
     browser.endRun('run-wide', { close: true });
-    // A window too small for the page and the browser side by side: they share one place. The browser's key shows
-    // the browser there, not tucked away for want of room; another key shows the page, and the browser's key keeps
-    // count of its pages.
+    // Put at the side, then the window made too small for the page and the browser side by side: they share one
+    // place again. The page is on show and the browser's key keeps count of its pages; the key shows the browser
+    // there, another key the page. With room again the browser is back at the side.
     const [wideWidth, wideHeight] = window.getContentSize();
-    const wideKey = key => window.webContents.executeJavaScript(`document.querySelector('.pkey[data-view=${key}]').click(); true`);
+    await wideKey('browser');
+    await wideStands(wideWhole);
+    await wideDock('side');
+    const wideSideFirst = await wideStands(wideAside);
     window.setContentSize(980, wideHeight);
     const wideTucked = await until(() => browser.view().tucked === true, 5000);
     const wideCount = await window.webContents.executeJavaScript("(document.querySelector('.pkey[data-view=browser] em') || {}).textContent || ''");
     await wideKey('browser');
-    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown && now.width > 640; }, 5000);
+    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown && now.width > 640; }, 5000)
+      && (await widePlace()).dock === '';
     const wideInNarrow = await wideInner(`${wideOther}/wide?other=1`);
     await wideKey('home');
     const wideBack = await until(() => browser.view().tucked === true, 5000);
     window.setContentSize(wideWidth, wideHeight);
-    const wideRoom = await until(() => { const now = browser.view(); return now.tucked === false && now.shown; }, 5000);
-    steps.wideNarrow = wideTucked && Number(wideCount) > 0 && wideShownNarrow && wideInNarrow && wideBack && wideRoom
-      || JSON.stringify({ wideTucked, wideCount, wideShownNarrow, wideInNarrow, wideBack, wideRoom, view: browser.view() });
+    const wideRoom = await wideStands(wideAside);
+    await wideDock('page');
+    const wideEnd = await wideStands(wideWhole);
+    await wideKey('home');
+    steps.wideNarrow = wideSideFirst && wideTucked && Number(wideCount) > 0 && wideShownNarrow && wideInNarrow && wideBack && wideRoom && wideEnd
+      || JSON.stringify({ wideSideFirst, wideTucked, wideCount, wideShownNarrow, wideInNarrow, wideBack, wideRoom, wideEnd, place: await widePlace(), view: browser.view() });
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {
@@ -2299,7 +2344,7 @@ async function smokeBrowser(token) {
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
-    'wideAtLaunch', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow'].every(step => steps[step] === true);
+    'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow'].every(step => steps[step] === true);
   return steps;
 }
 
