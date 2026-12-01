@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ASSISTANT_WIDTH } from '../panes.js';
 import { reducedMotion } from '../groove/sound.js';
+import { hexColor } from '../titlebar.js';
 
 // 助手的位置: the side chat has room of its own. Opening it makes the window wider at the right (the desktop app,
 // desktop/assistant-room.cjs), so the page keeps its width and the chat comes out from behind it; closing it takes
@@ -14,6 +15,15 @@ import { reducedMotion } from '../groove/sound.js';
 //   base   (extra not 0) the window's inner width without the room: while the window moves, the chat's place is what
 //          the window has beyond it (assistant.css), so nothing has to be worked out frame by frame
 //   came   counts the arrivals that are shown: the pane plays its entrance when this changes (0: none to play)
+//
+// Two things keep the chat, and not the window's frame, the thing that comes out:
+// - The window is asked only once the chat's card is in the page and drawn (out of sight, in a place with no width).
+//   Putting the card there takes the page a moment the first time; a window that set off at once grew over an
+//   empty strip in the frame's colour, and the card turned up when the move was nearly over.
+// - A window that grows is always a frame or two ahead of the page drawn in it. For those frames the strip it has
+//   uncovered shows what lies behind the page: the document's own ground, and behind that the window's own colour.
+//   While the chat comes out both are the card's colour (the class below, and tint in desktop/assistant-room.cjs),
+//   so what leads the way is the card and not a strip of the frame.
 export const OPEN_MS = 312;
 export const CLOSE_MS = 234;
 export const CLOSE_WAIT = 78;
@@ -42,13 +52,36 @@ export function roomClass(room) {
 const bridge = () => (typeof window !== 'undefined' && window.dayjobDesktop?.assistantRoom) || null;
 export const canGrow = () => Boolean(bridge());
 
+// Once the page has drawn what was just put in it: two frames on. A window that draws no frames (hidden, minimized)
+// must not leave the chat waiting, so a short timer does as well.
+const DRAWN_MS = 120;
+function onceDrawn(work) {
+  let done = false;
+  const go = () => { if (done) return; done = true; clearTimeout(timer); work(); };
+  const timer = setTimeout(go, DRAWN_MS);
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  return () => { done = true; clearTimeout(timer); };
+}
+// The chat card's colour as '#RRGGBB', for the strip the growing window uncovers.
+const cardColor = () => hexColor(getComputedStyle(document.documentElement).getPropertyValue('--card')) || '';
+// The document's ground in the card's colour (assistant.css) while the chat comes out, and a moment longer, until
+// the page has surely caught up with the window.
+const COMING = 'asst-coming';
+const COMING_KEEP = 120;
+let comingOff = 0;
+function setComing(on) {
+  clearTimeout(comingOff);
+  if (on) document.documentElement.classList.add(COMING);
+  else comingOff = setTimeout(() => document.documentElement.classList.remove(COMING), COMING_KEEP);
+}
+
 // sideOpen: the side chat is open. measured(): called when the window has stopped moving, to read its width again.
 // Gives back the room (null without one) and whether the window is being moved for it right now (a ref: window
 // resizes during the move are the room's own and are not the page's business).
 export function useAssistantRoom(sideOpen, measured) {
   const [room, setRoom] = useState(null);
   const moving = useRef(false);
-  const state = useRef({ was: false, first: true, turn: 0, came: 0, timer: 0, room: null });
+  const state = useRef({ was: false, first: true, turn: 0, came: 0, timer: 0, room: null, wait: () => {} });
   const settle = useRef(measured);
   settle.current = measured;
   state.current.room = room;
@@ -62,6 +95,8 @@ export function useAssistantRoom(sideOpen, measured) {
     s.was = sideOpen;
     const turn = s.turn += 1;
     clearTimeout(s.timer);
+    s.wait();
+    s.wait = () => {};
     // Nothing is animated for a chat that was open already when the window loaded, or with motion reduced.
     const still = first || reducedMotion();
     const ask = bridge();
@@ -73,19 +108,28 @@ export function useAssistantRoom(sideOpen, measured) {
     const before = s.room;
 
     if (sideOpen) {
-      const came = still ? 0 : s.came += 1;
+      // The entrance is counted when the move starts, so what is on the card rises in step with it.
+      const arrive = () => (still ? 0 : s.came += 1);
       // A room that was on its way out keeps its base: the window is still partly out there.
       const base = before && before.extra ? before.base : window.innerWidth;
-      const inside = () => { if (still) rest({ phase: 'on', extra: 0, came }, 0); else { setRoom({ phase: 'in', extra: 0, came }); rest({ phase: 'on', extra: 0, came }, OPEN_MS); } };
-      if (!ask) { inside(); return; }
-      setRoom({ phase: 'in', extra: null, base, came });
-      ask(true, { instant: still }).then(reply => {
+      const inside = () => {
+        const came = arrive();
+        if (still) rest({ phase: 'on', extra: 0, came }, 0); else { setRoom({ phase: 'in', extra: 0, came }); rest({ phase: 'on', extra: 0, came }, OPEN_MS); }
+      };
+      const start = () => {
         if (!mine()) return;
-        const extra = Number(reply?.extra) || 0;
-        if (!(extra > 0)) { inside(); return; }
-        const grown = { extra, base: window.innerWidth + (Number(reply.delta) || 0) - extra, came };
-        if (reply.ms > 0) { setRoom({ phase: 'in', ...grown }); rest({ phase: 'on', ...grown }, reply.ms + SETTLE_MS); } else rest({ phase: 'on', ...grown }, 0);
-      }).catch(() => { if (mine()) inside(); });
+        if (!ask) { inside(); return; }
+        ask(true, { instant: still, color: cardColor() }).then(reply => {
+          if (!mine()) return;
+          const extra = Number(reply?.extra) || 0;
+          if (!(extra > 0)) { inside(); return; }
+          const grown = { extra, base: window.innerWidth + (Number(reply.delta) || 0) - extra, came: arrive() };
+          if (reply.ms > 0) { setRoom({ phase: 'in', ...grown }); rest({ phase: 'on', ...grown }, reply.ms + SETTLE_MS); } else rest({ phase: 'on', ...grown }, 0);
+        }).catch(() => { if (mine()) inside(); });
+      };
+      // The card goes into its place first, with no width yet; the window is asked once it is drawn.
+      setRoom({ phase: 'in', extra: null, base, came: before?.came || 0 });
+      if (still) start(); else s.wait = onceDrawn(start);
       return;
     }
 
@@ -103,7 +147,13 @@ export function useAssistantRoom(sideOpen, measured) {
       if (reply.ms > 0) { setRoom(leaving); rest(null, reply.ms + SETTLE_MS); } else rest(null, 0);
     }).catch(() => { if (mine()) inside(); });
   }, [sideOpen]);
-  useEffect(() => () => { clearTimeout(state.current.timer); }, []);
+  useEffect(() => () => { clearTimeout(state.current.timer); state.current.wait(); }, []);
+  const coming = Boolean(room && room.phase === 'in' && room.extra !== 0);
+  useLayoutEffect(() => {
+    if (!coming) return undefined;
+    setComing(true);
+    return () => setComing(false);
+  }, [coming]);
 
   return { room, moving };
 }

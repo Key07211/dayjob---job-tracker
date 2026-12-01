@@ -13,15 +13,20 @@
      grow    the window itself gets wider (desktop/assistant-room.cjs): the place is what the window has beyond its
              width without the chat (--room-base), so the page never changes size and nothing is worked out per frame
      inside  the window stays as it is: the place opens in it and the page gives way
-     pending the window was asked and has not answered yet */
+     pending the chat's card is in its place and the window has not answered yet. The place is worked out as for
+             grow from the first moment: the window may start to move before its answer is here, and a place with
+             no width then let the page take what the window had gained, so the page's own edge ran out to the
+             right with the window and jumped back. (In a window that does not grow this is no width, as it should be.) */
 .assistant-slot { --room-w: calc(360px + var(--bezel, 8px)); flex: none; width: var(--room-w); min-width: 0; margin-left: calc(-1 * var(--bezel, 8px)); overflow: hidden; display: flex; justify-content: flex-end; }
-.assistant-slot.pending { width: 0; }
-.assistant-slot.grow.in, .assistant-slot.grow.out { width: clamp(0px, calc(100vw - var(--room-base)), var(--room-w)); }
+.assistant-slot.pending, .assistant-slot.grow.in, .assistant-slot.grow.out { width: clamp(0px, calc(100vw - var(--room-base, 100vw)), var(--room-w)); }
 .assistant-slot.inside.in { animation: asst-slot-in 312ms cubic-bezier(.2, .8, .2, 1) both; }
 .assistant-slot.inside.out { animation: asst-slot-out 234ms cubic-bezier(.4, 0, .2, 1) 78ms both; }
 /* Going away, what is on the card goes first, then the card. */
 .assistant-slot.out .asst-main { animation: asst-leave 117ms ease-in both; }
 .assistant-slot.out .assistant-pane { pointer-events: none; }
+/* While the chat comes out, the strip the growing window uncovers ahead of the page shows the document's ground: it
+   takes the card's colour for that moment (room.js), so the card leads the way and not a strip of another colour. */
+:root.asst-coming { background: var(--card); }
 @keyframes asst-slot-in { from { width: 0; } }
 @keyframes asst-slot-out { to { width: 0; } }
 @keyframes asst-leave { to { opacity: 0; } }

@@ -58,7 +58,7 @@ const KEPT_PORT = 45871;
 let service;
 let window;
 const MIN_WIDTH = 960;
-const assistantRoom = createAssistantRoom({ win: () => window, areaOf: bounds => screen.getDisplayMatching(bounds).workArea });
+const assistantRoom = createAssistantRoom({ win: () => window, areaOf: bounds => screen.getDisplayMatching(bounds).workArea, tint: color => tintWindow(color) });
 let tray;
 let origin;
 let claude;
@@ -168,7 +168,7 @@ function setupIpc() {
   const handle = (channel, work) => ipcMain.handle(channel, (event, ...args) => { verifiedSender(event); return work(...args); });
   handle('dayjob:title-bar', colors => paintTitleBar(colors));
   // 助手的位置: the window grows to the right for the side chat and goes back when it closes (assistant-room.cjs).
-  handle('dayjob:assistant-room', (open, options) => assistantRoom.set(open === true, { instant: options?.instant === true }));
+  handle('dayjob:assistant-room', (open, options) => assistantRoom.set(open === true, { instant: options?.instant === true, color: HEX_COLOR.test(String(options?.color || '')) ? String(options.color) : '' }));
   handle('dayjob:browser-state', () => browser.state());
   handle('dayjob:browser-bounds', rect => browser.setBounds(rect));
   handle('dayjob:browser-open', url => browser.show(String(url)));
@@ -267,11 +267,20 @@ const TITLE_BAR = 32;
 const ownTitleBar = process.platform !== 'darwin';
 const FRAME_DAY = { color: '#DCEBF7', symbolColor: '#1E2B38' };
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+// The window's own colour: the frame's, as the page last asked for it.
+let frameColor = FRAME_DAY.color;
+// While the window grows for the assistant's side chat, the strip it uncovers takes the chat card's colour for a
+// moment (assistant-room.cjs); null gives the window the frame's colour back.
+function tintWindow(color) {
+  if (!window || window.isDestroyed()) return;
+  window.setBackgroundColor(color && HEX_COLOR.test(color) ? color : frameColor);
+}
 function paintTitleBar(colors) {
   const color = String(colors?.color || '');
   const symbolColor = String(colors?.symbolColor || '');
   if (!HEX_COLOR.test(color) || !HEX_COLOR.test(symbolColor) || !window || window.isDestroyed()) return false;
   // The window's own colour shows for an instant before a frame is drawn (at the start, while it is resized).
+  frameColor = color;
   window.setBackgroundColor(color);
   if (ownTitleBar) window.setTitleBarOverlay({ color, symbolColor, height: TITLE_BAR });
   return true;

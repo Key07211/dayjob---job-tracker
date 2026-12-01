@@ -5,7 +5,7 @@ import { ASSISTANT_WIDTH, SIDE_MIN_WINDOW, panesFor } from '../src/dayjob/panes.
 import { roomClass, widthFor } from '../src/dayjob/assistant/room.js';
 import { createHorn } from '../src/dayjob/assistant/horn.js';
 
-const { ROOM, OPEN_MS, CLOSE_MS, CLOSE_WAIT, bezier, planOpen, planClose, createAssistantRoom } = createRequire(import.meta.url)('../desktop/assistant-room.cjs');
+const { ROOM, OPEN_MS, CLOSE_MS, CLOSE_WAIT, TINT_KEEP, bezier, planOpen, planClose, createAssistantRoom } = createRequire(import.meta.url)('../desktop/assistant-room.cjs');
 
 // 助手的位置: the side chat has room of its own. Opening it makes the window wider at the right by the chat's width
 // (and the gap beside it), so the page keeps its width; closing it takes the window back.
@@ -85,8 +85,9 @@ function stage({ bounds = { x: 100, y: 40, width: 1440, height: 900 }, area = AR
     }
     time = end;
   };
-  const room = createAssistantRoom({ win: () => window, areaOf: () => area, timers, now: () => time });
-  return { window, room, pass, pending: () => jobs.size };
+  const tints = [];
+  const room = createAssistantRoom({ win: () => window, areaOf: () => area, tint: color => tints.push(color), timers, now: () => time });
+  return { window, room, pass, tints, pending: () => jobs.size };
 }
 
 test('opening grows the window a step at a time to the room\'s width, and closing brings it back', () => {
@@ -147,6 +148,38 @@ test('with motion reduced the window is there at once', () => {
   assert.deepEqual([window.bounds.width, window.moves.length, pending()], [1440 + ROOM, 1, 0]);
   assert.deepEqual(room.set(false, { instant: true }), { extra: ROOM, delta: ROOM, ms: 0 });
   assert.deepEqual([window.bounds.width, room.state()], [1440, null]);
+});
+
+// The strip a growing window uncovers ahead of the page shows the window's own colour: the frame's. So the frame
+// seemed to run out to the right ahead of the chat. While it grows the window is given the card's colour instead.
+test('while the window grows it wears the chat card\'s colour, and has its own back a moment after', () => {
+  const { room, pass, tints, pending } = stage();
+  room.set(true, { color: '#FFFFFF' });
+  assert.deepEqual(tints, ['#FFFFFF'], 'before the first step');
+  pass(OPEN_MS + 20);
+  assert.deepEqual(tints, ['#FFFFFF'], 'kept until the page has caught up');
+  pass(TINT_KEEP);
+  assert.deepEqual([tints, pending()], [['#FFFFFF', null], 0]);
+  // Shrinking uncovers nothing: no colour is put on.
+  room.set(false);
+  pass(CLOSE_WAIT + CLOSE_MS + 20);
+  assert.deepEqual(tints, ['#FFFFFF', null]);
+
+  // Closed on its way out: its own colour at once. Reduced motion, or no colour given: never tinted.
+  const quick = stage();
+  quick.room.set(true, { color: '#2D2925' });
+  quick.pass(100);
+  quick.room.set(false);
+  assert.deepEqual(quick.tints, ['#2D2925', null]);
+  quick.pass(CLOSE_WAIT + CLOSE_MS + TINT_KEEP + 50);
+  assert.deepEqual([quick.tints, quick.pending()], [['#2D2925', null], 0]);
+  const still = stage();
+  still.room.set(true, { instant: true, color: '#FFFFFF' });
+  assert.deepEqual(still.tints, []);
+  const plain = stage();
+  plain.room.set(true);
+  plain.pass(OPEN_MS + TINT_KEEP + 50);
+  assert.deepEqual(plain.tints, []);
 });
 
 test('a maximized window does not move; one maximized while the chat was open gives the room back once it is normal again', () => {

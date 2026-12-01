@@ -14,6 +14,8 @@ const OPEN_MS = 312;
 const CLOSE_MS = 234;
 const CLOSE_WAIT = 78;
 const STEP_MS = 12;
+// How long after the window has stopped the strip it uncovered keeps the chat's colour (see tint below).
+const TINT_KEEP = 120;
 
 // A CSS cubic-bezier(x1, y1, x2, y2), as a function of time 0..1.
 function bezier(x1, y1, x2, y2) {
@@ -58,14 +60,20 @@ function planClose({ bounds, room, minWidth = 0, blocked = false }) {
 
 // One window's room. win(): the BrowserWindow or null; areaOf(bounds): its screen's work area. The window's least
 // width is asked of the window itself each time.
+//
+// tint(color | null): a window that grows is always a frame or two ahead of the page drawn in it, and the strip it
+// has uncovered shows the window's own colour until the page catches up. That colour is the frame's, so the frame
+// seemed to shoot out to the right ahead of the chat. While the window grows, the strip is given the chat card's
+// colour instead (the page says which), so what comes out is the card; null gives the window its own colour back.
 //   set(open, { instant }) gives back { extra, delta, ms }:
 //     extra  how much wider the window is with the chat open (0: the window does not move, make room inside it)
 //     delta  how much of that is still to come (opening) or to go (closing)
 //     ms     how long the move takes from now
-function createAssistantRoom({ win, areaOf, timers = { setInterval, clearInterval, setTimeout, clearTimeout }, now = () => Date.now() }) {
+function createAssistantRoom({ win, areaOf, tint = () => {}, timers = { setInterval, clearInterval, setTimeout, clearTimeout }, now = () => Date.now() }) {
   let room = null;      // { extra, shift, x, open: { x, width }, closed: { x, width }, state: 'opening' | 'open' | 'closing' }
   let owed = 0;         // closed while the window was maximized: it gives the room back when it is a normal window again
   let move = null;      // { wait, tick }
+  let tinted = null;    // the timer that takes the chat's colour off the window again
 
   const alive = () => { const window = win(); return window && !window.isDestroyed() ? window : null; };
   const least = window => Number(window.getMinimumSize?.()[0]) || 0;
@@ -95,25 +103,36 @@ function createAssistantRoom({ win, areaOf, timers = { setInterval, clearInterva
     if (wait > 0 && ms > 0) move.wait = timers.setTimeout(start, wait); else start();
   }
 
-  function open({ instant = false } = {}) {
+  const untint = () => { timers.clearTimeout(tinted); tinted = null; tint(null); };
+  // Out to its full width: the strip keeps the chat's colour until the page has surely caught up.
+  function out(window, ms, color) {
+    timers.clearTimeout(tinted);
+    tinted = null;
+    if (ms > 0 && color) tint(color);
+    go(window, room.open, { ms, ease: EASE_OUT, done: () => {
+      if (room) room.state = 'open';
+      if (ms > 0 && color) tinted = timers.setTimeout(untint, TINT_KEEP);
+    } });
+  }
+
+  function open({ instant = false, color = '' } = {}) {
     const window = alive();
     if (!window) return { extra: 0, delta: 0, ms: 0 };
     const bounds = window.getBounds();
     if (room && room.state !== 'closing') return { extra: room.extra, delta: Math.max(0, room.open.width - bounds.width), ms: 0 };
+    const ms = instant ? 0 : OPEN_MS;
     if (room) {
       // Asked for again while it was going away: back out to where it was.
       room.state = 'opening';
-      const ms = instant ? 0 : OPEN_MS;
       const delta = Math.max(0, room.open.width - bounds.width);
-      go(window, room.open, { ms, ease: EASE_OUT, done: () => { if (room) room.state = 'open'; } });
+      out(window, ms, color);
       return { extra: room.extra, delta, ms };
     }
     const plan = planOpen({ bounds, area: areaOf(bounds), blocked: blocked(window) });
     if (!plan) return { extra: 0, delta: 0, ms: 0 };
     owed = 0;
     room = { extra: plan.extra, shift: plan.shift, x: plan.to.x, open: plan.to, closed: { x: bounds.x, width: bounds.width }, state: 'opening' };
-    const ms = instant ? 0 : OPEN_MS;
-    go(window, plan.to, { ms, ease: EASE_OUT, done: () => { if (room) room.state = 'open'; } });
+    out(window, ms, color);
     return { extra: plan.extra, delta: plan.extra, ms };
   }
 
@@ -122,6 +141,8 @@ function createAssistantRoom({ win, areaOf, timers = { setInterval, clearInterva
     if (!window || !room) return { extra: 0, delta: 0, ms: 0 };
     if (room.state === 'closing') return { extra: room.extra, delta: 0, ms: 0 };
     const bounds = window.getBounds();
+    // A window that shrinks uncovers nothing: it has its own colour again at once.
+    if (tinted !== null || room.state === 'opening') untint();
     if (blocked(window)) {
       stop();
       owed = room.extra;
@@ -153,4 +174,4 @@ function createAssistantRoom({ win, areaOf, timers = { setInterval, clearInterva
   };
 }
 
-module.exports = { ROOM, OPEN_MS, CLOSE_MS, CLOSE_WAIT, bezier, planOpen, planClose, createAssistantRoom };
+module.exports = { ROOM, OPEN_MS, CLOSE_MS, CLOSE_WAIT, TINT_KEEP, bezier, planOpen, planClose, createAssistantRoom };
