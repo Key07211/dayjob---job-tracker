@@ -183,7 +183,7 @@ export function guideSteps({ browser = true } = {}) {
       id: 'assistant', target: ['.sidebar-foot .assistant-card'],
       title: ['我就住在这里', 'This is where I live'],
       say: [
-        { text: ['点“小对话”，我在窗口右边陪着你；点“全屏”，整页都用来聊。对话默认不保存，想留下的点“保留这段对话”。', 'Click “Side chat” and I stay at the right of the window; click “Full page” to give the conversation the whole page. Conversations are not saved unless you click “Keep”.'] },
+        { text: ['点“小对话”，窗口向右变宽一块，我在那里陪着你，页面不会被挤窄；点“全屏”，整页都用来聊。对话默认不保存，想留下的点“保留这段对话”。', 'Click “Side chat” and the window grows at the right to make room for me, so the page is not squeezed; click “Full page” to give the conversation the whole page. Conversations are not saved unless you click “Keep”.'] },
         { text: ['现在还找不到 Claude Code，所以我暂时回答不了。装好并登录它，或者到“设置 → 助手”改用 Claude API。', 'Claude Code was not found, so I cannot answer yet. Install it and sign in, or switch to the Claude API under Settings → Assistant.'], state: 'no-cli' },
         { text: ['还没有 Anthropic API key，所以我暂时回答不了。到“设置 → API key”添加一把，或者到“设置 → 助手”改用 Claude Code。', 'There is no Anthropic API key yet, so I cannot answer yet. Add one under Settings → API key, or switch to Claude Code under Settings → Assistant.'], state: 'no-key' },
       ],
