@@ -8,6 +8,7 @@ import { posting } from '../server/jobs/normalize.mjs';
 import { fixture } from './helpers.mjs';
 import { HELPER_SYSTEM, HELPER_TOOLS } from '../server/assistant/helper.mjs';
 import { createApiEngine } from '../server/assistant/engine-api.mjs';
+import { SYSTEM_PROMPT } from '../server/assistant/prompt.mjs';
 
 // 跑腿 and 长列表: the main model plans, a helper model fills in, Dayjob's code checks; and a long list answers with
 // its closest options. No model is called: the engines are stand-ins that play their part.
@@ -154,6 +155,15 @@ test('browser_check_plan reads the form itself and says only what differs; its v
   assert.match(last(engines).value.error, /nothing to fill in/);
 });
 
+test('the steps for applying put the helper first: a form goes to browser_fill_plan before any other filling tool', () => {
+  const step = SYSTEM_PROMPT.split('\n').find(line => line.startsWith('5. '));
+  assert.match(step, /your first filling call is browser_fill_plan\. Not browser_answers/);
+  assert.match(step, /On the form's next page, write a new plan/);
+  // The helper comes before the words about answering the fields oneself, which hold only without it.
+  assert.ok(step.indexOf('your first filling call is browser_fill_plan') < step.indexOf('Without browser_fill_plan among your tools, you fill in yourself'));
+  assert.ok(step.indexOf('Without browser_fill_plan among your tools') < step.indexOf('browser_answers takes every field'));
+});
+
 test('with the helper model off, the plan tools are not offered and cannot be called', async t => {
   const browser = fakeBrowser({ values: () => FORM() });
   const { app, chat, call, engines } = await start({ browser });
@@ -161,11 +171,14 @@ test('with the helper model off, the plan tools are not offered and cannot be ca
   assert.equal((await call('/api/assistant')).body.settings.helper, 'claude-haiku-5-5', 'on by default');
   await chat('hello');
   assert.ok(engines['claude-cli'].sent.at(-1).tools.some(tool => tool.name === 'browser_check_plan'));
+  // While the helper is on, every message says so, and that a form goes to browser_fill_plan first.
+  assert.match(engines['claude-cli'].sent.at(-1).text, /<dayjob_note>[\s\S]*Helper model: on\. When you fill in a form, browser_fill_plan comes first[\s\S]*<\/dayjob_note>/);
   assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'off' } })).body.helper, 'off');
   assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'claude-opus-5-5' } })).status, 400);
   await chat('hello again');
   const offered = engines['claude-cli'].sent.at(-1).tools.map(tool => tool.name);
   assert.ok(!offered.includes('browser_check_plan') && !offered.includes('browser_fill_plan'));
+  assert.doesNotMatch(engines['claude-cli'].sent.at(-1).text, /Helper model/);
   assert.ok(!(await call('/api/assistant')).body.tools.some(tool => tool.name.endsWith('_plan')));
   await chat(`call:browser_check_plan ${JSON.stringify(PLAN)}`);
   assert.equal(last(engines).value.error, 'There is no tool named browser_check_plan.');

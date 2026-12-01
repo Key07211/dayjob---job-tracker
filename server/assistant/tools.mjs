@@ -708,7 +708,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
     {
       name: 'browser_answers', tier: 'browser', view: 'browser',
-      description: 'Answer several fields of a form in one call: the quick way to fill a form in, since every other tool answers one field a call. Give each field\'s ref with its '
+      description: 'Answer several fields of a form in one call. With browser_fill_plan among your tools, a form\'s fields go into a plan for that tool first, and this one is for what its '
+        + 'check then lists; without it, this is the quick way to fill a form in, since every other tool answers one field a call. Give each field\'s ref with its '
         + 'answer, and Dayjob answers each the way its kind takes it, in the order given: a textbox gets value typed in, in place of what is there; a dropdown (select, opens-list, '
         + 'suggests-list) gets the option that reads like value chosen, just as browser_select does it; a checkbox or radio button is set with checked, on the ref of the option '
         + 'itself (a radio button only takes true). Up to 40 answers a call. The result lists every field with what it holds now (value, or checked), or with an error that says '
