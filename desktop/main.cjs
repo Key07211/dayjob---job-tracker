@@ -450,16 +450,18 @@ const BUTTON_UPLOAD_PAGE = kind => `<!doctype html><html lang="en"><head><meta c
 <body><h1>Apply for Data Analyst</h1><form action="/applied" method="get"><label>First name <input id="first" name="first" required></label>
 <div class="field"><p>Upload your résumé*</p><div id="zone"><p>Drag and drop your résumé</p><p>or</p><button id="browse" type="button">Browse for résumé</button><p>PDF or DOCX, up to 2 MB</p></div><p id="shown"></p></div>
 <div class="field"><p>Transcript (optional)</p><div><button id="browse2" type="button">Upload</button></div><p id="shown2"></p></div>
-<p id="got"></p><p id="got2"></p><p id="asked">0</p><button>Send application</button></form>
+<div class="field"><p>Cover letter</p><p>Be sure to include an updated cover letter</p><div><button id="browse3" type="button">Upload cover letter</button></div><p id="shown3"></p></div>
+<p id="got"></p><p id="got2"></p><p id="got3"></p><p id="asked">0</p><button>Send application</button></form>
 <script>const kind = '${kind}';
 const take = async (file, got, shown) => { document.getElementById(got).textContent = file.name + '|' + file.size + '|' + (await file.text()).slice(0, 8); document.getElementById(shown).textContent = file.name; };
 const ask = (got, shown) => () => { document.getElementById('asked').textContent = String(Number(document.getElementById('asked').textContent) + 1);
   if (kind === 'closed') return;
   const input = document.createElement('input'); input.type = 'file'; input.addEventListener('change', () => { if (input.files[0]) take(input.files[0], got, shown); }); input.click(); };
-if (kind === 'zone') { document.getElementById('browse').remove(); document.getElementById('browse2').closest('.field').remove();
+if (kind === 'zone') { document.getElementById('browse').remove(); document.getElementById('browse2').closest('.field').remove(); document.getElementById('browse3').closest('.field').remove();
   const zone = document.getElementById('zone'); zone.addEventListener('dragover', event => event.preventDefault());
   zone.addEventListener('drop', event => { event.preventDefault(); const file = event.dataTransfer.files[0]; if (file) take(file, 'got', 'shown'); });
-} else { document.getElementById('browse').addEventListener('click', ask('got', 'shown')); document.getElementById('browse2').addEventListener('click', ask('got2', 'shown2')); }</script></body></html>`;
+} else { document.getElementById('browse').addEventListener('click', ask('got', 'shown')); document.getElementById('browse2').addEventListener('click', ask('got2', 'shown2'));
+  document.getElementById('browse3').addEventListener('click', ask('got3', 'shown3')); }</script></body></html>`;
 
 // Questions with choices, drawn the ways application forms draw them: the real radio button see-through and stretched
 // over its own label; shrunk to a dot beside a label that stands in for it; lying under a picture of itself; and a
@@ -1588,6 +1590,15 @@ async function smokeBrowser(token) {
     const transcriptByChooser = await call('transcript');
     steps.transcriptByChooser = transcriptByChooser.uploaded.transcripts[0]?.name === 'Smoke Transcript.pdf' && /own upload button/.test(transcriptByChooser.uploaded.through || '')
       && (await wrote(buttonPage, 'got2')) === `Smoke Transcript.pdf|${pdf('one').length}|%PDF-1.4` && (await wrote(buttonPage, 'got')) === resumeGot;
+    // The cover letter goes the same way, through the button that names it, as the PDF Dayjob makes; the other
+    // two files stay where they are, and a second go finds the letter's name on the page and adds nothing.
+    const letterWords = 'Dear Button Co team,\n\nI build dashboards that people use every week.\n\nSmoke Tester';
+    const letterByChooser = await browser.agent('letter', { text: letterWords }, { by: 'assistant' });
+    const askedAfterLetter = await wrote(buttonPage, 'asked');
+    steps.letterByChooser = letterByChooser.letter.as === 'file' && letterByChooser.letter.file === 'Cover Letter - Smoke Tester.pdf' && letterByChooser.letter.field === 'Upload cover letter'
+      && /own upload button/.test(letterByChooser.letter.through || '') && !letterByChooser.check && /^Cover Letter - Smoke Tester\.pdf\|\d+\|%PDF-/.test(await wrote(buttonPage, 'got3'))
+      && (await wrote(buttonPage, 'got')) === resumeGot && (await wrote(buttonPage, 'got2')) === `Smoke Transcript.pdf|${pdf('one').length}|%PDF-1.4`
+      && (await browser.agent('letter', { text: letterWords }, { by: 'assistant' }).then(() => 200, error => error.status)) === 409 && (await wrote(buttonPage, 'asked')) === askedAfterLetter;
     const handedNow = handedFolders().filter(name => !handedBefore.includes(name));
     // A page that only takes a file dropped on it: the file is dropped there, and counts once its name shows.
     await call('open', { url: `${base}/upload-zone` });
@@ -1605,8 +1616,13 @@ async function smokeBrowser(token) {
       && closedFill.transcript?.reason === 'by-hand' && closedFill.transcript.needed === false && /go on without it/.test(closedFill.transcript.note || '')
       && closedFill.filled.some(item => item.key === 'firstName') && closedFill.submitted === false && closedPage.getURL().startsWith(`${base}/upload-closed`)
       && (await wrote(closedPage, 'got')) === '';
+    // The letter's button cannot be answered either: whoever asked is told which button the user presses, and that
+    // a form that does not require a letter can go on without it.
+    const letterHandOver = await browser.agent('letter', { text: letterWords }, { by: 'assistant' }).then(() => '', error => `${error.status} ${error.message}`);
+    steps.letterByHand = letterHandOver.startsWith('409 ') && letterHandOver.includes('click “Upload cover letter” in the Dayjob window and choose “Cover Letter - Smoke Tester.pdf”')
+      && /go on without it/.test(letterHandOver) && (await wrote(closedPage, 'got3')) === '';
     browser.command('closeAll');
-    steps.uploadCopiesCleared = handedNow.length === 2 && !handedFolders().some(name => handedNow.includes(name));
+    steps.uploadCopiesCleared = handedNow.length === 3 && !handedFolders().some(name => handedNow.includes(name));
     for (const item of transcriptList) await send(`/api/transcripts/${item.id}`, 'DELETE');
     steps.transcriptsGone = !fs.existsSync(path.join(dataDir, 'transcripts', 'Smoke Transcript.pdf')) && !fs.existsSync(path.join(dataDir, 'transcripts', 'Put By Hand.pdf'));
     await send(`/api/resumes/${kept.id}`, 'DELETE');
@@ -2336,7 +2352,7 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'uploadByDrop', 'uploadByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',

@@ -2741,7 +2741,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       return { status, site: loginSite(url) || host(url), ...(put?.set ? { boxes: put.boxes } : {}), page: info(tab) };
     },
     // A cover letter the assistant wrote goes into the form: as a PDF (or a text file) into the form's cover letter
-    // upload, else as text into its cover letter box. attached: true, or false with why (no-field, already, type, failed).
+    // upload, else as a PDF through the page's own button for it where the form has no file field until that is
+    // pressed (see giveFile), else as text into its cover letter box.
     async letter({ text }, context) {
       const tab = mine(context);
       await reveal(context);
@@ -2757,10 +2758,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const upload = pickFileField(uploads, 'coverLetter');
       const boxes = (await scanForm(tab, roots, name)).filter(field => field.type === 'textarea' && keyFor(field) === 'coverLetter');
       const box = boxes.find(field => !field.filled) || boxes[0];
+      const profile = getProfile() || {};
+      const who = [profile.firstName, profile.lastName].map(part => String(part || '').trim()).filter(Boolean).join(' ');
+      const base = `Cover Letter${who ? ` - ${who}` : ''}`.replace(/[\\/:*?"<>|]+/g, ' ');
       if (upload && !upload.filled) {
-        const profile = getProfile() || {};
-        const who = [profile.firstName, profile.lastName].map(part => String(part || '').trim()).filter(Boolean).join(' ');
-        const base = `Cover Letter${who ? ` - ${who}` : ''}`.replace(/[\\/:*?"<>|]+/g, ' ');
         const kinds = [{ name: `${base}.pdf`, mime: 'application/pdf', make: () => letterPdf(text, base) },
           { name: `${base}.txt`, mime: 'text/plain', make: async () => Buffer.from(text, 'utf8') }];
         const kind = kinds.find(item => acceptsFile(upload.accept, item));
@@ -2773,12 +2774,26 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           return { notice, letter: { as: 'file', file: kind.name, field: fieldName(upload) || 'Cover letter' }, page: info(tab) };
         }
       }
+      // No field for it: a button of the page's own may ask for the file, as for a resume (“Upload cover letter”
+      // in a dialog that makes its file field only when that is pressed).
+      const spot = upload ? null : await uploadSpot(tab, 'coverLetter', false);
+      if (spot) {
+        let data;
+        try { data = await letterPdf(text, base); } catch (error) { fail(502, `The letter could not be made into a file: ${error.message}`); }
+        const file = { name: `${base}.pdf`, mime: 'application/pdf', data: Buffer.from(data) };
+        const field = spot.name || 'Cover letter';
+        const done = await taken(tab, () => giveFile(tab, spot, [file]));
+        if (done.attached) return { notice, letter: { as: 'file', file: file.name, field, ...viaOf(done) }, ...(done.shown === false ? { check: NOT_SHOWN } : {}), page: info(tab) };
+        if (done.reason === 'already') fail(409, `The page already shows “${file.name}”. Ask the user to remove it in the Dayjob window if another letter should go there.`);
+        // A box for the letter's text is the next best place; without one the user chooses the file.
+        if (!box) fail(409, byHand({ button: spot.ref ? spot.name : '', needed: neededFile(spot, 'coverLetter') }, file.name, 'cover letter'));
+      }
       if (box) {
         await inFrame(tab, roots[box.frame], name, 'fill', [{ index: box.index, value: text }]);
         return { notice, letter: { as: 'text', field: fieldName(box) || 'Cover letter', replaced: Boolean(box.filled) }, page: info(tab) };
       }
       if (upload?.filled) fail(409, `“${fieldName(upload) || 'Cover letter'}” already has a file. Ask the user to remove it in the Dayjob window if another letter should go there.`);
-      return fail(409, 'This form has no place for a cover letter: no upload and no text box that asks for one. If a question asks for a letter or a note in other words, type it there with browser_type.');
+      return fail(409, 'This form has no place for a cover letter: no upload, no upload button and no text box that asks for one. If a question asks for a letter or a note in other words, type it there with browser_type.');
     },
     // 读岗位. Dayjob reads job pages itself, for what "Add to Dayjob" would save, so that a job's description goes
     // from its page into Dayjob without passing through the model. items: [{ url } | { ref } | {}]: a job's link,
