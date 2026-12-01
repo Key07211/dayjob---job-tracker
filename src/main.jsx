@@ -19,6 +19,7 @@ import { AssistantCard } from './dayjob/assistant/AssistantCard.jsx';
 import { AssistantPane } from './dayjob/assistant/AssistantPane.jsx';
 import { runResult } from './dayjob/run-outcome.js';
 import { assistant, onAssistantEffect, useAssistant } from './dayjob/assistant/store.js';
+import { canGrow, roomClass, useAssistantRoom, widthFor } from './dayjob/assistant/room.js';
 import { Guide } from './dayjob/guide/Guide.jsx';
 import { guide, useGuide } from './dayjob/guide/store.js';
 import { PianoNav } from './dayjob/groove/PianoNav.jsx';
@@ -151,8 +152,14 @@ function App() {
   // Who stands where (panes.js): the page or the browser in its place, then the assistant's side chat, then the
   // browser when it is at the side. The assistant as a full page stands where the view does; when the browser takes
   // the page instead, the chat goes to the side so it stays in sight.
-  const { assistantFull, assistantOpen, beside, canSide, docked, tight, folded, wide, width, minPane, maxPane } = panesFor({
-    windowWidth, browserOpen, browserDocked, browserFolded, chatOpen: chat.open, chatForm: chat.form, paneWidth });
+  // 助手的位置 (assistant/room.js): the side chat's room is the window's, not the page's. With the window grown for
+  // it, everything else is laid out as in the window without it, so nothing folds or changes size as it comes and goes.
+  const layout = across => panesFor({ windowWidth: across, browserOpen, browserDocked, browserFolded, chatOpen: chat.open, chatForm: chat.form, paneWidth });
+  const sideOpen = layout(windowWidth).assistantOpen;
+  const { room, moving } = useAssistantRoom(sideOpen, () => setWindowWidth(window.innerWidth));
+  const { assistantFull, assistantOpen, beside, canSide, docked, tight, folded, wide, width, minPane, maxPane } = layout(widthFor({ windowWidth, room, sideOpen, hopeful: canGrow() }));
+  // Going away, the chat stays in its place until it is out of sight; not when it only moved to the whole page.
+  const chatLeaving = room?.phase === 'out' && !chat.open;
   // A browser at the side lost its room (the window was made smaller, or the chat opened): the page is on show and
   // the browser works on unseen. One the user brings forward, or takes back from the side, stays forward.
   const before = useRef({ tight: false, open: browserOpen, docked: browserDocked });
@@ -217,10 +224,11 @@ function App() {
   useEffect(() => { void reload(); }, [reload]);
   useEffect(() => { keep(sessionStorage, 'dayjob-view', view); }, [view]);
   useEffect(() => {
-    const resize = () => setWindowWidth(window.innerWidth);
+    // While the window moves to make the chat's room or take it back, its width is not the page's business.
+    const resize = () => { if (!moving.current) setWindowWidth(window.innerWidth); };
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
-  }, []);
+  }, [moving]);
 
   // Poll quickly while a run is in progress, slowly otherwise.
   const busy = Boolean(status?.scheduler?.running || status?.scheduler?.scoringBatch);
@@ -515,8 +523,13 @@ function App() {
             </>
           )}
         </div>
-        {/* The side chat stands left of a browser at the side: that browser is the one at the window's edge. */}
-        {assistantOpen ? <AssistantPane form="side" onForm={assistant.setForm} onClose={() => assistant.setForm('closed')} openItem={openItem} browser={browser} /> : null}
+        {/* The side chat stands left of a browser at the side: that browser is the one at the window's edge. Its place
+            is a slot of its own, which the chat comes out into and goes back from (assistant/room.js). */}
+        {assistantOpen || room?.phase === 'out' ? (
+          <div className={`assistant-slot${roomClass(room)}`} style={room?.base ? { '--room-base': `${room.base}px` } : undefined}>
+            {assistantOpen || chatLeaving ? <AssistantPane form="side" arrival={room?.came || 0} onForm={assistant.setForm} onClose={() => assistant.setForm('closed')} openItem={openItem} browser={browser} /> : null}
+          </div>
+        ) : null}
         {browserOpen ? (
           <>
             {!wide && !folded ? <div className="pane-resizer" role="separator" aria-orientation="vertical" aria-label={t('拖动调整浏览器宽度', 'Drag to resize the browser')} tabIndex={0}

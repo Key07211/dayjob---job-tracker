@@ -6,6 +6,31 @@
 .assistant-pane { width: 360px; flex-shrink: 0; min-height: 0; display: flex; background: var(--card); border-left: 1px solid var(--line); }
 .asst-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
+/* 助手的位置 (room.js): the side chat's place. The chat is held at its right edge and whatever does not fit is cut off
+   at the left, so as the place opens the card comes out from behind the page, and goes back behind it as it closes.
+   At rest the place is the chat and the gap between it and the page (which the negative margin takes back from the
+   row's own gap, so an empty place takes nothing at all).
+     grow    the window itself gets wider (desktop/assistant-room.cjs): the place is what the window has beyond its
+             width without the chat (--room-base), so the page never changes size and nothing is worked out per frame
+     inside  the window stays as it is: the place opens in it and the page gives way
+     pending the chat's card is in its place and the window has not answered yet. The place is worked out as for
+             grow from the first moment: the window may start to move before its answer is here, and a place with
+             no width then let the page take what the window had gained, so the page's own edge ran out to the
+             right with the window and jumped back. (In a window that does not grow this is no width, as it should be.) */
+.assistant-slot { --room-w: calc(360px + var(--bezel, 8px)); flex: none; width: var(--room-w); min-width: 0; margin-left: calc(-1 * var(--bezel, 8px)); overflow: hidden; display: flex; justify-content: flex-end; }
+.assistant-slot.pending, .assistant-slot.grow.in, .assistant-slot.grow.out { width: clamp(0px, calc(100vw - var(--room-base, 100vw)), var(--room-w)); }
+.assistant-slot.inside.in { animation: asst-slot-in 312ms cubic-bezier(.2, .8, .2, 1) both; }
+.assistant-slot.inside.out { animation: asst-slot-out 234ms cubic-bezier(.4, 0, .2, 1) 78ms both; }
+/* Going away, what is on the card goes first, then the card. */
+.assistant-slot.out .asst-main { animation: asst-leave 117ms ease-in both; }
+.assistant-slot.out .assistant-pane { pointer-events: none; }
+/* While the chat comes out, the strip the growing window uncovers ahead of the page shows the document's ground: it
+   takes the card's colour for that moment (room.js), so the card leads the way and not a strip of another colour. */
+:root.asst-coming { background: var(--card); }
+@keyframes asst-slot-in { from { width: 0; } }
+@keyframes asst-slot-out { to { width: 0; } }
+@keyframes asst-leave { to { opacity: 0; } }
+
 /* Full page: the assistant stands where the view does, the browser still beside it. The kept conversations get a
    column of their own while there is room for it; below that they fold back behind the header's button. */
 .main.assistant-full .main-view { flex: 1; min-width: 0; padding: 0; overflow: hidden; scrollbar-gutter: auto; display: flex; }
@@ -210,7 +235,7 @@
 .assistant-pane:has(.asst-mode.takeover) .asst-compose { border-color: var(--step-hi); }
 
 @media (prefers-reduced-motion: reduce) {
-  .asst-dots b, .asst-confirm { animation: none !important; }
+  .asst-dots b, .asst-confirm, .assistant-slot, .assistant-slot .asst-main { animation: none !important; }
   .assistant-card, .assistant-card-forms button, .asst-compose, .asst-send, .asst-history-fold svg { transition: none; }
 }
 
