@@ -516,7 +516,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     'no-form': ['There is no login form on this page. You may be signed in already: read the page.', (site => [`${site} 这一页不需要登录`, `No sign-in needed on this page of ${site}`])],
     'no-saved': ['The password vault has no sign-in for this site. Ask the user to sign in themselves in the Dayjob window (Dayjob then offers to keep the password), and to tell you when they are in.', (site => [`密码保管里没有 ${site} 的登录`, `The vault has no sign-in for ${site}`])],
     locked: ['The saved passwords are waiting for the vault password. Ask the user to open the vault in the Dayjob window, or to sign in themselves.', (() => ['密码保管还没打开', 'The vault is not open yet'])],
-    failed: ['Dayjob already sent the saved sign-in for this site and the login form came back, so it is not tried again. Ask the user to sign in themselves in the Dayjob window; the saved password may be out of date.', (site => [`${site} 登录没有成功，不再重试`, `The sign-in to ${site} did not go through; not trying again`])],
+    failed: ['Dayjob already sent the saved sign-in for this site and the login form came back, so it is not tried again. When the page says the password or the sign-in is wrong (and nothing else stands in the way: no captcha, no locked account, no code), the saved password is out of date: have the site reset it with browser_reset_sign_in, starting at the site\'s "Forgot password" link. Otherwise ask the user to sign in themselves in the Dayjob window.', (site => [`${site} 登录没有成功，不再重试`, `The sign-in to ${site} did not go through; not trying again`])],
     unavailable: ['Dayjob cannot sign in on this page (saved sign-ins are only used on https pages). Ask the user to sign in themselves in the Dayjob window.', (() => ['这一页没法代为登录', 'Cannot sign in on this page'])],
   };
   // 注册新账户: how asking Dayjob to set a new account's password went, for the model and for the chat.
@@ -526,10 +526,38 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     'no-form': ['This page has no form with a password box. Find the site\'s sign-up form first (often a "Create account" or "Sign up" link) and read the page again.', (site => [`${site} 这一页没有注册表单`, `No sign-up form on this page of ${site}`])],
     login: ['The form on this page signs in to an account; it does not create one. Use browser_sign_in here, or find the site\'s sign-up form.', (site => [`${site} 这一页是登录，不是注册`, `This page of ${site} signs in; it does not sign up`])],
     'no-username': ['The form\'s email or user name is still empty. Fill it in first (browser_type, with the email from the application profile), then call this again.', (() => ['要先填好邮箱或用户名', 'The email or user name comes first'])],
-    'has-account': ['The vault already has a sign-in for this site with that email or user name, so there is an account already. Do not create another: go to the site\'s login page and call browser_sign_in. If that fails, the user signs in themselves or resets the password.',
+    'has-account': ['The vault already has a sign-in for this site with that email or user name, so there is an account already. Do not create another: go to the site\'s login page and call browser_sign_in. If the site refuses that sign-in, have it reset the password with browser_reset_sign_in.',
       (site => [`密码保管里已经有 ${site} 的这个账户`, `The vault already has this account for ${site}`])],
     unavailable: ['Dayjob cannot keep a password for this page (the vault only works on https pages, and on a computer that can encrypt it). Ask the user to create the account themselves in the Dayjob window.', (() => ['这一页没法代为设密码', 'Cannot set a password on this page'])],
   };
+  // 重设登录: how each step of having a site reset a refused sign-in went, for the model and for the chat. The user
+  // name, the link from the mail and the new password are in none of it.
+  const RESET = {
+    filled: ['Dayjob put the account\'s user name into the site\'s reset form. Nothing is sent yet: click the form\'s button (a check that the visitor is a person is the user\'s to answer, never yours), read the page, and when it says a mail is on its way call this again with step "link".',
+      (site => [`已在 ${site} 的“忘记密码”里填好账号`, `Filled in the account on ${site}'s reset form`])],
+    opened: ['Dayjob read the reset mail and opened its link in this tab. Read the page. When it shows the form for a new password, call this again with step "set"; when it asks for a code from the mail first, browser_mail_code.',
+      (site => [`读到 ${site} 的重置邮件，已打开里面的链接`, `Read ${site}'s reset mail and opened its link`])],
+    set: ['Dayjob made a new password up, put it into the form and kept it in the user\'s vault as this account\'s sign-in. Nothing is sent yet: click the form\'s button. If the site then says the password does not fit its rules, call this step again with length or symbols to match them. Once the site says the password is changed, open its login page and call browser_sign_in.',
+      (site => [`为 ${site} 设好了新密码，已存进密码保管`, `Set a new password for ${site} and kept it in the vault`])],
+    off: ['The user has not switched on reading mail (Settings → Assistant, "Codes by mail"), and a reset needs the link from their mail. Do not ask the site for a reset. Stop and hand over: the user resets the password themselves in the Dayjob window (Dayjob then offers to keep the new one), and say once that this switch lets Dayjob do it.',
+      (() => ['没有开“邮箱验证码”，重设密码交给你来做', 'Reading mail is switched off, so the reset is yours'])],
+    'no-form': ['This page has no form for this step. For "ask": find the "Forgot password" link beside the site\'s sign-in form, click it and read the page. For "set": read the page; the link may have run out (then start once more with "ask"), or the site wants something else first.',
+      (site => [`${site} 这一页不是重设密码的表单`, `No reset form on this page of ${site}`])],
+    'not-tried': ['The vault has a sign-in for this site that the site has not refused. Open the site\'s login page and call browser_sign_in first: a reset is only for a sign-in the site sent back.',
+      (site => [`${site} 的登录还没试过，先登录`, `The sign-in for ${site} has not been tried yet`])],
+    'no-username': ['Dayjob knows no user name for this account: the vault has none for this site, the form\'s box is empty and the application profile has no email. Hand over to the user.',
+      (() => ['不知道这个账号的用户名', 'No user name is known for this account'])],
+    'not-asked': ['No reset was asked for in this tab. Step "ask" comes first, on the site\'s "Forgot password" form.', (() => ['还没有在这个标签页申请重设', 'No reset was asked for in this tab'])],
+    expired: ['The reset was asked for too long ago. Start once more with step "ask", or hand over to the user.', (() => ['重设申请已经过了太久', 'The reset was asked for too long ago'])],
+    'not-found': ['The user\'s mailbox has no reset mail from this site since it was asked; Dayjob looked three times. Hand over to the user, unless the page has a "send again" button you have not used yet: then click it once and call this step once more.',
+      (site => [`邮箱里没有找到 ${site} 的重置邮件`, `No reset mail from ${site} in the mailbox`])],
+    'no-fit': ['The link in the mail does not lead to this site, so Dayjob did not open it. Hand over to the user.', (() => ['邮件里的链接不是这个网站的，没有打开', 'The link in the mail is not this site\'s, so it was not opened'])],
+    elsewhere: ['This page is not on the site the reset was asked for, so Dayjob set nothing here. Read the page and hand over to the user if it is not what you expected.', (() => ['这一页不是申请重设的那个网站', 'This page is not on the site the reset was asked for'])],
+    'no-mail': ['Dayjob could not read the user\'s mail (see why). Hand over to the user: they open the link from the mail in the Dayjob window and set the password. Tell them what has to be put right.', (() => ['读不到邮箱', 'The mailbox could not be read'])],
+    'too-many': ['Dayjob has fetched reset mails for this conversation twice already. Hand over to the user.', (() => ['这段对话里已经取过两次重置邮件', 'Two reset mails were fetched in this conversation already'])],
+    unavailable: ['Dayjob cannot reset a sign-in on this page (the vault only works on https pages, and on a computer that can encrypt it). Hand over to the user.', (() => ['这一页没法代为重设密码', 'Cannot reset a sign-in on this page'])],
+  };
+  const RESET_MAILS = 2;
   // 邮箱验证码: how fetching a code from the user's mail went, for the model and for the chat. The code itself is
   // in none of it.
   const MAIL_CODE = {
@@ -817,8 +845,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_sign_in', tier: 'browser', view: 'browser',
       description: 'Ask Dayjob to sign in on the page open in the Dayjob browser, with the sign-in the user\'s password vault has for this site. Dayjob fills it in on this computer; you learn '
-        + 'only how it went (status), never a user name or a password, and you never type one yourself. One try per site: after "failed" the user signs in themselves, unless the result says '
-        + 'sharedPortal (a portal many employers share, where the refused sign-in may be for another employer): then do what its "what" says.',
+        + 'only how it went (status), never a user name or a password, and you never type one yourself. One try per site: after "failed" do what its "what" says (a reset with '
+        + 'browser_reset_sign_in when the site says the password is wrong; on a portal many employers share, sharedPortal, the refused sign-in may be for another employer).',
       shape: {},
       label: (input, result) => SIGN_IN[result.status][1](result.site || '…'),
       async run(input, context) {
@@ -845,6 +873,48 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const known = SIGN_UP[outcome.status] ? outcome.status : 'unavailable';
         return { result: { status: known, site: outcome.site, what: SIGN_UP[known][0], ...(known === 'set' ? { username: outcome.username, passwordBoxes: outcome.boxes, length: outcome.length } : {}), page: outcome.page },
           ...(known === 'set' ? { step: 'login' } : {}) };
+      },
+    },
+    {
+      name: 'browser_reset_sign_in', tier: 'browser', view: 'browser',
+      description: 'When a site refuses the saved sign-in of an account that is there (it says the password is wrong; or it says the email already has an account when you try to create '
+        + 'one): have the site reset it, in three steps with your own clicks between them. step "ask": on the site\'s "Forgot password" form, Dayjob fills in the account\'s user name; '
+        + 'you click the form\'s button. step "link": Dayjob reads the reset mail in the user\'s Gmail on this computer and opens its link in this tab itself. step "set": on the form for '
+        + 'the new password, Dayjob makes a strong password up, types it in and keeps it in the user\'s vault; you click the form\'s button, and then sign in with browser_sign_in. You '
+        + 'learn only how each step went (status): never the user name, the mail, the link or the password, and you never open a link from a mail or type a password yourself. It works '
+        + 'only when the user has switched on reading mail, and in manual confirm mode they are asked first. One reset per site in a conversation. length and symbols (step "set") are '
+        + 'for a site that states its password rules.',
+      shape: {
+        step: z.enum(['ask', 'link', 'set']).describe('ask: fill in the account on the "Forgot password" form. link: fetch the reset mail and open its link. set: set the new password on the form the link led to.'),
+        length: z.number().int().min(8).max(64).optional().describe('step "set": how long the password should be when the site says so. Default 20; the box\'s own limit always holds.'),
+        symbols: z.string().max(32).regex(/^[!-/:-@[-`{-~]*$/).optional().describe('step "set": the symbols the site allows, or "" when it allows none. Default: !@#$%^&*'),
+      },
+      label: (input, result) => RESET[result.status][1](result.site || '…'),
+      async run(input, context) {
+        const say = (status, from = {}, more = {}) => ({ result: { status, step: input.step, site: from.site || '', what: RESET[status][0], ...more, ...(from.page ? { page: from.page } : {}) }, ...(status === 'set' ? { step: 'login' } : {}) });
+        const known = (outcome, fallback) => (RESET[outcome.status] ? outcome.status : fallback);
+        if (!mailCodes?.enabled()) return say('off');
+        const memo = context?.memo || {};
+        if (input.step === 'ask') {
+          const asked = await inBrowser('resetask', {}, context);
+          return say(known(asked, 'unavailable'), asked);
+        }
+        if (input.step === 'set') {
+          const put = await inBrowser('resetset', { ...(input.length === undefined ? {} : { length: input.length }), ...(input.symbols === undefined ? {} : { symbols: input.symbols }) }, context);
+          const status = known(put, 'unavailable');
+          return say(status, put, status === 'set' ? { passwordBoxes: put.boxes, length: put.length } : {});
+        }
+        const waiting = await inBrowser('resetwait', {}, context);
+        if (waiting.status !== 'asked') return say(known(waiting, 'not-asked'), waiting);
+        if ((memo.resetMails || 0) >= RESET_MAILS) return say('too-many', waiting);
+        memo.resetMails = (memo.resetMails || 0) + 1;
+        const got = await mailCodes.fetchLink({ site: waiting.site, since: waiting.since, signal: context?.signal });
+        if (got.status === 'not-found') return say('not-found', waiting);
+        if (got.status === 'elsewhere') return say('no-fit', waiting);
+        if (got.status !== 'found') return say('no-mail', waiting, { why: MAIL_WHY[got.status] || got.detail || 'Claude Code could not be used.' });
+        const opened = await inBrowser('resetopen', { url: got.link }, context);
+        if (opened.status === 'opened') return say('opened', opened, { from: got.from || null });
+        return say(opened.status === 'elsewhere' ? 'no-fit' : known(opened, 'not-asked'), opened);
       },
     },
     {
