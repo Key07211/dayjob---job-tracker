@@ -5,7 +5,7 @@ import { relativeDay } from '../format.js';
 import { Markdown } from '../Markdown.jsx';
 import { serverText } from '../server-text.js';
 import { holdToConfirm } from '../groove/fx.js';
-import { cue } from '../groove/sound.js';
+import { cue, reducedMotion } from '../groove/sound.js';
 import { APPLY_STEPS, applyRun, stepStates } from './apply.js';
 import { Gramophone } from './Gramophone.jsx';
 import { guide } from '../guide/store.js';
@@ -13,6 +13,24 @@ import { RunsStrip, StepUsage } from './Runs.jsx';
 import { assistant, useAssistant } from './store.js';
 
 const desktopBrowser = typeof window !== 'undefined' ? window.dayjobDesktop?.browser : undefined;
+
+// 出现: the side chat does not just appear. Its card comes out with the window (room.js); the gramophone's horn
+// swells once (Gramophone.jsx); and what is on the card rises into place, one part after another, a sixteenth apart on
+// the app's beat: the title, then the conversation, then the starters, then the box to write in.
+const RISE = [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }];
+const RISE_MS = 234, RISE_FROM = 156, RISE_GAP = 78;
+function playArrival(pane) {
+  if (!pane || reducedMotion()) return;
+  const all = selector => [...pane.querySelectorAll(selector)];
+  const empty = pane.querySelector('.asst-empty');
+  const groups = [
+    all('.asst-title, .asst-head .icon-button'),
+    [...all('.asst-main > :not(.asst-head):not(.asst-scroll):not(.asst-mode):not(.asst-compose)'), ...(empty ? all('.asst-empty > :not(.asst-starters)') : all('.asst-scroll > *').slice(-12))],
+    all('.asst-starters'),
+    all('.asst-mode, .asst-compose'),
+  ];
+  groups.forEach((group, index) => group.forEach(node => node.animate?.(RISE, { duration: RISE_MS, delay: RISE_FROM + index * RISE_GAP, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'backwards' })));
+}
 // In a short window the gramophones are drawn one size smaller, so the conversation keeps the room.
 const SHORT_WINDOW = '(max-height: 760px)';
 const watchShort = notify => { const query = window.matchMedia(SHORT_WINDOW); query.addEventListener('change', notify); return () => query.removeEventListener('change', notify); };
@@ -302,7 +320,8 @@ function HistoryList({ kept, currentId, onPick }) {
 // The assistant: a gramophone you talk with. form "side" docks it at the right of the page (left of the browser while that is open);
 // form "full" gives it the whole page, with the kept conversations in a column of their own. browser is the Dayjob
 // browser's state, for the question it asks before something is sent.
-export function AssistantPane({ form = 'side', onForm, onClose, openItem, browser = null }) {
+// arrival: counts the times the side chat came into view with its entrance (0: none); it plays when this changes.
+export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, openItem, browser = null }) {
   const { t } = useI18n();
   const { info, conversation, busy, phase, failure, draft, runs } = useAssistant();
   const short = useShortWindow();
@@ -310,7 +329,9 @@ export function AssistantPane({ form = 'side', onForm, onClose, openItem, browse
   const scroller = useRef(null);
   const field = useRef(null);
   const pinned = useRef(true);
+  const pane = useRef(null);
   const full = form === 'full';
+  useLayoutEffect(() => { if (arrival) playArrival(pane.current); }, [arrival]);
   const turns = conversation?.turns || [];
   const engine = info?.settings.engine;
   const engineState = engine ? info.engines[engine] : null;
@@ -375,7 +396,7 @@ export function AssistantPane({ form = 'side', onForm, onClose, openItem, browse
   const starters = info?.browser ? [...STARTERS, APPLY_STARTER] : STARTERS;
 
   return (
-    <aside className={`assistant-pane${full ? ' full' : ''}`} aria-label={t('助手', 'Assistant')}>
+    <aside ref={pane} className={`assistant-pane${full ? ' full' : ''}`} aria-label={t('助手', 'Assistant')}>
       {full ? (
         <nav className="asst-side" aria-label={t('保留的对话', 'Kept conversations')}>
           <button type="button" className="button block" disabled={!turns.length && !conversation?.run} onClick={fresh}><SquarePen size={15} />{t('新对话', 'New conversation')}</button>
@@ -385,7 +406,7 @@ export function AssistantPane({ form = 'side', onForm, onClose, openItem, browse
       ) : null}
       <div className="asst-main">
         <header className="asst-head">
-          <Gramophone key={full && !short ? 'full' : 'side'} phase={phase === 'compacting' ? 'thinking' : phase} scale={full && !short ? 3 : 2} strip label={t('助手留声机', 'Assistant gramophone')} />
+          <Gramophone key={full && !short ? 'full' : 'side'} phase={phase === 'compacting' ? 'thinking' : phase} scale={full && !short ? 3 : 2} strip greet={arrival} label={t('助手留声机', 'Assistant gramophone')} />
           <div className="asst-title">
             <strong>{t('助手', 'Assistant')}</strong>
             <small aria-live="polite">{status}</small>

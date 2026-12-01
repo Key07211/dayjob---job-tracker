@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   // title bar stays, on macOS), and the colours those buttons are drawn in. The same number is in desktop/main.cjs.
   titleBar: process.platform === 'darwin' ? 0 : 32,
   setTitleBar: colors => ipcRenderer.invoke('dayjob:title-bar', { color: String(colors?.color || ''), symbolColor: String(colors?.symbolColor || '') }),
+  // 助手的位置: the window makes room at its right for the side chat (true) or takes it back (false). Gives back how
+  // much wider the window gets (0: it stays as it is) and how long the move takes (desktop/assistant-room.cjs).
+  assistantRoom: (open, options) => ipcRenderer.invoke('dayjob:assistant-room', open === true, { instant: options?.instant === true, color: typeof options?.color === 'string' ? options.color : '' }),
   openDataFolder: what => ipcRenderer.invoke('dayjob:open-data-folder', ['feedback', 'usage', 'cover-letters', 'transcripts'].includes(what) ? what : undefined),
   openCoverLetter: id => ipcRenderer.invoke('dayjob:open-cover-letter', String(id)),
   // 投递留档: an application's pages kept as PDFs (before and after it was sent).

@@ -490,7 +490,7 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .main.with-browser.wide .browser-pane { flex: 1; }
 /* In the page's place the browser stands where the page does: the assistant's side chat is at its right, as it is
    beside any page. */
-.main.with-browser.wide .assistant-pane { order: 1; }
+.main.with-browser.wide .assistant-slot { order: 1; }
 /* The browser is a page of its own (panes.js): it and the page share one place, and while the page is on show the
    browser is out of sight, working on (its key in the sidebar says what goes on there). */
 .browser-pane.folded { display: none; }
