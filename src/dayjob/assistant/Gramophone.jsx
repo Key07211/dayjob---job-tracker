@@ -12,6 +12,8 @@ import { onAssistantWords } from './store.js';
 //   live    the small one on the sidebar's card: it moves with the reply like the header's, inside its own frame.
 //   (none)  a still picture, for the empty conversation.
 //   voice   whose words it plays: by default the assistant's replies; the user guide gives it its own.
+//   greet   counts the times it came into view with an entrance: when it changes (and is not 0) the horn swells once
+//           and lets a note go (horn.js). Never with motion reduced.
 //
 // The art is drawn at sprite size and enlarged by a whole number of screen pixels, so it stays sharp at any display
 // scaling; that is why its size on the page can differ a little from scale x sprite size.
@@ -142,6 +144,7 @@ function startStage(host, canvas, { scale, strip, live, voice, phaseOf }) {
 
   return {
     wake,
+    greet() { if (reducedMotion() || stopped || !(strip || live)) return; horn.greet(); wake(); },
     stop() {
       stopped = true;
       cancelAnimationFrame(raf);
@@ -153,7 +156,7 @@ function startStage(host, canvas, { scale, strip, live, voice, phaseOf }) {
   };
 }
 
-export function Gramophone({ phase = 'idle', scale = 2, strip = false, live = false, voice = onAssistantWords, label }) {
+export function Gramophone({ phase = 'idle', scale = 2, strip = false, live = false, voice = onAssistantWords, greet = 0, label }) {
   const host = useRef(null);
   const canvas = useRef(null);
   const stage = useRef(null);
@@ -165,6 +168,7 @@ export function Gramophone({ phase = 'idle', scale = 2, strip = false, live = fa
     return () => { stage.current.stop(); stage.current = null; };
   }, [scale, strip, live, voice]);
   useEffect(() => { stage.current?.wake(); }, [phase]);
+  useEffect(() => { if (greet) stage.current?.greet(); }, [greet]);
   return (
     <span ref={host} className={`gramophone${strip ? ' strip' : ''}`} role="img" aria-label={label}>
       <canvas ref={canvas} aria-hidden="true" />

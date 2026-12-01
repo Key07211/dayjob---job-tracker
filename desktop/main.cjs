@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, Notification, nativeImage, dialog, shell, ipcMain, session, desktopCapturer, safeStorage, powerMonitor } = require('electron');
+const { app, BrowserWindow, Menu, Tray, Notification, nativeImage, dialog, shell, ipcMain, session, desktopCapturer, safeStorage, powerMonitor, screen } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -10,6 +10,7 @@ const { createVault, readPasswordCsv, VaultError } = require('./vault.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { freeInstallFolder } = require('./install-lock.cjs');
 const nowPlaying = require('./now-playing.cjs');
+const { createAssistantRoom } = require('./assistant-room.cjs');
 
 app.setName('Dayjob');
 app.setAppUserModelId('com.dayjob.tracker');
@@ -56,6 +57,8 @@ const QUIT_WAIT_MS = 5000;
 const KEPT_PORT = 45871;
 let service;
 let window;
+const MIN_WIDTH = 960;
+const assistantRoom = createAssistantRoom({ win: () => window, areaOf: bounds => screen.getDisplayMatching(bounds).workArea });
 let tray;
 let origin;
 let claude;
@@ -164,6 +167,8 @@ function setupIpc() {
   });
   const handle = (channel, work) => ipcMain.handle(channel, (event, ...args) => { verifiedSender(event); return work(...args); });
   handle('dayjob:title-bar', colors => paintTitleBar(colors));
+  // 助手的位置: the window grows to the right for the side chat and goes back when it closes (assistant-room.cjs).
+  handle('dayjob:assistant-room', (open, options) => assistantRoom.set(open === true, { instant: options?.instant === true }));
   handle('dayjob:browser-state', () => browser.state());
   handle('dayjob:browser-bounds', rect => browser.setBounds(rect));
   handle('dayjob:browser-open', url => browser.show(String(url)));
@@ -275,7 +280,7 @@ function paintTitleBar(colors) {
 async function createWindow() {
   const image = nativeImage.createFromPath(windowIcon);
   window = new BrowserWindow({
-    width: 1440, height: 960, minWidth: 960, minHeight: 640,
+    width: 1440, height: 960, minWidth: MIN_WIDTH, minHeight: 640,
     title: text().title, backgroundColor: FRAME_DAY.color, icon: image,
     show: false, paintWhenInitiallyHidden: smoke, autoHideMenuBar: true,
     ...(ownTitleBar ? { titleBarStyle: 'hidden', titleBarOverlay: { ...FRAME_DAY, height: TITLE_BAR } } : {}),
@@ -300,6 +305,8 @@ async function createWindow() {
     reloadedAt = Date.now();
     window.webContents.reload();
   });
+  window.on('unmaximize', () => assistantRoom.restored());
+  window.on('leave-full-screen', () => assistantRoom.restored());
   window.on('unresponsive', () => logApp('window not responding'));
   window.on('responsive', () => logApp('window responding again'));
   window.on('closed', () => logApp(quitting ? 'window closed to quit' : 'window closed while Dayjob kept running'));
@@ -2325,6 +2332,52 @@ async function smokeBrowser(token) {
     await wideKey('home');
     steps.wideNarrow = wideSideFirst && wideTucked && Number(wideCount) > 0 && wideShownNarrow && wideInNarrow && wideBack && wideRoom && wideEnd
       || JSON.stringify({ wideSideFirst, wideTucked, wideCount, wideShownNarrow, wideInNarrow, wideBack, wideRoom, wideEnd, place: await widePlace(), view: browser.view() });
+    // 助手的位置: the side chat has room of its own. In a window with room beside it on the screen, opening the chat
+    // makes the window wider by the chat's width while the page keeps its own, and closing it takes the window back;
+    // at the screen's right edge the window moves left to make the room and moves back after. In a window as wide as
+    // the screen nothing moves: the chat opens inside it and the page gives way. The window is made small first, so
+    // that there is room for the chat on whatever screen this runs on.
+    const roomArea = screen.getDisplayMatching(window.getBounds()).workArea;
+    const roomBefore = window.getBounds();
+    const roomHeight = Math.min(roomBefore.height, roomArea.height);
+    const roomLook = () => window.webContents.executeJavaScript(`(() => {
+      const across = name => { const node = document.querySelector(name); return node && getComputedStyle(node).display !== 'none' ? Math.round(node.getBoundingClientRect().width) : 0; };
+      const slot = document.querySelector('.assistant-slot');
+      return { inner: innerWidth, page: across('.main-view'), slot: slot ? Math.round(slot.getBoundingClientRect().width) : -1, how: slot ? slot.className : '', chat: across('.assistant-pane') };
+    })()`);
+    const roomSeen = test => until(async () => test(await roomLook(), window.getBounds()), 5000);
+    const roomPut = async bounds => {
+      window.setBounds({ y: roomArea.y, height: roomHeight, ...bounds });
+      await roomSeen((now, at) => now.slot === -1 && at.width === bounds.width && at.x === bounds.x);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return roomLook();
+    };
+    const ROOM = 368, SMALL = 600;
+    window.setMinimumSize(480, 400);
+    const roomSmall = await roomPut({ x: roomArea.x, width: SMALL });
+    await wideForm(1);
+    const roomGrew = await roomSeen((now, at) => / on grow/.test(now.how) && now.inner === roomSmall.inner + ROOM && now.page === roomSmall.page && now.chat === 360 && at.width === SMALL + ROOM && at.x === roomArea.x)
+      && assistantRoom.state()?.state === 'open';
+    await wideForm(1);
+    const roomGaveBack = await roomSeen((now, at) => now.slot === -1 && now.inner === roomSmall.inner && now.page === roomSmall.page && at.width === SMALL && at.x === roomArea.x) && assistantRoom.state() === null;
+    steps.roomGrows = roomGrew && roomGaveBack || JSON.stringify({ roomGrew, roomGaveBack, roomSmall, now: await roomLook(), at: window.getBounds(), area: roomArea, room: assistantRoom.state() });
+    const roomEdge = roomArea.x + roomArea.width - SMALL;
+    const roomAtEdge = await roomPut({ x: roomEdge, width: SMALL });
+    await wideForm(1);
+    const roomMoved = await roomSeen((now, at) => / on grow/.test(now.how) && now.page === roomAtEdge.page && at.width === SMALL + ROOM && at.x === roomEdge - ROOM);
+    await wideForm(1);
+    const roomMovedBack = await roomSeen((now, at) => now.slot === -1 && now.page === roomAtEdge.page && at.width === SMALL && at.x === roomEdge);
+    steps.roomShifts = roomMoved && roomMovedBack || JSON.stringify({ roomMoved, roomMovedBack, roomAtEdge, now: await roomLook(), at: window.getBounds(), area: roomArea, room: assistantRoom.state() });
+    const roomFull = await roomPut({ x: roomArea.x, width: roomArea.width });
+    await wideForm(1);
+    const roomOpenedInside = await roomSeen((now, at) => / on inside/.test(now.how) && now.inner === roomFull.inner && now.page === roomFull.page - ROOM && now.chat === 360 && at.width === roomArea.width) && assistantRoom.state() === null;
+    await wideForm(1);
+    const roomClosedInside = await roomSeen((now, at) => now.slot === -1 && now.page === roomFull.page && at.width === roomArea.width);
+    steps.roomInside = roomOpenedInside && roomClosedInside || JSON.stringify({ roomOpenedInside, roomClosedInside, roomFull, now: await roomLook(), at: window.getBounds(), area: roomArea, room: assistantRoom.state() });
+    window.setMinimumSize(MIN_WIDTH, 640);
+    window.setBounds(roomBefore);
+    await roomSeen((now, at) => at.width === roomBefore.width || at.width === window.getBounds().width);
+    await new Promise(resolve => setTimeout(resolve, 300));
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {
@@ -2344,7 +2397,7 @@ async function smokeBrowser(token) {
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
-    'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow'].every(step => steps[step] === true);
+    'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside'].every(step => steps[step] === true);
   return steps;
 }
 
