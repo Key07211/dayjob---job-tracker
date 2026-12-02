@@ -22,8 +22,10 @@ function Invoke-Smoke([string]$Name, [string]$Exe) {
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
   $result = Join-Path $dir 'result.json'
   $process = Start-Process -FilePath $Exe -ArgumentList @('--smoke-test', "`"$result`"") -PassThru
-  # The smoke test takes about three minutes on the build machine (most of it in the built-in browser), so it gets five.
-  if (-not $process.WaitForExit(300000)) { $process.Kill(); throw "$Name smoke test did not finish in 5 minutes" }
+  # The smoke test takes about four and a half minutes on the build machine (nearly all of it in the built-in
+  # browser, and more with every step added there), and the portable app unpacks itself first: it gets eight.
+  # At five, a run of 4 min 45 s plus the unpacking stopped a release (v0.61.0).
+  if (-not $process.WaitForExit(480000)) { $process.Kill(); throw "$Name smoke test did not finish in 8 minutes" }
   # The portable launcher can return before the app inside it writes the report.
   $deadline = (Get-Date).AddSeconds(120)
   while (-not (Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
