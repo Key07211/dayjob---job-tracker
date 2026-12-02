@@ -25,6 +25,9 @@ const MODE_NOTES = {
   confirm: 'Apply mode: manual confirm. A click that sends an application waits for the user on a card in the chat.',
   takeover: 'Apply mode: full takeover. The user has let you send applications without asking each time.',
 };
+// 跑腿模型: said with each message while the helper is on. The steps for applying say what it means; without the
+// note the model took to answering the fields itself and the helper was never called.
+const HELPER_NOTE = 'Helper model: on. When you fill in a form, browser_fill_plan comes first on every page of it (step 5 of applying); browser_answers and the single-field tools only for what its check lists.';
 // 同时申请: how many applications the assistant works on at the same time (the rest wait their turn), and how many
 // it keeps in its list before the oldest that are over make room.
 export const PARALLEL = { min: 1, max: 5, default: 3 };
@@ -596,7 +599,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     const remembered = memory.note();
     const cold = !engine.live(conversation.id);
     const told = conversation.remembered ?? '';
-    const mode = browser && !conversation.check ? [MODE_NOTES[apply]] : [];
+    const mode = browser && !conversation.check ? [MODE_NOTES[apply], ...(settings().helper !== 'off' ? [HELPER_NOTE] : [])] : [];
     const notes = [...conversation.notes.splice(0), ...mode, ...(remembered ? (cold || told !== remembered ? [remembered] : []) : told ? [MEMORY_EMPTY] : [])];
     conversation.remembered = remembered;
     let message = withNotes(text, notes);
