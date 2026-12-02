@@ -47,6 +47,18 @@ function siteOf(value) {
   return /^[a-z0-9.-]+$/.test(host) && (host.includes('.') || host === 'localhost') && !host.startsWith('.') && !host.endsWith('.') ? host : null;
 }
 const covers = (site, host) => host === site || host.endsWith(`.${site}`);
+// Whether two hosts are one site: the same registered name (careers.example.com and accounts.example.com are;
+// example.com and example.org are not). A site often sets a new password on another of its hosts than the one it
+// signs in on.
+function registeredName(host) {
+  const name = String(host ?? '').trim().toLowerCase().replace(/^www\./, '');
+  if (!name || /^[\d.]+$/.test(name) || name.includes(':')) return name;
+  const parts = name.split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const tail = /^(co|com|org|net|ac|edu|gov)$/.test(parts[parts.length - 2]) && parts[parts.length - 1].length === 2 ? 3 : 2;
+  return parts.slice(-tail).join('.');
+}
+const sameSite = (one, other) => Boolean(registeredName(one)) && registeredName(one) === registeredName(other);
 
 // 共用网址的招聘门户. Some hiring portals serve every employer from one host and tell them apart by a part of the
 // address (SuccessFactors: career4.successfactors.com/career?company=acme). An account there belongs to one
@@ -260,6 +272,20 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     persist();
     return shown(entry);
   }
+  // 重设登录: a site refused a saved sign-in, and Dayjob has just put a new password of its own making into the
+  // site's form for setting one. The sign-in gets that password. Like create, it works whether the vault is open
+  // or not: the caller (desktop/browser.cjs) only names a sign-in the site sent back, or one Dayjob made itself.
+  function renew({ id, password } = {}) {
+    const entry = find(id);
+    if (typeof password !== 'string' || !password || password.length > 500) fail('The password must be 1 to 500 characters.');
+    const at = now().toISOString();
+    delete entry.wrapped;
+    Object.assign(entry, { secret: seal(password), updatedAt: at, madeAt: at });
+    persist();
+    return shown(entry);
+  }
+  // A sign-in by its id, as the lists show it (never its password), or null.
+  const byId = id => { const entry = entries.find(item => item.id === id); return entry ? shown(entry) : null; };
   // Whether a sign-in is saved for this host and user name (user names of emails are compared without case).
   // scope: on an employer's part of a shared portal, only a sign-in saved for that part counts: one saved for
   // another employer's, or with no part on record, is not an account here.
@@ -408,7 +434,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     persist();
   }
 
-  return { available, locked, fillable, list, save, create, has, importMany, remove, clear, reveal, forHost, password, knows, used, unlock, close, setLock, removeLock, reset };
+  return { available, locked, fillable, list, save, create, renew, byId, has, importMany, remove, clear, reveal, forHost, password, knows, used, unlock, close, setLock, removeLock, reset };
 }
 
-module.exports = { createVault, siteOf, scopeOf, sharedPortal, parseCsv, readPasswordCsv, generatePassword, NEW_PASSWORD, VaultError, LOCK_RULE };
+module.exports = { createVault, siteOf, sameSite, registeredName, scopeOf, sharedPortal, parseCsv, readPasswordCsv, generatePassword, NEW_PASSWORD, VaultError, LOCK_RULE };

@@ -82,6 +82,9 @@ function Approval({ approval, elsewhere = false }) {
         {approval.action === 'account'
           ? t(`在 ${site} 用 ${approval.name} 注册一个新账户。密码由 Dayjob 在这台电脑上生成、填进网页并存进密码保管，助手看不到它。`,
             `Create a new account on ${site} for ${approval.name}. Dayjob makes the password up on this computer, puts it into the page and keeps it in the vault; the assistant never sees it.`)
+          : approval.action === 'reset'
+            ? t(`${site} 拒绝了保存的登录，而账号是存在的。Dayjob 在“忘记密码”里填上账号，用 Claude Code 里的 Gmail 连接器读重置邮件、自己打开里面的链接，再生成一个新密码填进网页并存进密码保管。助手看不到邮件、链接和密码。`,
+              `${site} refused the saved sign-in of an account that is there. Dayjob fills the account into the “Forgot password” form, reads the reset mail through the Gmail connector in Claude Code, opens its link itself, then makes a new password up, types it into the page and keeps it in the vault. The assistant sees neither the mail, the link nor the password.`)
           : approval.action === 'mailcode'
             ? t(`${site} 把验证码发到了你的邮箱。Dayjob 用 Claude Code 里的 Gmail 连接器读最近 15 分钟内的那封邮件，把验证码填进网页；只读，助手看不到验证码。`,
               `${site} sent a verification code to your email. Dayjob reads that mail among the last 15 minutes through the Gmail connector in Claude Code and types the code into the page. It only reads, and the assistant never sees the code.`)
@@ -260,6 +263,13 @@ function LoginStrip({ login, autoLogin }) {
       <p className="browser-kept browser-login" role="status">{auto.state === 'sending' ? <LoaderCircle size={17} className="spin" /> : <CircleCheck size={17} />}
         {auto.state === 'sending' ? t(`正在用 ${auto.username} 登录 ${auto.site}…`, `Signing in to ${auto.site} as ${auto.username}…`)
           : t(`已用 ${auto.username} 自动登录 ${auto.site}。`, `Signed in to ${auto.site} as ${auto.username}.`)}</p>
+    );
+  }
+  // 重设登录: Dayjob made a new password up for an account whose sign-in the site refused, and kept it.
+  if (auto?.state === 'renewed') {
+    return (
+      <p className="browser-kept browser-login" role="status"><CircleCheck size={17} />
+        {t(`已为 ${auto.site} 的账户 ${auto.username} 设好新密码，并存进了密码保管。`, `Set a new password for ${auto.username} on ${auto.site}, and kept it in the vault.`)}</p>
     );
   }
   // 注册新账户: Dayjob made a password up for an account the assistant is creating, and kept it.

@@ -140,8 +140,10 @@ function ConfirmCard({ approval, run, onShow = null }) {
   const account = approval.action === 'account';
   // 邮箱验证码 too: reading the mail for a code is asked about by itself.
   const mail = approval.action === 'mailcode';
-  const sending = !account && !mail && Boolean(run && run.reached >= APPLY_STEPS.indexOf('fill'));
-  const heading = account ? t('注册新账户？', 'Create this account?') : mail ? t('读取邮箱验证码？', 'Fetch the code from your mail?') : sending ? t('确认投递', 'Send this application?') : t('确认这一步', 'Allow this step?');
+  // 重设登录 too: having a site reset a refused sign-in is asked about by itself, once for the whole of it.
+  const reset = approval.action === 'reset';
+  const sending = !account && !mail && !reset && Boolean(run && run.reached >= APPLY_STEPS.indexOf('fill'));
+  const heading = account ? t('注册新账户？', 'Create this account?') : mail ? t('读取邮箱验证码？', 'Fetch the code from your mail?') : reset ? t('重设这个登录的密码？', 'Reset this sign-in?') : sending ? t('确认投递', 'Send this application?') : t('确认这一步', 'Allow this step?');
   const site = approval.site || t('这个网站', 'this site');
   const facts = !sending ? [] : [
     run.resume ? t(`简历：${run.resume}`, `Resume: ${run.resume}`) : t('没有附简历', 'No resume attached'),
@@ -156,6 +158,8 @@ function ConfirmCard({ approval, run, onShow = null }) {
       <p>{approval.action === 'account'
         ? t(`在 ${site} 用 ${approval.name} 注册一个新账户。密码由 Dayjob 在这台电脑上生成、填进网页并存进密码保管，助手看不到它。`,
           `Create a new account on ${site} for ${approval.name}. Dayjob makes the password up on this computer, puts it into the page and keeps it in the vault; the assistant never sees it.`)
+        : reset ? t(`${site} 拒绝了保存的登录，而账号是存在的。Dayjob 在“忘记密码”里填上账号，用 Claude Code 里的 Gmail 连接器读重置邮件、自己打开里面的链接，再生成一个新密码填进网页并存进密码保管。助手看不到邮件、链接和密码。`,
+          `${site} refused the saved sign-in of an account that is there. Dayjob fills the account into the “Forgot password” form, reads the reset mail through the Gmail connector in Claude Code, opens its link itself, then makes a new password up, types it into the page and keeps it in the vault. The assistant sees neither the mail, the link nor the password.`)
         : mail ? t(`${site} 把验证码发到了你的邮箱。Dayjob 用 Claude Code 里的 Gmail 连接器读最近 15 分钟内的那封邮件，把验证码填进网页；只读，助手看不到验证码。`,
           `${site} sent a verification code to your email. Dayjob reads that mail among the last 15 minutes through the Gmail connector in Claude Code and types the code into the page. It only reads, and the assistant never sees the code.`)
         : approval.action === 'enter' ? t(`在 ${site} 的“${approval.name}”里按回车。`, `Press Enter in “${approval.name}” on ${site}.`) : t(`在 ${site} 上点击“${approval.name}”。`, `Click “${approval.name}” on ${site}.`)}</p>

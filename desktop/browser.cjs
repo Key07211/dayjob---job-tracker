@@ -9,7 +9,7 @@ const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, pickUploader
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
-const { generatePassword, NEW_PASSWORD, scopeOf, sharedPortal } = require('./vault.cjs');
+const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = require('./vault.cjs');
 
 // The Dayjob browser: tabs shown inside the Dayjob window, with their own
 // sign-ins kept on this computer, which the user browses and Claude can drive
@@ -72,6 +72,10 @@ const SEND_WAIT_MS = 2500;
 const SENT_NOTE_MS = 3500;
 // 注册新账户: how long the page says that Dayjob set and kept a new account's password.
 const MADE_NOTE_MS = 8000;
+// 重设登录: how long after a site was asked for a reset its mail is waited for, and how long after that the form
+// that sets the new password may still be filled.
+const RESET_MAIL_MS = 15 * 60 * 1000;
+const RESET_SET_MS = 30 * 60 * 1000;
 
 class BrowserError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -412,7 +416,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const viaOf = outcome => (outcome.via ? { through: outcome.via === 'chooser' ? 'the page\'s own upload button' : 'dropped on the page\'s upload box' } : {});
   const NOT_SHOWN = 'The page took the file but does not show its name. Read the page to see that it is there before sending.';
   const SHARED_PORTAL_NOTE = 'This portal serves many employers from one address, and the saved sign-in that was refused has no employer on record: it may be the user\'s account with another employer there. '
-    + 'If the application cannot go on without an account, you may create one for this employer with browser_sign_up. If the site then says the email already has an account, stop and tell the user to reset the password there.';
+    + 'If the application cannot go on without an account, you may create one for this employer with browser_sign_up. If the site then says the email already has an account, the account is there under another password: have the site reset it with browser_reset_sign_in.';
   const FILE_BY_HAND = 'Attach the resume with dayjob_browser_upload_resume and a transcript with dayjob_browser_upload_transcript (Dayjob picks the file); any other file is chosen by the user in the Dayjob window.';
   // tucked: another page is on show in the browser's place, and the browser goes on working unseen. No page is
   // on show, and none is asked for (see reveal). Its pages keep the size they had on show, so nothing is laid out
@@ -510,10 +514,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // what the interface shows about it: sending, sent, or not gone through.
   const sent = new Map();
   let auto = null;
+  // 重设登录: the sign-ins a site sent back since Dayjob started (vault ids). Only such a one, or one Dayjob made
+  // itself since it started, may be given a new password through the site's reset: a sign-in nobody has tried is
+  // tried first.
+  const refused = new Set();
   const setAuto = value => {
     auto = value;
     broadcast();
-    if (value?.state === 'sent' || value?.state === 'made') setTimeout(() => { if (auto === value) { auto = null; broadcast(); } }, value.state === 'made' ? MADE_NOTE_MS : SENT_NOTE_MS);
+    if (['sent', 'made', 'renewed'].includes(value?.state)) setTimeout(() => { if (auto === value) { auto = null; broadcast(); } }, value.state === 'sent' ? SENT_NOTE_MS : MADE_NOTE_MS);
   };
   // Only on https pages (and this computer's own, for the smoke test).
   const loginSite = url => {
@@ -553,6 +561,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const userFor = (site, username) => username || (lastUser && lastUser.site === site && Date.now() - lastUser.at < OFFER_MS ? lastUser.username : '');
   async function inLogin(tab, method, args) {
     try { return await tab.view.webContents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }]); } catch { return null; }
+  }
+  // Dayjob's own look at the page (自动登录) stays out of the way while a form is looked at or filled for someone.
+  async function alone(work) {
+    for (let turn = 0; turn < 50 && checking; turn += 1) await delay(100);
+    checking = true;
+    try { return await work(); } finally { checking = false; }
+  }
+  // 重设登录: the address of the page a reset link led to carries the link's secret. Whoever asked gets the
+  // address without it: the host and the path, a long part of the path left out.
+  const bare = address => { try { const url = new URL(address); return `${url.origin}${url.pathname.split('/').map(part => (part.length > 20 ? '…' : part)).join('/')}`; } catch { return ''; } };
+  function withoutLink(result, tab) {
+    const landed = tab?.reset?.landed;
+    if (!landed || !result || typeof result !== 'object') return result;
+    const hide = page => (page && page.url === landed ? { ...page, url: bare(landed) } : page);
+    return { ...result, ...(result.page ? { page: hide(result.page) } : {}), ...(Array.isArray(result.tabs) ? { tabs: result.tabs.map(hide) } : {}) };
   }
   // A typed password becomes an offer once the page moves on or its form goes
   // away, so a half-typed or mistyped one is not offered.
@@ -637,6 +660,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // leave it to the user. Unless the sign-in to use is another one by now (an account just made for this
       // employer's part of a shared portal, after one with no part on record was refused): that one has its try.
       if (seen.form === 'login' && seen.empty && recent?.step === 'password' && pick(login.site, login.scope)?.id === recent.id) {
+        if (Date.now() - recent.at > SEND_WAIT_MS) refused.add(recent.id);
         if (Date.now() - recent.at > SEND_WAIT_MS && (auto?.state !== 'failed' || auto.site !== login.site)) setAuto({ site: login.site, username: recent.username, state: 'failed' });
         return;
       }
@@ -2578,8 +2602,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const site = loginSite(tab.view.webContents.getURL());
       const scope = scopeIn(tab);
       let loose = false;
-      const done = status => ({ status, site: site || host(tab.view.webContents.getURL()),
-        ...(status === 'failed' && loose && scope ? { sharedPortal: true, note: SHARED_PORTAL_NOTE } : {}), page: info(tab) });
+      const done = status => {
+        if (status === 'failed') { const id = sent.get(sentKey(site, scope))?.id; if (id) refused.add(id); }
+        return { status, site: site || host(tab.view.webContents.getURL()),
+          ...(status === 'failed' && loose && scope ? { sharedPortal: true, note: SHARED_PORTAL_NOTE } : {}), page: info(tab) };
+      };
       if (!vault || !site) return done('unavailable');
       // Dayjob's own look at the page (自动登录) may be filling it in this very moment: it finishes first, and
       // stays out of the way until this is done.
@@ -2695,6 +2722,141 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         made.set(key, { id: entry.id, run: context.run?.key || null });
         setAuto({ site, username, state: 'made' });
         return done('set', { username, boxes: put.boxes, length: size, symbols: /[^A-Za-z0-9]/.test(password), allowed: auto ? 'auto' : 'user' });
+      });
+    },
+    // 重设登录: a site refuses the sign-in the vault has, and says the account is there (making one is refused
+    // too). The assistant in the Dayjob window then has the site reset the password, in three steps of Dayjob's,
+    // with the assistant's own clicks between them. Whoever asked learns how each went: never the user name, the
+    // link from the mail or the new password.
+    //
+    // resetask: on the site's "forgot password" form, Dayjob puts the account's user name in. Nothing is sent: the
+    // form's button is the assistant's next click. From here the tab is known to be resetting this sign-in.
+    //   filled       the user name is in the form
+    //   no-form      this page has no form that asks for a reset
+    //   not-tried    the vault has a sign-in for this site that the site has not refused: it is tried first
+    //   no-username  the vault has none, the form's box is empty and the application profile has no email
+    //   unavailable  no vault here, not an https page, or this computer cannot encrypt saved passwords
+    async resetask(_input, context = {}) {
+      if (context.by !== 'assistant') fail(404, 'No such browser action.');
+      const tab = mine(context);
+      await reveal(context);
+      await settle(tab, 0);
+      const url = tab.view.webContents.getURL();
+      const site = loginSite(url);
+      const done = (status, more = {}) => ({ status, site: site || host(url), ...more, page: info(tab) });
+      if (!vault || !site || !vault.available()) return done('unavailable');
+      const seen = await alone(() => inLogin(tab, 'recover'));
+      if (!seen?.box) return done('no-form');
+      const scope = scopeIn(tab);
+      // The sign-in this is about: the one saved for this page's site, else one the site refused on another of
+      // its hosts (a site may sign in on one host and reset on another).
+      const elsewhere = () => [...refused].map(id => vault.byId(id)).find(entry => entry && sameSite(entry.site, site) && (!scope || !entry.scope || entry.scope === scope)) || null;
+      const entry = pick(site, scope) || elsewhere();
+      const own = entry && [...made.values()].some(item => item.id === entry.id);
+      if (entry && !refused.has(entry.id) && !own) return done('not-tried');
+      const username = entry ? entry.username : seen.value || userFor(site, '') || String((getProfile() || {}).email || '').trim();
+      if (!username) return done('no-username');
+      // A reset changes the password of an account of the user's: theirs to allow, unless they handed applications over.
+      const auto = await approve(tab, 'reset', site, context);
+      if (!tabs.includes(tab) || tab.view.webContents.getURL() !== url) fail(409, 'The page changed while Dayjob was waiting for the user. Call dayjob_browser_read again.');
+      const put = await alone(() => inLogin(tab, 'fillRecover', { username }));
+      if (!put?.filled) return done('no-form');
+      // On an employer's part of a shared portal, a sign-in with no part on record is left as it is (it may be
+      // another employer's): the new password is kept as this part's own sign-in.
+      const keep = entry && (!scope || entry.scope === scope) ? entry : null;
+      tab.reset = { site, home: keep ? keep.site : site, scope, username, id: keep ? keep.id : null, at: Date.now(), opened: 0, landed: '' };
+      return done('filled', { allowed: auto ? 'auto' : 'user' });
+    },
+    // resetwait: before the mail is read. Was a reset asked for in this tab, and not too long ago?
+    //   asked      yes: site, and since (when)
+    //   not-asked  no reset was asked for in this tab
+    //   expired    it was asked more than a quarter of an hour ago
+    async resetwait(_input, context = {}) {
+      if (context.by !== 'assistant') fail(404, 'No such browser action.');
+      const tab = mine(context);
+      const reset = tab.reset;
+      const done = (status, more = {}) => ({ status, site: reset?.site || host(tab.view.webContents.getURL()), ...more, page: withoutLink({ page: info(tab) }, tab).page });
+      if (!reset) return done('not-asked');
+      if (Date.now() - reset.at > RESET_MAIL_MS) return done('expired');
+      return done('asked', { since: reset.at });
+    },
+    // resetopen: the link Dayjob read from the reset mail is opened in this tab. Only an address on the site that
+    // was asked (the same registered name), and the page it leads to must be on that site as well.
+    //   opened     the page is open
+    //   elsewhere  the link, or where it led, is not on that site: nothing of it is trusted
+    //   not-asked | expired   as above
+    async resetopen({ url: link } = {}, context = {}) {
+      if (context.by !== 'assistant') fail(404, 'No such browser action.');
+      const tab = mine(context);
+      const reset = tab.reset;
+      const done = status => ({ status, site: reset?.site || host(tab.view.webContents.getURL()), page: withoutLink({ page: info(tab) }, tab).page });
+      if (!reset) return done('not-asked');
+      if (Date.now() - reset.at > RESET_MAIL_MS) return done('expired');
+      const target = typeof link === 'string' && link.length <= 2000 ? pageUrl(link) : null;
+      if (!target || !loginSite(target) || !sameSite(loginSite(target), reset.site)) return done('elsewhere');
+      await reveal(context);
+      tab.asleep = null;
+      const loading = tab.view.webContents.loadURL(target);
+      engage(tab);
+      const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
+      if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) fail(502, `The page of the reset link did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`);
+      await settle(tab);
+      const at = tab.view.webContents.getURL();
+      if (!loginSite(at) || !sameSite(loginSite(at), reset.site)) return done('elsewhere');
+      reset.opened = Date.now();
+      reset.landed = at;
+      return done('opened');
+    },
+    // resetset: on the form that sets the new password, Dayjob makes one up, puts it into the form's password box
+    // (and the box that asks for it again) and keeps it in the vault as this account's sign-in. Nothing is sent:
+    // the form's button is the assistant's next click, and browser_sign_in after it.
+    //   set          the new password is in the form and in the vault
+    //   no-form      this page has no form that sets a new password
+    //   elsewhere    this page is not on the site that was asked for the reset
+    //   not-asked | expired | unavailable   as above
+    // length, symbols: for a site that says what its passwords must look like. The box's own limits always hold.
+    async resetset({ length, symbols } = {}, context = {}) {
+      if (context.by !== 'assistant') fail(404, 'No such browser action.');
+      const tab = mine(context);
+      await reveal(context);
+      await settle(tab, 0);
+      const url = tab.view.webContents.getURL();
+      const site = loginSite(url);
+      const reset = tab.reset;
+      const done = (status, more = {}) => ({ status, site: reset?.site || site || host(url), ...more, page: withoutLink({ page: info(tab) }, tab).page });
+      if (!vault || !site || !vault.available()) return done('unavailable');
+      if (!reset) return done('not-asked');
+      if (Date.now() - reset.at > RESET_SET_MS) return done('expired');
+      if (!sameSite(site, reset.site)) return done('elsewhere');
+      const seen = await alone(() => inLogin(tab, 'renewal'));
+      // A form counts when its own words say it sets a new password; one that asks for a password twice counts
+      // without them on the page the reset link led to. A form that signs up never does.
+      if (!seen?.form || seen.signsUp || !(seen.says || (reset.opened && seen.form === 'signup'))) return done('no-form');
+      const least = Math.max(NEW_PASSWORD.min, seen.min || 0);
+      const most = Math.max(NEW_PASSWORD.min, Math.min(NEW_PASSWORD.max, seen.max || NEW_PASSWORD.max));
+      const size = Math.min(most, Math.max(least, length || NEW_PASSWORD.length));
+      const password = generatePassword({ length: size, ...(symbols === undefined ? {} : { symbols }) });
+      return await alone(async () => {
+        const put = await inLogin(tab, 'setNew', { password, renew: true });
+        if (!put?.set) {
+          await inLogin(tab, 'setNew', { password: '', renew: true });
+          return done('no-form');
+        }
+        let entry;
+        try {
+          entry = reset.id ? vault.renew({ id: reset.id, password }) : vault.create({ site: reset.home, username: reset.username, password, scope: reset.scope });
+        } catch (error) {
+          // A password nobody could find again must not stay in the form.
+          await inLogin(tab, 'setNew', { password: '', renew: true });
+          fail(409, `Dayjob could not keep the new password (${error.message}), so it took it out of the form again.`);
+        }
+        reset.id = entry.id;
+        // The sign-in is a new one to the site: it has its try again.
+        refused.delete(entry.id);
+        sent.delete(sentKey(reset.home, reset.scope));
+        sent.delete(sentKey(reset.site, reset.scope));
+        setAuto({ site: reset.home, username: reset.username, state: 'renewed' });
+        return done('set', { boxes: put.boxes, length: size, symbols: /[^A-Za-z0-9]/.test(password) });
       });
     },
     // 邮箱验证码: a site sent the user a code by mail and shows a box for it. The assistant in the Dayjob window
@@ -2944,7 +3106,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
-      return await actions[action](input, call);
+      const result = await actions[action](input, call);
+      // 重设登录: the address of the page a reset link led to goes back without the link's secret.
+      const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
+      return shown ? withoutLink(result, shown) : result;
     } finally {
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.

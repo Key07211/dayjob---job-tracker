@@ -83,7 +83,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
-    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input) },
+    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input) },
     planner: { enabled: () => settings().helper !== 'off', fill: (plan, context) => fillPlan(plan, context) } });
   const store = createConversationStore(db);
   const getSettings = () => repo.getSettings();

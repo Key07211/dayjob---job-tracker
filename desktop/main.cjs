@@ -1104,6 +1104,19 @@ const SHARED_LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="u
 <p id="check" style="display:none;height:70px">Enter your email address and your password.</p>
 <p><a id="create" href="/signup">Create an account</a></p>
 <script>document.addEventListener('mousedown', event => { if (!event.target.closest('form')) document.getElementById('check').style.display = 'block'; }, true);</script></body></html>`;
+// 重设登录: a site that refuses the saved sign-in (it has another password, see the POST routes), its "forgot
+// password" page, the page its mailed link leads to, which sets a new password asked for twice, and one that sets
+// it with a single plain box. The forgot page is under /account and sends with a button that says "Continue": it
+// looks like the first page of a two-step sign-in, and a user name must never be sent there by itself.
+const RESET_LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in · Reset Co</title></head>
+<body><h1>Sign in</h1><form action="/reset-signin" method="post"><label>Email <input name="email" type="email" autocomplete="username"></label>
+<label>Password <input name="password" type="password" autocomplete="current-password"></label> <button>Sign in</button></form>
+<p><a href="/account/forgot">Forgot password?</a></p></body></html>`;
+const FORGOT_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Forgot your password · Reset Co</title></head>
+<body><h1>Forgot your password?</h1><form action="/forgot-sent" method="post"><label>Email <input name="email" type="email"></label> <button>Continue</button></form></body></html>`;
+const NEW_PASSWORD_PAGE = kind => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${kind === 'one' ? 'Reset password' : 'Almost done'} · Reset Co</title></head>
+<body><h1>${kind === 'one' ? 'Reset password' : 'Almost done'}</h1><form action="/password-changed" method="post"><label>${kind === 'one' ? 'Password' : 'New password'} <input name="password" type="password"></label>
+${kind === 'one' ? '' : '<label>Once more <input name="confirm" type="password"></label>'} <button>Save</button></form></body></html>`;
 // 邮箱验证码: a page that waits for a code it sent by mail (one box, or a row of boxes that take a character each),
 // one whose code comes by text message, and one whose only "codes" are a promo code and a postal code.
 const VERIFY_PAGE = kind => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${kind === 'sms' ? 'Verify your phone' : 'Verify your email'} · Smoke Co</title></head>
@@ -1231,6 +1244,8 @@ async function smokeBrowser(token) {
     response.end(request.url.startsWith('/embed-upload') ? EMBED_UPLOAD_PAGE : EMBED_PAGE);
   });
   await new Promise(resolve => embed.listen(0, '127.0.0.1', resolve));
+  // 重设登录: the password the reset site takes. Not the one the vault starts with.
+  let resetSecret = 'Site-Has-Another-1!';
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -1240,11 +1255,17 @@ async function smokeBrowser(token) {
       request.on('end', () => {
         const form = new URLSearchParams(body);
         if (url.pathname === '/portal-signin' && form.get('password') === 'Other-pass!') return void response.end(SHARED_LOGIN_PAGE);
+        if (url.pathname === '/reset-signin' && form.get('password') !== resetSecret) return void response.end(RESET_LOGIN_PAGE);
+        if (url.pathname === '/forgot-sent') return void response.end(`<!doctype html><title>Check your email · Reset Co</title><h1>Check your email</h1><p>We sent a link to ${escape(form.get('email'))}.</p>`);
+        if (url.pathname === '/password-changed') { resetSecret = form.get('password') || ''; return void response.end('<!doctype html><title>Password changed · Reset Co</title><h1>Your password is changed</h1><p><a href="/reset-login">Sign in</a></p>'); }
         response.end(`<!doctype html><title>Signed in</title><h1>Signed in as ${escape(form.get('email'))}</h1><p>${(form.get('password') || '').length}-character password</p>`);
       });
       return undefined;
     }
     if (url.pathname === '/login') return response.end(LOGIN_PAGE);
+    if (url.pathname === '/reset-login') return response.end(RESET_LOGIN_PAGE);
+    if (url.pathname === '/account/forgot') return response.end(FORGOT_PAGE);
+    if (url.pathname === '/new-password') return response.end(NEW_PASSWORD_PAGE(url.searchParams.get('kind') || 'two'));
     if (url.pathname === '/career') return response.end(SHARED_LOGIN_PAGE);
     if (url.pathname === '/signup') return response.end(SIGNUP_PAGE);
     if (url.pathname === '/verify') return response.end(VERIFY_PAGE(url.searchParams.get('kind') || 'one'));
@@ -1795,6 +1816,74 @@ async function smokeBrowser(token) {
     await browser.agent('open', { url: `${sharedPortalAt}/career?company=other` }, byAssistant);
     const sharedThere = await browser.agent('signin', {}, byAssistant);
     steps.sharedOther = sharedThere.status === 'failed' && sharedThere.sharedPortal === true && !(await signedInAs('asst@example.com', `${sharedPortalAt}/portal-signin`));
+    // 重设登录: the site refuses the sign-in the vault has, for an account that is there. Asked by the assistant,
+    // Dayjob fills the account's user name into the site's "forgot password" form (only for a sign-in the site
+    // has refused; in manual confirm the user is asked, and a "no" leaves the form empty), opens the link it is
+    // given from the reset mail only when it is on that site, puts a password it makes up into the form the link
+    // led to, also while the vault is closed, and keeps it as the same sign-in; signing in then goes through.
+    // The answers carry no user name, no password and not the link's secret, and none of it is on the API for MCP.
+    // By itself Dayjob neither sends a user name on a "forgot password" page nor a saved password on a page that
+    // sets a new one.
+    const resetAt = `http://reset.localhost:${site.address().port}`;
+    const resetValues = start => pageAt(start).executeJavaScript("[...document.querySelectorAll('form input')].map(box => box.value)");
+    const oldSignIn = vault.save({ site: 'reset.localhost', username: 'reset@example.com', password: 'Old-pass!' });
+    await browser.agent('open', { url: `${resetAt}/account/forgot` }, byAssistant);
+    const untried = await browser.agent('resetask', {}, handedOver);
+    await new Promise(resolve => setTimeout(resolve, 2 * 1200 + 600));
+    steps.forgotNotSent = Boolean(pageAt(`${resetAt}/account/forgot`)) && (await resetValues(`${resetAt}/account/forgot`)).join('') === '';
+    steps.resetNotTried = untried.status === 'not-tried';
+    await browser.agent('open', { url: `${resetAt}/reset-login` }, byAssistant);
+    const resetRefused = await browser.agent('signin', {}, byAssistant);
+    await browser.agent('open', { url: `${resetAt}/account/forgot` }, byAssistant);
+    const askedReset = browser.agent('resetask', {}, byAssistant).then(value => value.status, error => error.status);
+    const resetAsked = await until(() => browser.state().approval?.action === 'reset' && browser.state().approval.name === 'reset.localhost' && browser.state().approval.by === 'assistant', 5000);
+    browser.answer(browser.state().approval?.id, false);
+    steps.resetAsks = resetRefused.status === 'failed' && resetAsked && (await askedReset) === 409 && (await resetValues(`${resetAt}/account/forgot`)).join('') === ''
+      && (await browser.agent('resetwait', {}, handedOver)).status === 'not-asked' && (await browser.agent('resetset', {}, handedOver)).status === 'not-asked';
+    const resetFilled = await browser.agent('resetask', {}, handedOver);
+    steps.resetAsked = resetFilled.status === 'filled' && (await resetValues(`${resetAt}/account/forgot`)).join('') === 'reset@example.com' && !/reset@example|Old-pass/.test(JSON.stringify(resetFilled));
+    const forgotPage = await browser.agent('read', {}, byAssistant);
+    await browser.agent('click', { ref: forgotPage.elements.find(item => item.name === 'Continue').ref }, handedOver);
+    await until(() => Boolean(pageAt(`${resetAt}/forgot-sent`)), 5000);
+    const waitingFor = await browser.agent('resetwait', {}, handedOver);
+    // A link to another site is not opened, wherever the mail says it leads.
+    const elsewhereLinks = [];
+    for (const link of [`http://other.localhost:${site.address().port}/new-password?token=Tok-000000`, 'https://reset.localhost.example.com/new-password?token=Tok-000000', 'javascript:alert(1)']) {
+      elsewhereLinks.push((await browser.agent('resetopen', { url: link }, handedOver)).status);
+    }
+    steps.resetElsewhere = waitingFor.status === 'asked' && waitingFor.since > 0 && elsewhereLinks.every(status => status === 'elsewhere') && Boolean(pageAt(`${resetAt}/forgot-sent`));
+    const resetLink = `${resetAt}/new-password?token=Tok-4815162342-secret`;
+    const resetOpen = await browser.agent('resetopen', { url: resetLink }, handedOver);
+    const readAfter = await browser.agent('read', {}, byAssistant);
+    steps.resetOpened = resetOpen.status === 'opened' && Boolean(pageAt(resetLink)) && resetOpen.page.url === `${resetAt}/new-password` && readAfter.page.url === `${resetAt}/new-password`
+      && !/Tok-4815162342/.test(JSON.stringify([resetOpen, readAfter.page])) && browser.state().tabs.some(tab => tab.url === resetLink);
+    vault.close();
+    const renewed = await browser.agent('resetset', {}, handedOver);
+    const newTyped = await resetValues(resetLink);
+    steps.resetSet = renewed.status === 'set' && renewed.boxes === 2 && renewed.length === 20 && newTyped.length === 2 && newTyped[0] === newTyped[1] && newTyped[0].length === 20
+      && vault.locked() && vault.has('reset.localhost', 'reset@example.com') === oldSignIn.id && vault.password(oldSignIn.id) === newTyped[0]
+      && !(JSON.stringify(renewed) + JSON.stringify(browser.state().login)).includes(newTyped[0]) && !/reset@example|Tok-4815162342/.test(JSON.stringify(renewed))
+      && browser.state().login?.auto?.state === 'renewed' && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes(newTyped[0]);
+    await vault.unlock('Sm0keVault1');
+    steps.resetKept = vault.list().entries.filter(entry => entry.site === 'reset.localhost').length === 1 && vault.list().entries.find(entry => entry.id === oldSignIn.id)?.made === true;
+    await browser.agent('click', { ref: readAfter.elements.find(item => item.name === 'Save').ref }, handedOver);
+    await until(() => Boolean(pageAt(`${resetAt}/password-changed`)), 5000);
+    await browser.agent('open', { url: `${resetAt}/reset-login` }, byAssistant);
+    const resetIn = await browser.agent('signin', {}, byAssistant);
+    steps.resetSignedIn = resetIn.status === 'signed-in' && await until(() => signedInAs('reset@example.com', `${resetAt}/reset-signin`), 5000)
+      && (await pageAt(`${resetAt}/reset-signin`).executeJavaScript('document.body.innerText')).includes('20-character password');
+    // A page that sets a new password with one plain box is not a login form: a saved sign-in is not put into it.
+    const renewAt = `http://renew.localhost:${site.address().port}`;
+    vault.save({ site: 'renew.localhost', username: 'renew@example.com', password: 'Renew-old-pass!' });
+    await browser.agent('open', { url: `${renewAt}/new-password?kind=one` }, byAssistant);
+    await new Promise(resolve => setTimeout(resolve, 2 * 1200 + 600));
+    steps.resetNotLogin = Boolean(pageAt(`${renewAt}/new-password?kind=one`)) && (await resetValues(`${renewAt}/new-password?kind=one`)).join('') === ''
+      && (await browser.agent('signin', {}, byAssistant)).status === 'no-form' && (await browser.agent('resetset', {}, handedOver)).status === 'elsewhere';
+    const resetNotOffered = [];
+    for (const action of ['resetask', 'resetwait', 'resetopen', 'resetset']) {
+      resetNotOffered.push((await post(action, { url: resetLink })).status, await browser.agent(action, { url: resetLink }, {}).then(() => 200, error => error.status));
+    }
+    steps.resetOnlyAssistant = resetNotOffered.every(status => status === 404);
     // 邮箱验证码: asked by the assistant, Dayjob says whether the page waits for a code sent by mail (in manual
     // confirm the user is asked before any mail is read, and a "no" stops it), and types the code it is given into
     // the one box or across the row of boxes. A code that does not fit is not typed, a box that holds something is
@@ -2414,7 +2503,7 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',

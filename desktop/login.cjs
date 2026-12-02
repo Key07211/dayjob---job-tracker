@@ -8,6 +8,9 @@
 // sign-up form's password boxes.
 // For 邮箱验证码 it finds the box a site shows for a code it sent by mail, and
 // puts in the code Dayjob read from the user's mail.
+// For 重设登录 (a sign-in the site refused, for an account that is there) it finds
+// the form that asks for a reset and puts the account's user name in, and later
+// puts a new password Dayjob made up into the form that sets one.
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
@@ -28,6 +31,9 @@ function installLogin(makeHidden) {
   const NAMEISH = /user|login|account|用户名|账号/i;
   // The first step of a two-step sign-in is only filled on a page that says it is about signing in.
   const SIGNIN_PAGE = /log[ _-]?in|sign[ _-]?in|signin|auth|account|identifier|sso|登录|登入/i;
+  // 重设登录. What says a page asks which account has lost its password, and what says a form sets a new one.
+  const RECOVERS = /forgot|forgotten|reset|recover|can(no|')t (sign|log) ?in|trouble (signing|logging) in|找回|忘记|重置|重设/i;
+  const RENEWS = /reset|new password|(change|update|set|choose) (a |your |my |the )?(new )?password|找回密码|重置|重设|新密码|修改密码|设置密码/i;
 
   function roots() {
     const found = [];
@@ -73,6 +79,20 @@ function installLogin(makeHidden) {
     box.focus({ preventScroll: true });
     return { enter: true };
   }
+  // The buttons that send the form a password box is in, and what the form is headed.
+  function ownButtons(password, scope) {
+    const buttons = [...scope.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button));
+    const own = buttons.filter(button => !password.form || button.form === password.form).filter(button => button.tagName === 'INPUT' || (button.type || 'submit') === 'submit');
+    return (own.length ? own : buttons).map(label).join(' | ');
+  }
+  const headed = scope => clean([...scope.querySelectorAll('h1, h2, h3, legend')].map(item => item.innerText).join(' ') || document.querySelector('h1')?.innerText || '', 300);
+  // Whether a form sets a new password for an account that is there (a reset): its heading, its button or the
+  // page says so, and its button does not say it signs in or signs up.
+  function renews(password, scope) {
+    const says = ownButtons(password, scope);
+    if (SIGNS_IN.test(says) || SIGNS_UP.test(says)) return false;
+    return RENEWS.test(`${says} ${headed(scope)} ${document.title} ${location.pathname.replace(/[-_/]+/g, ' ')}`);
+  }
   // The login or sign-up form on the page, if there is one.
   function form() {
     for (const root of roots()) {
@@ -81,7 +101,9 @@ function installLogin(makeHidden) {
         const scope = password.form || password.closest('[role="form"], [role="dialog"], section, main') || root;
         const boxes = [...scope.querySelectorAll('input[type="password"]')].filter(usable);
         if (boxes.length > 2) continue;
-        const signup = boxes.length === 2 || password.autocomplete === 'new-password';
+        // A form that sets a new password is not a login form, even with one plain box: a saved sign-in is never
+        // filled into it, let alone sent.
+        const signup = boxes.length === 2 || password.autocomplete === 'new-password' || renews(boxes[0], scope);
         return { kind: signup ? 'signup' : 'login', password: boxes[0], again: boxes[1] || null, user: userBox(boxes[0], scope) };
       }
     }
@@ -101,12 +123,10 @@ function installLogin(makeHidden) {
   function creates(found) {
     if (found.kind === 'signup') return true;
     const scope = found.password.form || found.password.closest('[role="form"], [role="dialog"], section, main') || found.password.getRootNode();
-    const buttons = [...scope.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button));
-    const own = buttons.filter(button => !found.password.form || button.form === found.password.form).filter(button => button.tagName === 'INPUT' || (button.type || 'submit') === 'submit');
-    const says = (own.length ? own : buttons).map(label).join(' | ');
+    const says = ownButtons(found.password, scope);
     if (SIGNS_UP.test(says)) return true;
     if (SIGNS_IN.test(says)) return false;
-    const heading = clean([...scope.querySelectorAll('h1, h2, h3, legend')].map(item => item.innerText).join(' ') || document.querySelector('h1')?.innerText || '', 300);
+    const heading = headed(scope);
     const about = `${heading} ${document.title} ${location.pathname}`;
     return SIGNS_UP.test(about) && !SIGNS_IN.test(heading);
   }
@@ -119,10 +139,11 @@ function installLogin(makeHidden) {
     const size = name => { const value = Number(found.password.getAttribute(name)); return Number.isInteger(value) && value > 0 ? value : null; };
     return { form: found.kind, creates: creates(found), userBox: Boolean(user), username: clean(user?.value), min: size('minlength'), max: size('maxlength'), boxes: found.again ? 2 : 1 };
   }
-  // Puts the new password into the sign-up form's password box, and the box that asks for it again.
-  function setNew({ password }) {
+  // Puts the new password into the sign-up form's password box, and the box that asks for it again. renew: into
+  // a form that sets a new password for an account that is there (Dayjob has looked at it with renewal()).
+  function setNew({ password, renew = false }) {
     const found = form();
-    if (!found || !creates(found)) return { set: false };
+    if (!found || (renew ? found.kind !== 'signup' : !creates(found))) return { set: false };
     for (const box of [found.password, found.again].filter(Boolean)) {
       set(box, password);
       mine.set(box, password);
@@ -144,6 +165,9 @@ function installLogin(makeHidden) {
   // email, with a button to go on, on a page about signing in; never a newsletter or search box.
   function userStep() {
     if (!SIGNIN_PAGE.test(`${location.pathname} ${location.hostname} ${document.title}`)) return null;
+    // A page that asks which account has lost its password looks the same, and sending a user name there asks
+    // for a reset: never by itself.
+    if (recoverBox()) return null;
     const boxes = [...document.querySelectorAll('input')].filter(input => usable(input) && !['hidden', 'checkbox', 'radio', 'submit', 'button', 'image', 'file'].includes(input.type));
     const box = boxes.find(input => /username|email/.test(input.autocomplete || '') || input.type === 'email' || (['text', 'tel'].includes(input.type) && USERISH.test(describe(input))));
     if (!box || /search/i.test(`${box.type} ${describe(box)}`)) return null;
@@ -197,6 +221,41 @@ function installLogin(makeHidden) {
   function sendUser() {
     const box = userStep();
     return box?.value ? send(box) : { sent: false };
+  }
+  // ---------- 重设登录 ----------
+  // The box of the form that asks for a reset: for the account's email or user name, on a page with no password
+  // box whose heading, button or address is about a forgotten password.
+  function recoverBox() {
+    if (roots().some(root => [...root.querySelectorAll('input[type="password"]')].some(usable))) return null;
+    const boxes = roots().flatMap(root => [...root.querySelectorAll('input')]).filter(input => usable(input) && ['text', 'email', 'tel'].includes(input.type));
+    const box = boxes.find(input => /username|email/.test(input.autocomplete || '') || input.type === 'email' || USERISH.test(describe(input)));
+    if (!box || /search/i.test(`${box.type} ${describe(box)}`)) return null;
+    const scope = box.form || box.closest('[role="form"], [role="dialog"], section, main') || document.body;
+    const buttons = [...scope.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button)).map(label).join(' | ');
+    const about = `${buttons} ${headed(scope)} ${document.title} ${location.pathname.replace(/[-_/]+/g, ' ')}`;
+    return RECOVERS.test(about) && !SIGNS_UP.test(buttons) ? box : null;
+  }
+  // What Dayjob needs to know before it asks for a reset: is this such a form, and what its box holds.
+  function recover() {
+    const box = recoverBox();
+    return box ? { box: true, value: clean(box.value) } : { box: false };
+  }
+  // The account's user name goes into the box. Nothing is sent.
+  function fillRecover({ username }) {
+    const box = recoverBox();
+    if (!box || !username) return { filled: false };
+    if (box.value !== username) set(box, username);
+    box.blur();
+    return { filled: box.value === username };
+  }
+  // What Dayjob needs to know before it makes a new password up for an account that is there: is this a form that
+  // sets one (says: its own words say so), does it ask for the account again, and how long a password its box takes.
+  function renewal() {
+    const found = form();
+    if (!found) return { form: null };
+    const scope = found.password.form || found.password.closest('[role="form"], [role="dialog"], section, main') || found.password.getRootNode();
+    const size = name => { const value = Number(found.password.getAttribute(name)); return Number.isInteger(value) && value > 0 ? value : null; };
+    return { form: found.kind, says: renews(found.password, scope), signsUp: SIGNS_UP.test(ownButtons(found.password, scope)), min: size('minlength'), max: size('maxlength'), boxes: found.again ? 2 : 1 };
   }
   // ---------- 邮箱验证码 ----------
   // The box for a code a site sent (a "verification code", a "one-time code"): one box, or a row of boxes that
@@ -260,7 +319,7 @@ function installLogin(makeHidden) {
     box.blur();
     return { set: box.value === text, boxes: 1 };
   }
-  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, setCode });
+  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, setCode, recover, fillRecover, renewal });
 }
 
 const LOGIN_SOURCE = `(${installLogin.toString()})(${HIDDEN_SOURCE})`;
