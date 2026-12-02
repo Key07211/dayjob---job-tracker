@@ -23,6 +23,16 @@ test('an upload button is told by its own words before the words around it', () 
   assert.equal(pickUploader([zone]), zone);
 });
 
+test('two upload buttons in one dialog each take their own file', () => {
+  // A dialog that makes its file field only when a button is pressed: one button for the resume, one for the letter.
+  const resume = spot('Upload resume', 'Resume* Select or upload a resume in DOC, DOCX, or PDF format that is less than 2MB Upload resume');
+  const letter = spot('Upload cover letter', 'Cover letter Be sure to include an updated cover letter Upload cover letter');
+  assert.equal(pickUploader([resume, letter], 'coverLetter'), letter);
+  assert.equal(pickUploader([resume, letter]), resume);
+  assert.equal(pickUploader([resume, letter], 'transcript'), null);
+  assert.equal(pickUploader([resume], 'coverLetter'), null);
+});
+
 test('a button for something else is never taken for the resume', () => {
   assert.equal(pickUploader([spot('Upload photo')], 'resume', { loose: true }), null);
   assert.equal(pickUploader([spot('Upload', 'Cover letter Upload')], 'resume', { loose: true }), null);
