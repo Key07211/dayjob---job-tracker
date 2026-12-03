@@ -334,3 +334,46 @@ test('Claude Code: a message is written to the process as it comes, heard when t
   assert.equal(outcome.rounds, 2);
   engine.closeAll();
 });
+
+test('Claude Code: a message is known by the uuid written with it, and a reply does not wait long past its result for one never said back', async () => {
+  const { createCliEngine } = await import('../server/assistant/engine-cli.mjs');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const inputs = [];
+  let child;
+  let stopped = 0;
+  const spawn = () => {
+    child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.stdin.on('data', chunk => String(chunk).trim().split('\n').forEach(line => inputs.push(JSON.parse(line))));
+    child.kill = () => {};
+    return child;
+  };
+  const engine = createCliEngine({ getSettings: () => ({ ai: {} }), mcpUrl: () => 'http://127.0.0.1:4318/api/assistant/mcp', spawn, stop: () => { stopped += 1; }, afterMs: 80,
+    detect: async () => ({ available: true, command: 'claude', version: '2.1.335' }), tmpdir: os.tmpdir });
+  const out = line => child.stdout.write(`${JSON.stringify(line)}\n`);
+  // As Claude Code 2.1.335 says a message back: with the uuid it was written with, and its text trimmed.
+  const back = (line, text = line.message.content[0].text.trim()) => ({ type: 'user', uuid: line.uuid, message: { role: 'user', content: [{ type: 'text', text }] }, isReplay: true });
+  const result = { type: 'result', subtype: 'success', is_error: false, result: 'ok', num_turns: 1, usage: { input_tokens: 3, output_tokens: 1 } };
+  const waiting = [{ id: 'm1', text: '  first line\n\nsecond line   \n  ' }, { id: 'm2', text: 'and part time' }];
+  const heard = [];
+  const reply = engine.send({ id: 'c1', text: 'Find jobs', system: 'Be brief.', model: '', onText() {}, onThinking() {}, onRound() {}, onStep() {}, inbox: { take: () => waiting.splice(0) }, onHeard: id => heard.push(id) });
+  await delay(30);
+  assert.ok(inputs.every(line => /^[0-9a-f-]{36}$/.test(line.uuid)), 'each is written with a uuid of its own');
+  out(back(inputs[0]));
+  out(back(inputs[1]));
+  await delay(10);
+  assert.deepEqual(heard, ['m1'], 'known by its uuid though the text came back trimmed');
+  // The reply ends; the last message is never said back: the reply ends a moment later all the same.
+  out(result);
+  const started = Date.now();
+  const outcome = await Promise.race([reply, delay(2000).then(() => null)]);
+  assert.ok(outcome, 'the reply did not wait for ever');
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(outcome.usage.inputTokens, 3);
+  assert.deepEqual(heard, ['m1'], 'what was never said back is not counted as read');
+  assert.equal(stopped, 1, 'the process goes, and what was written to it with it');
+  engine.closeAll();
+});

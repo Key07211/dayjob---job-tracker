@@ -290,3 +290,41 @@ test('Claude Code: a click over MCP that had gone out when the stop came comes b
   assert.match(settled.outcome.content, /Submit application/);
   await chat.ended;
 });
+
+// ---------- S1 (stop test 5): a card waiting for the user's answer when the stop comes ----------
+
+test('a card waiting for the user when the stop comes closes as not agreed, nothing is sent, and the reply ends within a second', async t => {
+  // Like approve in desktop/browser.cjs: the card waits for an answer, and the stop closes it as "no" (409).
+  let sent = 0;
+  const card = async (input, context) => {
+    const allowed = await new Promise(resolve => {
+      if (context.signal?.aborted) resolve(false);
+      context.signal?.addEventListener('abort', () => resolve(false), { once: true });
+    });
+    if (!allowed) throw Object.assign(new Error('The user declined this in Dayjob, so nothing happened.'), { status: 409 });
+    sent += 1;
+    return { clicked: { name: 'Submit application' }, applied: true };
+  };
+  const browser = fakeBrowser({ click: card });
+  const { app, open, idOf, stop, until, claude } = await start({ browser, respond: (body, { index }) => (index === 1 ? use('toolu_1', 'browser_click', { ref: 'e5' }) : say('Here again.')) });
+  t.after(() => app.close());
+  const chat = open('Send the application');
+  const id = await idOf(chat);
+  await until(() => browser.calls.length === 1, 'the card asking');
+  await delay(50);
+  const asked = Date.now();
+  await stop(id);
+  await until(() => chat.events.some(event => event.type === 'end'), 'the reply ending');
+  const end = chat.events.find(event => event.type === 'end');
+  assert.ok(end.heardAt - asked < QUICK, `ended ${end.heardAt - asked} ms after the stop`);
+  const tool = end.conversation.turns.at(-1).tools[0];
+  assert.deepEqual([tool.ok, sent], [false, 0], JSON.stringify(tool));
+  assert.match(tool.error, /declined/, 'what happened, not "may or may not"');
+  // The next reply is told nothing was sent.
+  const next = open('Go on', id);
+  await next.ended;
+  const handed = JSON.stringify(claude.requests.at(-1).messages);
+  assert.match(handed, /declined this in Dayjob/);
+  assert.doesNotMatch(handed, /may or may not/);
+  assert.equal(sent, 0);
+});

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { needsShell, stopProcess } from '../jobs/scoring/cli-process.mjs';
 import { detectClaude } from '../jobs/scoring/claude-cli.mjs';
@@ -87,7 +87,11 @@ export function resultUsage(result) {
 // The assistant on the user's signed-in Claude Code, so no API key is needed. Each conversation gets its own
 // long-running `claude -p` process that takes one JSON line per message and answers with a stream of JSON lines;
 // the process holds the conversation while it runs, and Dayjob's tools reach it over MCP at mcpUrl().
-export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect = detectClaude, stop = stopProcess, idleMs = IDLE_MS, quietMs = QUIET_MS, probeMs = PROBE_MS, probeAgainMs = PROBE_AGAIN_MS, tmpdir = os.tmpdir, env = process.env }) {
+// 追加消息: how long a reply waits, after a result, for Claude Code to take up a message written to it that it has not
+// said back yet. It does so at once (Claude Code 2.1.335); one that does not is given up on (see handle).
+const AFTER_MS = 8000;
+
+export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect = detectClaude, stop = stopProcess, idleMs = IDLE_MS, quietMs = QUIET_MS, afterMs = AFTER_MS, probeMs = PROBE_MS, probeAgainMs = PROBE_AGAIN_MS, tmpdir = os.tmpdir, env = process.env }) {
   const sessions = new Map();
   // The probes that are still asking (see servers), each as the call that ends it.
   const probes = new Set();
@@ -226,6 +230,8 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     const turn = session.turn;
     if (!turn) return;
     watch(id, session);
+    // Claude Code has taken up what was waiting after a result: the reply goes on.
+    if (turn.after && event.type !== 'result') { clearTimeout(turn.after); turn.after = null; }
     if (event.type === 'system') {
       if (event.subtype === 'init') {
         if (event.model) session.served = event.model;
@@ -247,8 +253,12 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       // answers; the others are the user's messages written while it worked, taken in the order they were written.
       const words = Array.isArray(content) && content.length && content.every(block => block.type === 'text') ? content.map(block => block.text).join('\n')
         : typeof content === 'string' ? content : null;
-      if (words !== null && turn.writes.length && words === turn.writes[0].text) { turn.onHeard(turn.writes.shift().id); return; }
-      if (words !== null && !turn.echoed && words === turn.text) { turn.echoed = true; return; }
+      // Each is known by the uuid written with it, which Claude Code keeps (it trims the text it says back).
+      if (words !== null) {
+        const at = turn.writes.findIndex(item => (event.uuid ? item.uuid === event.uuid : item.text.trim() === words.trim()));
+        if (at >= 0) { turn.onHeard(turn.writes.splice(at, 1)[0].id); return; }
+        if (!turn.echoed && (event.uuid ? event.uuid === turn.uuid : words.trim() === turn.text.trim())) { turn.echoed = true; return; }
+      }
       // The result of an outside tool: its name and whether it worked are passed on, nothing of what went in or
       // came back. A tool that Claude Code refused to run comes back as an error too.
       for (const block of Array.isArray(content) ? content : []) {
@@ -306,6 +316,16 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       if (!event.is_error && turn.writes.length) {
         passSteps(session, turn);
         turn.carried = { usage: addUsage(turn.carried?.usage, resultUsage(event)), rounds: (turn.carried?.rounds || 0) + (Number(event.num_turns) || 1) };
+        // Should Claude Code not take them up, the reply ends with what it has, and the process with it (what was
+        // written to it and not read goes with the process). Dayjob sends what was not read again (index.mjs reply).
+        clearTimeout(turn.after);
+        turn.after = setTimeout(() => {
+          if (session.turn !== turn) return;
+          session.turn = null;
+          end(id, session);
+          turn.resolve({ usage: turn.carried.usage, model: session.served, rounds: turn.carried.rounds, context: null });
+        }, afterMs);
+        turn.after.unref?.();
         return;
       }
       clearTimeout(session.quiet);
@@ -331,13 +351,15 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     const turn = session.turn;
     if (!turn?.inbox || session.closed) return;
     for (const item of turn.inbox.take()) {
-      turn.writes.push(item);
-      session.child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: item.text }] } })}\n`);
+      const uuid = randomUUID();
+      turn.writes.push({ ...item, uuid });
+      session.child.stdin.write(`${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: [{ type: 'text', text: item.text }] } })}\n`);
     }
   }
   function ask(id, session, { text, onText, onThinking, onRound, onCompacting = () => {}, onCompact = () => {}, onStep = () => {}, onOutside = () => {}, signal, inbox = null, onHeard = () => {} }) {
     return new Promise((resolve, reject) => {
       const abort = () => {
+        clearTimeout(session.turn?.after);
         session.turn = null;
         end(id, session);
         reject(signal.reason || new Error('Stopped.'));
@@ -347,10 +369,10 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       const done = work => value => { signal?.removeEventListener('abort', abort); work(value); };
       clearTimeout(session.idle);
       session.turn = { resolve: done(resolve), reject: done(reject), onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, message: null, streamed: new Set(), steps: new Map(), outside: new Map(),
-        text, echoed: false, inbox, onHeard, writes: [], carried: null };
+        text, uuid: randomUUID(), echoed: false, inbox, onHeard, writes: [], carried: null, after: null };
       signal?.addEventListener('abort', abort, { once: true });
       watch(id, session);
-      session.child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`);
+      session.child.stdin.write(`${JSON.stringify({ type: 'user', uuid: session.turn.uuid, message: { role: 'user', content: [{ type: 'text', text }] } })}\n`);
       deliver(session);
       onRound();
       onThinking();
