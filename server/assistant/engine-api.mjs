@@ -2,7 +2,6 @@ import Anthropic from '@anthropic-ai/sdk';
 import { apiDetail, clientOptions, keyInUse, keyProblem, keyProblemText } from '../jobs/scoring/anthropic-key.mjs';
 import { modelFor, modelInfo } from '../jobs/scoring/models.mjs';
 import { AssistantError, carryOn, compactPrompt, estimateTokens, saidText, summaryOf } from './prompt.mjs';
-import { untilStopped } from './stop.mjs';
 
 const MAX_TOKENS = 16000;
 const NO_USAGE = () => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
@@ -170,6 +169,7 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
     // request as their own words: text beside the tool results, or a message of its own where the reply would end.
     async send({ id, text, system, model: wanted, tools, groups = null, preload = [], callTool, onText, onThinking, onRound, onDiscard, onCompacting = () => {}, onCompact = () => {}, onStep = () => {}, notes = '', compacting = false, signal,
       inbox = null, onHeard = () => {} }) {
+      if (signal?.aborted) throw signal.reason || new Error('Stopped.');
       const using = key();
       if (!using.apiKey) throw new AssistantError('no-key', 'Add an Anthropic API key in Settings.');
       const model = modelFor('anthropic-api', wanted);
@@ -193,6 +193,8 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
       // One request with the conversation as given. Everything but the messages is the same every time, so the
       // prompt, the tools and the conversation so far are read from the cache.
       const request = messages => {
+        // Stopped before this request went out (the stop may come before the first): it never goes.
+        if (signal?.aborted) throw signal.reason || new Error('Stopped.');
         session.sentAt = clock();
         return client.messages.stream({
           model,
@@ -317,8 +319,8 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
                   ...(group || !session.hidden ? {} : { is_error: true }) });
               continue;
             }
-            // 停止: the stop does not wait for a tool to finish.
-            const outcome = await untilStopped(callTool(call.name, call.input), signal, { ok: false, content: JSON.stringify({ error: 'The user stopped the reply; this was not run.' }) });
+            // 停止: a stop does not cut a tool short here: Dayjob gives a running tool a moment to say what it did (index.mjs runTool).
+            const outcome = await callTool(call.name, call.input);
             // 看页面: a picture comes as an image block after the words.
             const content = outcome.image ? [{ type: 'text', text: outcome.content }, { type: 'image', source: { type: 'base64', media_type: outcome.image.mimeType, data: outcome.image.data } }] : outcome.content;
             results.push({ type: 'tool_result', tool_use_id: call.id, content, ...(outcome.ok ? {} : { is_error: true }) });

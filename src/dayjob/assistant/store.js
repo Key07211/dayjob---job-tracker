@@ -27,6 +27,12 @@ const RUNS_EVERY = 2500;
 // 停止: how long the pane waits for a stopped reply to end before it lets go of it and says so.
 export const STOP_MS = 5000;
 let stopTimer = 0;
+// A stop pressed before the reply had a conversation to name: it goes to the server as soon as the reply has one.
+let stopOnStart = false;
+// 追加消息: the messages the assistant has read, so that one read before the server's answer to sending it came back
+// does not show as waiting again.
+const heard = new Set();
+const askStop = id => api(`/api/assistant/conversations/${id}/stop`, { method: 'POST' }).catch(() => {});
 const CHECK_EVERY = 3000;
 
 function read() { try { return sessionStorage.getItem('dayjob-assistant'); } catch { return null; } }
@@ -89,8 +95,11 @@ function detach() {
 // The pane is free again: nothing it follows is being written, nor being stopped.
 function idle() {
   clearTimeout(stopTimer);
+  stopOnStart = false;
   set({ busy: false, stopping: false, phase: 'idle' });
 }
+// A reply the pane stopped listening to without its end: it is no longer being written, and shows as stopped.
+const leftOff = () => writing(turn => (turn.role === 'assistant' && turn.writing ? { ...turn, writing: false, stopped: !turn.error } : turn));
 // 追加消息: the conversation's messages that wait to be read, with one more or one fewer.
 function setPending(change) {
   const conversation = state.conversation;
@@ -104,6 +113,7 @@ function giveBack(texts) {
 async function follow(id) {
   const controller = new AbortController();
   flight = controller;
+  heard.clear();
   set({ busy: true, phase: 'thinking' });
   try {
     await apiLines(`/api/assistant/conversations/${id}/live`, { signal: controller.signal, onEvent(event) { if (flight === controller) handle(event); } });
@@ -117,7 +127,10 @@ async function follow(id) {
 }
 
 function handle(event) {
-  if (event.type === 'start') set({ conversation: { ...state.conversation, ...event.conversation }, phase: 'thinking' });
+  if (event.type === 'start') {
+    set({ conversation: { ...state.conversation, ...event.conversation }, phase: 'thinking' });
+    if (stopOnStart && event.conversation?.id) { stopOnStart = false; askStop(event.conversation.id); }
+  }
   // How a conversation stands when the pane looks in on it. A reply still being made is its last turn.
   else if (event.type === 'snapshot') {
     const conversation = event.conversation;
@@ -127,8 +140,9 @@ function handle(event) {
   // 停止: the server has the stop; the reply ends within about a second.
   else if (event.type === 'stopping') set({ stopping: true });
   // 追加消息: a message written while the assistant works (from this window or another), and the moment it is read.
-  else if (event.type === 'said') setPending(pending => (pending.some(item => item.id === event.message.id) ? pending : [...pending, event.message]));
+  else if (event.type === 'said') { if (!heard.has(event.message.id)) setPending(pending => (pending.some(item => item.id === event.message.id) ? pending : [...pending, event.message])); }
   else if (event.type === 'heard') {
+    heard.add(event.id);
     const item = (state.conversation?.pending || []).find(entry => entry.id === event.id);
     setPending(pending => pending.filter(entry => entry.id !== event.id));
     if (item) writing(turn => ({ ...turn, said: [...(turn.said || []), { text: item.text, at: item.at, offset: event.offset ?? turn.text.length }] }));
@@ -251,6 +265,7 @@ export const assistant = {
     const base = state.conversation || { id: null, title: '', kept: false, archivedAt: null, turns: [] };
     const controller = new AbortController();
     flight = controller;
+    heard.clear();
     set({ busy: true, phase: 'thinking', failure: '',
       conversation: { ...base, turns: [...base.turns, { role: 'user', text: message, at }, { role: 'assistant', text: '', tools: [], at, writing: true }] } });
     let ended = false;
@@ -269,8 +284,8 @@ export const assistant = {
     idle();
     const id = state.conversation?.id;
     // A stopped or broken stream has no last word from the server: ask for the conversation as it now stands.
+    if (!ended) leftOff();
     if (!ended && id) {
-      writing(turn => (turn.role === 'assistant' ? { ...turn, writing: false, stopped: !turn.error } : turn));
       setTimeout(() => { if (!state.busy && state.conversation?.id === id) api(`/api/assistant/conversations/${id}`).then(conversation => { if (!state.busy && state.conversation?.id === id) set({ conversation }); }).catch(() => {}); }, 600);
     }
     if (state.conversation?.kept) void assistant.refresh();
@@ -285,20 +300,22 @@ export const assistant = {
     await assistant.send(text);
     return true;
   },
-  // 停止: every conversation is stopped the same way, by asking the server; the pane shows "Stopping…" and listens
-  // on until the reply's end. Only a reply that has no conversation yet is stopped by leaving it. Should it not end
-  // within STOP_MS, the pane lets go of it, says so, and can be written in again.
+  // 停止: every conversation is stopped the same way, by asking the server; the pane shows "Stopping…" at once and
+  // listens on until the reply's end. A stop pressed before the reply has a conversation to name (the server has not
+  // said which yet) is asked for as soon as it has one. Should the reply not end within STOP_MS, the pane lets go of
+  // it, says so, and can be written in again; the messages that waited for the assistant go back into the box.
   stop() {
-    const conversation = state.conversation;
     if (!state.busy || state.stopping) return;
-    const id = conversation?.id;
-    if (!id) { flight?.abort(); return; }
+    const id = state.conversation?.id;
     set({ stopping: true });
-    api(`/api/assistant/conversations/${id}/stop`, { method: 'POST' }).catch(() => {});
+    if (id) askStop(id); else stopOnStart = true;
     clearTimeout(stopTimer);
     stopTimer = setTimeout(() => {
-      if (!state.stopping || state.conversation?.id !== id) return;
+      if (!state.stopping) return;
       if (flight) detach(); else idle();
+      leftOff();
+      const waiting = state.conversation?.pending || [];
+      if (waiting.length) { setPending(() => []); giveBack(waiting.map(item => item.text)); }
       set({ failure: { code: 'stop-slow', message: 'The assistant did not stop within 5 seconds.' } });
       if (background(state.conversation)) void assistant.refreshRuns();
     }, STOP_MS);
@@ -314,7 +331,7 @@ export const assistant = {
     if (!id || state.stopping) { giveBack([message]); set({ failure: { code: 'say-early', message: 'The assistant is starting; send it again in a moment.' } }); return; }
     try {
       const result = await api(`/api/assistant/conversations/${id}/say`, { method: 'POST', body: { text: message } });
-      if (state.conversation?.id === id) setPending(pending => (pending.some(item => item.id === result.message.id) ? pending : [...pending, result.message]));
+      if (state.conversation?.id === id && !heard.has(result.message.id)) setPending(pending => (pending.some(item => item.id === result.message.id) ? pending : [...pending, result.message]));
     } catch (failure) {
       if (failure.detail?.idle) {
         // The reply ended on the way: once the pane has heard so, the message goes as usual.

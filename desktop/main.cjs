@@ -2745,7 +2745,7 @@ function smokeAssistantEngines() {
       const used = (input, read) => ({ inputTokens: input, outputTokens: 40, cacheReadTokens: read, cacheWriteTokens: read ? 0 : 3000 });
       const stopped = () => { if (signal?.aborted) throw signal.reason || new Error('Stopped.'); };
       // 停止: "smoke-wait" goes on until it is stopped; "smoke-slow <url>" opens a page that takes its time.
-      if (/smoke-wait\s*$/.test(text)) { await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
+      if (/smoke-wait\s*$/.test(text)) { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
       const slow = /smoke-slow (\S+)\s*$/.exec(text);
       if (slow) { await callTool('browser_open', { url: slow[1] }); stopped(); onText('Opened.'); return { usage: used(10, 0), model: 'claude-opus-5-5', rounds: 1 }; }
       // 追加消息: "smoke-listen" looks for the user's messages now and then, the way a reply comes to a step, and

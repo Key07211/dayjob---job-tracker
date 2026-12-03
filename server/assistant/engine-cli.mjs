@@ -342,6 +342,8 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
         end(id, session);
         reject(signal.reason || new Error('Stopped.'));
       };
+      // Stopped while the process was being made ready: nothing is asked of it.
+      if (signal?.aborted) { abort(); return; }
       const done = work => value => { signal?.removeEventListener('abort', abort); work(value); };
       clearTimeout(session.idle);
       session.turn = { resolve: done(resolve), reject: done(reject), onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, message: null, streamed: new Set(), steps: new Map(), outside: new Map(),

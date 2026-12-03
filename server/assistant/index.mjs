@@ -44,6 +44,11 @@ const RESULT_CAP = 60000;
 const MAX_PENDING = 5;
 // 停止: what a tool the user stopped answers with, and how long a new message waits for a stopped reply to end.
 const STOPPED = 'The user stopped the reply, so this was not done.';
+// 停止 while a tool was running: it is given a short while to come back with what it really did (a step in the
+// Dayjob browser ends at its next check, within milliseconds). One that has not come back by then may have taken
+// effect, and the model is told so, never that it was not done.
+const INFLIGHT_MS = 800;
+const MAYBE = 'The user stopped the reply while this was running, so it may or may not have taken effect. Look at the page (or whatever it changes) before doing it again.';
 const SETTLE_MS = 5000;
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
 const addUsage = (a, b) => (a && b ? Object.fromEntries(USAGE_KEYS.map(key => [key, (a[key] || 0) + (b[key] || 0)])) : a || b || null);
@@ -227,6 +232,11 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   // ---------- tools ----------
   // helper: the id of the helper conversation (helper.mjs) that asked for this call, which runs on this reply:
   // its calls never send (see desktop/browser.cjs), and the engine's quiet watch is held for the helper's own process.
+  // A tool's outcome as the model reads it, and as the record keeps it.
+  const resultText = outcome => clip(JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
+  const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error,
+    summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
+    ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) });
   async function runTool(conversation, name, input, { helper = null } = {}) {
     const live = conversation.live;
     if (!live) return { ok: false, content: JSON.stringify({ error: 'No reply is in progress.' }) };
@@ -255,24 +265,49 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
     step?.tools.push(name);
-    // The stop does not wait for the tool: the reply ends at once, and what the tool brings later is dropped. The
-    // Dayjob browser itself does nothing more to the page once the signal is aborted (desktop/browser.cjs).
-    try { outcome = refused ? { ok: false, error: refused, tier, view: null } : await untilStopped(tools.run(name, input, context), signal, { ok: false, error: STOPPED, tier, view: null }); } catch (error) {
+    // The stop does not wait long for a tool at work: what it did, if it comes back within INFLIGHT_MS; else that
+    // it may have taken effect, and what it brings later still goes on the record (see below). The Dayjob browser
+    // itself does nothing more to the page once the signal is aborted (desktop/browser.cjs).
+    let late = null;
+    try {
+      if (refused) outcome = { ok: false, error: refused, tier, view: null };
+      else {
+        const running = tools.run(name, input, context);
+        outcome = await untilStopped(running, signal, null);
+        if (outcome === null) outcome = await Promise.race([running, new Promise(resolve => setTimeout(resolve, INFLIGHT_MS, null))]);
+        if (outcome === null) {
+          late = running;
+          late.catch(() => {});
+          outcome = { ok: false, error: MAYBE, tier, view: null };
+        }
+      }
+    } catch (error) {
       log(`[dayjob] assistant tool ${name}: ${error.stack || error.message}`);
       outcome = { ok: false, error: 'Dayjob could not do that.', tier, view: null };
     } finally { engine?.hold?.(holding, false); }
-    const content = clip(JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
+    const content = resultText(outcome);
     // A reading of a page comes with the line that stands for it once it is old: in the engine's copy when newer
     // readings have come, and in the turns kept here, which are what a conversation is handed over from.
     const stale = outcome.ok && outcome.stale ? JSON.stringify(outcome.stale) : null;
     // For the token bill: the result's size is kept on the record (never its text); the text itself only while the
     // reply runs, when the bill is to count it with the API.
     live.hold?.(callId, name, content);
-    const record = { id: callId, name, tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error,
-      input: input ?? {}, summary: stale || clip(content, SUMMARY_CAP), offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}), ...sizeOf(content),
-      ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) };
+    const record = { id: callId, name, input: input ?? {}, offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}), ...recordOf(outcome, content, stale) };
     if (outcome.ok && outcome.undo) conversation.actions.set(callId, outcome.undo);
     live.turn.tools.push(record);
+    // The reply ended before this came back (Claude Code's reply ends with its process): the record is kept all the same.
+    if (conversation.live !== live) { try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${error.message}`); } }
+    // What a tool still at work when the reply was stopped did in the end goes on the record when it comes: the next
+    // reply is handed what really happened, and an undo there is one.
+    if (late) {
+      late.then(real => {
+        if (!real) return;
+        const text = resultText(real);
+        Object.assign(record, recordOf(real, text, real.ok && real.stale ? JSON.stringify(real.stale) : null));
+        if (real.ok && real.undo) conversation.actions.set(callId, real.undo);
+        try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${error.message}`); }
+      }, () => {});
+    }
     live.emit({ type: 'tool', phase: 'done', id: callId, tool: toolView(conversation, record), changed: Boolean(outcome.changed), applied: Boolean(outcome.applied), ui: outcome.ui || null });
     // 看页面: a picture goes to the engine beside the words, and nowhere else (not on the record, not in the bill's text).
     const image = outcome.ok && outcome.image?.data ? { data: outcome.image.data, mimeType: outcome.image.mimeType || 'image/jpeg' } : null;

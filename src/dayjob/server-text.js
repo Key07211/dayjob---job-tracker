@@ -126,6 +126,7 @@ const EXACT = {
   'The user did not answer in Dayjob within 10 minutes, so nothing happened. Ask them in the chat before trying again.': '10 分钟里没有回答，所以什么都没发出去。',
   'The user stopped the reply, so this was not done.': '回答被停下了，这一步没有做。',
   'The user stopped the reply; this was not run.': '回答被停下了，这一步没有做。',
+  'The user stopped the reply while this was running, so it may or may not have taken effect. Look at the page (or whatever it changes) before doing it again.': '这一步正在做的时候回答被停下了，可能已经生效，也可能没有。再做一次之前，先看看页面（或它改动的地方）。',
   // 追加消息: writing to the assistant while it works.
   'The assistant is not answering now. Send the message as usual.': '助手这会儿没有在回答，直接发送就好。',
   'Up to 5 messages can wait for the assistant. Wait until it has read them.': '最多 5 条消息可以等助手读，等它读完再发。',

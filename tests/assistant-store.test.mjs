@@ -113,16 +113,74 @@ test('a reply that does not end within 5 seconds of the stop is let go of, with 
   assert.equal(stream.signal.aborted, true, 'the stream is let go of');
 });
 
-test('before the reply has a conversation to name, stopping leaves the stream', async () => {
+test('a stop pressed before the reply has a conversation to name shows "Stopping…" and is sent as soon as it has one', async () => {
   await fresh();
   const api = fakeApi();
   const sent = assistant.send('hi');
   await tick();
   assistant.stop();
+  assert.equal(assistant.get().stopping, true, 'at once');
+  assert.equal(api.calls.some(call => call.path.endsWith('/stop')), false, 'there is no conversation to name yet');
+  const stream = api.streams[0];
+  assert.equal(stream.signal.aborted, false, 'the pane listens on');
+  stream.say({ type: 'start', conversation: { id: 'c1', title: 'hi', kept: false, run: null }, engine: 'anthropic-api' });
+  assert.deepEqual(api.calls.filter(call => call.path.endsWith('/stop')).map(call => call.path), ['/api/assistant/conversations/c1/stop']);
+  stream.say({ type: 'end', conversation: conversation('c1', { turns: [{ role: 'user', text: 'hi', at: 'a' }, { role: 'assistant', text: '', tools: [], at: 'a', stopped: true }] }) });
+  stream.end();
   await sent;
-  assert.equal(api.calls.some(call => call.path.endsWith('/stop')), false);
+  assert.equal(assistant.get().busy, false);
+  assert.equal(assistant.get().stopping, false);
+  assert.equal(assistant.get().conversation.id, 'c1', 'kept with its name');
+  assert.equal(assistant.get().conversation.turns.at(-1).stopped, true);
+});
+
+test('a reply that never names its conversation is let go of after 5 seconds, and is not left being written', async t => {
+  await fresh();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const api = fakeApi();
+  const sent = assistant.send('hi');
+  await tick();
+  assistant.stop();
+  t.mock.timers.tick(STOP_MS);
+  await sent;
   assert.equal(api.streams[0].signal.aborted, true);
   assert.equal(assistant.get().busy, false);
+  const last = assistant.get().conversation.turns.at(-1);
+  assert.equal(last.writing, false, 'the dots do not go on');
+  assert.equal(last.stopped, true);
+  assert.equal(assistant.get().failure.code, 'stop-slow');
+});
+
+test('messages that waited go back into the box when the pane lets go of a stop after 5 seconds', async t => {
+  await fresh();
+  const api = fakeApi({ '/say': options => ({ message: { id: `m-${options.body.text}`, text: options.body.text, at: 'b' } }) });
+  const { sent } = await replying('find jobs', 'c1', api);
+  await assistant.say('only remote ones');
+  await assistant.say('and in Berlin');
+  assistant.setDraft('half typed');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assistant.stop();
+  t.mock.timers.tick(STOP_MS);
+  await sent;
+  assert.deepEqual(assistant.get().conversation.pending, [], 'no waiting bubbles stay');
+  assert.equal(assistant.get().draft, 'only remote ones\n\nand in Berlin\n\nhalf typed');
+});
+
+test('a message read before the answer to sending it came back does not show as waiting again', async () => {
+  await fresh();
+  let answer;
+  const api = fakeApi({ '/say': () => new Promise(resolve => { answer = resolve; }) });
+  const { stream, sent } = await replying('find jobs', 'c1', api);
+  const saying = assistant.say('only remote ones');
+  await tick();
+  stream.say({ type: 'said', message: { id: 'm1', text: 'only remote ones', at: 'b' } });
+  stream.say({ type: 'heard', id: 'm1', offset: 0 });
+  answer({ message: { id: 'm1', text: 'only remote ones', at: 'b' } });
+  await saying;
+  assert.deepEqual(assistant.get().conversation.pending, []);
+  stream.say({ type: 'end', conversation: conversation('c1') });
+  stream.end();
+  await sent;
 });
 
 test('追加消息: a message while the assistant works shows as waiting, moves into the reply once read, and what was never read comes back to the box', async () => {

@@ -7,6 +7,8 @@ import { QUICK, aborted, delay, endedIn, fakeBrowser, cliLike, forever, say, sta
 import { HELPER_SYSTEM } from '../server/assistant/helper.mjs';
 import { MAIL_SYSTEM } from '../server/assistant/mail-code.mjs';
 
+// A tool that was at work when the stop came is given a moment to say what it did, so those replies end within about two seconds.
+const QUICK_TOOL = 2000;
 const GMAIL = { name: 'claude.ai Gmail', status: 'connected', tools: ['search_threads', 'get_thread'] };
 
 // 停止: the stop button ends a reply within about a second, whatever the reply is doing, and the conversation can be
@@ -29,7 +31,7 @@ test('stopping while the model is still writing ends the reply within a second a
   assert.equal(reply.text, 'Starting');
 });
 
-test('Claude API: stopping while a tool never returns ends the reply within a second, and nothing more is done in the browser', async t => {
+test('Claude API: stopping while a tool never returns ends the reply within about a second, says the step may have taken effect, and nothing more is done in the browser', async t => {
   const browser = fakeBrowser({ read: () => forever() });
   const { app, open, idOf, stop, until } = await start({ browser, respond: (body, { index }) => (index === 1 ? use('toolu_1', 'browser_read') : say('Read it.')) });
   t.after(() => app.close());
@@ -41,8 +43,9 @@ test('Claude API: stopping while a tool never returns ends the reply within a se
   await Promise.race([chat.ended, delay(3000)]);
   const end = chat.events.find(event => event.type === 'end');
   assert.ok(end, 'the reply ended');
-  assert.ok(end.heardAt - asked < QUICK, `ended ${end.heardAt - asked} ms after the stop`);
+  assert.ok(end.heardAt - asked < QUICK_TOOL, `ended ${end.heardAt - asked} ms after the stop`);
   assert.equal(end.conversation.turns.at(-1).stopped, true);
+  assert.match(end.conversation.turns.at(-1).tools[0].error, /may or may not have taken effect/, 'never "not done": it was under way');
   await delay(200);
   assert.equal(browser.calls.length, 1, 'no browser action after the stop');
 });
@@ -59,7 +62,7 @@ test('Claude Code: a tool call that came over MCP is given up on at the stop', a
   await stop(id);
   const settled = await Promise.race([cli.calls[0].settled, delay(3000).then(() => null)]);
   assert.ok(settled, 'the tool call came back');
-  assert.ok(settled.at - asked < QUICK, `came back ${settled.at - asked} ms after the stop`);
+  assert.ok(settled.at - asked < QUICK_TOOL, `came back ${settled.at - asked} ms after the stop`);
   assert.equal(settled.outcome.ok, false);
   assert.match(settled.outcome.content, /stopped/i);
   await chat.ended;
@@ -183,4 +186,107 @@ test('stopping while Dayjob reads a code from the mail ends the reply within a s
   const end = chat.events.find(event => event.type === 'end');
   assert.ok(end && end.heardAt - asked < QUICK, 'the reply ended within a second');
   assert.deepEqual(browser.calls.map(call => call.action), ['codebox'], 'no code was typed');
+});
+
+// ---------- S1: a stop that comes before the engine has started ----------
+
+test('a stop that comes before the engine has asked anything ends the reply at once, with either engine', async () => {
+  const { createApiEngine } = await import('../server/assistant/engine-api.mjs');
+  const { createCliEngine } = await import('../server/assistant/engine-cli.mjs');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const within = (promise, ms) => Promise.race([promise.then(() => 'answered', error => `stopped: ${error.message}`), delay(ms).then(() => 'still waiting')]);
+  // Claude API: stopped before the first request; none goes out.
+  const requests = [];
+  const api = createApiEngine({ getSettings: () => ({ ai: { apiKey: 'sk-ant-test' } }), createClient: () => ({ messages: { stream: body => {
+    requests.push(body);
+    return { on() { return this; }, async finalMessage() { return { model: 'claude-opus-5-5', usage: {}, stop_reason: 'end_turn', content: [{ type: 'text', text: 'Hi.' }] }; } };
+  } } }) });
+  const early = new AbortController();
+  early.abort();
+  const said = await within(api.send({ id: 'c1', text: 'hi', system: 's', model: '', tools: [], callTool: async () => ({ ok: true, content: '' }), onText() {}, onThinking() {}, onRound() {}, onDiscard() {}, signal: early.signal }), 500);
+  assert.match(said, /^stopped/);
+  assert.equal(requests.length, 0, 'nothing was asked of the model');
+  // Claude Code: stopped while the process is being made ready; nothing is written to it.
+  const inputs = [];
+  const spawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.stdin.on('data', chunk => inputs.push(String(chunk)));
+    child.kill = () => {};
+    return child;
+  };
+  const cli = createCliEngine({ getSettings: () => ({ ai: {} }), mcpUrl: () => 'http://127.0.0.1:4318/api/assistant/mcp', spawn, stop: () => {},
+    detect: async () => ({ available: true, command: 'claude', version: '2.1.335' }), tmpdir: os.tmpdir });
+  const stopping = new AbortController();
+  const reply = cli.send({ id: 'c2', text: 'hi', system: 's', model: '', onText() {}, onThinking() {}, onRound() {}, onStep() {}, signal: stopping.signal });
+  stopping.abort();
+  assert.match(await within(reply, 500), /^stopped/);
+  assert.equal(inputs.length, 0, 'nothing was asked of Claude Code');
+  cli.closeAll();
+});
+
+// ---------- S2, S8: a tool already under way when the stop comes ----------
+
+const sending = () => fakeBrowser({ click: async () => { await delay(200); return { clicked: { name: 'Submit application' }, applied: true }; } });
+
+test('Claude API: a click that had gone out when the stop came is recorded as what it did, and the next reply is told so', async t => {
+  const browser = sending();
+  const { app, open, idOf, stop, until, claude } = await start({ browser, respond: (body, { index }) => (index === 1 ? use('toolu_1', 'browser_click', { ref: 'e5' }) : say('Here again.')) });
+  t.after(() => app.close());
+  const chat = open('Send the application');
+  const id = await idOf(chat);
+  await until(() => browser.calls.length === 1, 'the click starting');
+  await delay(30);
+  const asked = Date.now();
+  await stop(id);
+  await until(() => chat.events.some(event => event.type === 'end'), 'the reply ending');
+  const end = chat.events.find(event => event.type === 'end');
+  assert.ok(end.heardAt - asked < QUICK_TOOL);
+  const tool = end.conversation.turns.at(-1).tools[0];
+  assert.deepEqual([tool.ok, tool.error], [true, null], JSON.stringify(tool));
+  const next = open('Go on', id);
+  await next.ended;
+  const handed = JSON.stringify(claude.requests.at(-1).messages);
+  assert.match(handed, /Submit application/);
+  assert.doesNotMatch(handed, /was not done|not run/);
+});
+
+test('Claude API: a click that takes longer than the wait is first told as maybe done, and what it did goes on the record when it comes', async t => {
+  const browser = fakeBrowser({ click: async () => { await delay(1500); return { clicked: { name: 'Submit application' }, applied: true }; } });
+  const { app, open, idOf, stop, until, call, claude } = await start({ browser, respond: (body, { index }) => (index === 1 ? use('toolu_1', 'browser_click', { ref: 'e5' }) : say('Here again.')) });
+  t.after(() => app.close());
+  const chat = open('Send the application');
+  const id = await idOf(chat);
+  await until(() => browser.calls.length === 1, 'the click starting');
+  await stop(id);
+  await until(() => chat.events.some(event => event.type === 'end'), 'the reply ending');
+  assert.match(chat.events.find(event => event.type === 'end').conversation.turns.at(-1).tools[0].error, /may or may not have taken effect/);
+  await delay(1700);
+  const tool = (await call(`/api/assistant/conversations/${id}`)).body.turns.at(-1).tools[0];
+  assert.deepEqual([tool.ok, tool.error], [true, null], JSON.stringify(tool));
+  // And the next reply is handed what it did.
+  const next = open('Go on', id);
+  await next.ended;
+  const handed = JSON.stringify(claude.requests.at(-1).messages);
+  assert.match(handed, /Submit application/);
+  assert.doesNotMatch(handed, /may or may not/);
+});
+
+test('Claude Code: a click over MCP that had gone out when the stop came comes back with what it did', async t => {
+  const browser = sending();
+  const cli = cliLike();
+  const { app, open, idOf, stop, until } = await start({ browser, cli, engine: 'claude-cli' });
+  t.after(() => app.close());
+  const chat = open('tool:browser_click {"ref":"e5"}');
+  const id = await idOf(chat);
+  await until(() => cli.calls.length === 1 && browser.calls.length === 1, 'the click starting');
+  await delay(30);
+  await stop(id);
+  const settled = await Promise.race([cli.calls[0].settled, delay(3000).then(() => null)]);
+  assert.equal(settled?.outcome.ok, true, JSON.stringify(settled));
+  assert.match(settled.outcome.content, /Submit application/);
+  await chat.ended;
 });

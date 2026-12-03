@@ -91,6 +91,8 @@ const fail = (status, message) => { throw new BrowserError(status, message); };
 const acting = new AsyncLocalStorage();
 const halt = () => { if (acting.getStore()?.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.'); };
 const insert = (contents, text) => { halt(); return contents.insertText(text); };
+// Clearing a field changes the page too.
+const clear = contents => { halt(); contents.delete(); };
 // The page's own methods (browser-page.cjs, autofill.cjs) that change what is on it.
 const CHANGES = new Set(['fill', 'choose', 'dropFile', 'attach', 'submit']);
 const failChoices = (status, message, choices) => { throw Object.assign(new BrowserError(status, message), { choices }); };
@@ -1034,19 +1036,23 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (context.signal?.aborted) stopped();
     // A message the user writes meanwhile is not their answer: the card closes as "not yet", and the model reads it.
     const unheed = context.heed?.(() => resolve('wrote'));
-    await reveal(context);
-    window.flashFrame(true);
-    broadcast();
-    onApproval(asked(asking));
-    // Waiting is not acting: the turn is given back meanwhile, so the applications in other tabs go on. (Anything
-    // else meant for this tab waits for the answer too, see agent.)
-    const allowed = context.hold ? await context.hold.away(answered) : await answered;
-    clearTimeout(timer);
-    context.signal?.removeEventListener('abort', stopped);
-    unheed?.();
-    approvals.delete(id);
-    if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
-    broadcast();
+    let allowed;
+    try {
+      await reveal(context);
+      window.flashFrame(true);
+      broadcast();
+      onApproval(asked(asking));
+      // Waiting is not acting: the turn is given back meanwhile, so the applications in other tabs go on. (Anything
+      // else meant for this tab waits for the answer too, see agent.)
+      allowed = context.hold ? await context.hold.away(answered) : await answered;
+    } finally {
+      clearTimeout(timer);
+      context.signal?.removeEventListener('abort', stopped);
+      unheed?.();
+      approvals.delete(id);
+      if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
+      broadcast();
+    }
     if (allowed === 'wrote') fail(409, 'Not done yet: the user wrote to you while this waited for their answer. Read their message; ask again only if it still fits.');
     if (allowed === null) fail(408, `The user did not answer in Dayjob within ${minutes} minutes, so nothing happened. Ask them in the chat before trying again.`);
     if (!allowed) fail(409, 'The user declined this in Dayjob, so nothing happened.');
@@ -1414,7 +1420,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     } catch { return false; } finally {
       if (open && same()) {
         try {
-          if (typed) { const box = await page(tab, 'focus', { ref }); if (!box?.error) contents.delete(); }
+          if (typed) { const box = await page(tab, 'focus', { ref }); if (!box?.error) clear(contents); }
           await shut(tab, ref, true);
         } catch { /* the page went on */ }
       }
@@ -2145,7 +2151,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const target = checked(await page(tab, 'focus', { ref, append }), ref);
       const contents = tab.view.webContents;
       if (text) await insert(contents, text);
-      else if (!append) contents.delete();
+      else if (!append) clear(contents);
       let typed = checked(await page(tab, 'read', { ref }), ref);
       if (text && !typed.value) typed = checked(await page(tab, 'fill', { ref, text, append }), ref);
       // A box that suggests as you type: what it suggests comes back, since a form keeps only a row chosen there.
@@ -2381,7 +2387,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           // answer, and the list, which now shows what the search left of it, is closed.
           if (!found.match && !taken && same()) {
             const box = await page(tab, 'focus', { ref });
-            if (!box?.error) contents.delete();
+            if (!box?.error) clear(contents);
             closed = await shut(tab, ref, true);
           }
         }
@@ -2416,7 +2422,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           // Nothing like it: what was typed is taken out again (a box of this kind drops it anyway), and the list
           // is closed, so that the next answer starts from a form at rest.
           if (!found.match && same()) {
-            if (searched) { const box = await page(tab, 'focus', { ref }); if (!box?.error) contents.delete(); }
+            if (searched) { const box = await page(tab, 'focus', { ref }); if (!box?.error) clear(contents); }
             if (early) found = await rows(tab, ref, early, same, 1500);
             if (!found.match) closed = await shut(tab, ref, true);
           }
