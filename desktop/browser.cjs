@@ -10,6 +10,8 @@ const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
 const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = require('./vault.cjs');
+const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
+const { GOOGLE_HOSTS, GOOGLE_CALLBACK, isGoogleHost, askedOf, googleStep, placeOf, refusedOnGoogle, withoutGoogle: hideGoogle, withoutCallback } = require('./google-way.cjs');
 
 // The Dayjob browser: tabs shown inside the Dayjob window, with their own
 // sign-ins kept on this computer, which the user browses and Claude can drive
@@ -76,6 +78,16 @@ const MADE_NOTE_MS = 8000;
 // that sets the new password may still be filled.
 const RESET_MAIL_MS = 15 * 60 * 1000;
 const RESET_SET_MS = 30 * 60 * 1000;
+// 用 Google 注册: Google's own sign-in pages are on accounts.google.com alone (google-way.cjs); the smoke stands
+// a *.localhost page of its own in for it, under the smoke flag alone.
+// How long after the press Google's page, tab or window may take to come at all; after that the button is
+// taken as not one (no-button, clicked).
+const GOOGLE_START_MS = 15000;
+// How long Dayjob waits for the way through Google to end, before it leaves the rest to the user.
+const GOOGLE_FLOW_MS = 60000;
+// How long the way may rest on a third site (neither the site nor Google) after Google: past it, that is a
+// school's or a company's own sign-in, which is the user's.
+const GOOGLE_AWAY_MS = 5000;
 
 class BrowserError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -91,6 +103,7 @@ const tidyOption = text => String(text ?? '').normalize('NFKD').replace(/[\u0300
 const sameOption = (one, two) => Boolean(tidyOption(one)) && tidyOption(one) === tidyOption(two);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const host = url => { try { return new URL(url).host; } catch { return ''; } };
+const hostname = url => { try { return new URL(url).hostname; } catch { return ''; } };
 const AUTO_NOTE = 'Auto-submit is on in Dayjob, so this went ahead without asking the user.';
 const TAKEOVER_NOTE = 'The user has handed applications over to the assistant (full takeover), so this went ahead without asking.';
 const escapeHtml = value => String(value).replace(/[&<>"]/g, mark => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[mark]);
@@ -113,7 +126,7 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, trace = false }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false }) {
   const browserSession = session.fromPartition(PARTITION);
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
@@ -150,6 +163,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let autoSubmit = false;
   // An application the page confirms is recorded by itself, unless the user turned that off.
   let autoTrack = true;
+  // 用 Google 注册: whether the application profile's email counts as a Google account (see google-mail.cjs).
+  let googleWay = 'auto';
   // 保留标签页: the pages that were open when Dayjob last ran (their address and title), opened again as tabs at
   // the end of this function. kept is what the file holds; once Dayjob is quitting it stays as it was then, since
   // the tabs go one by one while the window is taken down.
@@ -161,9 +176,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     agentControl = saved.agentControl !== false;
     autoLogin = saved.autoLogin !== false;
     autoTrack = saved.autoTrack !== false;
+    if (GOOGLE_WAYS.includes(saved.googleWay)) googleWay = saved.googleWay;
     if (Array.isArray(saved.tabs)) kept = { tabs: saved.tabs.filter(item => item && typeof item.url === 'string').slice(0, MAX_TABS), activeTab: Number.isInteger(saved.activeTab) ? saved.activeTab : 0 };
   } catch { /* first run */ }
-  const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify({ agentControl, autoLogin, autoTrack, ...kept })); } catch { /* applies until Dayjob restarts */ } };
+  const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify({ agentControl, autoLogin, autoTrack, googleWay, ...kept })); } catch { /* applies until Dayjob restarts */ } };
   // A tab opened again from the last run is asleep until it is first shown or used: it has its address and title,
   // and loads then. So a dozen kept pages do not all load when Dayjob starts.
   const addressOf = tab => (tab.asleep ? tab.asleep.url : tab.view.webContents.getURL());
@@ -216,13 +232,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return { id: tab.id, url: contents.getURL(), title: contents.getTitle(), loading: contents.isLoading(),
       canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), favicon: tab.favicon };
   }
-  const asked = item => ({ id: item.id, action: item.action, name: item.name, site: item.site, by: item.by, run: item.run, job: item.job, tabId: item.tab.id, minutes: item.minutes });
+  // way: 'google' for an account made with the site's Google button (用 Google 注册), so the card says so.
+  const asked = item => ({ id: item.id, action: item.action, name: item.name, site: item.site, by: item.by, run: item.run, job: item.job, tabId: item.tab.id, minutes: item.minutes, ...(item.way ? { way: item.way } : {}) });
   // approval: the question the page on show is waiting on, else the one that has waited longest; approvals: all of them.
   // runs: the applications that have a tab of their own, for the interface to show which is whose.
   function state() {
     const waiting = [...approvals.values()];
     const approval = waiting.find(item => item.tab === active) || waiting[0] || null;
-    return { tabs: tabs.map(info), activeId: active?.id || null, agentControl, autoSubmit, autoLogin, autoTrack, agentBusy: busy,
+    return { tabs: tabs.map(info), activeId: active?.id || null, agentControl, autoSubmit, autoLogin, autoTrack, googleWay, agentBusy: busy,
       approval: approval && asked(approval), approvals: waiting.map(asked),
       runs: [...runs.values()].filter(run => tabOf(run)).map(run => ({ key: run.key, tabId: tabOf(run).id, job: run.job, busy: run.busy })), login: loginState(),
       applied: applied && { id: applied.id, state: applied.state, tabId: applied.tabId, by: applied.by, company: applied.company, title: applied.title,
@@ -531,6 +548,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     try {
       const { tab } = openTab(url, { activate: disposition !== 'background-tab' && (!run || from === active), from });
       if (run) { run.tabs.push(tab); layout(); }
+      // 用 Google 注册: a tab a site's Google button opens is worked in by Dayjob too (see withGoogle).
+      opened = { at: Date.now(), from: opener, tab };
     } catch { /* too many tabs */ }
     return { action: 'deny' };
   }
@@ -572,6 +591,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     contents.on('did-create-window', child => {
       child.removeMenu();
       secure(child.webContents);
+      // 用 Google 注册: the window a site's Google button opens is worked in by Dayjob too (see withGoogle).
+      opened = { at: Date.now(), from: contents, window: child };
     });
     contents.on('context-menu', (_event, params) => contextMenu(contents, params));
     contents.on('before-input-event', (event, input) => shortcut(event, input, contents));
@@ -604,7 +625,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (['sent', 'made', 'renewed'].includes(value?.state)) setTimeout(() => { if (auto === value) { auto = null; broadcast(); } }, value.state === 'sent' ? SENT_NOTE_MS : MADE_NOTE_MS);
   };
   // Only on https pages (and this computer's own, for the smoke test).
+  // Never Google's own sign-in pages (用 Google 注册): no saved password is filled there, sent there or offered to
+  // be kept from there.
   const loginSite = url => {
+    if (isGoogleHost(url, googleHosts)) return '';
     try {
       const { protocol, hostname } = new URL(url);
       return protocol === 'https:' || (protocol === 'http:' && (['127.0.0.1', 'localhost'].includes(hostname) || hostname.endsWith('.localhost'))) ? hostname.replace(/^www\./, '') : '';
@@ -632,13 +656,159 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // A locked vault still fills; only passwords saved before 0.20.0 wait for the vault password to be typed once.
     const locked = !vault.fillable();
     // scope: on a shared portal, the sign-in saved for this employer's part (beside one with no employer on record).
-    const accounts = login.site && !locked ? vault.forHost(login.site, login.scope).map(({ id, username, scope }) => ({ id, username, ...(login.scope && scope ? { scope: true } : {}) })) : [];
+    const accounts = login.site && !locked ? vault.forHost(login.site, login.scope).filter(entry => !entry.google).map(({ id, username, scope }) => ({ id, username, ...(login.scope && scope ? { scope: true } : {}) })) : [];
     // While they wait, only whether anything is saved at all, for the strip that asks to open the vault.
     // closed: the vault itself is locked, so keeping a new password asks for the vault password first.
     return { site: login.site, form: login.form, accounts, filled: login.filled, locked, stored: locked && vault.list().count > 0, closed: vault.locked(),
       offer: offer && { site: offer.site, username: offer.username }, auto };
   }
   const userFor = (site, username) => username || (lastUser && lastUser.site === site && Date.now() - lastUser.at < OFFER_MS ? lastUser.username : '');
+  // 用 Google 注册 / 用 Google 登录: Dayjob presses the site's "Sign up / in with Google" button, then follows
+  // Google's own pages itself, in the same tab, a new tab or the window Google opens. On accounts.google.com, and
+  // checked again before every press, it does two things only: it presses the account whose address is the
+  // application profile's email (exactly one such row), and "Continue" when the site asks for the basic profile
+  // only (openid, email, profile, or Google's own button's ID token). It types nothing there, ever. Statuses:
+  //   google           the tab is back on the site (the same registrable site): the account is made, or signed in
+  //   needs-user       the rest is the user's, in the Dayjob window, where Google's page is left on show; why:
+  //                    password, code, captcha, passkey, sign-in (nobody signed in to Google here), choose (no
+  //                    row, or several, for the profile's email), scope (more than the basic profile), sso (a
+  //                    school's or a company's own sign-in), closed (Google's window closed before the end),
+  //                    waiting (no end in 60 seconds)
+  //   refused-browser  Google will not sign in in this browser: Dayjob's window of Google's is closed and the tab
+  //                    is back on the site's form
+  //   no-button        nothing on the page to press; clicked: pressed, and no page of Google's came in 15 seconds
+  // make: an account is being made, which is the user's to allow in manual confirm (Google shares their name,
+  // address and picture with the site); it is kept in the vault as made with Google once the tab is back on the
+  // site, and only then.
+  let opened = null;
+  const googleHost = address => isGoogleHost(address, googleHosts);
+  async function inPage(contents, method, args) {
+    try { return await contents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }]); } catch { return null; }
+  }
+  function pressIn(contents, { x, y }) {
+    const zoom = contents.getZoomFactor();
+    const at = { x: Math.round(x * zoom), y: Math.round(y * zoom) };
+    contents.sendInputEvent({ type: 'mouseMove', ...at });
+    contents.sendInputEvent({ type: 'mouseDown', ...at, button: 'left', clickCount: 1 });
+    contents.sendInputEvent({ type: 'mouseUp', ...at, button: 'left', clickCount: 1 });
+  }
+  async function withGoogle(tab, context, { make = false, site, username, scope = '', done }) {
+    const tabContents = tab.view.webContents;
+    const address = tabContents.getURL();
+    const siteHost = hostname(address);
+    const button = await alone(() => inLogin(tab, 'googleButton'));
+    if (!button) return done('no-button');
+    const auto = make ? await approve(tab, 'account', username, context, 'google') : null;
+    if (context.signal?.aborted) fail(409, 'Nothing happened: the reply was stopped.');
+    if (!tabs.includes(tab) || tabContents.getURL() !== address) fail(409, 'The page changed while Dayjob was waiting for the user. Call dayjob_browser_read again.');
+    const allowed = make ? { allowed: auto ? 'auto' : 'user' } : {};
+    const again = await alone(() => inLogin(tab, 'googleButton'));
+    if (!again) return done('no-button', allowed);
+    const pressed = Date.now();
+    await mouse(tab, again);
+    const email = String(username || '').trim().toLowerCase();
+    const asked = { scopes: null, gsi: false };
+    const presses = new Set();
+    let pressedGoogle = false;
+    let visited = false;
+    let moved = false;
+    let awaySince = 0;
+    // Every address the way goes by, in the tab and in Google's window or tab: a quick redirect there and back
+    // (signed in to Google already, the site allowed before) can be over between two looks.
+    const went = (...args) => {
+      const url = typeof args[1] === 'string' ? args[1] : args[0]?.url;
+      if (!url) return;
+      if (googleHost(url)) { visited = true; askedOf(url, asked, googleHosts); }
+    };
+    // The site's own page moving on (not a change of its address within the page) counts as the site's answer.
+    const tabWent = (...args) => { if (args[0]?.isMainFrame !== false && args[0]?.isSameDocument !== true) moved = true; went(...args); };
+    const watched = new Map([[tabContents, tabWent]]);
+    const watch = contents => {
+      if (watched.has(contents) || contents.isDestroyed()) return;
+      watched.set(contents, went);
+      contents.on('did-start-navigation', went);
+      contents.on('did-redirect-navigation', went);
+    };
+    tabContents.on('did-start-navigation', tabWent);
+    tabContents.on('did-redirect-navigation', tabWent);
+    // Google's window or tab, opened from this tab after the press.
+    const other = () => {
+      if (!opened || opened.at < pressed || opened.from !== tabContents) return null;
+      if (opened.window) return opened.window.isDestroyed() ? { gone: true } : { window: opened.window, contents: opened.window.webContents };
+      return tabs.includes(opened.tab) ? { tab: opened.tab, contents: opened.tab.view.webContents } : { gone: true };
+    };
+    // The rest is the user's: Google's page stays, on show.
+    const leave = (why, where) => {
+      if (where?.window) { where.window.show(); where.window.focus(); }
+      else if (where?.tab && !context.run?.own) switchTab(where.tab.id);
+      return done('needs-user', { why, ...allowed });
+    };
+    // Back on the site: the page is read once the callback's code or token has left its address.
+    const arrived = async () => {
+      for (let turn = 0; turn < 25 && GOOGLE_CALLBACK.test(tabContents.getURL()); turn += 1) await delay(200);
+      await settle(tab, 300);
+      if (make) vault.linkGoogle({ site, username, scope });
+      const result = done(make ? 'google' : 'signed-in', allowed);
+      return result.page ? { ...result, page: { ...result.page, url: withoutCallback(result.page.url) } } : result;
+    };
+    try {
+      for (const until = pressed + GOOGLE_FLOW_MS; Date.now() < until;) {
+        if (context.signal?.aborted) fail(409, 'The user stopped the reply, so the way through Google was left where it was.');
+        if (!tabs.includes(tab)) fail(409, 'The tab was closed.');
+        const where = other();
+        if (where?.contents) watch(where.contents);
+        const tabUrl = tabContents.getURL();
+        went(null, tabUrl);
+        if (where?.gone) {
+          // Google's window is gone: the end, if Dayjob pressed its way through or the site moved on since.
+          await settle(tab, 600);
+          if ((pressedGoogle || moved) && placeOf(tabContents.getURL(), siteHost, { hosts: googleHosts, sameSite }) === 'site') return await arrived();
+          return leave('closed', null);
+        }
+        const contents = where?.contents || tabContents;
+        const now = contents.getURL();
+        went(null, now);
+        if (googleHost(now)) {
+          awaySince = 0;
+          const step = googleStep(await inPage(contents, 'googlePage'), { email, asked });
+          if (step.act === 'refused') {
+            if (where?.window) where.window.close();
+            else if (where?.tab) closeTab(where.tab.id);
+            else { tabContents.loadURL(address).catch(() => {}); await settle(tab, 300); }
+            return done('refused-browser', allowed);
+          }
+          if (step.act === 'leave') return leave(step.why, where);
+          // Once for each page and spot, and only while the page is still Google's.
+          const key = `${now}\n${step.at?.x},${step.at?.y}`;
+          if (step.act === 'press' && !presses.has(key) && googleHost(contents.getURL())) { presses.add(key); pressIn(contents, step.at); pressedGoogle = true; }
+          await delay(250);
+          continue;
+        }
+        if (!visited) {
+          // Pressed, and no page of Google's came anywhere: the button was not one, or did nothing.
+          if (Date.now() - pressed > GOOGLE_START_MS) return done('no-button', { clicked: true, ...allowed });
+          await delay(150);
+          continue;
+        }
+        // After Google: back on the site in the tab is the end. Google's window may stand on the site's page a
+        // moment before it closes.
+        const place = placeOf(now, siteHost, { hosts: googleHosts, sameSite });
+        if (contents === tabContents && place === 'site') return await arrived();
+        if (place !== 'third') { awaySince = 0; await delay(150); continue; }
+        // A third site: on the way back (the site's own sign-in service), or a school's or company's own sign-in.
+        if (!awaySince) awaySince = Date.now();
+        if (Date.now() - awaySince > GOOGLE_AWAY_MS) return leave('sso', where);
+        await delay(150);
+      }
+      return leave('waiting', other());
+    } finally {
+      for (const [contents, listener] of watched) {
+        if (contents.isDestroyed()) continue;
+        contents.off('did-start-navigation', listener);
+        contents.off('did-redirect-navigation', listener);
+      }
+    }
+  }
   async function inLogin(tab, method, args) {
     try { return await tab.view.webContents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }]); } catch { return null; }
   }
@@ -709,7 +879,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // The saved sign-in to use on this site: the user name from a two-step sign-in's first page, or the most
   // recently used one.
   function pick(site, scope = '') {
-    const entries = vault.forHost(site, scope);
+    const entries = vault.forHost(site, scope).filter(entry => !entry.google);
     const named = lastUser && lastUser.site === site && Date.now() - lastUser.at < OFFER_MS ? entries.find(entry => entry.username === lastUser.username) : null;
     return named || entries[0] || null;
   }
@@ -784,6 +954,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   function setAutoLogin(value) {
     autoLogin = Boolean(value);
+    saveSettings();
+    broadcast();
+    return state();
+  }
+  function setGoogleWay(value) {
+    if (GOOGLE_WAYS.includes(value)) googleWay = value;
     saveSettings();
     broadcast();
     return state();
@@ -1078,7 +1254,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const autoNote = context => (context?.takeover && !autoSubmit ? TAKEOVER_NOTE : AUTO_NOTE);
   const sender = context => (context?.by === 'assistant' ? 'assistant' : 'claude');
   // Resolves true when auto-submit, or the assistant's full takeover, allowed it without asking.
-  async function approve(tab, action, name, context = {}) {
+  async function approve(tab, action, name, context = {}, way = '') {
     // 申请状态检查: it runs with nobody there and only looks, whatever auto-submit and takeover say.
     if (context.unattended) fail(409, 'Nothing happened: this is the status check, which only looks. It never sends or submits anything.');
     // 跑腿: the helper model only fills in, and Dayjob's own click on a fill plan's "next" only goes on: neither
@@ -1093,7 +1269,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const answered = new Promise(done => { resolve = done; });
     // run, job: the application this is asked for, so the interface can put the question where it belongs.
     const asking = { id, action, name: String(name || '').slice(0, 120), site: host(tab.view.webContents.getURL()), by: byAssistant ? 'assistant' : 'claude',
-      run: context.run?.key || null, job: String(context.run?.job || '').slice(0, 200), tab, minutes, resolve, answered };
+      run: context.run?.key || null, job: String(context.run?.job || '').slice(0, 200), tab, minutes, resolve, answered, ...(way ? { way } : {}) };
     approvals.set(id, asking);
     const timer = setTimeout(() => resolve(null), wait);
     const stopped = () => resolve(false);
@@ -2717,7 +2893,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         loose = Boolean(recent?.loose);
         // The form came back after this very sign-in was sent: not again. Another one (see checkLogin) has its try.
         if (form && seen.empty && recent?.step === 'password' && (!entry || recent.id === entry.id)) return done('failed');
-        if (!entry) return done('no-saved');
+        if (!entry) {
+          // 用 Google 登录: an account made with Google is signed in to with the site's Google button (see
+          // withGoogle): signed-in, needs-user, refused-browser or no-button.
+          const google = vault.forHost(site, scope).find(item => item.google);
+          if (!google) return done('no-saved');
+          checking = false;
+          return await withGoogle(tab, context, { site, username: google.username, scope, done: (status, more = {}) => ({ ...done(status), google: true, ...more }) });
+        }
         loose = !entry.scope;
         if (firstStep) {
           if (seen.step === 'empty' && !(await inLogin(tab, 'fillUser', { username: entry.username }))?.filled) return done('no-form');
@@ -2751,13 +2934,33 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     //   has-account  the vault already has a sign-in for this site and that user name
     //   unavailable  no vault here, not an https page, or this computer cannot encrypt saved passwords
     // length, symbols: for a site that says what its passwords must look like. The box's own limits always hold.
-    async signup({ length, symbols } = {}, context = {}) {
+    //
+    // with "google" (用 Google 注册, the assistant in the Dayjob window only): the account is made with the site's
+    // "Sign up with Google" button, on a sign-up page or a login page, for the application profile's email.
+    //   google, needs-user, refused-browser, no-button   see withGoogle
+    //   not-google    the profile's email is not a Google account (google-mail.cjs, and the user's setting)
+    //   no-username   the application profile has no email
+    //   has-account   the vault already has an account for this site and that email (google: made with Google)
+    //   unavailable   no vault here, or not an https page
+    async signup({ length, symbols, with: way } = {}, context = {}) {
       const tab = mine(context);
       await reveal(context);
       await settle(tab, 0);
       const url = tab.view.webContents.getURL();
       const site = loginSite(url);
       const done = (status, more = {}) => ({ status, site: site || host(url), ...more, page: info(tab) });
+      if (way === 'google') {
+        if (context.by !== 'assistant') fail(404, 'No such browser action.');
+        if (!vault || !site) return done('unavailable');
+        const username = String((getProfile() || {}).email || '').trim();
+        if (!username) return done('no-username');
+        if (!(await googleMail.check(username, googleWay)).google) return done('not-google');
+        // On an employer's part of a shared portal, only a sign-in saved for that part is an account here.
+        const scope = scopeIn(tab);
+        const saved = vault.has(site, username, scope);
+        if (saved) return done('has-account', vault.byId(saved)?.google ? { google: true } : {});
+        return await withGoogle(tab, context, { make: true, site, username, scope, done });
+      }
       if (!vault || !site || !vault.available()) return done('unavailable');
       // Dayjob's own look at the page (自动登录) stays out of the way while the form is looked at or filled.
       const alone = async work => {
@@ -2814,6 +3017,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     //   filled       the user name is in the form
     //   no-form      this page has no form that asks for a reset
     //   not-tried    the vault has a sign-in for this site that the site has not refused: it is tried first
+    //   google       the account here was made with Google: it has no password to reset (browser_sign_in)
     //   no-username  the vault has none, the form's box is empty and the application profile has no email
     //   unavailable  no vault here, not an https page, or this computer cannot encrypt saved passwords
     async resetask(_input, context = {}) {
@@ -2832,6 +3036,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // its hosts (a site may sign in on one host and reset on another).
       const elsewhere = () => [...refused].map(id => vault.byId(id)).find(entry => entry && sameSite(entry.site, site) && (!scope || !entry.scope || entry.scope === scope)) || null;
       const entry = pick(site, scope) || elsewhere();
+      // 用 Google 注册: an account made with Google has no password here to reset.
+      if (!entry && vault.forHost(site, scope).some(item => item.google)) return done('google');
       const own = entry && [...made.values()].some(item => item.id === entry.id);
       if (entry && !refused.has(entry.id) && !own) return done('not-tried');
       const username = entry ? entry.username : seen.value || userFor(site, '') || String((getProfile() || {}).email || '').trim();
@@ -3147,6 +3353,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     },
   };
 
+  const withoutGoogle = result => hideGoogle(result, googleHosts);
+
   // One action at a time, in order; the user can pause Claude in the toolbar.
   // context: who asks ({ by: 'assistant', takeover, signal, run } for the assistant in the Dayjob window; nothing for
   // Claude over MCP). run: { key, own, job }, the conversation that asks and whether it is an application with a
@@ -3183,13 +3391,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         await hold.away(waiting.answered);
         if (context.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.');
       }
+      // 用 Google 注册: Google's own sign-in pages are the user's and Dayjob's alone. Nobody's tools read, press,
+      // type into or picture them, or open them: the way through them is browser_sign_up / browser_sign_in's.
+      const onGoogle = refusedOnGoogle(action, standing(call)?.view.webContents.getURL() || '', input, googleHosts);
+      if (onGoogle) fail(403, onGoogle);
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
       const result = await actions[action](input, call);
       // 重设登录: the address of the page a reset link led to goes back without the link's secret.
       const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
-      return shown ? withoutLink(result, shown) : result;
+      return withoutGoogle(shown ? withoutLink(result, shown) : result);
     } finally {
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.
@@ -3262,7 +3474,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin,
+  return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack,
     refreshLogin: () => broadcast(),
     autofill: options => autofill(current(), { submit: Boolean(options?.submit) && autoSubmit, resume: typeof options?.resume === 'string' ? options.resume : 'auto' }),

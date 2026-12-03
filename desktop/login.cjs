@@ -11,6 +11,7 @@
 // For 重设登录 (a sign-in the site refused, for an account that is there) it finds
 // the form that asks for a reset and puts the account's user name in, and later
 // puts a new password Dayjob made up into the form that sets one.
+// For 用 Google 注册 it finds the page's "Sign up / in with Google" button.
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
@@ -319,10 +320,118 @@ function installLogin(makeHidden) {
     box.blur();
     return { set: box.value === text, boxes: 1 };
   }
-  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, setCode, recover, fillRecover, renewal });
+  // 用 Google 注册: the page's button that signs up or in with Google, where the mouse would press it (in the
+  // page's own measure, frames added up). It is one of:
+  //   a button, link or role=button whose words (its text, aria-label or title; an icon's alt) say Google and
+  //     signing up, in or continuing with it, in English or Chinese; a button that is only Google's "G" says
+  //     Google in its aria-label, title or picture
+  //   Google's own button (Sign in with Google, GSI): a frame of accounts.google.com/gsi/ that cannot be read into
+  //   a link straight to Google's sign-in (accounts.google.com/o/oauth2)
+  // Never: reCAPTCHA's box, "Get it on Google Play", "search with Google", a map, and a button that names other
+  // ways too ("Google or Apple"). Hidden and disabled ones are not there.
+  const GOOGLE = /google/i;
+  const OTHERS = /apple|microsoft|facebook|linkedin|github|twitter|yahoo|amazon|okta/i;
+  const NOT_SIGN_IN = /google ?play|play\.google|app ?store|get it on|search|搜索|map|地图|translate|翻译|captcha|recaptcha|calendar|drive|docs|youtube|analytics|tag ?manager/i;
+  const SAYS_WAY = /sign|log ?in|continue|use|with|join|register|注册|登录|登入|继续|使用|通过/i;
+  const OAUTH = /^https:\/\/accounts\.google\.com\/(o\/oauth2|signin\/oauth)/i;
+  const GSI = /^https:\/\/accounts\.google\.com\/gsi\//i;
+  function googleButton() {
+    const found = [];
+    const offset = element => {
+      let x = 0, y = 0;
+      for (let view = element.ownerDocument.defaultView; view && view !== window; view = view.parent) {
+        const frame = view.frameElement;
+        if (!frame) break;
+        const box = frame.getBoundingClientRect();
+        x += box.left; y += box.top;
+      }
+      return { x, y };
+    };
+    const seen = element => {
+      const box = element.getBoundingClientRect();
+      return element.isConnected && box.width > 4 && box.height > 4 && !hidden(element)
+        && element.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false;
+    };
+    for (const root of roots()) {
+      for (const element of root.querySelectorAll('button, a[href], [role="button"], [role="link"], input[type="button"], input[type="submit"], iframe')) {
+        if (element.disabled || element.getAttribute('aria-disabled') === 'true' || !seen(element)) continue;
+        let words;
+        let rank = 0;
+        if (element.tagName === 'IFRAME') {
+          const src = String(element.src || element.getAttribute('src') || '');
+          if (!GSI.test(src)) continue;
+          words = clean(element.title || 'Sign in with Google');
+          rank = 3;
+        } else {
+          const href = element.tagName === 'A' ? String(element.href || '') : '';
+          words = clean([element.innerText, element.value, element.getAttribute('aria-label'), element.title,
+            ...[...element.querySelectorAll('img, svg title')].map(image => image.alt || image.textContent)].filter(Boolean).join(' '));
+          if (OAUTH.test(href)) rank = 3;
+          else {
+            if (!GOOGLE.test(words) || OTHERS.test(words) || NOT_SIGN_IN.test(words)) continue;
+            // A link to Google's own sites (its policies, Play, a map) is not a way to sign in.
+            if (href && /^https?:\/\/([a-z0-9-]+\.)*(google|goo\.gl|youtube)\.[a-z.]+\//i.test(href) && !OAUTH.test(href)) continue;
+            rank = SAYS_WAY.test(words) ? 2 : 1;
+          }
+        }
+        found.push({ element, words, rank });
+      }
+    }
+    if (!found.length) return null;
+    found.sort((a, b) => b.rank - a.rank);
+    const { element, words } = found[0];
+    element.scrollIntoView({ block: 'center', inline: 'center' });
+    const box = element.getBoundingClientRect();
+    const shift = offset(element);
+    return { x: Math.round(shift.x + box.left + box.width / 2), y: Math.round(shift.y + box.top + box.height / 2), name: words.slice(0, 80), frame: element.tagName === 'IFRAME' };
+  }
+  // 用 Google 注册, on Google's own pages (accounts.google.com only, see desktop/browser.cjs): what the page wants,
+  // and where to press for it. Dayjob acts on two of them itself; the assistant learns a status only (never the
+  // accounts listed). Checked in this order:
+  //   refused   Google will not sign in in this browser ("This browser or app may not be secure")
+  //   captcha   a check that the visitor is a person
+  //   passkey   a passkey or security key
+  //   password  Google's own password
+  //   code      2-step verification: a code, a prompt on the phone
+  //   sign-in   Google's own sign-in (an email to type): nobody is signed in to Google here yet
+  //   consent   what Google will share with the site, and the button that allows it (Continue / Allow)
+  //   chooser   the accounts to choose from (rows: each one's address and where to press it)
+  //   waiting   none of these yet
+  const MAILISH = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+  function googlePage() {
+    const text = clean(document.body?.innerText || '', 4000);
+    const shown = element => element && element.getBoundingClientRect().width > 0 && element.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false;
+    const spot = element => { element.scrollIntoView({ block: 'center' }); const box = element.getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; };
+    const any = selector => [...document.querySelectorAll(selector)].some(shown);
+    if (/may not be secure|couldn.t sign you in|this browser or app|浏览器或应用可能不安全|无法让您登录/i.test(text)) return { state: 'refused' };
+    if ([...document.querySelectorAll('iframe')].some(frame => /recaptcha|captcha/i.test(frame.src || '')) || any('#captchaimg, input[name="ca"]')
+      || /type the text you hear or see|confirm you.re not a robot|人机身份验证|输入您听到或看到的文字/i.test(text)) return { state: 'captcha' };
+    if (/passkey|security key|通行密钥|安全密钥/i.test(text)) return { state: 'passkey' };
+    if (any('input[type="password"]')) return { state: 'password' };
+    if (any('input[autocomplete="one-time-code"], input[name="totpPin"], input[name="idvPin"], input[type="tel"]') || /2-step verification|verify it.s you|两步验证|两步骤验证|验证是您本人/i.test(text)) return { state: 'code' };
+    if (any('input[type="email"], input#identifierId')) return { state: 'sign-in' };
+    const rows = [];
+    for (const element of document.querySelectorAll('[data-identifier], [data-email], li, [role="link"], [role="button"], a, button')) {
+      if (!shown(element)) continue;
+      const address = (element.getAttribute('data-identifier') || element.getAttribute('data-email') || (MAILISH.exec(element.innerText || '') || [''])[0]).trim().toLowerCase();
+      if (!address || !MAILISH.test(address)) continue;
+      // The innermost element that names one address is the row (a list holding several is not).
+      if ((element.innerText || '').match(new RegExp(MAILISH.source, 'gi'))?.length > 1) continue;
+      rows.push({ element, address });
+    }
+    // Of a row and an element inside it that names the same address, the outer one is pressed (the whole row).
+    const outer = rows.filter(row => !rows.some(other => other !== row && other.element.contains(row.element) && other.address === row.address));
+    // The consent page names the account it is for (one address at most) and has a button that allows.
+    const allow = [...document.querySelectorAll('button, [role="button"], input[type="submit"]')].find(element => shown(element) && !element.disabled
+      && /^(continue|allow|继续|允许)$/i.test(clean(element.innerText || element.value || element.getAttribute('aria-label'))));
+    if (allow && outer.length <= 1) return { state: 'consent', ...spot(allow) };
+    if (outer.length) return { state: 'chooser', rows: outer.map(row => ({ address: row.address, ...spot(row.element) })) };
+    return { state: 'waiting' };
+  }
+  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, setCode, recover, fillRecover, renewal, googleButton, googlePage });
 }
 
 const LOGIN_SOURCE = `(${installLogin.toString()})(${HIDDEN_SOURCE})`;
 const loginScript = (method, args) => `${LOGIN_SOURCE}.${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 
-module.exports = { loginScript };
+module.exports = { loginScript, installLogin };

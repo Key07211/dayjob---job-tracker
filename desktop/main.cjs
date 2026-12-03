@@ -6,6 +6,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createClaudeConnection } = require('./claude-connection.cjs');
 const { createBrowser, letterPdf } = require('./browser.cjs');
+const { createGoogleMail } = require('./google-mail.cjs');
 const { createVault, readPasswordCsv, VaultError } = require('./vault.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { freeInstallFolder } = require('./install-lock.cjs');
@@ -87,12 +88,12 @@ const TEXT = {
   zh: { title: 'Dayjob · 求职追踪', tooltip: 'Dayjob · 每日岗位抓取与投递追踪', open: '打开 Dayjob', run: '立即抓取新岗位', data: '打开数据文件夹', quit: '退出 Dayjob',
     portable: '请先安装 Dayjob，再添加稳定的 Claude MCP 连接。', cannotStart: 'Dayjob 无法启动',
     portInUse: port => `本地端口 ${port} 已被占用。请先关闭已运行的 Dayjob（npm start）或占用该端口的程序，然后重新打开。`, failed: message => `Dayjob 启动失败：${message}`,
-    approval: ({ action, name, site }) => ({ title: 'Claude 请你确认一下', body: action === 'account' ? `在 ${site} 用 ${name} 注册新账户，密码由 Dayjob 生成并存进密码保管` : action === 'enter' ? `在 ${site} 的“${name}”里按回车` : `在 ${site} 上点击“${name}”` }),
+    approval: ({ action, name, site, way }) => ({ title: 'Claude 请你确认一下', body: action === 'account' && way === 'google' ? `在 ${site} 用 Google 账号 ${name} 注册新账户，Google 会把姓名、邮箱和头像交给这个网站` : action === 'account' ? `在 ${site} 用 ${name} 注册新账户，密码由 Dayjob 生成并存进密码保管` : action === 'enter' ? `在 ${site} 的“${name}”里按回车` : `在 ${site} 上点击“${name}”` }),
     browser: { openTab: '在新标签页打开链接', openExternal: '用系统浏览器打开链接', copyLink: '复制链接地址', cut: '剪切', copy: '复制', paste: '粘贴', selectAll: '全选', back: '后退', forward: '前进', reload: '重新加载' } },
   en: { title: 'Dayjob · Job tracker', tooltip: 'Dayjob · daily job search and application tracking', open: 'Open Dayjob', run: 'Search for new jobs now', data: 'Open data folder', quit: 'Quit Dayjob',
     portable: 'Install Dayjob before adding a lasting Claude MCP connection.', cannotStart: 'Dayjob cannot start',
     portInUse: port => `Local port ${port} is in use. Close the Dayjob already running (npm start) or the program using that port, then open Dayjob again.`, failed: message => `Dayjob failed to start: ${message}`,
-    approval: ({ action, name, site }) => ({ title: 'Claude is asking first', body: action === 'account' ? `Create an account on ${site} for ${name}, with a password Dayjob makes up and keeps in the vault` : action === 'enter' ? `Press Enter in “${name}” on ${site}` : `Click “${name}” on ${site}` }),
+    approval: ({ action, name, site, way }) => ({ title: 'Claude is asking first', body: action === 'account' && way === 'google' ? `Create an account on ${site} with the Google account ${name}; Google gives the site your name, email and picture` : action === 'account' ? `Create an account on ${site} for ${name}, with a password Dayjob makes up and keeps in the vault` : action === 'enter' ? `Press Enter in “${name}” on ${site}` : `Click “${name}” on ${site}` }),
     browser: { openTab: 'Open link in new tab', openExternal: 'Open link in your browser', copyLink: 'Copy link address', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select all', back: 'Back', forward: 'Forward', reload: 'Reload' } },
 };
 // Chinese on a Chinese system, English on any other: the same rule the page follows on a first launch (src/i18n.jsx).
@@ -194,6 +195,7 @@ function setupIpc() {
   handle('dayjob:browser-login-dismiss', () => browser.dismissLogin());
   handle('dayjob:browser-auto-login', value => browser.setAutoLogin(value === true));
   handle('dayjob:browser-auto-track', value => browser.setAutoTrack(value === true));
+  handle('dayjob:browser-google-way', value => browser.setGoogleWay(String(value)));
   handle('dayjob:browser-applied-answer', answer => browser.answerApplied(answer && typeof answer === 'object'
     ? { title: String(answer.title ?? ''), company: String(answer.company ?? '') } : null));
   // The password vault: the interface sends passwords in (to keep, or the vault's own to open it), and gets them
@@ -363,7 +365,10 @@ async function createWindow() {
     recordsDir,
     // The check waits for a page that is still sending a form for a few seconds, not for a minute.
     // And a stand-in for Handshake, whose job pages are read in a way of their own.
-    ...(smoke ? { sendingMs: 6000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'] } : {}),
+    // 用 Google 注册: the smoke's stand-in for Google's sign-in pages counts as Google there alone, and its
+    // mailboxes are known without asking any server.
+    ...(smoke ? { sendingMs: 6000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'], googleHosts: ['accounts.google.com', 'accounts-google.localhost'],
+      googleMail: createGoogleMail({ resolveMx: async domain => (domain === 'school.edu' ? [{ exchange: 'aspmx.l.google.com' }] : []) }) } : {}),
     onApproval: request => desktopNotification(text().approval(request)), devTools: !app.isPackaged });
   // A vault with its own password closes again when the computer locks or goes to sleep.
   const closeVault = () => {
@@ -1097,6 +1102,36 @@ const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><
 const SIGNUP_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Create account · Smoke Co</title></head>
 <body><h1>Create account</h1><form action="/signed-in" method="post"><label>Email <input name="email" type="email"></label>
 <label>Password <input name="password" type="password"></label> <label>Confirm password <input name="confirm" type="password"></label> <button>Create account</button></form></body></html>`;
+// 用 Google 注册: a site's sign-up and login pages with a "Sign up / in with Google" button, and a stand-in for
+// Google's own pages on accounts-google.localhost (Google there under the smoke flag alone): an account chooser,
+// the page that asks to share the basic profile, and a password page. The button goes to Google in the same tab,
+// or in a window of its own (popup=1); Google sends the tab back to the site's callback, which moves on to the
+// site's own page. The button marks the page when pressed.
+const googleAt = port => `http://accounts-google.localhost:${port}/o/oauth2/v2/auth?client_id=smoke&response_type=code&scope=openid%20email%20profile&state=s1`;
+const GOOGLE_BUTTON = (port, label, { popup = false, ask = '' } = {}) => `<button id="google" type="button" onclick="document.body.dataset.pressed = '1';
+const to = '${googleAt(port)}&mode=${popup ? 'popup' : 'same'}&ask=${ask}&redirect_uri=' + encodeURIComponent(location.origin + '/gcallback');
+${popup ? "window.open(to, 'google', 'width=480,height=600')" : 'location.href = to'}"><img alt="" width="18" height="18">${label}</button>`;
+const GOOGLE_SIGNUP_PAGE = (port, options) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Create account · Google Co</title></head>
+<body><h1>Create account</h1><form action="/signed-in" method="post"><label>Email <input name="email" type="email"></label>
+<label>Password <input name="password" type="password"></label> <button>Create account</button></form>
+<p>Or sign up with</p>${GOOGLE_BUTTON(port, 'Sign up with Google', options)} <button type="button">GitHub</button>
+<p><a href="https://play.google.com/store">Get it on Google Play</a></p></body></html>`;
+const GOOGLE_LOGIN_PAGE = port => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in · Google Co</title></head>
+<body><h1>Sign in</h1><form action="/signed-in" method="post"><label>Email <input name="email" type="email" autocomplete="username"></label>
+<label>Password <input name="password" type="password" autocomplete="current-password"></label> <button>Sign in</button></form>
+${GOOGLE_BUTTON(port, 'Continue with Google')}</body></html>`;
+const GOOGLE_CHOOSER_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in - Google Accounts</title></head>
+<body><h1>Choose an account</h1><p>to continue to Google Co</p><ul style="list-style:none;padding:0">
+<li data-identifier="someone.else@gmail.com" style="padding:12px;cursor:pointer" onclick="location.href = '/signin/oauth/consent' + location.search">Someone Else someone.else@gmail.com</li>
+<li data-identifier="smoke.google@gmail.com" style="padding:12px;cursor:pointer" onclick="location.href = '/signin/oauth/consent' + location.search">Smoke Tester smoke.google@gmail.com</li>
+<li style="padding:12px">Use another account</li></ul></body></html>`;
+const GOOGLE_CONSENT_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in - Google Accounts</title></head>
+<body><h1>Sign in to Google Co</h1><p>smoke.google@gmail.com</p><p>Google will share your name, email address and profile picture with Google Co.</p>
+<button onclick="history.back()">Cancel</button> <button onclick="const q = new URLSearchParams(location.search);
+const back = q.get('redirect_uri') + '?code=smoke-code&state=' + q.get('state');
+if (q.get('mode') === 'popup') { window.opener.location.href = back; window.close(); } else location.href = back;">Continue</button></body></html>`;
+const GOOGLE_PASSWORD_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in - Google Accounts</title></head>
+<body><h1>Welcome</h1><p>smoke.google@gmail.com</p><label>Enter your password <input type="password" name="Passwd"></label> <button>Next</button></body></html>`;
 // A hiring portal that many employers share (see scopeOf in vault.cjs): one host, the employer told by company=
 // in the address on the way in and by nothing in the addresses after that. Its sign-in form checks its boxes the
 // moment the mouse goes down outside them, and the message that brings pushes the "Create an account" link from
@@ -1272,6 +1307,12 @@ async function smokeBrowser(token) {
     if (url.pathname === '/new-password') return response.end(NEW_PASSWORD_PAGE(url.searchParams.get('kind') || 'two'));
     if (url.pathname === '/career') return response.end(SHARED_LOGIN_PAGE);
     if (url.pathname === '/signup') return response.end(SIGNUP_PAGE);
+    if (url.pathname === '/gjoin') return response.end(GOOGLE_SIGNUP_PAGE(site.address().port, { popup: url.searchParams.has('popup'), ask: url.searchParams.get('ask') || '' }));
+    if (url.pathname === '/glogin') return response.end(GOOGLE_LOGIN_PAGE(site.address().port));
+    if (url.pathname === '/o/oauth2/v2/auth') return response.end(url.searchParams.get('ask') === 'password' ? GOOGLE_PASSWORD_PAGE : GOOGLE_CHOOSER_PAGE);
+    if (url.pathname === '/signin/oauth/consent') return response.end(GOOGLE_CONSENT_PAGE);
+    if (url.pathname === '/gcallback') return response.end('<!doctype html><title>Signing in · Google Co</title><p>One moment</p><script>setTimeout(() => location.replace("/gwelcome"), 300)</script>');
+    if (url.pathname === '/gwelcome') return response.end('<!doctype html><title>Welcome · Google Co</title><h1>Finish your profile</h1><label>Country <input name="country"></label>');
     if (url.pathname === '/verify') return response.end(VERIFY_PAGE(url.searchParams.get('kind') || 'one'));
     if (url.pathname === '/checkout') return response.end(CHECKOUT_PAGE);
     if (url.pathname === '/login-step1') return response.end(STEP_ONE_PAGE);
@@ -1888,6 +1929,56 @@ async function smokeBrowser(token) {
       resetNotOffered.push((await post(action, { url: resetLink })).status, await browser.agent(action, { url: resetLink }, {}).then(() => 200, error => error.status));
     }
     steps.resetOnlyAssistant = resetNotOffered.every(status => status === 404);
+    // 用 Google 注册: the profile's email is a Gmail address. On the site's sign-up page, Dayjob presses the Google
+    // button and works through the stand-in Google itself: the profile's row on the chooser, then Continue for the
+    // basic profile. The tab comes back to the site, and only then is the account kept, with no password. The
+    // answer names no Google address and no account.
+    const port = site.address().port;
+    const applicant = service.repo.getSettings().applicant;
+    service.repo.updateSettings({ applicant: { ...applicant, email: 'smoke.google@gmail.com' } });
+    const noGoogle = result => !/oauth2|someone\.else|client_id|smoke-code/.test(JSON.stringify(result));
+    const googleKept = site => vault.list().entries.find(entry => entry.site === site && entry.username === 'smoke.google@gmail.com' && entry.google);
+    const noPassword = id => { try { vault.password(id); return false; } catch { return true; } };
+    const gjoin = `http://gjoin.localhost:${port}`;
+    await browser.agent('open', { url: `${gjoin}/gjoin` }, byAssistant);
+    const sameTab = await browser.agent('signup', { with: 'google' }, handedOver);
+    steps.googleSameTab = sameTab.status === 'google' && sameTab.page.url === `${gjoin}/gwelcome` && Boolean(googleKept('gjoin.localhost'))
+      && noPassword(googleKept('gjoin.localhost').id) && noGoogle(sameTab) && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('smoke-code');
+    // The same in a window of Google's own, which is closed at the end.
+    const windowsBefore = BrowserWindow.getAllWindows().length;
+    const gpop = `http://gpop.localhost:${port}`;
+    await browser.agent('open', { url: `${gpop}/gjoin?popup=1` }, byAssistant);
+    const inPopup = await browser.agent('signup', { with: 'google' }, handedOver);
+    steps.googlePopup = inPopup.status === 'google' && inPopup.page.url === `${gpop}/gwelcome` && Boolean(googleKept('gpop.localhost')) && noGoogle(inPopup)
+      && await until(() => BrowserWindow.getAllWindows().length === windowsBefore, 3000);
+    // In manual confirm the user is asked, on the card for a new account, that it is through Google; a "no" presses nothing.
+    const gask = `http://gask.localhost:${port}`;
+    await browser.agent('open', { url: `${gask}/gjoin` }, byAssistant);
+    const askedGoogle = browser.agent('signup', { with: 'google' }, byAssistant).then(() => 'made', error => error.status);
+    const googleCard = await until(() => browser.state().approval?.action === 'account' && browser.state().approval.way === 'google' && browser.state().approval.name === 'smoke.google@gmail.com', 5000);
+    browser.answer(browser.state().approval?.id, false);
+    steps.googleDeclined = googleCard && (await askedGoogle) === 409 && (await pageAt(`${gask}/gjoin`).executeJavaScript('document.body.dataset.pressed || ""')) === ''
+      && !googleKept('gask.localhost');
+    // Signing in again: the site's login page, Google's button, and back. Dayjob's own sign-in does nothing for it.
+    await browser.agent('open', { url: `${gjoin}/glogin` }, byAssistant);
+    const googleIn = await browser.agent('signin', {}, byAssistant);
+    steps.googleSignIn = googleIn.status === 'signed-in' && googleIn.google === true && googleIn.page.url === `${gjoin}/gwelcome` && noGoogle(googleIn);
+    // Google asks for its password: the user's. Nothing is typed, the page stays, and nobody's tools read it.
+    const gpw = `http://gpw.localhost:${port}`;
+    await browser.agent('open', { url: `${gpw}/gjoin?ask=password` }, byAssistant);
+    const googlePassword = await browser.agent('signup', { with: 'google' }, handedOver);
+    const passwordPage = pageAt(`http://accounts-google.localhost:${port}/o/oauth2/v2/auth`);
+    const refusedTools = await Promise.all(['read', 'screenshot', 'type'].map(action => browser.agent(action, { ref: 'e1', text: 'x' }, byAssistant).then(() => 200, error => error.status)));
+    steps.googlePassword = googlePassword.status === 'needs-user' && googlePassword.why === 'password' && Boolean(passwordPage)
+      && (await passwordPage.executeJavaScript('document.querySelector("input[type=password]").value')) === '' && !googleKept('gpw.localhost')
+      && googlePassword.page.url === `http://accounts-google.localhost:${port}/` && noGoogle(googlePassword) && refusedTools.every(status => status === 403);
+    // A profile email that is not a Google account: the password way, as it was (see signupSet above).
+    service.repo.updateSettings({ applicant: { ...service.repo.getSettings().applicant, email: 'smoke@example.com' } });
+    const gnot = `http://gnot.localhost:${port}`;
+    await browser.agent('open', { url: `${gnot}/gjoin` }, byAssistant);
+    steps.googleNotGoogle = (await browser.agent('signup', { with: 'google' }, handedOver)).status === 'not-google'
+      && (await pageAt(`${gnot}/gjoin`).executeJavaScript('document.body.dataset.pressed || ""')) === '' && (await browser.agent('signup', { with: 'google' }, {}).then(() => 200, error => error.status)) === 404;
+    service.repo.updateSettings({ applicant });
     // 邮箱验证码: asked by the assistant, Dayjob says whether the page waits for a code sent by mail (in manual
     // confirm the user is asked before any mail is read, and a "no" stops it), and types the code it is given into
     // the one box or across the row of boxes. A code that does not fit is not typed, a box that holds something is
@@ -2640,7 +2731,7 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',

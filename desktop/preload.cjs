@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
     // 自动登录: on or off, and after a sign-in that did not go through, try again or let it be.
     setAutoLogin: value => ipcRenderer.invoke('dayjob:browser-auto-login', value),
     setAutoTrack: value => ipcRenderer.invoke('dayjob:browser-auto-track', value),
+    setGoogleWay: value => ipcRenderer.invoke('dayjob:browser-google-way', value),
     answerApplied: answer => ipcRenderer.invoke('dayjob:browser-applied-answer', answer),
     retryLogin: () => ipcRenderer.invoke('dayjob:browser-login-retry'),
     dismissLogin: () => ipcRenderer.invoke('dayjob:browser-login-dismiss'),

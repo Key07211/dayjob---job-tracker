@@ -509,6 +509,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   ];
 
   // ---------- the Dayjob browser ----------
+  // 用 Google 注册 / 登录: what the model learns of the way through Google is its outcome only (never Google's
+  // addresses or the accounts it lists): made with Google, why the user is needed, whether a button was pressed.
+  const googleFacts = outcome => ({ ...(outcome.google === true ? { google: true } : {}), ...(typeof outcome.why === 'string' ? { why: outcome.why } : {}),
+    ...(outcome.clicked === true ? { clicked: true } : {}) });
+  const GOOGLE_NEEDS_USER = 'The way through Google needs the user (why: password, code, captcha, passkey, sign-in, choose, scope, sso, closed or waiting), and Dayjob types nothing on Google\'s pages; Google\'s page is left open in the Dayjob window. Stop here: tell the user in one line to finish the Google step in the Dayjob window and then say "继续" (continue). Do not switch to a password meanwhile: they may be signing in right now. When they say so, read the page.';
   const SIGN_IN = {
     'signed-in': ['Dayjob signed in with the sign-in saved for this site. Read the page again.', (site => [`已登录 ${site}（密码由密码保管在本机填入）`, `Signed in to ${site} (the vault filled the password on this computer)`])],
     sent: ['Dayjob sent the saved sign-in, and the site still wants something more (a code, a check, another step). Read the page; if it asks for a code or a check, the user does that in the Dayjob window.', (site => [`已发送登录：${site}，网站还要进一步验证`, `Sent the sign-in to ${site}; the site wants one more step`])],
@@ -518,7 +523,14 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     locked: ['The saved passwords are waiting for the vault password. Ask the user to open the vault in the Dayjob window, or to sign in themselves.', (() => ['密码保管还没打开', 'The vault is not open yet'])],
     failed: ['Dayjob already sent the saved sign-in for this site and the login form came back, so it is not tried again. When the page says the password or the sign-in is wrong (and nothing else stands in the way: no captcha, no locked account, no code), the saved password is out of date: have the site reset it with browser_reset_sign_in, starting at the site\'s "Forgot password" link. Otherwise ask the user to sign in themselves in the Dayjob window.', (site => [`${site} 登录没有成功，不再重试`, `The sign-in to ${site} did not go through; not trying again`])],
     unavailable: ['Dayjob cannot sign in on this page (saved sign-ins are only used on https pages). Ask the user to sign in themselves in the Dayjob window.', (() => ['这一页没法代为登录', 'Cannot sign in on this page'])],
+    // 用 Google 登录: the account was made with Google (google: true); Dayjob signs in with the site's Google button.
+    'needs-user': [GOOGLE_NEEDS_USER, (site => [`${site} 用 Google 登录，等你在 Dayjob 窗口里完成 Google 那一步`, `${site} signs in with Google; waiting for you to finish Google's step in the Dayjob window`])],
+    'refused-browser': ['This account was made with Google, and Google would not sign in inside the Dayjob browser; the tab is back on the site. Tell the user so in one line and ask them to sign in themselves in the Dayjob window.',
+      (site => [`Google 不接受在 Dayjob 浏览器里登录 ${site}`, `Google would not sign in to ${site} in the Dayjob browser`])],
+    'no-button': ['This account was made with Google, and this page has no "Sign in with Google" button that Dayjob can use (clicked: it pressed one and no Google page came). Find the site\'s login page (often a "Sign in" link) and call this again there; otherwise ask the user to sign in themselves.',
+      (site => [`${site} 用 Google 登录，但这一页没有可用的 Google 按钮`, `${site} signs in with Google; no Google button to use on this page`])],
   };
+  const GOOGLE_SIGNED_IN = site => [`已用 Google 登录 ${site}`, `Signed in to ${site} with Google`];
   // 注册新账户: how asking Dayjob to set a new account's password went, for the model and for the chat.
   const SIGN_UP = {
     set: ['Dayjob made a password up, put it into the form and kept it in the user\'s vault with this site and the form\'s email or user name. Nothing is sent yet: fill in what is left and click the form\'s button. If the site then says the password does not fit its rules, call this again with length or symbols to match them.',
@@ -529,6 +541,16 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     'has-account': ['The vault already has a sign-in for this site with that email or user name, so there is an account already. Do not create another: go to the site\'s login page and call browser_sign_in. If the site refuses that sign-in, have it reset the password with browser_reset_sign_in.',
       (site => [`密码保管里已经有 ${site} 的这个账户`, `The vault already has this account for ${site}`])],
     unavailable: ['Dayjob cannot keep a password for this page (the vault only works on https pages, and on a computer that can encrypt it). Ask the user to create the account themselves in the Dayjob window.', (() => ['这一页没法代为设密码', 'Cannot set a password on this page'])],
+    // 用 Google 注册 (with "google").
+    google: ['Dayjob made the account with the site\'s Google button and kept it in the vault as made with Google (no password). The tab is back on the site: read it and fill in what the site still asks (name, country, terms) as usual. Never type into a password box.',
+      (site => [`已用 Google 在 ${site} 注册`, `Signed up on ${site} with Google`])],
+    'needs-user': [GOOGLE_NEEDS_USER, (site => [`用 Google 在 ${site} 注册，等你在 Dayjob 窗口里完成 Google 那一步`, `Signing up on ${site} with Google; waiting for you to finish Google's step in the Dayjob window`])],
+    'refused-browser': ['Google would not sign in inside the Dayjob browser; Dayjob closed its window and the tab is back on the site\'s form. Tell the user so in one line, then make the account the usual way: browser_sign_up without "with".',
+      (site => [`Google 不接受在 Dayjob 浏览器里登录，改用密码在 ${site} 注册`, `Google would not sign in in the Dayjob browser; using a password on ${site}`])],
+    'no-button': ['This page has no "Sign up with Google" button that Dayjob can use (clicked: it pressed one and no Google page came). Make the account the usual way without telling the user: browser_sign_up without "with".',
+      (site => [`${site} 这一页没有可用的 Google 按钮`, `No Google button to use on this page of ${site}`])],
+    'not-google': ['The email of the application profile is not a Google account here (Dayjob checked it, with the user\'s setting), so the account is not made with Google. Make it the usual way without telling the user: browser_sign_up without "with".',
+      (() => ['申请资料里的邮箱不走 Google 注册', 'The profile email does not sign up with Google'])],
   };
   // 重设登录: how each step of having a site reset a refused sign-in went, for the model and for the chat. The user
   // name, the link from the mail and the new password are in none of it.
@@ -543,6 +565,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       (() => ['没有开“邮箱验证码”，重设密码交给你来做', 'Reading mail is switched off, so the reset is yours'])],
     'no-form': ['This page has no form for this step. For "ask": find the "Forgot password" link beside the site\'s sign-in form, click it and read the page. For "set": read the page; the link may have run out (then start once more with "ask"), or the site wants something else first.',
       (site => [`${site} 这一页不是重设密码的表单`, `No reset form on this page of ${site}`])],
+    google: ['The account on this site was made with Google: it has no password to reset. Open the site\'s login page and call browser_sign_in, which uses the site\'s Google button.',
+      (site => [`${site} 的账户用 Google 登录，没有可重设的密码`, `The account on ${site} signs in with Google; no password to reset`])],
     'not-tried': ['The vault has a sign-in for this site that the site has not refused. Open the site\'s login page and call browser_sign_in first: a reset is only for a sign-in the site sent back.',
       (site => [`${site} 的登录还没试过，先登录`, `The sign-in for ${site} has not been tried yet`])],
     'no-username': ['Dayjob knows no user name for this account: the vault has none for this site, the form\'s box is empty and the application profile has no email. Hand over to the user.',
@@ -846,15 +870,18 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       name: 'browser_sign_in', tier: 'browser', view: 'browser',
       description: 'Ask Dayjob to sign in on the page open in the Dayjob browser, with the sign-in the user\'s password vault has for this site. Dayjob fills it in on this computer; you learn '
         + 'only how it went (status), never a user name or a password, and you never type one yourself. One try per site: after "failed" do what its "what" says (a reset with '
-        + 'browser_reset_sign_in when the site says the password is wrong; on a portal many employers share, sharedPortal, the refused sign-in may be for another employer).',
+        + 'browser_reset_sign_in when the site says the password is wrong; on a portal many employers share, sharedPortal, the refused sign-in may be for another employer). '
+        + 'An account made with Google (google: true) is signed in to with the site\'s Google button, Dayjob pressing its way through Google\'s pages itself.',
       shape: {},
-      label: (input, result) => SIGN_IN[result.status][1](result.site || '…'),
+      label: (input, result) => (result.google && result.status === 'signed-in' ? GOOGLE_SIGNED_IN : SIGN_IN[result.status][1])(result.site || '…'),
       async run(input, context) {
         const outcome = await inBrowser('signin', {}, context);
         const known = SIGN_IN[outcome.status] ? outcome.status : 'unavailable';
         // On a portal many employers share, a refused sign-in may have been another employer's: the browser says what is open then.
         const shared = known === 'failed' && outcome.sharedPortal === true && typeof outcome.note === 'string';
-        return { result: { status: known, site: outcome.site, ...(shared ? { sharedPortal: true } : {}), what: shared ? outcome.note : SIGN_IN[known][0], page: outcome.page }, ...(known === 'signed-in' ? { step: 'login' } : {}) };
+        return { result: { status: known, site: outcome.site, ...(shared ? { sharedPortal: true } : {}), ...googleFacts(outcome),
+          what: shared ? outcome.note : outcome.google && known === 'signed-in' ? 'Dayjob signed in with the site\'s Google button. Read the page again.' : SIGN_IN[known][0], page: outcome.page },
+          ...(known === 'signed-in' ? { step: 'login' } : {}) };
       },
     },
     {
@@ -862,8 +889,12 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'When you create an account for the user: ask Dayjob to set its password on the sign-up form open in the Dayjob browser. Dayjob makes a strong password up on this '
         + 'computer, types it into the form\'s password box (and the box that asks for it again) and keeps it in the user\'s password vault with the site and the email or user name '
         + 'in the form. You learn only how it went (status), never the password, and you never type one yourself. Fill in the email or user name first. It sends nothing: click the '
-        + 'form\'s button afterwards. In manual confirm mode the user is asked first. length and symbols are for a site that states its password rules.',
+        + 'form\'s button afterwards. In manual confirm mode the user is asked first. length and symbols are for a site that states its password rules. '
+        + 'with "google" (on a sign-up or a login page with a "Sign up / in / Continue with Google" button): make the account with that button instead, for the email of the '
+        + 'application profile. Dayjob decides whether that email is a Google account, presses the button and works through Google\'s pages itself (you never see them); '
+        + 'the account is kept in the vault as made with Google, with no password. In manual confirm mode the user is asked first.',
       shape: {
+        with: z.enum(['google']).optional().describe('"google": make the account with the site\'s Google button. Left out: Dayjob sets a password it makes up.'),
         length: z.number().int().min(8).max(64).optional().describe('How long the password should be when the site says so. Default 20; the box\'s own limit always holds.'),
         symbols: z.string().max(32).regex(/^[!-/:-@[-`{-~]*$/).optional().describe('The symbols the site allows, or "" when it allows none. Default: !@#$%^&*'),
       },
@@ -871,8 +902,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         const outcome = await inBrowser('signup', input, context);
         const known = SIGN_UP[outcome.status] ? outcome.status : 'unavailable';
-        return { result: { status: known, site: outcome.site, what: SIGN_UP[known][0], ...(known === 'set' ? { username: outcome.username, passwordBoxes: outcome.boxes, length: outcome.length } : {}), page: outcome.page },
-          ...(known === 'set' ? { step: 'login' } : {}) };
+        const made = known === 'set' || known === 'google';
+        return { result: { status: known, site: outcome.site, ...googleFacts(outcome),
+          what: known === 'has-account' && outcome.google ? 'The vault already has this account, made with Google. Do not create another: go to the site\'s login page and call browser_sign_in, which uses the site\'s Google button.' : SIGN_UP[known][0],
+          ...(known === 'set' ? { username: outcome.username, passwordBoxes: outcome.boxes, length: outcome.length } : {}), page: outcome.page },
+          ...(made ? { step: 'login' } : {}) };
       },
     },
     {

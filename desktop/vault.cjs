@@ -202,7 +202,10 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   };
   // made: Dayjob made this password up for a new account (the user never typed it).
   // scope: the employer's part of a shared portal the sign-in was saved on (see scopeOf).
-  const shown = ({ id, site, username, createdAt, updatedAt, usedAt, madeAt, scope }) => ({ id, site, username, createdAt, updatedAt, usedAt: usedAt || null, ...(madeAt ? { made: true } : {}), ...(scope ? { scope } : {}) });
+  // google: the account was made with the site's "Sign up with Google" (用 Google 注册): it has no password here, and
+  // is signed in to with the site's Google button.
+  const shown = ({ id, site, username, createdAt, updatedAt, usedAt, madeAt, scope, via }) => ({ id, site, username, createdAt, updatedAt, usedAt: usedAt || null, ...(madeAt ? { made: true } : {}), ...(scope ? { scope } : {}), ...(via === 'google' ? { google: true } : {}) });
+  const byGoogle = entry => entry.via === 'google';
   // The same sign-in: the same site, user name and part of a shared portal.
   const twin = (site, username, scope) => entry => entry.site === site && entry.username === username && (entry.scope || '') === scope;
   // A saved password from before 0.20.0 still sealed with the vault password: it fills only once that has opened it.
@@ -235,7 +238,8 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     const existing = input.id ? find(input.id) : entries.find(twin(site, username, scope));
     if (existing) {
       if (entries.some(entry => entry !== existing && twin(site, username, scope)(entry))) fail('That site already has a saved password for this user name.');
-      if (password) delete existing.wrapped;
+      // A password typed for an account made with Google makes it an ordinary sign-in.
+      if (password) { delete existing.wrapped; delete existing.via; }
       Object.assign(existing, { site, username, updatedAt: at }, password ? { secret: seal(password) } : {});
       persist();
       return shown(existing);
@@ -272,11 +276,33 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     persist();
     return shown(entry);
   }
+  // 用 Google 注册: an account the assistant has just made with the site's "Sign up with Google" (written once the
+  // site has the tab back, never before). It has no password: it is kept so that the account is known to be there
+  // (no second one is made) and is signed in to with Google. Like create, it works whether the vault is open or
+  // not, and never writes over a sign-in the vault has.
+  function linkGoogle({ site: where, username: who, scope: part = '' } = {}) {
+    const site = siteOf(where) || fail('That is not a site an account can be kept for.');
+    const username = typeof who === 'string' ? who.trim() : '';
+    if (!username || username.length > 200) fail('The account needs a user name or email, up to 200 characters.');
+    const scope = scopeText(part);
+    const existing = entries.find(twin(site, username, scope));
+    if (existing) {
+      if (!byGoogle(existing)) fail('The vault already has a sign-in for this site and user name.');
+      return shown(existing);
+    }
+    if (entries.length >= MAX_ENTRIES) fail(`Up to ${MAX_ENTRIES} passwords can be saved.`);
+    const at = now().toISOString();
+    const entry = { id: randomUUID(), site, username, secret: '', via: 'google', createdAt: at, updatedAt: at, usedAt: null, madeAt: at, ...(scope ? { scope } : {}) };
+    entries.push(entry);
+    persist();
+    return shown(entry);
+  }
   // 重设登录: a site refused a saved sign-in, and Dayjob has just put a new password of its own making into the
   // site's form for setting one. The sign-in gets that password. Like create, it works whether the vault is open
   // or not: the caller (desktop/browser.cjs) only names a sign-in the site sent back, or one Dayjob made itself.
   function renew({ id, password } = {}) {
     const entry = find(id);
+    if (byGoogle(entry)) fail('This account signs in with Google: it has no password here to set.');
     if (typeof password !== 'string' || !password || password.length > 500) fail('The password must be 1 to 500 characters.');
     const at = now().toISOString();
     delete entry.wrapped;
@@ -316,6 +342,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
         try { known = plain(existing) === password; } catch { known = false; }
         if (known) { result.same += 1; continue; }
         delete existing.wrapped;
+        delete existing.via;
         Object.assign(existing, { secret: seal(password), updatedAt: at });
         result.updated += 1;
       } else if (entries.length >= MAX_ENTRIES) result.skipped.full += 1;
@@ -344,7 +371,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   // 显示密码 in Settings: the open vault's passwords by entry, only when the user asks to see them.
   function reveal() {
     mustBeOpen();
-    return Object.fromEntries(entries.map(entry => [entry.id, plain(entry)]));
+    return Object.fromEntries(entries.map(entry => [entry.id, byGoogle(entry) ? '' : plain(entry)]));
   }
   // Whether the Dayjob browser can fill saved passwords now: always, unless some are from before 0.20.0 and the
   // vault has not been opened since.
@@ -361,6 +388,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   // Only for filling a login form in the Dayjob browser, locked or not.
   function password(id) {
     const entry = find(id);
+    if (byGoogle(entry)) fail('This account signs in with Google: it has no password here.');
     if (waiting(entry)) fail('Open the password vault once with its password, so it can fill this one.');
     return plain(entry);
   }
@@ -368,7 +396,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
   // the vault password has not opened yet counts by its user name.
   function knows(host, username, typed, scope = '') {
     const part = scopeText(scope);
-    const same = entries.filter(entry => covers(entry.site, host) && entry.username === username && (!part || !entry.scope || entry.scope === part));
+    const same = entries.filter(entry => !byGoogle(entry) && covers(entry.site, host) && entry.username === username && (!part || !entry.scope || entry.scope === part));
     return same.some(entry => { if (waiting(entry)) return true; try { return plain(entry) === typed; } catch { return false; } });
   }
 
@@ -434,7 +462,7 @@ function createVault({ file, safeStorage, now = () => new Date(), clock = () => 
     persist();
   }
 
-  return { available, locked, fillable, list, save, create, renew, byId, has, importMany, remove, clear, reveal, forHost, password, knows, used, unlock, close, setLock, removeLock, reset };
+  return { available, locked, fillable, list, save, create, linkGoogle, renew, byId, has, importMany, remove, clear, reveal, forHost, password, knows, used, unlock, close, setLock, removeLock, reset };
 }
 
 module.exports = { createVault, siteOf, sameSite, registeredName, scopeOf, sharedPortal, parseCsv, readPasswordCsv, generatePassword, NEW_PASSWORD, VaultError, LOCK_RULE };

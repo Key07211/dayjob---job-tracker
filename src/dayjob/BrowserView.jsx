@@ -79,7 +79,10 @@ function Approval({ approval, elsewhere = false }) {
       <ShieldAlert size={18} />
       <p>
         <strong>{approval.by === 'assistant' ? t('助手想先征得你同意', 'The assistant is asking first') : t('Claude 想先征得你同意', 'Claude is asking first')}</strong>
-        {approval.action === 'account'
+        {approval.action === 'account' && approval.way === 'google'
+          ? t(`在 ${site} 用 Google 账号 ${approval.name} 注册一个新账户。Dayjob 会点网页上的 Google 按钮，在 Google 的页面上只选这个账号、只同意分享基本资料；Google 会把你的姓名、邮箱地址和头像交给这个网站。不设密码，Dayjob 也不在 Google 的页面上输入任何东西。`,
+            `Create a new account on ${site} with the Google account ${approval.name}. Dayjob presses the page's Google button and, on Google's pages, only picks this account and allows the basic profile; Google gives this site your name, email address and picture. No password is made, and Dayjob types nothing on Google's pages.`)
+          : approval.action === 'account'
           ? t(`在 ${site} 用 ${approval.name} 注册一个新账户。密码由 Dayjob 在这台电脑上生成、填进网页并存进密码保管，助手看不到它。`,
             `Create a new account on ${site} for ${approval.name}. Dayjob makes the password up on this computer, puts it into the page and keeps it in the vault; the assistant never sees it.`)
           : approval.action === 'reset'
