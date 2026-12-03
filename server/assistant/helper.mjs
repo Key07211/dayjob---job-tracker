@@ -52,7 +52,10 @@ export function readReport(text) {
 // reply (kind 'helper', its own model, run: which run of a helper it belongs to, so that the token bill can tell
 // who read what, see bill.mjs).
 // -> { model, status: 'done' | 'left' | 'broke', rounds, left: [lines], why?, filled }
-export async function runHelper({ engine, model, plan, signal, definitions = [], offered = [], callTool, onStep = () => {}, offer = () => {}, withdraw = () => {}, maxRounds = HELPER_ROUNDS, timeMs = HELPER_MS }) {
+// heed, unread: 追加消息 (see runTool in index.mjs). When the user writes to the main assistant, the helper ends after
+// the step it is on (status 'cut'): the main model reads the message at its next step, and decides what comes next.
+export async function runHelper({ engine, model, plan, signal, definitions = [], offered = [], callTool, onStep = () => {}, offer = () => {}, withdraw = () => {}, maxRounds = HELPER_ROUNDS, timeMs = HELPER_MS,
+  heed = null, unread = null }) {
   const id = `helper-${randomUUID()}`;
   const run = id.slice(7, 15);
   const controller = new AbortController();
@@ -61,6 +64,9 @@ export async function runHelper({ engine, model, plan, signal, definitions = [],
   if (signal?.aborted) stop();
   const limit = setTimeout(() => controller.abort(new AssistantError('quiet', 'The helper took too long.')), timeMs);
   limit.unref?.();
+  const cut = () => controller.abort(new AssistantError('cut', 'The user wrote to the assistant.'));
+  const unheed = heed?.(cut);
+  if (unread?.()) cut();
   let rounds = 0;
   let said = '';
   let filled = 0;
@@ -94,9 +100,11 @@ export async function runHelper({ engine, model, plan, signal, definitions = [],
     // The parent's stop ends the helper and the reply with it.
     if (signal?.aborted) throw signal.reason || error;
     const reason = controller.signal.reason instanceof AssistantError ? controller.signal.reason : error;
+    if (reason?.code === 'cut') return { model: served, status: 'cut', rounds, left: [], why: 'the user wrote to the assistant, so it stopped after the step it was on', filled };
     return { model: served, status: 'broke', rounds, left: [], why: reason instanceof AssistantError ? reason.message : 'it ran into a problem', filled };
   } finally {
     clearTimeout(limit);
+    unheed?.();
     signal?.removeEventListener('abort', stop);
     try { engine.close?.(id); } catch { /* already gone */ }
     withdraw(id);
@@ -104,7 +112,7 @@ export async function runHelper({ engine, model, plan, signal, definitions = [],
 }
 
 // The helper run as browser_fill_plan has it: the chosen model, and once more with Claude Sonnet 5.5 when it broke
-// off (unless it was that model already). -> [runs, as runHelper returns them]
+// off (unless it was that model already; never after the user wrote, status 'cut'). -> [runs, as runHelper returns them]
 export async function fillWithHelper({ model, fallback = FALLBACK_MODEL, ...rest }) {
   const first = await runHelper({ ...rest, model });
   if (first.status !== 'broke' || !fallback || model === fallback) return [first];

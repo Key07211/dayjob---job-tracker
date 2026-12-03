@@ -125,6 +125,13 @@ const EXACT = {
   'The user declined this in Dayjob, so nothing happened.': '你没有允许，所以什么都没发出去。',
   'The user did not answer in Dayjob within 10 minutes, so nothing happened. Ask them in the chat before trying again.': '10 分钟里没有回答，所以什么都没发出去。',
   'The user stopped the reply, so this was not done.': '回答被停下了，这一步没有做。',
+  'The user stopped the reply; this was not run.': '回答被停下了，这一步没有做。',
+  // 追加消息: writing to the assistant while it works.
+  'The assistant is not answering now. Send the message as usual.': '助手这会儿没有在回答，直接发送就好。',
+  'Up to 5 messages can wait for the assistant. Wait until it has read them.': '最多 5 条消息可以等助手读，等它读完再发。',
+  'This application is waiting for its turn. It starts by itself.': '这个申请还在排队，轮到它时会自己开始。',
+  'Nothing happened: the user has written to you and you have not read it yet. Read their message first, then decide whether to send.': '你有新消息助手还没读到，所以先没有提交。',
+  'Not done yet: the user wrote to you while this waited for their answer. Read their message; ask again only if it still fits.': '你在确认前发了新消息，所以这一步先没做，助手读完消息再决定。',
   'The page changed since it was last read. Call browser_read again for fresh refs.': '页面变了，助手需要重新读一遍。',
   'No page is open in the Dayjob browser. Open one with browser_open.': 'Dayjob 浏览器里还没有打开页面。',
   'The application profile (申请资料) is empty. Ask the user to fill it in under Resume & AI in Dayjob first.': '申请资料还是空的，请先到“简历与 AI”里填写。',

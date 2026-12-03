@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { searchTerms } = require('./search-terms.cjs');
 const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, pickUploader, planFill, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
@@ -84,6 +85,14 @@ const fail = (status, message) => { throw new BrowserError(status, message); };
 // A choice that found no option like the one asked for: the options it did find go with the error ({ option,
 // options, count, short? }), for the in-app assistant to tell the closest of them (see browser_select in
 // server/assistant/tools.mjs). short: the message without its list of options, for a long list.
+// 停止: the call agent() is working on, through every await of its action. Once the reply that asked for it is
+// stopped, nothing more is done to the page: no click, key, typed text, upload or new address. A step already
+// under way finishes; what reads the page goes on, since it changes nothing.
+const acting = new AsyncLocalStorage();
+const halt = () => { if (acting.getStore()?.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.'); };
+const insert = (contents, text) => { halt(); return contents.insertText(text); };
+// The page's own methods (browser-page.cjs, autofill.cjs) that change what is on it.
+const CHANGES = new Set(['fill', 'choose', 'dropFile', 'attach', 'submit']);
 const failChoices = (status, message, choices) => { throw Object.assign(new BrowserError(status, message), { choices }); };
 // 跑腿: an option that is the answer as written, once both are tidied (no case, accents, punctuation; single spaces).
 // The same tidying as server/assistant/fill-plan.mjs, which the check compares with.
@@ -725,6 +734,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
 
   function openTab(url, { activate = true, from = null, asleep = null } = {}) {
+    halt();
     if (tabs.length >= MAX_TABS) fail(409, `The Dayjob browser already has ${MAX_TABS} tabs open. Close one first (dayjob_browser_tabs).`);
     const view = new WebContentsView({ webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
       webSecurity: true, backgroundThrottling: false, devTools } });
@@ -806,6 +816,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
 
   async function page(tab, method, args = {}) {
+    if (CHANGES.has(method)) halt();
     try {
       return await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.${method}(${JSON.stringify(args)})` }]);
     } catch (error) { return fail(502, `The page could not be read: ${error.message}`); }
@@ -1004,6 +1015,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // 跑腿: the helper model only fills in, and Dayjob's own click on a fill plan's "next" only goes on: neither
     // sends, signs up or fetches a code, whatever auto-submit and takeover say, and the user is not asked.
     if (context.helper || context.noSend) fail(403, `Nothing happened: “${String(name || action).slice(0, 80)}” would send or submit something, and this step only fills in. Sending is the assistant's, not the helper's.`);
+    // 追加消息: nothing is sent while a message the user wrote has not been read, with full takeover too.
+    if (context.unread?.()) fail(409, 'Nothing happened: the user has written to you and you have not read it yet. Read their message first, then decide whether to send.');
     if (autoSubmit || context.takeover) return true;
     const id = randomUUID();
     const byAssistant = context.by === 'assistant';
@@ -1019,6 +1032,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const stopped = () => resolve(false);
     context.signal?.addEventListener('abort', stopped, { once: true });
     if (context.signal?.aborted) stopped();
+    // A message the user writes meanwhile is not their answer: the card closes as "not yet", and the model reads it.
+    const unheed = context.heed?.(() => resolve('wrote'));
     await reveal(context);
     window.flashFrame(true);
     broadcast();
@@ -1028,9 +1043,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const allowed = context.hold ? await context.hold.away(answered) : await answered;
     clearTimeout(timer);
     context.signal?.removeEventListener('abort', stopped);
+    unheed?.();
     approvals.delete(id);
     if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
     broadcast();
+    if (allowed === 'wrote') fail(409, 'Not done yet: the user wrote to you while this waited for their answer. Read their message; ask again only if it still fits.');
     if (allowed === null) fail(408, `The user did not answer in Dayjob within ${minutes} minutes, so nothing happened. Ask them in the chat before trying again.`);
     if (!allowed) fail(409, 'The user declined this in Dayjob, so nothing happened.');
     return false;
@@ -1040,6 +1057,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
 
   function press(contents, key) {
+    halt();
     const keyCode = KEY_CODES[key] || key;
     contents.sendInputEvent({ type: 'keyDown', keyCode });
     if (key === 'Enter') contents.sendInputEvent({ type: 'char', keyCode: '\r' });
@@ -1072,6 +1090,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
     }
     await page(tab, 'mark');
+    halt();
     const zoom = contents.getZoomFactor();
     const x = Math.round(target.x * zoom);
     const y = Math.round(target.y * zoom);
@@ -1322,6 +1341,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return roots;
   }
   async function inFrame(tab, root, name, method, args) {
+    if (CHANGES.has(method)) halt();
     const code = autofillScript(name, method, args);
     try {
       return root.frame ? await root.frame.executeJavaScript(code) : await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]);
@@ -1380,7 +1400,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           if (box?.error) break;
           await page(tab, 'mark');
           const shown = listSign(seen);
-          await contents.insertText(term);
+          await insert(contents, term);
           typed = true;
           seen = await rows(tab, ref, '', same, 4500, shown);
           index = seen.count ? rowFor(pick, seen.options) : -1;
@@ -1523,6 +1543,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const objectId = (await held)?.object?.objectId;
           places ||= onDisk(tab, files);
           try {
+            halt();
             await wire.sendCommand('DOM.setFileInputFiles', { files: places, ...(objectId ? { objectId } : { backendNodeId: opened.backendNodeId }) });
           } catch { continue; }
           return { attached: true, via: 'chooser', shown: await fileShown(tab, files, 3000) };
@@ -1931,7 +1952,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         ({ tab, loading } = openTab(target, { activate: !own }));
         if (own && !run) { run = { key: context.run.key, tabs: [], job: String(context.run.job || '').slice(0, 200), busy: true }; runs.set(run.key, run); }
         if (run) { run.tabs.push(tab); layout(); }
-      } else { tab.asleep = null; loading = tab.view.webContents.loadURL(target); }
+      } else { halt(); tab.asleep = null; loading = tab.view.webContents.loadURL(target); }
       engage(tab);
       remember(tab, target);
       const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
@@ -2123,7 +2144,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (suggesting) await page(tab, 'mark');
       const target = checked(await page(tab, 'focus', { ref, append }), ref);
       const contents = tab.view.webContents;
-      if (text) await contents.insertText(text);
+      if (text) await insert(contents, text);
       else if (!append) contents.delete();
       let typed = checked(await page(tab, 'read', { ref }), ref);
       if (text && !typed.value) typed = checked(await page(tab, 'fill', { ref, text, append }), ref);
@@ -2317,7 +2338,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const type = async (text = option) => {
         await page(tab, 'mark');
         checked(await page(tab, 'focus', { ref }), ref);
-        await contents.insertText(text);
+        await insert(contents, text);
       };
       let found;
       // Chosen by the page itself: what the field shows once a search found one row only.
@@ -2341,7 +2362,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           searched = true;
           const shown = `${found.count}|${found.options.join('|')}`;
           checked(await page(tab, 'focus', { ref }), ref);
-          await contents.insertText(option);
+          await insert(contents, option);
           found = await rows(tab, ref, option, same, 1200, shown);
           if (!found.match && same()) {
             press(contents, 'Enter');
@@ -2416,7 +2437,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const box = await page(tab, 'focus', { ref: found.search });
           if (!box?.error) {
             const shown = listSign(found);
-            await contents.insertText(option);
+            await insert(contents, option);
             found = await rows(tab, ref, option, same, 4500, shown);
           }
         }
@@ -2795,6 +2816,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const target = typeof link === 'string' && link.length <= 2000 ? pageUrl(link) : null;
       if (!target || !loginSite(target) || !sameSite(loginSite(target), reset.site)) return done('elsewhere');
       await reveal(context);
+      halt();
       tab.asleep = null;
       const loading = tab.view.webContents.loadURL(target);
       engage(tab);
@@ -3106,7 +3128,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
-      const result = await actions[action](input, call);
+      const result = await acting.run(call, () => actions[action](input, call));
       // 重设登录: the address of the page a reset link led to goes back without the link's secret.
       const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
       return shown ? withoutLink(result, shown) : result;

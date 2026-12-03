@@ -1,5 +1,6 @@
+// extra: fields the error's answer carries beside `error`, for a client that has to tell one refusal from another.
 export class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, extra = null) { super(message); this.status = status; this.extra = extra; }
 }
 
 export function respond(response, status, value) {

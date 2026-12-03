@@ -5,8 +5,9 @@ let token = null;
 
 export function setToken(value) { token = value; }
 
+// detail: the whole answer the server gave with the error, for a caller that has to tell one refusal from another.
 export class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, detail = null) { super(message); this.status = status; this.detail = detail; }
 }
 
 // Every write carries the per-launch token that /api/bootstrap hands out.
@@ -24,7 +25,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   }
   let value = null;
   try { value = await response.json(); } catch { /* handled below */ }
-  if (!response.ok) throw new ApiError(response.status, value?.error ? serverText(value.error) : tr(`请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status})`));
+  if (!response.ok) throw new ApiError(response.status, value?.error ? serverText(value.error) : tr(`请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status})`), value);
   return value;
 }
 

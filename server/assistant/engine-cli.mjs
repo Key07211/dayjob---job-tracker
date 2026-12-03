@@ -47,7 +47,9 @@ export function summaryFrom(said) {
 // openSettings), and whatever is left is refused without asking (--permission-mode dontAsk), since nobody is
 // there to ask.
 export function assistantArgs({ model = '', shell = false, strictMcp = true, open = null } = {}) {
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+  // --replay-user-messages: 追加消息. Claude Code says (a user line back) when it takes a message written to it while
+  // it works: that is when the model has it.
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
     '--tools', shell ? '""' : '', '--no-session-persistence', '--mcp-config', 'mcp.json'];
   if (open) args.push('--settings', 'settings.json', '--permission-mode', 'dontAsk');
   else if (strictMcp) args.push('--strict-mcp-config');
@@ -65,6 +67,9 @@ export const openSettings = ({ deny = [] } = {}) => ({ permissions: { deny: [...
 // What the probe is started with: no message is ever sent to it, so no model is called.
 export const probeArgs = ({ shell = false } = {}) => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
   '--tools', shell ? '""' : '', '--no-session-persistence', '--mcp-config', 'mcp.json'];
+
+const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
+const addUsage = (a, b) => (a && b ? Object.fromEntries(USAGE_KEYS.map(key => [key, (a[key] || 0) + (b[key] || 0)])) : a || b || null);
 
 // This turn's token counts from a result line: per model since the last result when the CLI reports that, else the totals.
 export function resultUsage(result) {
@@ -238,6 +243,12 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     }
     if (event.type === 'user') {
       const content = event.message?.content;
+      // 追加消息: the line Claude Code says back for a message written to it. The first is the message the reply
+      // answers; the others are the user's messages written while it worked, taken in the order they were written.
+      const words = Array.isArray(content) && content.length && content.every(block => block.type === 'text') ? content.map(block => block.text).join('\n')
+        : typeof content === 'string' ? content : null;
+      if (words !== null && turn.writes.length && words === turn.writes[0].text) { turn.onHeard(turn.writes.shift().id); return; }
+      if (words !== null && !turn.echoed && words === turn.text) { turn.echoed = true; return; }
       // The result of an outside tool: its name and whether it worked are passed on, nothing of what went in or
       // came back. A tool that Claude Code refused to run comes back as an error too.
       for (const block of Array.isArray(content) ? content : []) {
@@ -290,6 +301,13 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       return;
     }
     if (event.type === 'result') {
+      // 追加消息: a message written just as the reply ended is answered next, by the same process: its result is
+      // waited for too, and the reply counts as one.
+      if (!event.is_error && turn.writes.length) {
+        passSteps(session, turn);
+        turn.carried = { usage: addUsage(turn.carried?.usage, resultUsage(event)), rounds: (turn.carried?.rounds || 0) + (Number(event.num_turns) || 1) };
+        return;
+      }
       clearTimeout(session.quiet);
       session.turn = null;
       passSteps(session, turn);
@@ -302,12 +320,22 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       }
       session.idle = setTimeout(() => end(id, session), idleMs);
       session.idle.unref?.();
-      turn.resolve({ usage: resultUsage(event), model: session.served, rounds: Number(event.num_turns) || 1,
+      turn.resolve({ usage: addUsage(turn.carried?.usage, resultUsage(event)), model: session.served, rounds: (turn.carried?.rounds || 0) + (Number(event.num_turns) || 1),
         context: session.context ? { tokens: session.context, limit: session.line } : null });
     }
   }
 
-  function ask(id, session, { text, onText, onThinking, onRound, onCompacting = () => {}, onCompact = () => {}, onStep = () => {}, onOutside = () => {}, signal }) {
+  // 追加消息: the user's messages that wait (inbox) are written to the process as they come; each is heard when
+  // Claude Code says it back.
+  function deliver(session) {
+    const turn = session.turn;
+    if (!turn?.inbox || session.closed) return;
+    for (const item of turn.inbox.take()) {
+      turn.writes.push(item);
+      session.child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: item.text }] } })}\n`);
+    }
+  }
+  function ask(id, session, { text, onText, onThinking, onRound, onCompacting = () => {}, onCompact = () => {}, onStep = () => {}, onOutside = () => {}, signal, inbox = null, onHeard = () => {} }) {
     return new Promise((resolve, reject) => {
       const abort = () => {
         session.turn = null;
@@ -316,10 +344,12 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       };
       const done = work => value => { signal?.removeEventListener('abort', abort); work(value); };
       clearTimeout(session.idle);
-      session.turn = { resolve: done(resolve), reject: done(reject), onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, message: null, streamed: new Set(), steps: new Map(), outside: new Map() };
+      session.turn = { resolve: done(resolve), reject: done(reject), onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, message: null, streamed: new Set(), steps: new Map(), outside: new Map(),
+        text, echoed: false, inbox, onHeard, writes: [], carried: null };
       signal?.addEventListener('abort', abort, { once: true });
       watch(id, session);
       session.child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`);
+      deliver(session);
       onRound();
       onThinking();
     });
@@ -339,6 +369,11 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       const session = sessions.get(id);
       if (!session?.turn) return;
       if (on) clearTimeout(session.quiet); else watch(id, session);
+    },
+    // 追加消息: a message is waiting for this conversation's reply.
+    nudge(id) {
+      const session = sessions.get(id);
+      if (session?.turn) deliver(session);
     },
     close: id => end(id),
     closeAll() {
@@ -417,7 +452,7 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     // onStep: what one message of the reply used ({ kind, model, usage }), as each one ends.
     // open: { allow, deny } for a conversation that also uses the user's own servers (see assistantArgs).
     // onOutside(name, ok): a tool of the user's own servers that the reply used, and whether it worked (an open conversation only).
-    async send({ id, text, system, model, onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, signal, open = null }) {
+    async send({ id, text, system, model, onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, signal, open = null, inbox = null, onHeard }) {
       if (signal?.aborted) throw signal.reason || new Error('Stopped.');
       const found = await info();
       if (!found.available) throw new AssistantError('no-cli', 'Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
@@ -425,12 +460,12 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       const fresh = !session;
       if (fresh) session = start(id, { system, model, token: randomBytes(24).toString('hex'), found, open });
       try {
-        return await ask(id, session, { text, onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, signal });
+        return await ask(id, session, { text, onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, signal, inbox, onHeard });
       } catch (error) {
         // Some company-managed setups refuse --strict-mcp-config; there the conversation runs with the user's other servers present but not allowed.
         if (!fresh || !error.retryLoose || signal?.aborted) throw error;
         session = start(id, { system, model, token: session.token, found, strictMcp: false });
-        return ask(id, session, { text, onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, signal });
+        return ask(id, session, { text, onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, signal, inbox, onHeard });
       }
     },
   };

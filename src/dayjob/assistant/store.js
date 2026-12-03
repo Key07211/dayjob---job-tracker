@@ -11,10 +11,12 @@ import { api, apiLines } from '../../api.js';
 // runs: 同时申请, the applications that have a conversation of their own ({ id, postingId, job, state, outcome, … }).
 // They go on in the background whatever the pane shows; the pane looks in on one (follow) and leaves again.
 // check: 申请状态检查, as the server has it ({ settings, last, running, browser }); see server/assistant/check.mjs.
+// stopping: the stop was asked for and the reply has not ended yet (停止). conversation.pending: messages written
+// while the assistant works that it has not read yet (追加消息).
 const FORMS = ['closed', 'side', 'full'];
 const saved = read();
 const firstForm = saved === 'open' ? 'side' : FORMS.includes(saved) ? saved : 'closed';
-let state = { form: firstForm, open: firstForm !== 'closed', info: null, conversation: null, busy: false, phase: 'idle', failure: '', draft: '', runs: [], check: null };
+let state = { form: firstForm, open: firstForm !== 'closed', info: null, conversation: null, busy: false, stopping: false, phase: 'idle', failure: '', draft: '', runs: [], check: null };
 const listeners = new Set();
 const effects = new Set();
 const hearers = new Set();
@@ -22,6 +24,9 @@ let flight = null;
 let poll = 0;
 let checkPoll = 0;
 const RUNS_EVERY = 2500;
+// 停止: how long the pane waits for a stopped reply to end before it lets go of it and says so.
+export const STOP_MS = 5000;
+let stopTimer = 0;
 const CHECK_EVERY = 3000;
 
 function read() { try { return sessionStorage.getItem('dayjob-assistant'); } catch { return null; } }
@@ -79,7 +84,21 @@ function detach() {
   const leaving = flight;
   flight = null;
   leaving?.abort();
-  set({ busy: false, phase: 'idle' });
+  idle();
+}
+// The pane is free again: nothing it follows is being written, nor being stopped.
+function idle() {
+  clearTimeout(stopTimer);
+  set({ busy: false, stopping: false, phase: 'idle' });
+}
+// 追加消息: the conversation's messages that wait to be read, with one more or one fewer.
+function setPending(change) {
+  const conversation = state.conversation;
+  if (conversation) set({ conversation: { ...conversation, pending: change(conversation.pending || []) } });
+}
+// What the assistant never read goes back into the box, before anything typed since.
+function giveBack(texts) {
+  if (texts?.length) set({ draft: [...texts, state.draft].filter(Boolean).join('\n\n') });
 }
 // Looks in on a conversation: how it stands now, and, while a reply is being made there, the reply as it goes on.
 async function follow(id) {
@@ -93,7 +112,7 @@ async function follow(id) {
   }
   if (flight !== controller) return;
   flight = null;
-  set({ busy: false, phase: 'idle' });
+  idle();
   void assistant.refreshRuns();
 }
 
@@ -103,7 +122,16 @@ function handle(event) {
   else if (event.type === 'snapshot') {
     const conversation = event.conversation;
     const turns = conversation.busy && conversation.turns.at(-1)?.role === 'assistant' ? [...conversation.turns.slice(0, -1), { ...conversation.turns.at(-1), writing: true }] : conversation.turns;
-    set({ conversation: { ...conversation, turns }, phase: conversation.busy ? 'thinking' : 'idle' });
+    set({ conversation: { ...conversation, turns }, phase: conversation.busy ? 'thinking' : 'idle', stopping: Boolean(conversation.stopping) });
+  }
+  // 停止: the server has the stop; the reply ends within about a second.
+  else if (event.type === 'stopping') set({ stopping: true });
+  // 追加消息: a message written while the assistant works (from this window or another), and the moment it is read.
+  else if (event.type === 'said') setPending(pending => (pending.some(item => item.id === event.message.id) ? pending : [...pending, event.message]));
+  else if (event.type === 'heard') {
+    const item = (state.conversation?.pending || []).find(entry => entry.id === event.id);
+    setPending(pending => pending.filter(entry => entry.id !== event.id));
+    if (item) writing(turn => ({ ...turn, said: [...(turn.said || []), { text: item.text, at: item.at, offset: event.offset ?? turn.text.length }] }));
   }
   // What one request to the model used, as each one ends.
   else if (event.type === 'step') writing(turn => ({ ...turn, steps: [...(turn.steps || []), event.step] }));
@@ -131,7 +159,9 @@ function handle(event) {
     const conversation = state.conversation;
     if (conversation) set({ conversation: { ...conversation, turns: [...conversation.turns.slice(0, event.index), event.turn, ...conversation.turns.slice(event.index)] } });
   } else if (event.type === 'end') {
-    set({ conversation: event.conversation, ...(event.failure ? { failure: event.failure } : {}) });
+    clearTimeout(stopTimer);
+    set({ conversation: event.conversation, stopping: false, ...(event.failure ? { failure: event.failure } : {}) });
+    giveBack(event.unsent);
     if (event.conversation?.turns?.some(turn => turn.billing)) awaitBill(event.conversation.id);
   }
   // 申请账单: the bill of a reply that was over already, written once its tool results were counted.
@@ -236,7 +266,7 @@ export const assistant = {
     // The pane went to another conversation meanwhile: this one is an application and goes on by itself.
     if (flight !== controller) return;
     flight = null;
-    set({ busy: false, phase: 'idle' });
+    idle();
     const id = state.conversation?.id;
     // A stopped or broken stream has no last word from the server: ask for the conversation as it now stands.
     if (!ended && id) {
@@ -255,11 +285,45 @@ export const assistant = {
     await assistant.send(text);
     return true;
   },
-  // An application's reply goes on when nobody listens, so it is stopped by asking; any other by leaving it.
+  // 停止: every conversation is stopped the same way, by asking the server; the pane shows "Stopping…" and listens
+  // on until the reply's end. Only a reply that has no conversation yet is stopped by leaving it. Should it not end
+  // within STOP_MS, the pane lets go of it, says so, and can be written in again.
   stop() {
     const conversation = state.conversation;
-    if (background(conversation) && conversation.id) api(`/api/assistant/conversations/${conversation.id}/stop`, { method: 'POST' }).catch(() => {});
-    else flight?.abort();
+    if (!state.busy || state.stopping) return;
+    const id = conversation?.id;
+    if (!id) { flight?.abort(); return; }
+    set({ stopping: true });
+    api(`/api/assistant/conversations/${id}/stop`, { method: 'POST' }).catch(() => {});
+    clearTimeout(stopTimer);
+    stopTimer = setTimeout(() => {
+      if (!state.stopping || state.conversation?.id !== id) return;
+      if (flight) detach(); else idle();
+      set({ failure: { code: 'stop-slow', message: 'The assistant did not stop within 5 seconds.' } });
+      if (background(state.conversation)) void assistant.refreshRuns();
+    }, STOP_MS);
+  },
+  // 追加消息: a message for the assistant while it works. It shows at once, marked as waiting, until the assistant
+  // has read it. A reply that has just ended takes it as an ordinary message; one the server refused goes back
+  // into the box with the reason.
+  async say(text) {
+    const message = text.trim();
+    const id = state.conversation?.id;
+    if (!message) return;
+    if (!state.busy) { await assistant.send(message); return; }
+    if (!id || state.stopping) { giveBack([message]); set({ failure: { code: 'say-early', message: 'The assistant is starting; send it again in a moment.' } }); return; }
+    try {
+      const result = await api(`/api/assistant/conversations/${id}/say`, { method: 'POST', body: { text: message } });
+      if (state.conversation?.id === id) setPending(pending => (pending.some(item => item.id === result.message.id) ? pending : [...pending, result.message]));
+    } catch (failure) {
+      if (failure.detail?.idle) {
+        // The reply ended on the way: once the pane has heard so, the message goes as usual.
+        for (let waited = 0; state.busy && waited < STOP_MS; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+        if (!state.busy && state.conversation?.id === id) { await assistant.send(message); return; }
+      }
+      giveBack([message]);
+      set({ failure: failure.message });
+    }
   },
   // Compacts the open conversation: the assistant writes a summary and goes on from it. focus: what the summary
   // should keep an eye on. The turns stay on screen; a line among them marks where it happened.
@@ -277,7 +341,7 @@ export const assistant = {
       if (failure.name !== 'AbortError') set({ failure: failure.message });
     }
     flight = null;
-    set({ busy: false, phase: 'idle' });
+    idle();
     // Stopped half way: nothing was compacted, and the conversation is asked for as it stands.
     if (!ended) setTimeout(() => { if (!state.busy && state.conversation?.id === id) api(`/api/assistant/conversations/${id}`).then(conversation => { if (!state.busy && state.conversation?.id === id) set({ conversation }); }).catch(() => {}); }, 600);
     if (state.conversation?.kept) void assistant.refresh();
