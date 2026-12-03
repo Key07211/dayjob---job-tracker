@@ -1378,6 +1378,39 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     }
     return !now.open;
   }
+  // 用键盘选. The row a box that suggests has found, taken with the keyboard when the mouse cannot take it (it
+  // stays covered, or a click on it changed nothing): the box gets the keyboard, the arrow key goes down until the
+  // box says that row is its lit one (or the lit row reads as it), and Enter takes it. Dayjob presses the keys
+  // itself; whoever asked only learns that it did. -> true when Enter was pressed on that row.
+  const KEY_ROWS_MAX = 60;
+  async function byKeys(tab, ref, match, same) {
+    const contents = tab.view.webContents;
+    const named = text => String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    let first = '';
+    let dark = 0;
+    for (let step = 0; step <= KEY_ROWS_MAX && same(); step += 1) {
+      let now = null;
+      try { now = await page(tab, 'lit', { ref, row: match.ref }); } catch { return false; }
+      if (!now || now.error) return false;
+      if (!now.focused) {
+        const box = await page(tab, 'focus', { ref, append: true }).catch(() => null);
+        if (!box || box.error) return false;
+      }
+      if (now.on || (now.name && named(now.name) === named(match.name))) {
+        press(contents, 'Enter');
+        await settle(tab, 200);
+        return true;
+      }
+      // Round the whole list and back to where it started, or nothing lit after a few presses: no further.
+      if (now.name) {
+        if (first && named(now.name) === first) return false;
+        first ||= named(now.name);
+      } else if (++dark > 3) return false;
+      press(contents, 'ArrowDown');
+      await delay(80);
+    }
+    return false;
+  }
   // before: where the caller stood when the action began (see standing).
   function result(tab, before, extra, context) {
     const note = (...parts) => ({ note: [extra.note, ...parts].filter(Boolean).join(' ') || undefined });
@@ -2343,6 +2376,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             const chosen = await actions.select({ ref, option: value }, context);
             noteCleared(chosen);
             entry.value = chosen.selected.shows || chosen.selected.value;
+            if (chosen.selected.by) entry.by = chosen.selected.by;
             if (chosen.further) Object.assign(entry, { further: chosen.further, note: 'That row opened a further list and nothing is chosen yet: choose from it with dayjob_browser_select on this ref.' });
           } else if (kind.editable) {
             const typed = await actions.type({ ref, text: value, append: false, pressEnter: false }, context);
@@ -2539,11 +2573,34 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // A row of a list is a choice, like an option of a real dropdown; anything else that opened (a menu's "Delete") may be an action.
       if (row.risky && row.role !== 'option') fail(409, `“${row.name}” looks like something that sends or deletes. Click it with dayjob_browser_click (${row.ref}), which asks the user first.`);
       if (row.coveredBy) row = await uncover(tab, row, context, cleared);
-      if (row.coveredBy) fail(409, `The option ${covered(row, cleared)}`);
-      await mouse(tab, row);
-      await settle(tab, 200);
+      // 用键盘选 (see byKeys): a box to type in whose row the mouse cannot take is answered with the keyboard, and
+      // what it shows afterwards must be that row.
+      let keyed = false;
+      let was = '';
+      if (same()) try { was = (await page(tab, 'read', { ref })).value || ''; } catch { /* the page drew the control again */ }
+      if (row.coveredBy) {
+        keyed = boxed && await byKeys(tab, ref, found.match, same);
+        if (!keyed) fail(409, `The option ${covered(row, cleared)}${boxed ? ' Choosing it with the arrow keys and Enter did not work either.' : ''}`);
+      } else {
+        await mouse(tab, row);
+        await settle(tab, 200);
+      }
       let now = {};
       if (same()) try { now = await page(tab, 'read', { ref }); } catch { /* the page drew the control again */ }
+      // A click that changed nothing while the list stays open did not land on the row: the keyboard then.
+      if (!keyed && boxed && same() && (now.value || '') === was && !(now.value && pickOption([now.value], found.match.name) >= 0)) {
+        let stands = { shown: false };
+        try { stands = await page(tab, 'listOpen', { ref }); } catch { /* the page went on */ }
+        if (stands.shown && await byKeys(tab, ref, found.match, same)) {
+          keyed = true;
+          if (same()) try { now = await page(tab, 'read', { ref }); } catch { /* the page drew the control again */ }
+        }
+      }
+      if (keyed && same()) {
+        let shown = null;
+        try { shown = await page(tab, 'shows', { ref, option: found.match.name }); } catch { /* the page went on */ }
+        if (!shown?.fits) fail(409, `Dayjob could not click “${found.match.name}” in the list of ${ref} (“${target.name}”), so it chose it with the arrow keys and Enter, but ${ref} now shows “${shown?.value || 'nothing'}”. Read the page again before choosing once more.`);
+      }
       // A row that is a heading opens the list under it ("Job Board or Social Media", then the boards): the rows
       // of that list come back, to be chosen from the same way.
       let further = null;
@@ -2567,7 +2624,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         }
       }
       return result(tab, before, { selected: { ref, name: target.name, value: found.match.name, ...(now.value && now.value !== found.match.name ? { shows: now.value } : {}),
-        ...(now.expanded || further ? { open: true } : {}) }, ...clearedOf(cleared),
+        ...(now.expanded || further ? { open: true } : {}), ...(keyed ? { by: 'keyboard' } : {}) }, ...clearedOf(cleared),
+        ...(keyed ? { note: `The row “${found.match.name}” could not be clicked, so Dayjob chose it with the arrow keys and Enter, and ${ref} now shows it.` } : {}),
         ...(further ? { further: further.options, ...(further.count > further.options.length ? { furtherCount: further.count } : {}),
           note: `“${found.match.name}” opened a further list, and nothing is chosen yet: choose from it with dayjob_browser_select on ${ref} again, giving one of these options as it reads.` } : {}) }, context);
     },

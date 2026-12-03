@@ -699,7 +699,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'Choose an option in a dropdown by its ref, matching the option\'s text: a select element, or a dropdown the page draws itself (a combobox, a button that opens '
         + 'a list, a box that suggests as you type). For those, Dayjob opens the list with the mouse and clicks the row that fits best; a list that does not show the row is '
         + 'searched for it by typing (the option, then shorter parts of it: a school\'s name before its comma, its most telling word), and the row is still picked by the whole '
-        + 'option. "value" is the row it clicked and "shows" what the dropdown shows afterwards. Give the option as it reads in options=[…] or in what browser_options '
+        + 'option. "value" is the row it clicked and "shows" what the dropdown shows afterwards. In a box that suggests, a row the mouse cannot take (it stays covered, or a click '
+        + 'on it changes nothing) is taken by Dayjob with the arrow keys and Enter, and the result says by: "keyboard"; never press keys for that yourself. Give the option as it reads in options=[…] or in what browser_options '
         + 'returned; do not guess at the wording of a list you have not seen. When no row fits, the error lists the options it found, or what its searches found (the list stays '
         + 'open, unless it had to be searched or is a box that suggests: then it is closed again). A row may open a further list instead of being the answer (on Workday, "Job Board or Social Media" opens the list of '
         + 'boards): the result then says so and carries "further", the rows of that list, and nothing is chosen yet; call browser_select on the same ref again with one of them.',

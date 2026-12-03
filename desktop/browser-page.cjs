@@ -5,11 +5,13 @@
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
 const { PICK_SOURCE } = require('./page-pick.cjs');
 const { OVERLAYS_SOURCE } = require('./page-overlays.cjs');
+const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // pickOption: page-pick.cjs, which says which row of a list some words mean.
 // makeOverlays: page-overlays.cjs, which says what lies over a spot and how it is cleared.
-function install(makeHidden, pickOption, makeOverlays) {
+// makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
+function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   if (globalThis.dayjobPage) return globalThis.dayjobPage;
   const hidden = makeHidden();
   const overlays = makeOverlays();
@@ -29,7 +31,10 @@ function install(makeHidden, pickOption, makeOverlays) {
   const BUTTON_TYPES = ['submit', 'button', 'reset', 'image'];
   const HAS_POPUP = /^(listbox|menu|tree|grid|true)$/;
   const clean = (value, max = 120) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
-  const textOf = node => clean(node?.innerText || node?.textContent || '', 200);
+  // 组件 (page-shadow.cjs): the ways through open shadow roots. shade.seen(): the page has one (see roots).
+  const shade = makeShadow();
+  const { upOf, drawnIn, within, around, byId, deepAll, deepText } = shade;
+  const textOf = node => clean(node?.innerText || node?.textContent || '', 200) || deepText(node, 200);
 
   // The document, its same-origin frames and open shadow roots; other sites'
   // frames cannot be read from here, so their links are listed instead.
@@ -39,7 +44,7 @@ function install(makeHidden, pickOption, makeOverlays) {
     const visit = root => {
       found.push(root);
       for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot) visit(element.shadowRoot);
+        if (element.shadowRoot) { shade.seen(); visit(element.shadowRoot); }
         if (element.tagName !== 'IFRAME' && element.tagName !== 'FRAME') continue;
         let inner = null;
         try { inner = element.contentDocument; } catch { /* another site */ }
@@ -85,8 +90,7 @@ function install(makeHidden, pickOption, makeOverlays) {
     }
     const labelledBy = element.getAttribute('aria-labelledby');
     if (labelledBy) {
-      const root = element.getRootNode();
-      const joined = labelledBy.split(/\s+/).map(id => textOf(root.getElementById?.(id) || element.ownerDocument.getElementById(id))).filter(Boolean).join(' ');
+      const joined = labelledBy.split(/\s+/).map(id => textOf(byId(element, id))).filter(Boolean).join(' ');
       if (joined) return clean(joined);
     }
     if (element.labels?.length) {
@@ -118,7 +122,7 @@ function install(makeHidden, pickOption, makeOverlays) {
   // Something to click that the page does not call a control: it shows the hand, the keyboard reaches it, or a click
   // handler is written on it. Only the smallest such box counts (a card around a link is not one), and only one
   // with words on it.
-  const wholeText = element => String(element.innerText ?? element.textContent ?? '').trim();
+  const wholeText = element => String(element.innerText ?? element.textContent ?? '').trim() || deepText(element, 1000);
   function looseControl(element) {
     const view = element.ownerDocument.defaultView;
     if (!view) return false;
@@ -210,14 +214,16 @@ function install(makeHidden, pickOption, makeOverlays) {
   function reaches(element, point, hit) {
     if (!hit) return false;
     const labels = [...(element.labels || [])];
-    if (hit === element || hit === point || element.contains(hit) || point.contains(hit) || hit.contains(point) || labels.some(label => label.contains(hit))) return true;
-    const label = hit.closest('label');
-    if (label && (label.control === element || label.contains(element))) return true;
+    // (Inside counts through shadow roots and slots: the words of a row or a button are often drawn by a
+    // component of their own, and a click on them is a click on it.)
+    if (hit === element || hit === point || within(element, hit) || within(point, hit) || within(hit, point) || labels.some(label => within(label, hit))) return true;
+    const label = around(hit, 'label');
+    if (label && (label.control === element || within(label, element))) return true;
     // What a dropdown draws over its own box (the words that stand in for a choice, or the choice itself): a
     // click there is a click on the dropdown. The box is its own when it holds no other field.
-    if (element.tagName === 'INPUT' && suggests(element) && !hit.closest('button, a[href], [role="button"], [role="option"]')) {
-      for (let box = element.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
-        if (box.contains(hit)) return box.querySelectorAll('input:not([type="hidden"]), textarea, select').length === 1;
+    if (element.tagName === 'INPUT' && suggests(element) && !around(hit, 'button, a[href], [role="button"], [role="option"]')) {
+      for (let box = upOf(element), depth = 0; box && depth < 3; box = upOf(box), depth += 1) {
+        if (within(box, hit)) return deepAll(box, 'input:not([type="hidden"]), textarea, select').length === 1;
       }
     }
     if (!choice(hit)) return false;
@@ -269,7 +275,7 @@ function install(makeHidden, pickOption, makeOverlays) {
   // or that it completes from a list, or that sits in a box that says so for it.
   const suggests = element => element.tagName === 'INPUT' && typable(element) && !secret(element) && (element.getAttribute('role') === 'combobox'
     || /^(list|both)$/.test(element.getAttribute('aria-autocomplete') || '') || /^(listbox|tree|grid)$/.test(element.getAttribute('aria-haspopup') || '')
-    || Boolean(element.parentElement?.closest('[role="combobox"]')) || searchPrompt(element));
+    || Boolean(around(upOf(element), '[role="combobox"]')) || searchPrompt(element));
   // What a box that suggests shows as chosen while its own text is empty. Many dropdowns are drawn as a box to
   // type in that empties itself once a row is taken and shows the choice beside it instead (React-Select and its
   // kin do: every choice of a form built on them). So the words drawn in the few boxes around the input count,
@@ -325,10 +331,9 @@ function install(makeHidden, pickOption, makeOverlays) {
   function listed(element) {
     const kept = peeked.get(element);
     if (kept?.length) return kept;
-    const root = element.getRootNode();
-    const owner = element.matches('[aria-controls], [aria-owns]') ? element : element.closest('[role="combobox"]') || element;
+    const owner = element.matches('[aria-controls], [aria-owns]') ? element : around(element, '[role="combobox"]') || element;
     const rows = ['aria-controls', 'aria-owns'].flatMap(attribute => String(owner.getAttribute(attribute) || '').split(/\s+/)).filter(Boolean)
-      .map(id => root.getElementById?.(id) || element.ownerDocument.getElementById(id)).filter(Boolean).flatMap(list => [...list.querySelectorAll(ROWS)]);
+      .map(id => byId(owner, id)).filter(Boolean).flatMap(list => [...list.querySelectorAll(ROWS)]);
     const names = [...new Set(rows.map(row => clean(row.getAttribute('aria-label') || row.textContent, 80)).filter(Boolean))];
     return names.length >= 2 ? names : null;
   }
@@ -364,14 +369,13 @@ function install(makeHidden, pickOption, makeOverlays) {
 
   // The question a radio button or a checkbox answers: its group's caption, when the page gives the group one.
   function question(element) {
-    const box = element.closest('fieldset, [role="radiogroup"], [role="group"]');
+    const box = around(element, 'fieldset, [role="radiogroup"], [role="group"]');
     if (!box) return '';
     const aria = box.getAttribute('aria-label');
     if (aria?.trim()) return clean(aria, 160);
     const labelledBy = box.getAttribute('aria-labelledby');
     if (labelledBy) {
-      const root = box.getRootNode();
-      const joined = labelledBy.split(/\s+/).map(id => textOf(root.getElementById?.(id) || box.ownerDocument.getElementById(id))).filter(Boolean).join(' ');
+      const joined = labelledBy.split(/\s+/).map(id => textOf(byId(box, id))).filter(Boolean).join(' ');
       if (joined) return clean(joined, 160);
     }
     return box.tagName === 'FIELDSET' ? clean(textOf(box.querySelector(':scope > legend')), 160) : '';
@@ -712,11 +716,14 @@ function install(makeHidden, pickOption, makeOverlays) {
   // moment it is pressed, or the page waits for a file to be dropped on it. Such places are told by their words.
   const UPLOAD_WORDS = /\b(upload|browse|attach|(choose|select|add|pick)\s+(an?\s+|your\s+|the\s+)?(file|document|r[eé]sum[eé]|cv)|drop or select)\b|上传|选择文件|浏览文件|添加附件/i;
   const DROP_WORDS = /\bdrag\s*(and|&|or|n)\s*drop\b|\bdrop\s+(it|them|files?|your|an?|the)\b|拖放|拖拽|拖到|拖入/i;
+  // A button that applies through another site (Apply with LinkedIn, Apply With Indeed) is never one: Dayjob does
+  // not press those (see APPLY_ELSEWHERE in autofill.cjs).
+  const APPLY_ELSEWHERE = /\b(apply|sign\s*(in|up)|log\s*in|continue|connect|import|autofill|fill)\s+(with|using|via|from|through)\s+(linkedin|indeed|seek|xing|glassdoor|monster|ziprecruiter|dice)\b|(用|通过)\s*(linkedin|领英|indeed)\s*(申请|填写|导入)/i;
   function uploadButton(element) {
     if (element.matches('select, textarea, input:not([type="button"])') || disabled(element) || picksFile(element) || risky(element)) return false;
     if (element.matches('a[href]') && /^https?:/i.test(element.getAttribute('href') || '')) return false;
     const said = `${name(element)} ${element.getAttribute('title') || ''}`;
-    return said.length <= 200 && UPLOAD_WORDS.test(said);
+    return said.length <= 200 && UPLOAD_WORDS.test(said) && !APPLY_ELSEWHERE.test(said);
   }
   // The innermost box whose words ask for a file to be dropped: whatever listens for the drop is it or around it.
   function dropZones(found) {
@@ -735,8 +742,8 @@ function install(makeHidden, pickOption, makeOverlays) {
   // The words of the part of the form a button or a drop zone is in: as far out as no other one of them is inside.
   function uploadGroup(element, all) {
     let group = element;
-    for (let box = element.parentElement, depth = 0; box && depth < 6 && !box.matches('form, body, main'); box = box.parentElement, depth += 1) {
-      if (all.some(other => other !== element && !element.contains(other) && !other.contains(element) && box.contains(other))) break;
+    for (let box = upOf(element), depth = 0; box && depth < 6 && !box.matches('form, body, main'); box = upOf(box), depth += 1) {
+      if (all.some(other => other !== element && !within(element, other) && !within(other, element) && within(box, other))) break;
       if (wholeText(box).length > 400) break;
       group = box;
     }
@@ -807,8 +814,8 @@ function install(makeHidden, pickOption, makeOverlays) {
         const rect = point.getBoundingClientRect();
         for (const [index, [fx, fy]] of (rect.width >= 16 && rect.height >= 12 ? SPOTS : SPOTS.slice(0, 1)).entries()) {
           const at = spot(fx, fy);
-          const around = Boolean(at.hit) && at.hit !== point && at.hit.contains(point);
-          if (reaches(element, point, at.hit) && !(around && (index || overlays.outOfView(point, at)))) return at;
+          const over = Boolean(at.hit) && at.hit !== point && within(at.hit, point);
+          if (reaches(element, point, at.hit) && !(over && (index || overlays.outOfView(point, at)))) return at;
         }
         return null;
       };
@@ -899,8 +906,8 @@ function install(makeHidden, pickOption, makeOverlays) {
         hit = doc.elementFromPoint(x - left, y - top);
       }
       if (!hit) return { error: 'outside' };
-      let control = hit.closest(FIELDS);
-      for (let box = hit; !control && box; box = box.parentElement) if (loose.has(box) || looseControl(box)) control = box;
+      let control = around(hit, FIELDS);
+      for (let box = hit; !control && box; box = drawnIn(box)) if (box.nodeType === 1 && (loose.has(box) || looseControl(box))) control = box;
       control ||= hit;
       const info = aim(control);
       return { ...info, name: info.name || textOf(hit).slice(0, 120), risky: info.risky || riskyAt(hit, control), x, y };
@@ -947,7 +954,7 @@ function install(makeHidden, pickOption, makeOverlays) {
     changes({ ref, limit = 30 }) {
       const element = ref ? find(ref) : null;
       const found = roots().found;
-      const outside = item => !element || !(element === item || element.contains(item));
+      const outside = item => !element || !within(element, item);
       let brought = controls(found).filter(item => came(item) && outside(item));
       const plain = !brought.length;
       if (plain) brought = words(found, { onlyNew: true }).filter(outside);
@@ -962,24 +969,24 @@ function install(makeHidden, pickOption, makeOverlays) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       const found = roots().found;
-      const root = element.getRootNode();
-      // The list it names (aria-controls, or aria-owns on the combobox around a field), when that is on show.
-      const owner = element.matches('[aria-controls], [aria-owns]') ? element : element.closest('[role="combobox"]') || element;
+      // The list it names (aria-controls, or aria-owns on the combobox around a field), when that is on show: in
+      // its own shadow root or one around it.
+      const owner = element.matches('[aria-controls], [aria-owns]') ? element : around(element, '[role="combobox"]') || element;
       const named = ['aria-controls', 'aria-owns'].flatMap(attribute => String(owner.getAttribute(attribute) || '').split(/\s+/)).filter(Boolean)
-        .map(id => root.getElementById?.(id) || element.ownerDocument.getElementById(id)).concat(promptLists(element)).filter(list => list && visible(list));
+        .map(id => byId(owner, id)).concat(promptLists(element)).filter(list => list && visible(list));
       // Else the box its list came in when Dayjob last looked, if that is still there.
       if (!named.length && rootOf(element)) named.push(rootOf(element));
-      const usable = row => row !== element && !element.contains(row) && visible(row) && !hidden(row);
+      const usable = row => row !== element && !within(element, row) && visible(row) && !hidden(row);
       const everything = controls(found).filter(usable);
       let all = [];
       let rows = [];
       for (const lists of named.length ? [named, []] : [[]]) {
-        const within = row => (lists.length ? lists.some(list => list.contains(row)) : came(row));
-        all = everything.filter(within);
+        const inList = row => (lists.length ? lists.some(list => within(list, row)) : came(row));
+        all = everything.filter(inList);
         rows = all.filter(item => item.matches(ROWS));
         if (!rows.length) {
           rows = all.filter(item => !editable(item) && !['file', 'select'].includes(role(item)));
-          rows.push(...words(found, { onlyNew: !lists.length }).filter(holder => usable(holder) && within(holder)));
+          rows.push(...words(found, { onlyNew: !lists.length }).filter(holder => usable(holder) && inList(holder)));
         }
         if (rows.length) break;
       }
@@ -1005,8 +1012,8 @@ function install(makeHidden, pickOption, makeOverlays) {
       const SPIN = '[aria-busy="true"], [role="progressbar"], [class*="loading-indicator" i], [class*="spinner" i]';
       const spins = item => { const at = item.getBoundingClientRect(); return at.width > 0 && at.height > 0 && item.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false; };
       const own = [...named];
-      for (let box = element.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
-        if (box.matches('label, fieldset, form') || box.querySelectorAll('input:not([type="hidden"]), textarea, select').length > 1) break;
+      for (let box = upOf(element), depth = 0; box && depth < 3; box = upOf(box), depth += 1) {
+        if (box.matches('label, fieldset, form') || deepAll(box, 'input:not([type="hidden"]), textarea, select').length > 1) break;
         own.push(box);
       }
       const busy = own.some(box => (box.matches(SPIN) && spins(box)) || [...box.querySelectorAll(SPIN)].some(spins));
@@ -1024,6 +1031,23 @@ function install(makeHidden, pickOption, makeOverlays) {
       if (keep && names.length) peeked.set(element, [...new Set(names.filter(Boolean))].slice(0, 40));
       return { options: names.slice(0, every ? 1000 : 40), count, ...(index >= 0 ? { match: { ref: refFor(rows[index]), name: names[index], close } } : {}),
         ...(search ? { search: refFor(search) } : {}), ...(notice && !names.length ? { notice } : {}), ...(busy ? { busy: true } : {}), ...stateOf(element) };
+    },
+    // 用键盘选 (see byKeys in browser.cjs). The row of a box's open list that the keyboard has lit just now: the one
+    // the box names as its active one (aria-activedescendant), else one drawn or marked as lit or selected. ->
+    // { name, on: it is the row asked about (row: its ref), focused: the box has the keyboard }.
+    lit({ ref, row = null }) {
+      const element = find(ref);
+      if (!element) return { error: 'missing' };
+      const wanted = row ? find(row) : null;
+      const rows = (shownRows.get(element) || []).map(item => item.deref()).filter(item => item?.isConnected && visible(item));
+      const active = element.getAttribute('aria-activedescendant');
+      let on = active ? byId(element, active) || rows.find(item => item.id === active) || null : null;
+      if (!on) on = rows.find(item => item.matches('[class*="active" i], [class*="highlight" i], [class*="focused" i], [data-highlighted], [data-active="true"]')) || null;
+      if (!on) on = rows.find(item => item.getAttribute('aria-selected') === 'true') || null;
+      const focusedNow = focused() === element;
+      if (!on) return { name: '', on: false, focused: focusedNow };
+      const said = rowOf.has(on) ? line(on) : textOf(on) || name(on);
+      return { name: clean(said, 120), on: Boolean(wanted) && (on === wanted || within(on, wanted) || within(wanted, on)), focused: focusedNow };
     },
     // Whether the field now shows the option meant: a list that finds one row only may take it by itself.
     shows({ ref, option }) {
@@ -1207,9 +1231,9 @@ function install(makeHidden, pickOption, makeOverlays) {
       const used = new Set();
       for (const button of buttons) {
         const group = uploadGroup(button, buttons);
-        const zone = zones.find(item => !used.has(item) && (group.contains(item) || item.contains(button))) || null;
+        const zone = zones.find(item => !used.has(item) && (within(group, item) || within(item, button))) || null;
         if (zone) used.add(zone);
-        spots.push({ ref: refFor(button), name: name(button), about: clean(wholeText(zone && !group.contains(zone) ? zone : group), 300), ...(zone ? { zone: refFor(zone) } : {}) });
+        spots.push({ ref: refFor(button), name: name(button), about: clean(wholeText(zone && !within(group, zone) ? zone : group), 300), ...(zone ? { zone: refFor(zone) } : {}) });
       }
       for (const zone of zones) {
         if (used.has(zone)) continue;
@@ -1394,4 +1418,4 @@ function install(makeHidden, pickOption, makeOverlays) {
   });
 }
 
-exports.PAGE_SOURCE = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE})`;
+exports.PAGE_SOURCE = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE})`;
