@@ -704,8 +704,19 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
 
 // Under this width of page and helper together, the open helper would leave the page less than about 300 px.
 const TIGHT_BODY = 540;
+// How long the still of the page stays after a slide, under the page, while the page draws itself at its new size.
+const STILL_KEEP_MS = 200;
+// A page is always fitted to its frame (desktop/browser.cjs: zoom = width / 1280, between 0.25 and 1), so the page
+// at any width the frame passes through looks like the still, scaled: shown that way, nothing jumps when the real
+// page comes back. Under 1280 px that is the frame's own width; above 1280 at both ends the still is not scaled and
+// is cut by the frame.
+const PAGE_WIDTH = 1280;
+const fitted = width => Math.min(PAGE_WIDTH, Math.max(PAGE_WIDTH / 4, width));
+const stillWidth = width => `calc(clamp(${PAGE_WIDTH / 4}px, 100%, ${PAGE_WIDTH}px) * ${(width / fitted(width)).toFixed(4)})`;
+// How long the page may wait after a slide for the frame to keep one width (the helper folding, see below).
+const SETTLE_MS = 300;
 
-export function BrowserView({ state, covered, folded = false, boot, dataVersion, openItem, docked = false, canSide = false, onDock = null, onClose, closeAsked = 0 }) {
+export function BrowserView({ state, covered, folded = false, boot, dataVersion, openItem, docked = false, canSide = false, onDock = null, onClose, closeAsked = 0, sliding = false }) {
   const { t } = useI18n();
   const frame = useRef(null);
   const address = useRef(null);
@@ -717,16 +728,27 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
   const body = useRef(null);
   const [tight, setTight] = useState(false);
   const [held, setHeld] = useState(false);
+  // The fold is decided in the commit that lays the body out (a layout effect: React lays it out again before
+  // anything is painted, and the page is told only the place it ends with), not a tick later from the observer, or
+  // the page would be told one place with the helper as it stood and then another: on coming to the browser page,
+  // and when the chat opening inside the window takes the body across TIGHT_BODY. A folded pane (put away, or too
+  // small to measure) says nothing about the room the page will have, so it leaves the fold as it is. The observer
+  // still follows what changes without a commit (the window resized, the chat's slide).
+  const fold = useRef(() => {});
+  fold.current = () => {
+    const node = body.current;
+    if (!node || folded) return;
+    const width = node.getBoundingClientRect().width;
+    if (width < 40) return;
+    const next = width < TIGHT_BODY;
+    setTight(next);
+    if (!next) setHeld(false);
+  };
+  useLayoutEffect(() => fold.current());
   useEffect(() => {
     const node = body.current;
     if (!node) return undefined;
-    const measure = () => {
-      const next = node.getBoundingClientRect().width < TIGHT_BODY;
-      setTight(next);
-      if (!next) setHeld(false);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => fold.current());
     observer.observe(node);
     return () => observer.disconnect();
   }, [Boolean(state)]);
@@ -760,24 +782,74 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
 
   // The page is a native view that Dayjob places over this box.
   const last = useRef('');
+  const holding = useRef(false);
   const sync = useRef(() => {});
   sync.current = () => {
     const node = frame.current;
-    if (!node || !desktop) return;
+    if (!node || !desktop || holding.current) return;
     const rect = node.getBoundingClientRect();
     // While another page has its place the browser is not shown, but it is still there: Dayjob is told
     // so ("tucked"), and does not wait for the page to come up each time Claude does something in it.
     const next = folded ? { tucked: true }
       : covered || arriving || closing || !active || rect.width < 40 || rect.height < 40 ? null
-        : { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+        : { x: rect.left, y: rect.top, width: rect.width, height: rect.height, ...(docked ? { edge: true } : {}) };
     const key = JSON.stringify(next);
     if (key === last.current) return;
     last.current = key;
     desktop.setBounds(next).catch(() => {});
   };
-  useLayoutEffect(() => sync.current());
+  // Only the place the page ends up with goes to the native view: one commit can lead straight into another (an
+  // effect above this one sets state, as the chat's room does when it opens or closes), and the place laid out in
+  // between, never painted, would still resize the page and change its zoom. So the place is read once the work of
+  // this moment is done.
+  const queued = useRef(false);
+  const soon = useRef(() => {
+    if (queued.current) return;
+    queued.current = true;
+    queueMicrotask(() => { queued.current = false; sync.current(); });
+  });
+  useLayoutEffect(() => soon.current());
+  // 助手在窗口里展开: while the chat slides in or out inside the window, the page keeps its place and is told the
+  // new one once, at the end (desktop/browser.cjs still). Meanwhile a still of it stands in its place here, cut by
+  // the frame as it narrows, never stretched; it stays a moment after, under the page, until the page has drawn.
+  const [still, setStill] = useState(null);
+  const slides = useRef(0);
+  useLayoutEffect(() => {
+    const shown = last.current && last.current !== 'null' && !last.current.includes('tucked');
+    if (!sliding || !shown || !desktop?.still) return undefined;
+    const slide = slides.current += 1;
+    holding.current = true;
+    let live = true;
+    desktop.still().then(shot => {
+      if (live && shot?.url) setStill(shot);
+      // The slide was over before the still came: the page is told its place again, which shows it.
+      else if (!live && shot && slide === slides.current && !holding.current) { last.current = ''; soon.current(); }
+    }).catch(() => {});
+    return () => {
+      live = false;
+      // The slide is over, but what it changed may still move the frame once more: the helper beside the page folds
+      // or unfolds when the room crosses TIGHT_BODY, a render after the one that ended the slide (on a small
+      // screen). The page is told its place once the frame has kept one width for two frames (at most SETTLE_MS),
+      // while the still is there. A new slide meanwhile takes over.
+      let width = -1;
+      let steady = 0;
+      const begun = Date.now();
+      const look = () => {
+        if (slide !== slides.current) return;
+        const now = frame.current ? frame.current.getBoundingClientRect().width : 0;
+        steady = now === width ? steady + 1 : 0;
+        width = now;
+        if (steady < 2 && Date.now() - begun < SETTLE_MS) { setTimeout(look, 16); return; }
+        holding.current = false;
+        last.current = '';
+        soon.current();
+        setTimeout(() => setStill(null), STILL_KEEP_MS);
+      };
+      look();
+    };
+  }, [sliding]);
   useEffect(() => {
-    const update = () => sync.current();
+    const update = () => soon.current();
     const observer = new ResizeObserver(update);
     if (frame.current) observer.observe(frame.current);
     window.addEventListener('resize', update);
@@ -888,6 +960,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
       {error ? <p className="notice error browser-notice" onClick={() => setError('')}>{error}</p> : null}
       <div className="browser-body" ref={body}>
         <div className="browser-frame" ref={frame}>
+          {still ? <div className="browser-still" aria-hidden="true"><img src={still.url} alt="" style={{ width: stillWidth(still.width) }} /></div> : null}
           {!active ? (
             <div className="browser-start">
               <Globe size={30} />
