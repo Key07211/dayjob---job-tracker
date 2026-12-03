@@ -1309,7 +1309,8 @@ async function smokeBrowser(token) {
     if (url.pathname === '/signup') return response.end(SIGNUP_PAGE);
     if (url.pathname === '/gjoin') return response.end(GOOGLE_SIGNUP_PAGE(site.address().port, { popup: url.searchParams.has('popup'), ask: url.searchParams.get('ask') || '' }));
     if (url.pathname === '/glogin') return response.end(GOOGLE_LOGIN_PAGE(site.address().port));
-    if (url.pathname === '/o/oauth2/v2/auth') return response.end(url.searchParams.get('ask') === 'password' ? GOOGLE_PASSWORD_PAGE : GOOGLE_CHOOSER_PAGE);
+    // Google answers after a moment, as it does: the tab starts going there while it still shows the site's page.
+    if (url.pathname === '/o/oauth2/v2/auth') return void setTimeout(() => response.end(url.searchParams.get('ask') === 'password' ? GOOGLE_PASSWORD_PAGE : GOOGLE_CHOOSER_PAGE), 700).unref();
     if (url.pathname === '/signin/oauth/consent') return response.end(GOOGLE_CONSENT_PAGE);
     if (url.pathname === '/gcallback') return response.end('<!doctype html><title>Signing in · Google Co</title><p>One moment</p><script>setTimeout(() => location.replace("/gwelcome"), 300)</script>');
     if (url.pathname === '/gwelcome') return response.end('<!doctype html><title>Welcome · Google Co</title><h1>Finish your profile</h1><label>Country <input name="country"></label>');

@@ -731,6 +731,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     };
     tabContents.on('did-start-navigation', tabWent);
     tabContents.on('did-redirect-navigation', tabWent);
+    // Back on the site means a page of the site that the tab committed to after Google: a navigation to Google
+    // is seen starting while the tab still shows the site's page it leaves.
+    let returned = false;
+    const landed = (_event, url) => { if (visited && placeOf(url, siteHost, { hosts: googleHosts, sameSite }) === 'site') returned = true; };
+    tabContents.on('did-navigate', landed);
     // Google's window or tab, opened from this tab after the press.
     const other = () => {
       if (!opened || opened.at < pressed || opened.from !== tabContents) return null;
@@ -793,7 +798,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         // After Google: back on the site in the tab is the end. Google's window may stand on the site's page a
         // moment before it closes.
         const place = placeOf(now, siteHost, { hosts: googleHosts, sameSite });
-        if (contents === tabContents && place === 'site') return await arrived();
+        if (contents === tabContents && place === 'site') {
+          if (returned) return await arrived();
+          await delay(150);
+          continue;
+        }
         if (place !== 'third') { awaySince = 0; await delay(150); continue; }
         // A third site: on the way back (the site's own sign-in service), or a school's or company's own sign-in.
         if (!awaySince) awaySince = Date.now();
@@ -802,6 +811,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
       return leave('waiting', other());
     } finally {
+      if (!tabContents.isDestroyed()) tabContents.off('did-navigate', landed);
       for (const [contents, listener] of watched) {
         if (contents.isDestroyed()) continue;
         contents.off('did-start-navigation', listener);
