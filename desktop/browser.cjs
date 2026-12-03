@@ -124,7 +124,7 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, trace = false }) {
   const browserSession = session.fromPartition(PARTITION);
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
@@ -136,6 +136,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let active = null;
   let bounds = null;
   let tucked = false;
+  let edge = false;     // the browser stands at the window's right edge (at the side): see windowMoved
+  let riding = null;    // while the window moves for the side chat: { from, inner, held, timer }
+  let veiled = null;    // the page on show is hidden behind a still of itself (see still): its timer
   let lastBounds = null;
   let counter = 0;
   // The questions waiting for the user before something is sent, oldest first. There is one at most for each tab.
@@ -276,6 +279,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const place = bounds || fallbackBounds();
     return { width: place.width, height: place.height, zoom: Math.round(zoom * 100) / 100, tucked, shown: Boolean(bounds) };
   }
+  // The smoke run's record of every place and zoom each tab was given (trace): what a native view was told, frame by
+  // frame, is the only way to see a page that changed size for a moment and back.
+  const traced = trace ? [] : null;
+  function note(tab, at, visible) {
+    const key = `${at.x},${at.y},${at.width},${at.height},${zoom},${visible}`;
+    if (tab.placed === key) return;
+    tab.placed = key;
+    traced.push({ tab: tab.id, x: at.x, y: at.y, width: at.width, height: at.height, zoom: Math.round(zoom * 1000) / 1000, visible, inner: window.getContentSize()[0], at: Date.now() });
+  }
   function layout() {
     // The tab on show loads now, if it was kept from the last run.
     if (bounds) wake(active);
@@ -286,11 +298,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       fit(tab);
       const shown = tab === active && Boolean(bounds);
       const unseen = !shown && (atWork(tab) || readers.has(tab) || Boolean(tab.engaged));
-      tab.view.setBounds(unseen ? { ...place, x: width - 1, y: height - 1 } : place);
+      const behind = shown && Boolean(veiled);
+      const at = unseen ? { ...place, x: width - 1, y: height - 1 } : place;
+      tab.view.setBounds(at);
+      if (traced) note(tab, at, (shown || unseen) && !behind);
       // The page on show sits in the browser pane like a card (frame.css, .browser-frame). A page kept drawn in the
       // window's corner keeps square corners, so the one pixel of it that shows is not cut away.
       tab.view.setBorderRadius?.(shown ? PAGE_RADIUS : 0);
-      tab.view.setVisible(shown || unseen);
+      tab.view.setVisible((shown || unseen) && !behind);
     }
   }
   // The corner moves with the window.
@@ -433,11 +448,76 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // on show, and none is asked for (see reveal). Its pages keep the size they had on show, so nothing is laid out
   // anew when the user goes back and forth.
   function setBounds(rect) {
+    // While the window moves for the chat, a page at its edge moves with it here (see windowMoved): the page's own
+    // word on where the browser stands comes a frame or two behind the window, and waits until the move is over.
+    if (riding) { riding.held = rect; return; }
+    takePlace(rect);
+  }
+  function takePlace(rect) {
+    const unveil = Boolean(veiled);
     tucked = Boolean(rect?.tucked);
     const valid = rect && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key])) && rect.width > 0 && rect.height > 0;
     bounds = valid ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null;
     if (bounds) lastBounds = bounds;
+    edge = Boolean(bounds && rect.edge);
     layout();
+    // Behind its still, the page takes its new place and zoom unseen, and comes back once it has drawn them.
+    if (unveil) { clearTimeout(veiled); veiled = setTimeout(showPage, UNVEIL_MS); }
+  }
+  // 助手在窗口里展开: when the chat opens or closes inside the window (no room to grow it), the browser's place
+  // narrows or widens over a third of a second. A page told each step would be laid out anew some twenty times, at
+  // as many zooms. Instead the page there is hidden behind a still of itself for the slide (the window shows the
+  // still, BrowserView.jsx), and takes its new place once, at the end. Nothing comes of a still that takes too long:
+  // the page then keeps its place for the slide and takes the new one at the end all the same.
+  const STILL_MS = 80;
+  const UNVEIL_MS = 50;
+  const HIDE_MS = 16;
+  const VEIL_MAX_MS = 1500;
+  function showPage() {
+    clearTimeout(veiled);
+    veiled = null;
+    if (!window.isDestroyed()) layout();
+  }
+  async function still() {
+    const tab = active;
+    if (!bounds || !tab || veiled || tab.view.webContents.isDestroyed()) return null;
+    const began = Date.now();
+    const image = await tab.view.webContents.capturePage().catch(() => null);
+    if (!image || image.isEmpty() || tab !== active || !bounds || veiled) return null;
+    const url = `data:image/jpeg;base64,${image.toJPEG(88).toString('base64')}`;
+    if (Date.now() - began > STILL_MS) return null;
+    // Whatever happens in the window, the page is not left hidden. It goes a frame later, once the window has had
+    // the still to draw.
+    veiled = setTimeout(showPage, VEIL_MAX_MS);
+    setTimeout(() => { if (veiled && !window.isDestroyed()) layout(); }, HIDE_MS);
+    return { url, width: bounds.width, height: bounds.height };
+  }
+  // 助手的位置: the window grows (or shrinks) at the right for the side chat, a step at a time (assistant-room.cjs).
+  // A browser at the side stands at the window's edge (the page says so: edge), so it moves with every step, by
+  // what the window has gained since the move began; its size and zoom stay as they are. A browser anywhere else
+  // stays where it is. Once the window has stopped, a moment later, the page's own word is taken again.
+  const RIDE_SETTLE_MS = 120;
+  function windowMoved(phase) {
+    if (window.isDestroyed()) return;
+    const inner = window.getContentSize()[0];
+    if (phase === 'start') {
+      if (riding) { clearTimeout(riding.timer); riding.timer = null; return; }
+      if (!bounds || !edge) return;
+      riding = { from: bounds, inner, held: undefined, timer: null };
+      return;
+    }
+    if (!riding) return;
+    if (phase === 'step') {
+      const x = riding.from.x + inner - riding.inner;
+      if (x !== bounds?.x) { bounds = { ...riding.from, x }; lastBounds = bounds; layout(); }
+      return;
+    }
+    clearTimeout(riding.timer);
+    riding.timer = setTimeout(() => {
+      const { held } = riding;
+      riding = null;
+      if (held !== undefined) takePlace(held);
+    }, RIDE_SETTLE_MS);
   }
 
   function guard(event, url) {
@@ -3210,7 +3290,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { state, setBounds, view, agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin,
+  return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin,
     answerApplied, setAutoTrack,
     refreshLogin: () => broadcast(),
     autofill: options => autofill(current(), { submit: Boolean(options?.submit) && autoSubmit, resume: typeof options?.resume === 'string' ? options.resume : 'auto' }),

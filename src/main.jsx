@@ -536,7 +536,7 @@ function App() {
               onPointerDown={startResize} onKeyDown={nudge} onDoubleClick={() => { setPaneWidth(null); keep(localStorage, 'dayjob-browser-width', ''); }} /> : null}
             <div className={`browser-pane${folded ? ' folded' : ''}`} style={wide || folded ? undefined : { width }}>
               <BrowserView state={browser} covered={showNotifications || resizing || tour.on} folded={folded} boot={boot} dataVersion={dataVersion} openItem={openItem}
-                docked={docked} canSide={canSide} onDock={dockBrowser} onClose={null} />
+                docked={docked} canSide={canSide} onDock={dockBrowser} onClose={null} sliding={Boolean(room && room.extra === 0 && room.phase !== 'on')} />
             </div>
           </>
         ) : null}

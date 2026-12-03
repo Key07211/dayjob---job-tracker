@@ -49,6 +49,22 @@ export function roomClass(room) {
   return ` ${room.phase} ${how}`;
 }
 
+// The room a change of the chat starts from. It is what the first commit that sees the chat open or close lays out:
+// the hook below works it out as it renders, before its effect has run, since a commit laid out in any other state
+// is still seen by the native views placed over the page (the browser's page is one, BrowserView.jsx). Opening, the
+// card goes into its place with no width yet (extra null: the window has been asked); closing, it stays in its place
+// and goes away from there.
+//   before   the room as it stands (null: none)
+//   width    the window's inner width now
+//   grows    the window can be asked to grow (the desktop app)
+//   still    nothing is animated (a chat open already when the window loaded, or motion reduced)
+export function roomFrom(before, sideOpen, { width, grows, still }) {
+  if (sideOpen) return { phase: 'in', extra: null, base: before && before.extra ? before.base : width, came: before?.came || 0 };
+  if (!before) return null;
+  if (!grows || before.extra === 0) return still ? null : { phase: 'out', extra: 0, came: before.came };
+  return { phase: 'out', extra: before.extra, base: before.phase === 'on' ? width - (before.extra || 0) : before.base, came: before.came };
+}
+
 const bridge = () => (typeof window !== 'undefined' && window.dayjobDesktop?.assistantRoom) || null;
 export const canGrow = () => Boolean(bridge());
 
@@ -85,7 +101,10 @@ export function useAssistantRoom(sideOpen, measured) {
   const settle = useRef(measured);
   settle.current = measured;
   state.current.room = room;
-  moving.current = Boolean(room && room.extra !== 0 && room.phase !== 'on');
+  // Rendered with the chat just opened or closed, before the effect below has run: the room it starts from.
+  const shown = sideOpen === state.current.was ? room
+    : roomFrom(room, sideOpen, { width: window.innerWidth, grows: Boolean(bridge()), still: state.current.first || reducedMotion() });
+  moving.current = Boolean(shown && shown.extra !== 0 && shown.phase !== 'on');
 
   useLayoutEffect(() => {
     const s = state.current;
@@ -107,11 +126,11 @@ export function useAssistantRoom(sideOpen, measured) {
     };
     const before = s.room;
 
+    const from = roomFrom(before, sideOpen, { width: window.innerWidth, grows: Boolean(ask), still });
+
     if (sideOpen) {
       // The entrance is counted when the move starts, so what is on the card rises in step with it.
       const arrive = () => (still ? 0 : s.came += 1);
-      // A room that was on its way out keeps its base: the window is still partly out there.
-      const base = before && before.extra ? before.base : window.innerWidth;
       const inside = () => {
         const came = arrive();
         if (still) rest({ phase: 'on', extra: 0, came }, 0); else { setRoom({ phase: 'in', extra: 0, came }); rest({ phase: 'on', extra: 0, came }, OPEN_MS); }
@@ -128,7 +147,7 @@ export function useAssistantRoom(sideOpen, measured) {
         }).catch(() => { if (mine()) inside(); });
       };
       // The card goes into its place first, with no width yet; the window is asked once it is drawn.
-      setRoom({ phase: 'in', extra: null, base, came: before?.came || 0 });
+      setRoom(from);
       if (still) start(); else s.wait = onceDrawn(start);
       return;
     }
@@ -136,8 +155,7 @@ export function useAssistantRoom(sideOpen, measured) {
     if (!before) return;
     const inside = () => { if (still) rest(null, 0); else { setRoom({ phase: 'out', extra: 0, came: before.came }); rest(null, CLOSE_WAIT + CLOSE_MS); } };
     if (!ask || before.extra === 0) { if (ask) ask(false, { instant: still }).catch(() => {}); inside(); return; }
-    const base = before.phase === 'on' ? window.innerWidth - (before.extra || 0) : before.base;
-    setRoom({ phase: 'out', extra: before.extra, base, came: before.came });
+    setRoom(from);
     ask(false, { instant: still }).then(reply => {
       if (!mine()) return;
       const extra = Number(reply?.extra) || 0;
@@ -148,12 +166,12 @@ export function useAssistantRoom(sideOpen, measured) {
     }).catch(() => { if (mine()) inside(); });
   }, [sideOpen]);
   useEffect(() => () => { clearTimeout(state.current.timer); state.current.wait(); }, []);
-  const coming = Boolean(room && room.phase === 'in' && room.extra !== 0);
+  const coming = Boolean(shown && shown.phase === 'in' && shown.extra !== 0);
   useLayoutEffect(() => {
     if (!coming) return undefined;
     setComing(true);
     return () => setComing(false);
   }, [coming]);
 
-  return { room, moving };
+  return { room: shown, moving };
 }

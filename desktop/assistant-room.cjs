@@ -65,11 +65,12 @@ function planClose({ bounds, room, minWidth = 0, blocked = false }) {
 // has uncovered shows the window's own colour until the page catches up. That colour is the frame's, so the frame
 // seemed to shoot out to the right ahead of the chat. While the window grows, the strip is given the chat card's
 // colour instead (the page says which), so what comes out is the card; null gives the window its own colour back.
+// moved('start' | 'step' | 'end'): the window is about to move, has just taken a step, or has stopped.
 //   set(open, { instant }) gives back { extra, delta, ms }:
 //     extra  how much wider the window is with the chat open (0: the window does not move, make room inside it)
 //     delta  how much of that is still to come (opening) or to go (closing)
 //     ms     how long the move takes from now
-function createAssistantRoom({ win, areaOf, tint = () => {}, timers = { setInterval, clearInterval, setTimeout, clearTimeout }, now = () => Date.now() }) {
+function createAssistantRoom({ win, areaOf, tint = () => {}, moved = () => {}, timers = { setInterval, clearInterval, setTimeout, clearTimeout }, now = () => Date.now() }) {
   let room = null;      // { extra, shift, x, open: { x, width }, closed: { x, width }, state: 'opening' | 'open' | 'closing' }
   let owed = 0;         // closed while the window was maximized: it gives the room back when it is a normal window again
   let move = null;      // { wait, tick }
@@ -82,7 +83,9 @@ function createAssistantRoom({ win, areaOf, tint = () => {}, timers = { setInter
     if (!move) return;
     timers.clearTimeout(move.wait);
     timers.clearInterval(move.tick);
+    const began = move.began;
     move = null;
+    if (began) moved('end');
   };
   function go(window, to, { ms, wait = 0, ease, done }) {
     stop();
@@ -90,13 +93,17 @@ function createAssistantRoom({ win, areaOf, tint = () => {}, timers = { setInter
       if (!alive()) { stop(); return; }
       const from = window.getBounds();
       const place = k => ({ x: Math.round(from.x + (to.x - from.x) * k), y: from.y, width: Math.round(from.width + (to.width - from.width) * k), height: from.height });
-      const finish = () => { stop(); if (alive()) window.setBounds(place(1)); done(); };
+      // Each step is told (moved), so what stands at the window's edge moves with it in the same step.
+      const step = bounds => { window.setBounds(bounds); moved('step'); };
+      const finish = () => { if (alive()) step(place(1)); stop(); done(); };
+      move.began = true;
+      moved('start');
       if (ms <= 0) { finish(); return; }
       const began = now();
       move.tick = timers.setInterval(() => {
         if (!alive()) { stop(); return; }
         const at = Math.min(1, (now() - began) / ms);
-        if (at >= 1) finish(); else window.setBounds(place(ease(at)));
+        if (at >= 1) finish(); else step(place(ease(at)));
       }, STEP_MS);
     };
     move = { wait: null, tick: null };
