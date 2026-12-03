@@ -627,7 +627,10 @@ test('one Claude Code process serves a conversation: it streams text once and is
   assert.equal(started.command, 'claude');
   assert.deepEqual(started.args, assistantArgs());
   assert.equal(started.system, 'Be brief.');
-  assert.deepEqual(started.inputs[0], { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } });
+  // Each message carries a uuid of its own, which Claude Code echoes back (how Dayjob knows it was read).
+  const { uuid, ...input } = started.inputs[0];
+  assert.match(uuid, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(input, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } });
   const server = started.mcp.mcpServers.dayjob_app;
   assert.deepEqual(Object.keys(started.mcp.mcpServers), ['dayjob_app']);
   assert.equal(server.type, 'http');

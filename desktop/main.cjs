@@ -2503,8 +2503,10 @@ async function smokeBrowser(token) {
     // Where a thing is and whether a click there lands on it (what is on top there), as a hand would find it.
     const aim = selector => run(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) return null; const box = node.getBoundingClientRect();
       const x = box.left + box.width / 2, y = box.top + box.height / 2, top = document.elementFromPoint(x, y);
-      return { x, y, hit: Boolean(top && top.closest(${JSON.stringify(selector)})), top: top ? String(top.className || top.tagName).slice(0, 60) : null }; })()`);
+      return { x, y, hit: Boolean(top && top.closest(${JSON.stringify(selector)})), top: top ? String(top.getAttribute('class') || top.tagName).slice(0, 60) : null }; })()`);
+    // What the mouse-down landed on is read back from the page (landed), and where the thing was by then (after).
     const press = async selector => {
+      await run(`window.__landed = null; window.addEventListener('pointerdown', event => { window.__landed = { hit: Boolean(event.target.closest(${JSON.stringify(selector)})), on: String(event.target.getAttribute('class') || event.target.tagName).slice(0, 60), x: event.clientX }; }, { capture: true, once: true }); true`);
       const spot = await aim(selector);
       if (!spot?.hit) return spot;
       const zoom = window.webContents.getZoomFactor();
@@ -2512,7 +2514,9 @@ async function smokeBrowser(token) {
       window.webContents.sendInputEvent({ type: 'mouseMove', x, y });
       window.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
       window.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
-      return spot;
+      let landed = null;
+      for (let tries = 0; tries < 25 && !landed; tries += 1) { await new Promise(resolve => setTimeout(resolve, 20)); landed = await run('window.__landed'); }
+      return { ...spot, landed, after: await aim(selector) };
     };
     const writeInChat = async text => {
       await run("document.querySelector('.asst-compose textarea').focus(); true");
@@ -2555,6 +2559,14 @@ async function smokeBrowser(token) {
     await wideForm(1);
     await roomSeen(now => / on grow/.test(now.how));
     const stopGrown = await stopHere('grown window');
+    // Halfway through sliding in while the window grows (the user's PC): the button moves with the window's edge.
+    const stopGrowing = await stopHere('sliding in, window growing', async () => {
+      await wideForm(1);
+      await roomSeen(now => now.slot === -1 && now.inner === stopRoom.inner);
+      await wideForm(1);
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    await chatAtRest();
     await wideForm(1);
     await roomSeen(now => now.slot === -1 && now.inner === stopRoom.inner);
     window.setMinimumSize(MIN_WIDTH, 640);
@@ -2569,7 +2581,7 @@ async function smokeBrowser(token) {
     await until(async () => Boolean(await wideChat()), 5000);
     await chatAtRest();
     const stopBesideBrowser = await stopHere('browser at the side');
-    steps.stopHits = [stopSide, stopFull, stopSliding, stopGrown, stopBesideBrowser].every(item => item === true) || JSON.stringify({ stopSide, stopFull, stopSliding, stopGrown, stopBesideBrowser });
+    steps.stopHits = [stopSide, stopFull, stopSliding, stopGrown, stopGrowing, stopBesideBrowser].every(item => item === true) || JSON.stringify({ stopSide, stopFull, stopSliding, stopGrown, stopGrowing, stopBesideBrowser });
     // A tool that is still at work (a page that takes six seconds to load): stopped, the reply ends within two
     // seconds and the next message is answered.
     await writeInChat(`smoke-slow ${base}/slow-page`);
