@@ -775,9 +775,19 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     last.current = key;
     desktop.setBounds(next).catch(() => {});
   };
-  useLayoutEffect(() => sync.current());
+  // Only the place the page ends up with goes to the native view: one commit can lead straight into another (an
+  // effect above this one sets state, as the chat's room does when it opens or closes), and the place laid out in
+  // between, never painted, would still resize the page and change its zoom. So the place is read once the work of
+  // this moment is done.
+  const queued = useRef(false);
+  const soon = useRef(() => {
+    if (queued.current) return;
+    queued.current = true;
+    queueMicrotask(() => { queued.current = false; sync.current(); });
+  });
+  useLayoutEffect(() => soon.current());
   useEffect(() => {
-    const update = () => sync.current();
+    const update = () => soon.current();
     const observer = new ResizeObserver(update);
     if (frame.current) observer.observe(frame.current);
     window.addEventListener('resize', update);
