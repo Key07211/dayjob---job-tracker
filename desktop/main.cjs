@@ -2434,13 +2434,15 @@ async function smokeBrowser(token) {
     await wideStands(wideWhole);
     await wideDock('side');
     const wideSideFirst = await wideStands(wideAside);
-    const wideSideWidth = browser.view().width;
     window.setContentSize(980, wideHeight);
     const wideTucked = await until(() => browser.view().tucked === true, 5000);
     const wideCount = await window.webContents.executeJavaScript("(document.querySelector('.pkey[data-view=browser] em') || {}).textContent || ''");
     await wideKey('browser');
-    // Shown in the place the page had: wider than at the side (how much depends on whether the browser's own panel is open).
-    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown && now.width > wideSideWidth; }, 5000)
+    // Shown in the place the page had, at rest: the frame's width. (On main this step once passed on the first
+    // width the page was told, with the browser's own helper as it stood before the fold was decided; at rest the
+    // page there is narrower than that.)
+    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown; }, 5000)
+      && await new Promise(resolve => setTimeout(resolve, 300)).then(async () => Math.abs(browser.view().width - await window.webContents.executeJavaScript("Math.round(document.querySelector('.browser-frame').getBoundingClientRect().width)")) <= 1)
       && (await widePlace()).dock === '';
     const wideInNarrow = await wideInner(`${wideOther}/wide?other=1`);
     await wideKey('home');
@@ -2562,24 +2564,59 @@ async function smokeBrowser(token) {
     await wideDock('page');
     await wideStands(wideWhole);
     roomScreen = null;
-    // R3, R4: the chat opening inside a window as wide as the screen.
-    await roomPut({ x: roomArea.x, width: roomArea.width });
-    await new Promise(resolve => setTimeout(resolve, 300));
-    browser.traced();
+    // R3, R4: the chat opening inside a window as wide as the screen: on this machine's screen, and on one where the
+    // chat takes the browser's body across TIGHT_BODY (BrowserView.jsx) at the end of its slide, so the browser's own
+    // helper folds and unfolds as the chat comes and goes (what the build machine's screen does). Each slide gives the page one size
+    // and one zoom, the one the frame has at rest; the chat's card is the same node until it is gone.
+    const steadyFrame = () => steadyRun("(() => { const node = document.querySelector('.browser-frame'); return node ? Math.round(node.getBoundingClientRect().width) : 0; })()");
     const steadyInside = [];
     let steadyInsideKept = true;
-    for (let round = 0; round < 3; round += 1) {
-      for (const open of [true, false]) {
-        if (!open) await steadyMark();
-        const log = (await steadyHalf(open)).filter(item => item.tab === steadyActive() && item.visible);
-        if (!open) steadyInsideKept = steadyInsideKept && await steadySame();
-        const widths = log.map(item => item.width);
-        const oneWay = widths.every((width, index) => index === 0 || (open ? width <= widths[index - 1] : width >= widths[index - 1]));
-        const sizes = new Set(widths).size, zooms = new Set(log.map(item => item.zoom)).size;
-        if (!oneWay || sizes > 1 || zooms > 1) steadyInside.push({ round, open, oneWay, sizes, zooms, widths: widths.slice(0, 30) });
+    const steadyBody = () => steadyRun("(() => { const node = document.querySelector('.browser-body'); return node ? Math.round(node.getBoundingClientRect().width) : 0; })()");
+    // A window just so wide that the chat inside it leaves the body 4 px under TIGHT_BODY (540): the body crosses it
+    // at the very end of the slide, as on the build machine's screen.
+    await roomPut({ x: roomArea.x, width: 1024 });
+    const steadyCross = 1024 + (540 - 4 + ROOM) - await steadyBody();
+    for (const screenWidth of [roomArea.width, steadyCross]) {
+      roomScreen = { ...roomArea, width: screenWidth };
+      await roomPut({ x: roomArea.x, width: screenWidth });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      browser.traced();
+      for (let round = 0; round < 3; round += 1) {
+        for (const open of [true, false]) {
+          if (!open) await steadyMark();
+          const log = (await steadyHalf(open)).filter(item => item.tab === steadyActive() && item.visible);
+          if (!open) steadyInsideKept = steadyInsideKept && await steadySame();
+          const widths = log.map(item => item.width);
+          const sizes = new Set(widths).size, zooms = new Set(log.map(item => item.zoom)).size;
+          const rest = await steadyFrame();
+          const atRest = log.length > 0 && Math.abs(log.at(-1).width - rest) <= 1;
+          // On the narrow screen the case is only what it claims if the helper did fold and unfold.
+          const folded = await steadyRun("Boolean(document.querySelector('.browser-assist.collapsed'))");
+          const crossed = screenWidth !== steadyCross || folded === open;
+          if (sizes !== 1 || zooms !== 1 || !atRest || !crossed) steadyInside.push({ screenWidth, round, open, sizes, zooms, rest, folded, widths: widths.slice(0, 30) });
+        }
       }
     }
-    steps.roomInsideSteady = steadyInside.length === 0 && steadyInsideKept || JSON.stringify({ steadyInsideKept, steadyInside: steadyInside.slice(0, 2) });
+    roomScreen = null;
+    steps.roomInsideSteady = steadyInside.length === 0 && steadyInsideKept || JSON.stringify({ steadyInsideKept, steadyInside: steadyInside.slice(0, 3) });
+    // Coming to the browser page from another page: the page is told one size and one zoom, the frame's at rest
+    // (the browser's own helper was folded one tick late, so the page was told it as a rail first).
+    await roomPut({ x: roomArea.x, width: Math.min(1440, roomArea.width) });
+    const steadyArrive = [];
+    for (let round = 0; round < 3; round += 1) {
+      await wideKey('home');
+      await until(() => browser.view().tucked === true, 5000);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      browser.traced();
+      await wideKey('browser');
+      await wideStands(wideWhole);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const log = browser.traced().filter(item => item.tab === steadyActive() && item.visible);
+      const rest = await steadyFrame();
+      const widths = log.map(item => item.width);
+      if (new Set(widths).size > 1 || new Set(log.map(item => item.zoom)).size > 1 || (log.length && Math.abs(log.at(-1).width - rest) > 1)) steadyArrive.push({ round, rest, widths: widths.slice(0, 12), zooms: log.map(item => item.zoom).slice(0, 12) });
+    }
+    steps.roomArriveSteady = steadyArrive.length === 0 || JSON.stringify(steadyArrive.slice(0, 2));
     // R5: an ordinary page keeps its width on every frame while the window grows for the chat.
     await roomPut({ x: roomArea.x, width: steadyWidth });
     await wideKey('home');
@@ -2612,7 +2649,7 @@ async function smokeBrowser(token) {
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
     'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside',
-    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomPageFrames'].every(step => steps[step] === true);
+    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames'].every(step => steps[step] === true);
   return steps;
 }
 
