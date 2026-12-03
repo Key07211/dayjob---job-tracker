@@ -58,7 +58,10 @@ const KEPT_PORT = 45871;
 let service;
 let window;
 const MIN_WIDTH = 960;
-const assistantRoom = createAssistantRoom({ win: () => window, areaOf: bounds => screen.getDisplayMatching(bounds).workArea, tint: color => tintWindow(color) });
+// The smoke run may stand in a wider screen for the room (roomScreen), for a window wide enough for the browser at the
+// side to grow for the chat on any machine it runs on.
+let roomScreen = null;
+const assistantRoom = createAssistantRoom({ win: () => window, areaOf: bounds => roomScreen || screen.getDisplayMatching(bounds).workArea, tint: color => tintWindow(color), moved: phase => browser?.windowMoved(phase) });
 let tray;
 let origin;
 let claude;
@@ -171,6 +174,7 @@ function setupIpc() {
   handle('dayjob:assistant-room', (open, options) => assistantRoom.set(open === true, { instant: options?.instant === true, color: HEX_COLOR.test(String(options?.color || '')) ? String(options.color) : '' }));
   handle('dayjob:browser-state', () => browser.state());
   handle('dayjob:browser-bounds', rect => browser.setBounds(rect));
+  handle('dayjob:browser-still', () => browser.still());
   handle('dayjob:browser-open', url => browser.show(String(url)));
   handle('dayjob:browser-go', url => browser.go(String(url)));
   handle('dayjob:browser-command', (name, id) => browser.command(String(name), typeof id === 'string' ? id : undefined));
@@ -350,7 +354,7 @@ async function createWindow() {
     fs.writeFileSync(path.join(profileDir, 'browser.json'), JSON.stringify({ activeTab: 1, tabs: [{ url: `http://127.0.0.1:${KEPT_PORT}/kept`, title: 'Kept one' },
       { url: 'https://kept.invalid/two', title: 'Kept two' }, { url: 'file:///etc/hosts', title: 'Not a page' }, { url: `${origin}/`, title: 'Dayjob itself' }] }));
   }
-  browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser,
+  browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke,
     getProfile: () => service.repo.getSettings().applicant, vault,
     resumes: { pick: input => service.repo.pickResumeFile(input), file: id => service.repo.getResumeFile(id) },
     transcripts: { pick: input => service.transcripts.pick(input), file: id => service.transcripts.file(id) },
@@ -2430,11 +2434,13 @@ async function smokeBrowser(token) {
     await wideStands(wideWhole);
     await wideDock('side');
     const wideSideFirst = await wideStands(wideAside);
+    const wideSideWidth = browser.view().width;
     window.setContentSize(980, wideHeight);
     const wideTucked = await until(() => browser.view().tucked === true, 5000);
     const wideCount = await window.webContents.executeJavaScript("(document.querySelector('.pkey[data-view=browser] em') || {}).textContent || ''");
     await wideKey('browser');
-    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown && now.width > 640; }, 5000)
+    // Shown in the place the page had: wider than at the side (how much depends on whether the browser's own panel is open).
+    const wideShownNarrow = await until(() => { const now = browser.view(); return now.tucked === false && now.shown && now.width > wideSideWidth; }, 5000)
       && (await widePlace()).dock === '';
     const wideInNarrow = await wideInner(`${wideOther}/wide?other=1`);
     await wideKey('home');
@@ -2488,6 +2494,100 @@ async function smokeBrowser(token) {
     await wideForm(1);
     const roomClosedInside = await roomSeen((now, at) => now.slot === -1 && now.page === roomFull.page && at.width === roomArea.width);
     steps.roomInside = roomOpenedInside && roomClosedInside || JSON.stringify({ roomOpenedInside, roomClosedInside, roomFull, now: await roomLook(), at: window.getBounds(), area: roomArea, room: assistantRoom.state() });
+    // 助手开关时网页不变形: what the browser's page is told while the chat opens and closes, as the native view hears
+    // it (browser.traced). With the window grown for the chat, the page keeps its size and zoom (a tab at work unseen
+    // too), and a browser at the side moves with the window's edge, one way only and in step with it; with the chat
+    // opening inside the window, the page never takes a size and goes back from it. The chat's card is the same node
+    // until it is gone, and an ordinary page keeps its width on every frame.
+    const steadyRun = code => window.webContents.executeJavaScript(code);
+    const steadyZoom = width => Math.round(Math.max(0.25, Math.min(1, width / 1280)) * 1000) / 1000;
+    const steadyOpen = () => roomSeen(now => / on /.test(now.how));
+    const steadyShut = () => roomSeen(now => now.slot === -1);
+    const steadyHalf = async open => { await wideForm(1); await (open ? steadyOpen() : steadyShut()); await new Promise(resolve => setTimeout(resolve, 150)); return browser.traced(); };
+    const steadyActive = () => browser.state().activeId;
+    const steadyWidth = Math.min(1100, roomArea.width - ROOM);
+    // The chat's card marked before the click that closes it: the same node until it is gone.
+    const steadyMark = () => steadyRun("(() => { const pane = document.querySelector('.assistant-pane'); window.__steadyPane = pane; window.__steadySame = Boolean(pane); const watch = new MutationObserver(() => { const now = document.querySelector('.assistant-pane'); if (now && now !== pane) window.__steadySame = false; }); watch.observe(document.body, { subtree: true, childList: true }); window.__steadyWatch = watch; return true; })()");
+    const steadySame = () => steadyRun('(() => { window.__steadyWatch?.disconnect(); return window.__steadySame === true; })()');
+    await roomPut({ x: roomArea.x, width: steadyWidth });
+    await wideKey('browser');
+    await wideStands(wideWhole);
+    // R1, R7: the browser as a page; a tab at work for an application, unseen.
+    await browser.agent('open', { url: `${base}/wide?steady=1` }, { by: 'assistant', run: { key: 'run-steady', own: true, job: 'Northwind · Analyst' } });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    browser.traced();
+    const steadyStart = browser.view();
+    const steadyPageLog = [];
+    let steadyPaneKept = true;
+    for (let round = 0; round < 3; round += 1) {
+      steadyPageLog.push(...await steadyHalf(true));
+      await steadyMark();
+      steadyPageLog.push(...await steadyHalf(false));
+      steadyPaneKept = steadyPaneKept && await steadySame();
+    }
+    const steadyChanged = steadyPageLog.filter(item => item.tab && (item.width !== steadyStart.width || item.height !== steadyStart.height || item.zoom !== steadyZoom(steadyStart.width)));
+    steps.roomPageSteady = steadyStart.shown && steadyChanged.length === 0 && steadyPaneKept || JSON.stringify({ steadyStart, steadyPaneKept, changed: steadyChanged.slice(0, 12) });
+    browser.endRun('run-steady', { close: true });
+    // R6: the same with motion reduced.
+    const steadyDebug = window.webContents.debugger;
+    steadyDebug.attach('1.3');
+    await steadyDebug.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    browser.traced();
+    const steadyStill = [...await steadyHalf(true), ...await steadyHalf(false)].filter(item => item.tab && (item.width !== steadyStart.width || item.zoom !== steadyZoom(steadyStart.width)));
+    await steadyDebug.sendCommand('Emulation.setEmulatedMedia', { features: [] });
+    steadyDebug.detach();
+    steps.roomStillSteady = steadyStill.length === 0 || JSON.stringify(steadyStill.slice(0, 12));
+    // R2: the browser at the side, at the window's edge. The browser goes to the side only in a window 1000 wide,
+    // and the window must have room to grow beside it: the room is shown a screen wide enough for that.
+    roomScreen = { ...roomArea, width: Math.max(roomArea.width, 1100 + ROOM) };
+    await roomPut({ x: roomArea.x, width: 1100 });
+    await wideDock('side');
+    const steadyDocked = await wideStands(wideAside) && (await widePlace()).dock === 'page';
+    await new Promise(resolve => setTimeout(resolve, 300));
+    browser.traced();
+    const steadySide = [];
+    for (let round = 0; round < 3; round += 1) {
+      for (const open of [true, false]) {
+        const from = browser.view();
+        const log = (await steadyHalf(open)).filter(item => item.tab === steadyActive() && item.visible);
+        const xs = log.map(item => item.x);
+        const oneWay = xs.every((x, index) => index === 0 || (open ? x >= xs[index - 1] : x <= xs[index - 1]));
+        const first = log[0];
+        const inStep = log.every(item => Math.abs((item.x - first.x) - (item.inner - first.inner)) <= 2);
+        const sameSize = log.every(item => item.width === from.width && item.zoom === steadyZoom(from.width));
+        if (!(log.length && oneWay && inStep && sameSize)) steadySide.push({ round, open, oneWay, inStep, sameSize, log: log.slice(0, 40).map(item => [item.x, item.width, item.inner]) });
+      }
+    }
+    steps.roomSideSteady = steadyDocked && steadySide.length === 0 || JSON.stringify({ steadyDocked, steadySide: steadySide.slice(0, 2) });
+    await wideDock('page');
+    await wideStands(wideWhole);
+    roomScreen = null;
+    // R3, R4: the chat opening inside a window as wide as the screen.
+    await roomPut({ x: roomArea.x, width: roomArea.width });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    browser.traced();
+    const steadyInside = [];
+    let steadyInsideKept = true;
+    for (let round = 0; round < 3; round += 1) {
+      for (const open of [true, false]) {
+        if (!open) await steadyMark();
+        const log = (await steadyHalf(open)).filter(item => item.tab === steadyActive() && item.visible);
+        if (!open) steadyInsideKept = steadyInsideKept && await steadySame();
+        const widths = log.map(item => item.width);
+        const oneWay = widths.every((width, index) => index === 0 || (open ? width <= widths[index - 1] : width >= widths[index - 1]));
+        const sizes = new Set(widths).size, zooms = new Set(log.map(item => item.zoom)).size;
+        if (!oneWay || sizes > 1 || zooms > 1) steadyInside.push({ round, open, oneWay, sizes, zooms, widths: widths.slice(0, 30) });
+      }
+    }
+    steps.roomInsideSteady = steadyInside.length === 0 && steadyInsideKept || JSON.stringify({ steadyInsideKept, steadyInside: steadyInside.slice(0, 2) });
+    // R5: an ordinary page keeps its width on every frame while the window grows for the chat.
+    await roomPut({ x: roomArea.x, width: steadyWidth });
+    await wideKey('home');
+    await until(async () => (await widePlace()).page > 0, 5000);
+    await steadyRun("(() => { window.__steadyWidths = []; const look = () => { const node = document.querySelector('.main-view'); if (node) window.__steadyWidths.push(Math.round(node.getBoundingClientRect().width)); window.__steadyFrame = requestAnimationFrame(look); }; look(); return true; })()");
+    for (let round = 0; round < 3; round += 1) { await steadyHalf(true); await steadyHalf(false); }
+    const steadyFrames = await steadyRun('(() => { cancelAnimationFrame(window.__steadyFrame); return window.__steadyWidths; })()');
+    steps.roomPageFrames = steadyFrames.length > 20 && new Set(steadyFrames).size === 1 || JSON.stringify([...new Set(steadyFrames)]);
     window.setMinimumSize(MIN_WIDTH, 640);
     window.setBounds(roomBefore);
     await roomSeen((now, at) => at.width === roomBefore.width || at.width === window.getBounds().width);
@@ -2511,7 +2611,8 @@ async function smokeBrowser(token) {
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
-    'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside'].every(step => steps[step] === true);
+    'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside',
+    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomPageFrames'].every(step => steps[step] === true);
   return steps;
 }
 

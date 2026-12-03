@@ -559,6 +559,10 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .browser-notice { margin: 8px 12px 0; }
 .browser-body { flex: 1; min-height: 0; display: flex; }
 .browser-frame { flex: 1; min-width: 0; position: relative; background: var(--card); overflow-y: auto; }
+/* 助手在窗口里展开: the still of the page that stands in for it while the chat slides (BrowserView.jsx), cut by the
+   frame as it narrows and never stretched. */
+.browser-still { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+.browser-still img { display: block; max-width: none; }
 
 /* The assistant beside the page: this page in Dayjob, autofill, auto-submit, Claude. */
 .browser-assist { width: 236px; flex-shrink: 0; border-left: 1px solid var(--line); background: var(--surface); overflow-y: auto; padding: 8px 12px 14px;

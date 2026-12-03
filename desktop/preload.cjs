@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
     onReveal: callback => listen('dayjob:browser-reveal', callback),
     onFocusAddress: callback => listen('dayjob:browser-focus-address', callback),
     setBounds: rect => ipcRenderer.invoke('dayjob:browser-bounds', rect),
+    // 助手在窗口里展开: a still of the page on show, which stands in for it while the chat slides (null: none).
+    still: () => ipcRenderer.invoke('dayjob:browser-still'),
     open: url => ipcRenderer.invoke('dayjob:browser-open', url),
     go: url => ipcRenderer.invoke('dayjob:browser-go', url),
     command: (name, id) => ipcRenderer.invoke('dayjob:browser-command', name, id),

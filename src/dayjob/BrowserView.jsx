@@ -704,8 +704,10 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
 
 // Under this width of page and helper together, the open helper would leave the page less than about 300 px.
 const TIGHT_BODY = 540;
+// How long the still of the page stays after a slide, under the page, while the page draws itself at its new size.
+const STILL_KEEP_MS = 200;
 
-export function BrowserView({ state, covered, folded = false, boot, dataVersion, openItem, docked = false, canSide = false, onDock = null, onClose, closeAsked = 0 }) {
+export function BrowserView({ state, covered, folded = false, boot, dataVersion, openItem, docked = false, canSide = false, onDock = null, onClose, closeAsked = 0, sliding = false }) {
   const { t } = useI18n();
   const frame = useRef(null);
   const address = useRef(null);
@@ -760,16 +762,17 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
 
   // The page is a native view that Dayjob places over this box.
   const last = useRef('');
+  const holding = useRef(false);
   const sync = useRef(() => {});
   sync.current = () => {
     const node = frame.current;
-    if (!node || !desktop) return;
+    if (!node || !desktop || holding.current) return;
     const rect = node.getBoundingClientRect();
     // While another page has its place the browser is not shown, but it is still there: Dayjob is told
     // so ("tucked"), and does not wait for the page to come up each time Claude does something in it.
     const next = folded ? { tucked: true }
       : covered || arriving || closing || !active || rect.width < 40 || rect.height < 40 ? null
-        : { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+        : { x: rect.left, y: rect.top, width: rect.width, height: rect.height, ...(docked ? { edge: true } : {}) };
     const key = JSON.stringify(next);
     if (key === last.current) return;
     last.current = key;
@@ -786,6 +789,28 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     queueMicrotask(() => { queued.current = false; sync.current(); });
   });
   useLayoutEffect(() => soon.current());
+  // 助手在窗口里展开: while the chat slides in or out inside the window, the page keeps its place and is told the
+  // new one once, at the end (desktop/browser.cjs still). Meanwhile a still of it stands in its place here, cut by
+  // the frame as it narrows, never stretched; it stays a moment after, under the page, until the page has drawn.
+  const [still, setStill] = useState(null);
+  useLayoutEffect(() => {
+    const shown = last.current && last.current !== 'null' && !last.current.includes('tucked');
+    if (!sliding || !shown || !desktop?.still) return undefined;
+    holding.current = true;
+    let live = true;
+    desktop.still().then(shot => {
+      if (live && shot?.url) setStill(shot);
+      // The slide was over before the still came: the page is told its place again, which shows it.
+      else if (!live && shot) { last.current = ''; soon.current(); }
+    }).catch(() => {});
+    return () => {
+      live = false;
+      holding.current = false;
+      last.current = '';
+      soon.current();
+      setTimeout(() => setStill(null), STILL_KEEP_MS);
+    };
+  }, [sliding]);
   useEffect(() => {
     const update = () => soon.current();
     const observer = new ResizeObserver(update);
@@ -898,6 +923,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
       {error ? <p className="notice error browser-notice" onClick={() => setError('')}>{error}</p> : null}
       <div className="browser-body" ref={body}>
         <div className="browser-frame" ref={frame}>
+          {still ? <div className="browser-still" aria-hidden="true"><img src={still.url} alt="" style={{ width: still.width, height: still.height }} /></div> : null}
           {!active ? (
             <div className="browser-start">
               <Globe size={30} />

@@ -88,8 +88,9 @@ function stage({ bounds = { x: 100, y: 40, width: 1440, height: 900 }, area = AR
     time = end;
   };
   const tints = [];
-  const room = createAssistantRoom({ win: () => window, areaOf: () => area, tint: color => tints.push(color), timers, now: () => time });
-  return { window, room, pass, tints, pending: () => jobs.size };
+  const moved = [];
+  const room = createAssistantRoom({ win: () => window, areaOf: () => area, tint: color => tints.push(color), moved: phase => moved.push([phase, window.bounds.width]), timers, now: () => time });
+  return { window, room, pass, tints, moved, pending: () => jobs.size };
 }
 
 test('opening grows the window a step at a time to the room\'s width, and closing brings it back', () => {
@@ -150,6 +151,38 @@ test('with motion reduced the window is there at once', () => {
   assert.deepEqual([window.bounds.width, window.moves.length, pending()], [1440 + ROOM, 1, 0]);
   assert.deepEqual(room.set(false, { instant: true }), { extra: ROOM, delta: ROOM, ms: 0 });
   assert.deepEqual([window.bounds.width, room.state()], [1440, null]);
+});
+
+// 助手开关时网页不变形: a browser at the side stands at the window's edge, so it is told of each step as it is taken
+// (desktop/browser.cjs windowMoved), and of the start and the end.
+test('every step of the window is told as it is taken, between a start and an end', () => {
+  const { window, room, pass, moved } = stage();
+  room.set(true);
+  pass(OPEN_MS + 20);
+  assert.deepEqual(moved[0], ['start', 1440]);
+  assert.deepEqual(moved.at(-1), ['end', 1440 + ROOM]);
+  const steps = moved.slice(1, -1);
+  assert.ok(steps.length > 10 && steps.every(([phase]) => phase === 'step'));
+  assert.deepEqual(steps.map(([, width]) => width), window.moves.map(move => move.width), 'told after each step, with the window where it now is');
+  // Closing waits for the chat's contents to go first: the start comes when the window sets off.
+  moved.length = 0;
+  room.set(false);
+  pass(CLOSE_WAIT - 10);
+  assert.deepEqual(moved, []);
+  pass(CLOSE_MS + 40);
+  assert.deepEqual([moved[0][0], moved.at(-1)], ['start', ['end', 1440]]);
+  // Turned back half way: the first move ends where the second starts.
+  moved.length = 0;
+  room.set(true);
+  pass(100);
+  room.set(false);
+  pass(CLOSE_WAIT + CLOSE_MS + 20);
+  const phases = moved.map(([phase]) => phase).filter(phase => phase !== 'step');
+  assert.deepEqual(phases, ['start', 'end', 'start', 'end']);
+  // With motion reduced: one step.
+  moved.length = 0;
+  room.set(true, { instant: true });
+  assert.deepEqual(moved.map(([phase]) => phase), ['start', 'step', 'end']);
 });
 
 // The strip a growing window uncovers ahead of the page shows the window's own colour: the frame's. So the frame
