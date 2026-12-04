@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { closeCheck } from './close-check.mjs';
 import { dedupeKey, postingId } from './normalize.mjs';
 import { transaction } from './db.mjs';
 import { rankResumes, resumeTerms } from './keywords.mjs';
@@ -218,7 +219,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     salary: row.salary_min !== null || row.salary_max !== null ? { min: row.salary_min, max: row.salary_max, interval: row.salary_interval,
       currency: row.salary_currency, source: row.salary_source } : null,
     jobUrl: row.job_url, applyUrl: row.apply_url, datePosted: row.date_posted, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at,
-    closedAt: row.closed_at, lastCheckedAt: row.last_checked_at, status: row.status, duplicateOf: row.duplicate_of,
+    closedAt: row.closed_at, lastCheckedAt: row.last_checked_at, openConfirmedAt: row.open_confirmed_at ?? null, status: row.status, duplicateOf: row.duplicate_of,
     resumeId: row.resume_id ?? null, resumeOverlap: row.resume_overlap ?? null,
     ...(row.resume_manual ? { resumeManual: true } : {}),
     ...(row.description !== undefined ? { description: row.description, emails: json(row.emails, []) } : {}),
@@ -278,7 +279,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
 
   const LIST_COLUMNS = `p.id, p.site, p.external_id, p.title, p.company, p.company_url, p.company_logo, p.location, p.city, p.state, p.country,
     p.is_remote, p.job_type, p.job_level, p.job_function, p.department, p.salary_min, p.salary_max, p.salary_interval, p.salary_currency,
-    p.salary_source, p.job_url, p.apply_url, p.date_posted, p.first_seen_at, p.last_seen_at, p.closed_at, p.last_checked_at, p.status,
+    p.salary_source, p.job_url, p.apply_url, p.date_posted, p.first_seen_at, p.last_seen_at, p.closed_at, p.last_checked_at, p.open_confirmed_at, p.status,
     p.duplicate_of, p.resume_id, p.resume_overlap, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status`;
   // A posting shows the score from the resume it was matched to.
   const LIST_JOINS = `LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id
@@ -314,6 +315,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     const item = postingRow(row);
     item.score = row.resume_id ? getScore(id, row.resume_id) : null;
     item.resumeMatch = resumeMatch(row);
+    // Whether a posting check can tell that it closed (close-check.mjs): 'sure', 'gone' or 'none'.
+    item.closeCheck = closeCheck(item);
     item.duplicates = q('SELECT id, site, job_url FROM postings WHERE duplicate_of = ?').all(row.duplicate_of || id)
       .filter(other => other.id !== id).map(other => ({ id: other.id, site: other.site, jobUrl: other.job_url }));
     if (row.duplicate_of) {
@@ -391,8 +394,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     const row = q('SELECT closed_at FROM postings WHERE id = ?').get(id);
     if (!row) return { changed: false };
     if (open === false && !row.closed_at) { q('UPDATE postings SET closed_at = ?, last_checked_at = ? WHERE id = ?').run(at, at, id); return { changed: true, closed: true }; }
-    if (open === true && row.closed_at) { q('UPDATE postings SET closed_at = NULL, last_checked_at = ? WHERE id = ?').run(at, id); return { changed: true, closed: false }; }
-    q('UPDATE postings SET last_checked_at = ? WHERE id = ?').run(at, id);
+    // open_confirmed_at: the site itself said open (null, "unknown", says nothing).
+    if (open === true && row.closed_at) { q('UPDATE postings SET closed_at = NULL, last_checked_at = ?, open_confirmed_at = ? WHERE id = ?').run(at, at, id); return { changed: true, closed: false }; }
+    if (open === true) q('UPDATE postings SET last_checked_at = ?, open_confirmed_at = ? WHERE id = ?').run(at, at, id);
+    else q('UPDATE postings SET last_checked_at = ? WHERE id = ?').run(at, id);
     return { changed: false };
   }
   function markUnseenCompanyJobsClosed(site, slug, seenIds) {

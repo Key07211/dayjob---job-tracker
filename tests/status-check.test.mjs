@@ -239,7 +239,8 @@ async function start({ browser = fakeBrowser(), servers, now, checkTimes } = {})
     assistantEngines: { 'claude-cli': engine, 'anthropic-api': api }, ...(browser ? { browser } : {}) });
   const url = await app.listen(0);
   // The app starts this watch itself when it starts its daily search; here only the watch is wanted.
-  if (checkTimes) app.assistant.watchChecks(checkTimes);
+  // Since 0.64.0 the check runs from its schedule on the 定时 page (jobs/schedules.mjs).
+  if (checkTimes) app.schedules.start(checkTimes);
   const boot = await (await fetch(`${url}/api/bootstrap`)).json();
   const headers = { 'content-type': 'application/json', 'x-dayjob-token': boot.csrfToken };
   const call = async (pathname, { method = 'GET', body } = {}) => {
@@ -412,7 +413,7 @@ test('a check that can read nothing calls no model, and says what is in the way'
 test('the check runs by itself once a day, a little after Dayjob starts, and can be stopped', async t => {
   let time = new Date(2026, 10, 22, 0, 40).getTime();
   const now = () => new Date(time);
-  const { app, call, apply, view, over, until, engine, notes } = await start({ now, checkTimes: { firstMs: 20, everyMs: 15 } });
+  const { app, call, apply, view, over, until, engine, notes } = await start({ now, checkTimes: { firstMs: 20, startMs: 20, everyMs: 15 } });
   t.after(() => app.close());
   apply('Northwind', 'Data Analyst', 'https://northwind.wd5.myworkdayjobs.com/careers/job/1');
   // Switched off (as it is at first), nothing runs by itself.
@@ -421,7 +422,7 @@ test('the check runs by itself once a day, a little after Dayjob starts, and can
 
   // Switched on, a start runs it whatever the hour; Dayjob staying open does not run it a second time that day.
   await call('/api/assistant/check', { method: 'PATCH', body: { enabled: true } });
-  app.assistant.watchChecks({ firstMs: 10, everyMs: 15 });
+  app.schedules.start({ firstMs: 10, startMs: 10, everyMs: 15 });
   await until(() => engine.seen.length === 1, 'the check at the start');
   await over();
   assert.deepEqual([(await view()).last.trigger, (await view()).last.day], ['start', '2026-11-22']);
