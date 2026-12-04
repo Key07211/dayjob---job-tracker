@@ -1,6 +1,7 @@
 // Notification and timeline text, in the interface language the user picked
 // (settings.language). API errors and MCP replies stay in English; the
 // interface translates the ones it shows.
+const cut = text => (String(text).length > 40 ? `${String(text).slice(0, 40)}…` : String(text));
 const TEXT = {
   zh: {
     postingClosed: ({ company, title }) => ({ title: `${company || ''} 岗位已关闭`.trim(), body: `${title}：招聘页面已下线，申请仍在追踪中。` }),
@@ -16,6 +17,10 @@ const TEXT = {
       body: '按 Dayjob 的记录，这把 key 的额度已经用完，打分和助手可能会失败。请到服务商的控制台看一下余额。' }),
     statusNews: ({ count, names }) => ({ title: `Dayjob：${count} 个申请有新进展`, body: names.length ? names.join('；') : '打开 Dayjob 的“投递追踪”查看。' }),
     statusCheckFailed: ({ reason }) => ({ title: '申请状态检查没有完成', body: reason }),
+    taskDone: ({ task, said }) => ({ title: `定时任务完成：${cut(task)}`, body: said || '打开 Dayjob 的助手查看。' }),
+    taskNeedsYou: ({ task }) => ({ title: `定时任务等你确认：${cut(task)}`, body: '有一步要你确认，30 分钟没有回答，这次先停下了，什么都没做。打开助手看看。' }),
+    taskEnded: ({ task, why }) => ({ title: `定时任务没有做完：${cut(task)}`, body: why || '打开 Dayjob 的助手查看。' }),
+    digest: ({ newCount, closed, followUps }) => ({ title: 'Dayjob 每日摘要', body: `新岗位 ${newCount} 个 · 关闭 ${closed} 个 · 待跟进 ${followUps} 个` }),
     noteClosed: () => '岗位已停止接受申请。',
     noteReopened: () => '岗位重新开放申请。',
     noteFollowUp: () => '跟进提醒。',
@@ -35,6 +40,10 @@ const TEXT = {
       body: 'By Dayjob\'s record this key has used all of its allowance, so scoring and the assistant may fail. Check the balance in the service\'s console.' }),
     statusNews: ({ count, names }) => ({ title: `Dayjob: news on ${count} ${count === 1 ? 'application' : 'applications'}`, body: names.length ? names.join('; ') : 'Open Applications in Dayjob to see it.' }),
     statusCheckFailed: ({ reason }) => ({ title: 'The status check did not finish', body: reason }),
+    taskDone: ({ task, said }) => ({ title: `Scheduled task done: ${cut(task)}`, body: said || 'Open the assistant in Dayjob to see it.' }),
+    taskNeedsYou: ({ task }) => ({ title: `Scheduled task waits for you: ${cut(task)}`, body: 'A step needed your OK and nobody answered in 30 minutes, so it stopped there and did nothing. Open the assistant to see it.' }),
+    taskEnded: ({ task, why }) => ({ title: `Scheduled task not finished: ${cut(task)}`, body: why || 'Open the assistant in Dayjob to see it.' }),
+    digest: ({ newCount, closed, followUps }) => ({ title: 'Dayjob daily digest', body: `${newCount} new ${newCount === 1 ? 'job' : 'jobs'} · ${closed} closed · ${followUps} ${followUps === 1 ? 'follow-up' : 'follow-ups'} due` }),
     noteClosed: () => 'The posting is no longer accepting applications.',
     noteReopened: () => 'The posting is accepting applications again.',
     noteFollowUp: () => 'Follow-up reminder.',

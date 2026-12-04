@@ -336,6 +336,11 @@ const migrations = [
   CREATE INDEX schedule_runs_schedule ON schedule_runs (schedule_id, id);
   ALTER TABLE postings ADD COLUMN open_confirmed_at TEXT;
   `,
+  // 助手设定时: who changed a schedule last ('user' or 'assistant'; NULL: nobody since it was made), so that the
+  // 定时 page can say which ones the assistant made or changed.
+  `
+  ALTER TABLE schedules ADD COLUMN changed_by TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;
