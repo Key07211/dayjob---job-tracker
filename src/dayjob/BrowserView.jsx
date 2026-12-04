@@ -501,6 +501,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
     const text = {
       'no-field': t('这个页面上没有可以上传文件的地方。先打开申请表。', 'There is nowhere to attach a file on this page. Open the application form first.'),
       'other-field': t('页面上没有给成绩单用的上传栏，没有附上。', 'None of the upload fields on this page is for a transcript, so nothing was attached.'),
+      'prefill-only': t('页面上唯一的上传框只是读简历来预填表单的，不是交成绩单的地方，没有附上。成绩单的上传栏可能在下面或下一步。', 'The only upload box on this page just reads a resume to fill the form in. It is not where the transcript goes, so nothing was attached. The transcript\'s own field may be further down or on a later step.'),
       already: t(`${field} 里已经有文件了，没有再附。`, `${field} already has a file, so nothing was attached.`),
       'no-transcript': t(`${field} 要成绩单，但 Dayjob 里还没有存。`, `${field} asks for a transcript, and Dayjob keeps none yet.`),
       type: t(`${field} 只收 ${outcome.accept}，不收 PDF，没有附上。`, `${field} takes ${outcome.accept} only, not a PDF, so nothing was attached.`),
@@ -518,6 +519,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
     const text = {
       'no-field': t('这个页面上没有可以上传文件的地方。先打开申请表。', 'There is nowhere to attach a file on this page. Open the application form first.'),
       'other-field': t('页面上的上传栏都不是给简历用的，没有附上。', 'None of the upload fields on this page is for a resume, so nothing was attached.'),
+      'prefill-only': t('页面上唯一的上传框只是读简历来预填表单的，Dayjob 不用它，没有附上。简历的上传栏可能在下面或下一步；没有的话请自己附上。', 'The only upload box on this page just reads a resume to fill the form in. Dayjob does not use it, so nothing was attached. The resume\'s own field may be further down or on a later step; if there is none, attach it yourself.'),
       already: t(`${field} 里已经有文件了，没有再附。`, `${field} already has a file, so nothing was attached.`),
       'no-resume': t('还没有上传简历，所以没有附上。', 'No resume has been uploaded yet, so none was attached.'),
       'no-file': t('Dayjob 里只有简历的文字，没有原件，所以没有附上。', 'Dayjob has only the text of your resume, not its file, so none was attached.'),

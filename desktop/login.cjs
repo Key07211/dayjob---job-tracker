@@ -13,9 +13,11 @@
 // puts a new password Dayjob made up into the form that sets one.
 // For 用 Google 注册 it finds the page's "Sign up / in with Google" button.
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
+const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
-function installLogin(makeHidden) {
+// makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
+function installLogin(makeHidden, makeShadow) {
   if (globalThis.dayjobLogin) return globalThis.dayjobLogin;
   const hidden = makeHidden();
   // What Dayjob put into each password box, so that it is not offered back.
@@ -36,12 +38,34 @@ function installLogin(makeHidden) {
   const RECOVERS = /forgot|forgotten|reset|recover|can(no|')t (sign|log) ?in|trouble (signing|logging) in|找回|忘记|重置|重设/i;
   const RENEWS = /reset|new password|(change|update|set|choose) (a |your |my |the )?(new )?password|找回密码|重置|重设|新密码|修改密码|设置密码/i;
 
+  // 组件 (page-shadow.cjs). The part of the page a box's form is: its form, else the nearest dialog, section or main
+  // around it. A box inside a component's shadow root has the rest of its form outside that root: the boxes around
+  // it are looked through, out of the shadow roots, and without one of them the document is the form. What is in
+  // such a form is looked for in the shadow roots within it too, and its boxes are put in order by where they are
+  // drawn (the order of two boxes in different shadow roots is not the page's to say).
+  const shade = makeShadow();
+  const { upOf, deepAll, deepText } = shade;
+  const PARTS = '[role="form"], [role="dialog"], section, main';
+  const shadowed = node => Boolean(node?.getRootNode?.()?.host);
+  function scopeOf(box, fallback) {
+    if (box.form) return box.form;
+    if (!shadowed(box)) return box.closest(PARTS) || fallback;
+    for (let node = upOf(box), depth = 0; node && depth < 200; node = upOf(node), depth += 1) if (node.matches?.(`form, ${PARTS}`)) return node;
+    return box.ownerDocument;
+  }
+  function precedes(one, two) {
+    if (one.getRootNode() === two.getRootNode()) return Boolean(one.compareDocumentPosition(two) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const a = one.getBoundingClientRect();
+    const b = two.getBoundingClientRect();
+    return a.top < b.top - 2 || (Math.abs(a.top - b.top) <= 2 && a.left < b.left);
+  }
+
   function roots() {
     const found = [];
     const visit = root => {
       found.push(root);
       for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot) visit(element.shadowRoot);
+        if (element.shadowRoot) { shade.seen(); visit(element.shadowRoot); }
         if (element.tagName !== 'IFRAME' && element.tagName !== 'FRAME') continue;
         let inner = null;
         try { inner = element.contentDocument; } catch { /* another site's frame is never filled */ }
@@ -56,16 +80,15 @@ function installLogin(makeHidden) {
   const describe = element => `${element.name} ${element.id} ${element.placeholder} ${element.getAttribute('aria-label') || ''} ${[...(element.labels || [])].map(label => label.innerText).join(' ')}`;
 
   function userBox(password, scope) {
-    const boxes = [...scope.querySelectorAll('input')].filter(input => usable(input) && ['text', 'email', 'tel'].includes(input.type)
-      && (input.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const boxes = deepAll(scope, 'input').filter(input => usable(input) && ['text', 'email', 'tel'].includes(input.type) && precedes(input, password));
     return boxes.find(input => /username|email/.test(input.autocomplete || '')) || boxes.reverse().find(input => USERISH.test(describe(input))) || boxes[0] || null;
   }
   const disabled = element => element.disabled || element.getAttribute('aria-disabled') === 'true';
-  const label = element => clean(element.innerText || element.value || element.getAttribute('aria-label') || element.title || '', 80);
+  const label = element => clean(element.innerText || element.value || element.getAttribute('aria-label') || element.title || deepText(element, 80), 80);
   // The button that sends the form a box is in: the form's own submit button, or one named like signing in.
   function sender(box) {
-    const scope = box.form || box.closest('[role="form"], [role="dialog"], section, main') || box.getRootNode();
-    const buttons = [...scope.querySelectorAll('button, input[type="submit"], input[type="image"], [role="button"]')]
+    const scope = scopeOf(box, box.getRootNode());
+    const buttons = deepAll(scope, 'button, input[type="submit"], input[type="image"], [role="button"]')
       .filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button) && !ELSEWHERE.test(label(button)));
     const submits = button => box.form && button.form === box.form && (button.tagName === 'INPUT' || (button.type || 'submit') === 'submit');
     return buttons.find(button => submits(button) && SENDS.test(label(button))) || buttons.find(button => SENDS.test(label(button)))
@@ -82,7 +105,7 @@ function installLogin(makeHidden) {
   }
   // The buttons that send the form a password box is in, and what the form is headed.
   function ownButtons(password, scope) {
-    const buttons = [...scope.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button));
+    const buttons = deepAll(scope, 'button, input[type="submit"], [role="button"]').filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button));
     const own = buttons.filter(button => !password.form || button.form === password.form).filter(button => button.tagName === 'INPUT' || (button.type || 'submit') === 'submit');
     return (own.length ? own : buttons).map(label).join(' | ');
   }
@@ -99,8 +122,8 @@ function installLogin(makeHidden) {
     for (const root of roots()) {
       for (const password of root.querySelectorAll('input[type="password"]')) {
         if (!usable(password)) continue;
-        const scope = password.form || password.closest('[role="form"], [role="dialog"], section, main') || root;
-        const boxes = [...scope.querySelectorAll('input[type="password"]')].filter(usable);
+        const scope = scopeOf(password, root);
+        const boxes = deepAll(scope, 'input[type="password"]').filter(usable);
         if (boxes.length > 2) continue;
         // A form that sets a new password is not a login form, even with one plain box: a saved sign-in is never
         // filled into it, let alone sent.
@@ -113,8 +136,7 @@ function installLogin(makeHidden) {
   // 注册新账户. The box of a sign-up form that names the account: its email, else its user name; never a phone
   // number or a person's name, which a sign-up form also asks for.
   function accountBox(password, scope) {
-    const boxes = [...scope.querySelectorAll('input')].filter(input => usable(input) && ['text', 'email'].includes(input.type)
-      && (input.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const boxes = deepAll(scope, 'input').filter(input => usable(input) && ['text', 'email'].includes(input.type) && precedes(input, password));
     return boxes.find(input => /username|email/.test(input.autocomplete || '')) || boxes.find(input => input.type === 'email' || EMAILISH.test(describe(input)))
       || boxes.find(input => NAMEISH.test(describe(input))) || null;
   }
@@ -123,7 +145,7 @@ function installLogin(makeHidden) {
   // say it signs in.
   function creates(found) {
     if (found.kind === 'signup') return true;
-    const scope = found.password.form || found.password.closest('[role="form"], [role="dialog"], section, main') || found.password.getRootNode();
+    const scope = scopeOf(found.password, found.password.getRootNode());
     const says = ownButtons(found.password, scope);
     if (SIGNS_UP.test(says)) return true;
     if (SIGNS_IN.test(says)) return false;
@@ -136,7 +158,7 @@ function installLogin(makeHidden) {
   function signup() {
     const found = form();
     if (!found) return { form: null };
-    const user = accountBox(found.password, found.password.form || found.password.closest('[role="form"], [role="dialog"], section, main') || found.password.getRootNode());
+    const user = accountBox(found.password, scopeOf(found.password, found.password.getRootNode()));
     const size = name => { const value = Number(found.password.getAttribute(name)); return Number.isInteger(value) && value > 0 ? value : null; };
     return { form: found.kind, creates: creates(found), userBox: Boolean(user), username: clean(user?.value), min: size('minlength'), max: size('maxlength'), boxes: found.again ? 2 : 1 };
   }
@@ -254,7 +276,7 @@ function installLogin(makeHidden) {
   function renewal() {
     const found = form();
     if (!found) return { form: null };
-    const scope = found.password.form || found.password.closest('[role="form"], [role="dialog"], section, main') || found.password.getRootNode();
+    const scope = scopeOf(found.password, found.password.getRootNode());
     const size = name => { const value = Number(found.password.getAttribute(name)); return Number.isInteger(value) && value > 0 ? value : null; };
     return { form: found.kind, says: renews(found.password, scope), signsUp: SIGNS_UP.test(ownButtons(found.password, scope)), min: size('minlength'), max: size('maxlength'), boxes: found.again ? 2 : 1 };
   }
@@ -465,7 +487,7 @@ function installLogin(makeHidden) {
   return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, setCode, recover, fillRecover, renewal, googleButton, googlePage });
 }
 
-const LOGIN_SOURCE = `(${installLogin.toString()})(${HIDDEN_SOURCE})`;
+const LOGIN_SOURCE = `(${installLogin.toString()})(${HIDDEN_SOURCE}, ${SHADOW_SOURCE})`;
 const loginScript = (method, args) => `${LOGIN_SOURCE}.${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 
 module.exports = { loginScript, installLogin };

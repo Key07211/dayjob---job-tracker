@@ -465,6 +465,121 @@ const FABRIC_UPLOAD_PAGE = `<!doctype html><html lang="en"><head><meta charset="
 <script>const got = {}; for (const input of document.querySelectorAll('input[type=file]')) input.addEventListener('change', () => {
 got[input.dataset.kind] = [...input.files].map(file => file.name + '|' + file.size).join('+'); document.getElementById('got').textContent = JSON.stringify(got); });</script></body></html>`;
 
+// 组件化表单: a form built of web components, each with an open shadow root, the way some application sites are made
+// (an outer frame of plain elements around components that keep their inputs, their words and the rows of their
+// lists inside). Two upload boxes read alike ("Choose a file or drop it here"): one in the "Easy Apply" box that
+// only reads a resume to fill the form in, one under the "Resume" title. A city box suggests as you type: its input
+// is two shadow roots deep, its list is in the outer one, its rows are put into the list through a slot, and each
+// row's words are two shadow roots further in. A second one draws its list under the page's fixed 80 px header, so
+// no row of it can be clicked. A button's words are drawn by components of their own, and one field is in a closed
+// shadow root. The page writes down what it got.
+const SHADOW_FORM_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Shadow Co</title>
+<style>body{margin:0;font:14px sans-serif}header{position:fixed;top:0;left:0;right:0;height:80px;z-index:10000;background:#223;color:#fff;padding:24px}
+main{padding:110px 24px 1400px}x-resume-upload,.easy{display:block;margin:16px 0;padding:8px;border:1px solid #ccd}</style></head>
+<body><header><b>Shadow Co careers</b></header><main><h1>Data Analyst</h1><form action="/applied" method="get">
+<div data-test="easy-apply-container" class="easy"><p>Easy Apply – Choose an option to autocomplete your application</p><button type="button" id="indeed">Apply With Indeed</button>
+<div>Apply with LinkedIn</div><x-dropzone data-test="apply-with-resume-container" data-kind="prefill"></x-dropzone></div>
+<x-field label="First name" data-kind="first"></x-field>
+<x-autocomplete id="city" label="City"></x-autocomplete>
+<x-autocomplete id="place" label="Preferred location" fixed></x-autocomplete>
+<x-autocomplete id="cities" label="Cities you would work in" multi></x-autocomplete>
+<x-resume-upload><x-say say="Resume"></x-say><x-dropzone data-kind="resume"></x-dropzone></x-resume-upload>
+<x-closed></x-closed>
+<x-button id="save"><x-say say="Save draft"></x-say></x-button>
+<p id="got"></p></form></main>
+<script>
+const got = {};
+const note = (key, value) => { got[key] = value; document.getElementById('got').textContent = JSON.stringify(got); };
+document.getElementById('indeed').addEventListener('click', () => note('indeed', 'pressed'));
+const define = (name, make) => customElements.define(name, class extends HTMLElement { connectedCallback() { if (!this.shadowRoot) make(this, this.attachShadow({ mode: 'open' })); } });
+define('x-word', (host, root) => { const span = document.createElement('span'); span.textContent = host.getAttribute('say'); root.append(span); });
+define('x-say', (host, root) => { const word = document.createElement('x-word'); word.setAttribute('say', host.getAttribute('say')); root.append(word); });
+define('x-dropzone', (host, root) => {
+  root.innerHTML = '<style>.zone{border:1px dashed #889;padding:12px;margin:8px 0}</style><div class="zone"><label for="f">Choose a file or drop it here</label>'
+    + '<input id="f" type="file" accept=".pdf,.doc,.docx,.txt" style="position:absolute;opacity:0;width:1px;height:1px"><span>10MB size limit</span></div>';
+  const input = root.querySelector('input');
+  input.addEventListener('change', () => note(host.dataset.kind, [...input.files].map(file => file.name + '|' + file.size).join('+')));
+});
+define('x-field', (host, root) => {
+  root.innerHTML = '<label for="i"></label> <input id="i" type="text">';
+  root.querySelector('label').textContent = host.getAttribute('label');
+  root.querySelector('input').addEventListener('input', event => note(host.dataset.kind, event.target.value));
+});
+define('x-input', (host, root) => {
+  root.innerHTML = '<label for="i"></label> <input id="i" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="lb" autocomplete="off">';
+  root.querySelector('label').textContent = host.getAttribute('label');
+});
+define('x-dropdown-item', (host, root) => {
+  root.innerHTML = '<style>.row{padding:6px 8px;height:16px;cursor:pointer}.row.highlighted{background:#dde}</style><div class="row" role="option" aria-selected="false"><slot></slot></div>';
+  host.addEventListener('click', () => host.closest('x-autocomplete').choose(host));
+});
+const PLACES = ['San Francisco, CA, US', 'San Jose, CA, US', 'San Diego, CA, US', 'Santa Clara, CA, US', 'Seattle, WA, US', 'Sacramento, CA, US'];
+customElements.define('x-autocomplete', class extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot) return;
+    const root = this.attachShadow({ mode: 'open' });
+    const at = this.hasAttribute('fixed') ? 'position:fixed;top:10px;left:320px' : 'position:absolute;left:0;top:100%';
+    root.innerHTML = '<style>:host{display:block;position:relative;margin:16px 0}.list{' + at + ';z-index:5;background:#fff;border:1px solid #99a;min-width:260px}</style>'
+      + '<div class="list" role="listbox" id="lb"' + (this.hasAttribute('multi') ? ' aria-multiselectable="true"' : '') + ' hidden><slot></slot></div>';
+    this.multi = this.hasAttribute('multi');
+    this.picked = new Set();
+    const field = document.createElement('x-input');
+    field.setAttribute('label', this.getAttribute('label'));
+    root.querySelector('.list').before(field);
+    this.list = root.querySelector('[role=listbox]');
+    this.input = root.querySelector('x-input').shadowRoot.querySelector('input');
+    this.lit = -1;
+    let wait = 0;
+    this.input.addEventListener('input', () => {
+      this.clear();
+      clearTimeout(wait);
+      const typed = this.input.value.split(/[ ,]/)[0].trim().toLowerCase();
+      if (typed) wait = setTimeout(() => this.show(typed), 150);
+    });
+    this.input.addEventListener('keydown', event => {
+      const rows = this.rows();
+      if (event.key === 'ArrowDown' && rows.length) { event.preventDefault(); this.light((this.lit + 1) % rows.length); }
+      else if (event.key === 'ArrowUp' && rows.length) { event.preventDefault(); this.light((this.lit + rows.length - 1) % rows.length); }
+      else if (event.key === 'Enter' && this.lit >= 0) { event.preventDefault(); this.choose(rows[this.lit]); }
+    });
+  }
+  rows() { return [...this.querySelectorAll('x-dropdown-item')]; }
+  clear() { for (const row of this.rows()) row.remove(); this.list.hidden = true; this.lit = -1; this.input.setAttribute('aria-expanded', 'false'); }
+  show(typed) {
+    for (const place of PLACES.filter(item => item.toLowerCase().startsWith(typed))) {
+      const row = document.createElement('x-dropdown-item');
+      const words = document.createElement('x-say');
+      words.setAttribute('say', place);
+      row.dataset.place = place;
+      row.append(words);
+      this.append(row);
+      if (this.multi) row.shadowRoot.querySelector('.row').setAttribute('aria-selected', String(this.picked.has(place)));
+    }
+    this.list.hidden = !this.rows().length;
+    this.input.setAttribute('aria-expanded', String(!this.list.hidden));
+  }
+  light(index) {
+    this.lit = index;
+    this.rows().forEach((row, at) => { const inner = row.shadowRoot.querySelector('.row'); inner.classList.toggle('highlighted', at === index); if (!this.multi) inner.setAttribute('aria-selected', String(at === index)); });
+  }
+  choose(row) {
+    // Several choices: a row ticks or unticks, and the list stays open with what was typed.
+    if (this.multi) {
+      const place = row.dataset.place;
+      if (this.picked.has(place)) this.picked.delete(place); else this.picked.add(place);
+      row.shadowRoot.querySelector('.row').setAttribute('aria-selected', String(this.picked.has(place)));
+      return note(this.id, [...this.picked].join('+'));
+    }
+    this.input.value = row.dataset.place; this.clear(); note(this.id, row.dataset.place);
+  }
+});
+customElements.define('x-closed', class extends HTMLElement { connectedCallback() { if (this.done) return; this.done = true; const root = this.attachShadow({ mode: 'closed' }); root.innerHTML = '<label>Closed field <input type="text"></label>'; } });
+define('x-button', (host, root) => {
+  root.innerHTML = '<button type="button" style="padding:8px 14px"><slot></slot></button>';
+  root.querySelector('button').addEventListener('click', () => note('saved', 'yes'));
+});
+</script></body></html>`;
+
 // A form with no file field in it at all, the way Google's application form is made: the résumé's button makes
 // the field when it is pressed and asks the computer's file dialog for it. Beside it a box that says files can be
 // dropped on it, and a second upload, for a transcript, whose button only says "Upload". kind: 'button' (the
@@ -1359,6 +1474,7 @@ async function smokeBrowser(token) {
     // The answer of whatever reads a resume: it takes its time.
     if (url.pathname === '/parsed') return void setTimeout(() => response.end('{}'), 1200);
     if (url.pathname === '/upload-fabric') return response.end(FABRIC_UPLOAD_PAGE);
+    if (url.pathname === '/shadow-form') return response.end(SHADOW_FORM_PAGE);
     if (url.pathname === '/cover-cookie') return response.end(COVER_COOKIE_PAGE);
     if (url.pathname === '/cover-chat') return response.end(COVER_CHAT_PAGE(embed.address().port));
     if (url.pathname === '/cover-notice') return response.end(COVER_NOTICE_PAGE(url.searchParams.has('field')));
@@ -1673,6 +1789,81 @@ async function smokeBrowser(token) {
     const trapBox = fabric.elements.find(item => item.name === '请将此栏留空');
     steps.trapLeftEmpty = trapBox?.trap === true && (await post('type', { ref: trapBox.ref, text: 'Smoke' })).status === 409
       && (await fabricPage.executeJavaScript("document.getElementById('hp').value")) === '';
+    // 组件化表单 (see SHADOW_FORM_PAGE): fields, their words and the rows of a list inside shadow roots. Each step
+    // stands on its own (an error is that step's), so that a run tells every one that fails.
+    const shadowStarted = Date.now();
+    const attempt = async work => { try { return await work(); } catch (error) { return String(error.message || error).slice(0, 400); } };
+    const shadowPage = () => window.contentView.children.find(child => child.webContents?.getURL().startsWith(`${base}/shadow-form`)).webContents;
+    const shadowGot = async () => JSON.parse((await shadowPage().executeJavaScript("document.getElementById('got').textContent")) || '{}');
+    const shadowOpen = async () => { await call('open', { url: `${base}/shadow-form` }); return call('read'); };
+    let shadowRead = await shadowOpen();
+    const shadowItem = (role, name) => shadowRead.elements.find(item => item.role === role && item.name === name) || {};
+    // T3: what a box suggests is named, in what typing brings back and in the reading; a field in a closed shadow
+    // root stays out of sight, as before, and nothing fails on it.
+    steps.shadowOptions = await attempt(async () => {
+      const typed = await call('type', { ref: shadowItem('combobox', 'City').ref, text: 'San' });
+      const rows = (await call('read')).elements.filter(item => item.role === 'option').map(item => item.name);
+      return (typed.suggestions || []).join('|') === 'San Francisco, CA, US|San Jose, CA, US|San Diego, CA, US|Santa Clara, CA, US' && rows.includes('San Jose, CA, US')
+        && !shadowRead.elements.some(item => /Closed field/.test(item.name)) || JSON.stringify({ suggestions: typed.suggestions, rows });
+    });
+    // T4: chosen in one call, with the box first under the fixed header (it is scrolled out from under it) and the
+    // row's words in components of their own (a click on them is a click on the row).
+    steps.shadowSelect = await attempt(async () => {
+      await shadowPage().executeJavaScript("(() => { const input = document.getElementById('city').shadowRoot.querySelector('x-input').shadowRoot.querySelector('input'); window.scrollBy(0, input.getBoundingClientRect().top - 30); return true; })()");
+      const picked = await call('select', { ref: shadowItem('combobox', 'City').ref, option: 'San Francisco' });
+      return picked.selected.value === 'San Francisco, CA, US' && !picked.selected.by && (await shadowGot()).city === 'San Francisco, CA, US' || JSON.stringify(picked.selected);
+    });
+    // T5: a list drawn under the fixed header, where no row can be clicked: Dayjob chooses with the keyboard and says so.
+    steps.shadowKeyboard = await attempt(async () => {
+      const picked = await call('select', { ref: shadowItem('combobox', 'Preferred location').ref, option: 'San Jose, CA, US' });
+      return picked.selected.value === 'San Jose, CA, US' && picked.selected.by === 'keyboard' && /arrow keys and Enter/.test(picked.note || '')
+        && (await shadowGot()).place === 'San Jose, CA, US' || JSON.stringify({ selected: picked.selected, note: picked.note });
+    });
+    // T6: a button whose words are drawn by components of their own is named by them, and a click on them is a
+    // click on it, not something over it.
+    steps.shadowClick = await attempt(async () => {
+      const ref = (await call('read')).elements.find(item => item.role === 'button' && item.name === 'Save draft')?.ref;
+      if (!ref) return 'no button named Save draft';
+      const clicked = await call('click', { ref });
+      return clicked.clicked?.name === 'Save draft' && (await shadowGot()).saved === 'yes' || JSON.stringify(clicked.clicked);
+    });
+    // T1: the resume goes into the box under "Resume"; the Easy Apply box, which only reads a resume to fill the form
+    // in, stays empty, and Apply With Indeed is never pressed.
+    steps.shadowResume = await attempt(async () => {
+      const uploaded = await call('upload');
+      const seen = await shadowGot();
+      return uploaded.uploaded.resume === 'Smoke Resume.txt' && uploaded.uploaded.field === 'Resume' && seen.resume === `Smoke Resume.txt|${Buffer.byteLength(resumeText)}`
+        && !seen.prefill && !seen.indeed || JSON.stringify({ uploaded: uploaded.uploaded, seen });
+    });
+    // T2: 自动填写 the same, on the form afresh, and the field in a shadow root is filled in too.
+    steps.shadowAutofill = await attempt(async () => {
+      shadowRead = await shadowOpen();
+      const filled = await browser.autofill({});
+      const seen = await shadowGot();
+      return filled.resume?.attached === true && filled.resume.field === 'Resume' && seen.resume === `Smoke Resume.txt|${Buffer.byteLength(resumeText)}` && !seen.prefill && !seen.indeed
+        && seen.first === 'Smoke' || JSON.stringify({ resume: filled.resume, filled: filled.filled?.map(item => item.key), seen });
+    });
+    // The same form with only the Easy Apply box: nothing goes in it, and the answer says why and where to look.
+    steps.shadowPrefillOnly = await attempt(async () => {
+      shadowRead = await shadowOpen();
+      await shadowPage().executeJavaScript("document.querySelector('x-resume-upload').remove(); true");
+      const answer = await call('upload').then(value => JSON.stringify(value), error => String(error.message || error));
+      // 自动填写 on it: the resume's line says why, and a form that never asked for a transcript gets no line about one.
+      const filled = await browser.autofill({});
+      const seen = await shadowGot();
+      return /reads a resume to fill the form in/.test(answer) && /later step/.test(answer) && !seen.prefill && !seen.indeed
+        && filled.resume?.reason === 'prefill-only' && !('transcript' in filled) || JSON.stringify({ answer: answer.slice(0, 300), resume: filled.resume, transcript: filled.transcript });
+    });
+    // A list of several choices that stays open: the click ticks the row, and no key is pressed after it (Enter
+    // on the lit row would untick it).
+    steps.shadowMulti = await attempt(async () => {
+      shadowRead = await shadowOpen();
+      // Asked by its first word, the box keeps "Seattle" as typed, which is not the row's whole name: the value is
+      // as it was after the click, and the list stays open.
+      const picked = await call('select', { ref: shadowItem('combobox', 'Cities you would work in').ref, option: 'Seattle' });
+      return !picked.selected.by && (await shadowGot()).cities === 'Seattle, WA, US' || JSON.stringify({ selected: picked.selected, got: await shadowGot() });
+    });
+    steps.shadowMs = Date.now() - shadowStarted;
     // 上传按钮: a form with no file field at all (see BUTTON_UPLOAD_PAGE). The résumé's button is pressed with the
     // dialog held back, and the field it made is handed the kept file; the transcript goes the same way through a
     // button that only says "Upload", told by the line over it. A second go finds the file's name on the page and
@@ -2779,6 +2970,7 @@ async function smokeBrowser(token) {
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
+    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
     'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside',
     'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames'].every(step => steps[step] === true);
