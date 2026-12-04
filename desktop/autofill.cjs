@@ -4,18 +4,24 @@
 // is sent only the values for its own matched fields.
 
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
+const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 
 // Runs in the page: in an isolated world for the top frame (which also reaches
 // same-site frames and open shadow roots), and in other sites' frames directly,
 // under a name chosen for each run so the page cannot stand in for it.
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
-function installAutofill(name, makeHidden) {
+// makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
+function installAutofill(name, makeHidden, makeShadow) {
   if (globalThis[name]) return globalThis[name];
   const hidden = makeHidden();
   let registry = [];
   let uploads = [];
   const clean = (value, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
-  const textOf = node => clean(node?.innerText || node?.textContent || '', 300);
+  // 组件 (page-shadow.cjs): the ways through open shadow roots. shade.seen(): the page has one (see roots).
+  const shade = makeShadow();
+  const { upOf, around, byId, deepAll, deepText } = shade;
+  const deepHas = (box, selector) => deepAll(box, selector, 1).length > 0;
+  const textOf = node => clean(node?.innerText || node?.textContent || '', 300) || deepText(node, 300);
   const SUBMIT = /\b(submit|send)\b.*\b(application|applications)?\b|\bapply( now)?\b|提交|投递/i;
   const BUTTON_TYPES = ['submit', 'button', 'reset', 'image'];
 
@@ -24,7 +30,7 @@ function installAutofill(name, makeHidden) {
     const visit = root => {
       found.push(root);
       for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot) visit(element.shadowRoot);
+        if (element.shadowRoot) { shade.seen(); visit(element.shadowRoot); }
         if (element.tagName !== 'IFRAME' && element.tagName !== 'FRAME') continue;
         let inner = null;
         try { inner = element.contentDocument; } catch { /* another site: scanned on its own */ }
@@ -49,16 +55,16 @@ function installAutofill(name, makeHidden) {
   function ownLabel(element) {
     const parts = [];
     const labelledBy = element.getAttribute('aria-labelledby');
-    if (labelledBy) parts.push(labelledBy.split(/\s+/).map(id => textOf(element.getRootNode().getElementById?.(id) || element.ownerDocument.getElementById(id))).join(' '));
+    if (labelledBy) parts.push(labelledBy.split(/\s+/).map(id => textOf(byId(element, id))).join(' '));
     if (element.labels?.length) parts.push([...element.labels].map(textOf).join(' '));
     if (element.getAttribute('aria-label')) parts.push(element.getAttribute('aria-label'));
     return clean(parts.filter(Boolean).join(' '));
   }
   // The nearest container that holds only this field (or this group) and some text.
   function containerText(element, group) {
-    let node = element.parentElement;
-    for (let depth = 0; node && depth < 5; depth += 1, node = node.parentElement) {
-      const fields = [...node.querySelectorAll('input, select, textarea')].filter(field => field.type !== 'hidden');
+    let node = upOf(element);
+    for (let depth = 0; node && depth < 5; depth += 1, node = upOf(node)) {
+      const fields = deepAll(node, 'input, select, textarea').filter(field => field.type !== 'hidden');
       if (fields.some(field => !group.includes(field))) break;
       const legend = node.tagName === 'FIELDSET' ? textOf(node.querySelector('legend')) : '';
       if (legend) return legend;
@@ -75,12 +81,12 @@ function installAutofill(name, makeHidden) {
     let node = element;
     for (let depth = 0; node && depth < 3; depth += 1) {
       for (let sibling = node.previousElementSibling, step = 0; sibling && step < 3; sibling = sibling.previousElementSibling, step += 1) {
-        if (sibling.matches('input, select, textarea, button') || sibling.querySelector('input, select, textarea')) return '';
+        if (sibling.matches('input, select, textarea, button') || deepHas(sibling, 'input, select, textarea')) return '';
         if (sibling.tagName === 'LABEL') return sibling.control && sibling.control !== element ? '' : textOf(sibling);
         if (/[*?:：？]\s*$/.test(textOf(sibling))) return textOf(sibling);
       }
-      const parent = node.parentElement;
-      if (!parent || [...parent.querySelectorAll('input, select, textarea')].some(field => field !== element && field.type !== 'hidden')) return '';
+      const parent = upOf(node);
+      if (!parent || deepAll(parent, 'input, select, textarea').some(field => field !== element && field.type !== 'hidden')) return '';
       node = parent;
     }
     return '';
@@ -91,10 +97,10 @@ function installAutofill(name, makeHidden) {
   const TITLE_BOX = '[class*="header" i], [class*="heading" i], [class*="section-title" i]';
   function sectionOf(element) {
     let node = element;
-    for (let depth = 0; node?.parentElement && depth < 10; depth += 1) {
+    for (let depth = 0; upOf(node) && depth < 10; depth += 1) {
       if (/^(group|region)$/.test(node.getAttribute('role') || '')) {
         const by = node.getAttribute('aria-labelledby');
-        const named = node.getAttribute('aria-label') || (by ? by.split(/\s+/).map(id => textOf(element.ownerDocument.getElementById(id))).join(' ') : '');
+        const named = node.getAttribute('aria-label') || (by ? by.split(/\s+/).map(id => textOf(byId(node, id))).join(' ') : '');
         if (clean(named)) return clean(named, 80);
       }
       for (let sibling = node.previousElementSibling, step = 0; sibling && step < 15; sibling = sibling.previousElementSibling, step += 1) {
@@ -103,12 +109,12 @@ function installAutofill(name, makeHidden) {
         const heading = sibling.matches(HEADING) ? sibling : [...sibling.querySelectorAll(HEADING)].filter(item => item.tagName !== 'LEGEND').pop();
         if (heading) return clean(textOf(heading), 80);
         // A part's title drawn as plain text: a short line in a box that calls itself a header, with no field in it.
-        if (sibling.matches(TITLE_BOX) && !sibling.querySelector('input, select, textarea, button')) {
+        if (sibling.matches(TITLE_BOX) && !deepHas(sibling, 'input, select, textarea, button')) {
           const said = clean(textOf(sibling), 80);
           if (said && said.length <= 40) return said;
         }
       }
-      node = node.parentElement;
+      node = upOf(node);
     }
     return '';
   }
@@ -127,7 +133,7 @@ function installAutofill(name, makeHidden) {
   // typed into it and left is dropped, so it is chosen from, not filled (see pickFor in browser.cjs).
   const combo = element => element.tagName === 'INPUT' && !element.readOnly && element.getAttribute('data-uxi-widget-type') !== 'selectinput'
     && (element.getAttribute('role') === 'combobox' || /^(list|both)$/.test(element.getAttribute('aria-autocomplete') || '')
-      || /^(listbox|tree|grid)$/.test(element.getAttribute('aria-haspopup') || '') || Boolean(element.parentElement?.closest('[role="combobox"]')));
+      || /^(listbox|tree|grid)$/.test(element.getAttribute('aria-haspopup') || '') || Boolean(around(upOf(element), '[role="combobox"]')));
   const placeholderOption = option => !option.value || /^(select|choose|please|--|—|-)/i.test(clean(option.text));
 
   function scan() {
@@ -314,7 +320,7 @@ function installAutofill(name, makeHidden) {
   // Words that say how to hand a file over and not what the file is: "Drop or select (.doc / .docx / .pdf)",
   // "Browse", "点击上传". A field whose only label reads like that is named by the line over its box instead.
   const UPLOAD_ACT = /\b(drag|drop|select(ed)?|choose|chosen|browse|upload|attach|click|tap)\b|拖|点击|选择|上传|浏览|添加/i;
-  const UPLOAD_HOW = /\.[a-z0-9]{2,5}\b|\b(drag|drop|and|or|select(ed)?|choose|chosen|browse|upload|attach|add|click|tap|paste|here|to|a|an|the|your|you|from|this|device|computer|files?|documents?|max(imum)?|size|up|mb|kb|only|supported|formats?|types?|pdf|docx?|rtf|txt|no|none|not|yet|is|are|\d+)\b|拖放|拖拽|拖入|拖到|点击|选择|上传|浏览|添加|文件|文档|或者?|此处|这里|格式|支持|大小|不超过|没有|尚未|未|被|已|将|请|到/gi;
+  const UPLOAD_HOW = /\.[a-z0-9]{2,5}\b|\b(drag|drop|and|or|select(ed)?|choose|chosen|browse|upload|attach|add|click|tap|paste|here|it|them|to|a|an|the|your|you|from|this|device|computer|files?|documents?|max(imum)?|size|up|mb|kb|only|supported|formats?|types?|pdf|docx?|rtf|txt|no|none|not|yet|is|are|\d+)\b|拖放|拖拽|拖入|拖到|点击|选择|上传|浏览|添加|文件|文档|或者?|此处|这里|格式|支持|大小|不超过|没有|尚未|未|被|已|将|请|到/gi;
   const howOnly = text => UPLOAD_ACT.test(text || '') && !text.replace(UPLOAD_HOW, ' ').replace(/[^\p{L}]+/gu, '');
   // A name a page's own code gave the field, the same on every upload of the form: "file-input", "Upload",
   // "Attachment". It says no more than a label that only says how.
@@ -332,7 +338,7 @@ function installAutofill(name, makeHidden) {
   // question, and is never the question.
   const UPLOAD_STATE = /^[\s\p{P}\p{S}]*(?:(?:total[\s\p{P}]+)?(?:\d+|no|none|zero|one)\s+(?:files?|documents?|attachments?|items?)(?:\s+(?:is|are|was|were|has been|have been|currently))?\s+(?:selected|chosen|attached|uploaded|added)\b|(?:nothing|none|not)\s+(?:selected|chosen|attached|uploaded)\b|(?:尚未|未|没有|还没有?)(?:选择|上传|添加)|没有文件|已?(?:选择|上传)了?\s*\d+\s*个文件)/iu;
   const stateOnly = (text, node) => UPLOAD_STATE.test(text || '') || Boolean(node?.matches?.('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"], output, progress'));
-  const byIds = (element, ids) => String(ids || '').split(/\s+/).filter(Boolean).map(id => element.getRootNode().getElementById?.(id) || element.ownerDocument.getElementById(id)).filter(Boolean);
+  const byIds = (element, ids) => String(ids || '').split(/\s+/).filter(Boolean).map(id => byId(element, id)).filter(Boolean);
   // What the field is called by the names tied to it: its own, and those of the label around it, which some pages
   // name in pieces (aria-labelledby on the label: a line that says how many files are chosen, then the question).
   // The pieces that say only how to hand a file over, or how the field stands, are left out.
@@ -354,7 +360,8 @@ function installAutofill(name, makeHidden) {
     if (named) return named;
     for (let node = element, depth = 0; node && depth < 5; depth += 1) {
       for (let sibling = node.previousElementSibling, step = 0; sibling && step < 4; sibling = sibling.previousElementSibling, step += 1) {
-        if (sibling.matches('input:not([type="hidden"]), select, textarea') || sibling.querySelector('input:not([type="hidden"]), select, textarea')) break;
+        if (sibling.matches('input:not([type="hidden"]), select, textarea') || deepHas(sibling, 'input:not([type="hidden"]), select, textarea')) break;
+        if (sibling.matches('style, script, template')) continue;
         const text = besides(sibling);
         if (!text || text.length > 80 || howOnly(text) || stateOnly(text, sibling) || sibling.matches('button, [role="button"]')) continue;
         if (sibling.tagName === 'LABEL' && sibling.control && sibling.control !== element) break;
@@ -362,8 +369,8 @@ function installAutofill(name, makeHidden) {
         // Under a label that only says how, the line over the box is the question even when nothing marks it as one.
         if (own && text.length <= 40) return text;
       }
-      const parent = node.parentElement;
-      if (!parent || [...parent.querySelectorAll('input, select, textarea')].some(field => field !== element && field.type !== 'hidden')) break;
+      const parent = upOf(node);
+      if (!parent || deepAll(parent, 'input, select, textarea').some(field => field !== element && field.type !== 'hidden')) break;
       node = parent;
     }
     return stateOnly(own) ? '' : own;
@@ -377,11 +384,24 @@ function installAutofill(name, makeHidden) {
     const read = node => { for (const mark of CODE_MARKS) { const value = node.getAttribute?.(mark); if (value && value.length <= 80) said.push(value); } };
     read(element);
     for (const label of [...(element.labels || [])]) read(label);
-    for (let node = element.parentElement, depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
-      if (node.matches('form, body, main, fieldset') || [...node.querySelectorAll('input, select, textarea')].some(field => field !== element && field.type !== 'hidden')) break;
+    for (let node = upOf(element), depth = 0; node && depth < 4; depth += 1, node = upOf(node)) {
+      if (node.matches('form, body, main, fieldset') || deepAll(node, 'input, select, textarea').some(field => field !== element && field.type !== 'hidden')) break;
       read(node);
     }
     return clean([...new Set(said)].join(' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2'), 240);
+  }
+  // The words of the part of the form a file field is in: the boxes around it, as far out as they hold no other
+  // field and stay short (a form's "Easy Apply" box, with its "autocomplete your application", around the field
+  // that only reads a resume to fill the form in). Read only to tell what the field is for.
+  function uploadArea(element) {
+    let said = '';
+    for (let node = upOf(element), depth = 0; node && depth < 6; depth += 1, node = upOf(node)) {
+      if (node.matches('form, body, main, fieldset') || deepAll(node, 'input, select, textarea').some(field => field !== element && field.type !== 'hidden')) break;
+      const text = textOf(node);
+      if (text.length > 280) break;
+      said = text;
+    }
+    return clean(said, 300);
   }
   function files() {
     uploads = [];
@@ -392,7 +412,7 @@ function installAutofill(name, makeHidden) {
         const index = uploads.push(element) - 1;
         const over = uploadLabel(element);
         const said = describe(element);
-        found.push({ index, ...said, label: clean(over).replace(/\s*\*$/, '') || (stateOnly(said.label) ? '' : said.label), hint: uploadHint(element), required: said.required || /\*\s*$/.test(over),
+        found.push({ index, ...said, label: clean(over).replace(/\s*\*$/, '') || (stateOnly(said.label) ? '' : said.label), hint: uploadHint(element), area: uploadArea(element), required: said.required || /\*\s*$/.test(over),
           accept: clean(element.getAttribute('accept') || ''), multiple: element.multiple, filled: element.files?.length > 0,
           shown: Boolean(element.checkVisibility?.({ visibilityProperty: true })) });
       }
@@ -862,6 +882,20 @@ const OTHER_FILE = /portfolio|作品|photo|picture|headshot|avatar|头像|照片
 // and the dashes of a name in code read as spaces.
 const plainWords = text => String(text || '').normalize('NFD').replace(/\p{M}+/gu, '').replace(/[_\-[\].]+/g, ' ');
 const imagesOnly = accept => Boolean(accept) && accept.split(',').every(item => /^\s*(image\/|\.(png|jpe?g|gif|webp|bmp|svg|heic)\b)/i.test(item));
+// 预填框. A place that reads a resume only to fill the form in for the user ("Easy Apply: choose an option to
+// autocomplete your application", "Apply with resume", "Import your CV"), beside the form's own resume field. What
+// goes in it is not sent with the application, and what it fills in is the site's guess, so Dayjob never puts a
+// file there: its words or its code's names saying so make it a place for something else, for every kind of file.
+// Only words that say a resume is read to fill the form in count. "Easy Apply" alone does not: many job boards call
+// the application itself so (its dialog, the ids and test marks of its fields, its own resume field among them).
+const PREFILL = /\bauto\s*(complete|fill|populate)\s+(in\s+)?(your|the|this|my)?\s*(job\s+)?application|\b(pre\s*fill|prefill|pre\s*populate|prepopulate)\b|\bapply\s+with\s+(your\s+|a\s+)?(resume|r[eé]sum[eé]|cv)\b|\b(import|parse)\s+(your\s+|a\s+)?(resume|r[eé]sum[eé]|cv)\b|\b(resume|cv)\s+(pars(e|er|ing)|import)\b|\bfill\s+(in\s+|out\s+)?(the\s+|your\s+)?(form|application)\s+(with|from|using)\s+(your\s+|a\s+)?(resume|cv)\b|用简历(自动)?(填写|填表|申请)|简历(自动)?(解析|填写|导入)|自动填写(申请|表单)/i;
+const prefills = (...texts) => texts.some(text => PREFILL.test(plainWords(String(text || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2'))));
+// Whether every file field of the page is such a place (and there is one): then nothing on the page takes a file
+// for the application yet, and whoever asked is told why.
+const prefillOnly = fields => fields.length > 0 && fields.every(field => prefills(field.label, field.name, field.id, field.hint, field.area));
+// 别家申请. A button that applies through another site (Apply with LinkedIn, Apply With Indeed): Dayjob never takes
+// it for a place to give a file.
+const APPLY_ELSEWHERE = /\b(apply|sign\s*(in|up)|log\s*in|continue|connect|import|autofill|fill)\s+(with|using|via|from|through)\s+(linkedin|indeed|seek|xing|glassdoor|monster|ziprecruiter|dice)\b|(用|通过)\s*(linkedin|领英|indeed)\s*(申请|填写|导入)/i;
 
 // The field (from the page's files()) a file of this kind goes into, or null. A field that says it is for
 // something else is never taken. When nothing says what a field is for, it is taken to be the resume if it is the
@@ -871,13 +905,16 @@ function pickFileField(fields, want = 'resume') {
   const others = Object.entries(FILE_WORDS).filter(([key]) => key !== want).map(([, words]) => words);
   let best = null;
   const plain = [];
+  // (A place that only reads a resume to fill the form in is no place for any file: see PREFILL.)
+  const counted = fields.filter(field => !prefills(field.label, field.name, field.id, field.hint, field.area));
   for (const field of fields) {
     if (imagesOnly(field.accept)) continue;
     const own = plainWords(`${field.label || ''} ${field.name || ''} ${field.id || ''}`);
     // What the page's own code calls it counts when the words a person reads do not say.
     const code = plainWords(field.hint);
     let score = 0;
-    if (wanted.test(own)) score = 5;
+    if (!counted.includes(field)) score = -5;
+    else if (wanted.test(own)) score = 5;
     else if (others.some(words => words.test(own)) || OTHER_FILE.test(own)) score = -5;
     else if (wanted.test(code)) score = 4;
     else if (others.some(words => words.test(code))) score = -5;
@@ -887,7 +924,7 @@ function pickFileField(fields, want = 'resume') {
   }
   if (best) return best.field;
   if (want !== 'resume') return null;
-  if (fields.length === 1) return plain[0] || null;
+  if (counted.length === 1) return plain[0] || null;
   // Beside fields that are for something else: the one left, unless the part of the form it is in is for something else too.
   const left = plain.filter(field => !others.some(words => words.test(field.section || '')) && !OTHER_FILE.test(field.section || ''));
   return left.length === 1 && plain.length === 1 ? left[0] : null;
@@ -904,11 +941,13 @@ function pickUploader(spots, want = 'resume', { loose = false } = {}) {
   const other = text => others.some(words => words.test(text)) || OTHER_FILE.test(text);
   let best = null;
   const plain = [];
+  const counted = (Array.isArray(spots) ? spots : []).filter(spot => !prefills(spot.name, spot.about) && !APPLY_ELSEWHERE.test(plainWords(spot.name)));
   for (const spot of Array.isArray(spots) ? spots : []) {
     const own = plainWords(spot.name);
     const about = plainWords(spot.about);
     let score = 0;
-    if (wanted.test(own)) score = 5;
+    if (!counted.includes(spot)) score = -5;
+    else if (wanted.test(own)) score = 5;
     else if (other(own)) score = -5;
     else if (wanted.test(about) && !other(about)) score = 3;
     else if (other(about) && !wanted.test(about)) score = -5;
@@ -916,7 +955,7 @@ function pickUploader(spots, want = 'resume', { loose = false } = {}) {
     if (score > 0 && score > (best?.score ?? 0)) best = { spot, score };
   }
   if (best) return best.spot;
-  return loose && want === 'resume' && spots.length === 1 && plain.length === 1 ? plain[0] : null;
+  return loose && want === 'resume' && counted.length === 1 && plain.length === 1 ? plain[0] : null;
 }
 // A file's name as a file of the computer may be called: what a folder cannot hold is taken out.
 function safeFileName(name, fallback = 'file') {
@@ -935,7 +974,7 @@ function acceptsFile(accept, { name = '', mime = '' }) {
 
 // The code that runs one step in a frame.
 function autofillScript(name, method, args) {
-  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
+  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, prefillOnly, safeFileName, acceptsFile, isTrap };
