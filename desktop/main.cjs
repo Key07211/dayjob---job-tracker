@@ -1795,7 +1795,9 @@ async function smokeBrowser(token) {
     // on the lit row would untick it).
     steps.shadowMulti = await attempt(async () => {
       shadowRead = await shadowOpen();
-      const picked = await call('select', { ref: shadowItem('combobox', 'Cities you would work in').ref, option: 'Seattle, WA, US' });
+      // Asked by its first word, the box keeps "Seattle" as typed, which is not the row's whole name: the value is
+      // as it was after the click, and the list stays open.
+      const picked = await call('select', { ref: shadowItem('combobox', 'Cities you would work in').ref, option: 'Seattle' });
       return !picked.selected.by && (await shadowGot()).cities === 'Seattle, WA, US' || JSON.stringify({ selected: picked.selected, got: await shadowGot() });
     });
     steps.shadowMs = Date.now() - shadowStarted;
