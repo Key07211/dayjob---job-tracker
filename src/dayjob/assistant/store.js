@@ -48,8 +48,9 @@ const effect = detail => effects.forEach(listener => listener(detail));
 // Each piece of a reply as it arrives, for the gramophone, which sends out notes as fast as the words come.
 export function onAssistantWords(listener) { hearers.add(listener); return () => hearers.delete(listener); }
 
-// A conversation whose reply goes on in the background, whatever the pane shows: an application's, or the status check's.
-const background = conversation => Boolean(conversation?.run || conversation?.check);
+// A conversation whose reply goes on in the background, whatever the pane shows: an application's, the status check's,
+// or a task a schedule started while it runs.
+const background = conversation => Boolean(conversation?.run || conversation?.check || (conversation?.task && conversation.task.state === 'running'));
 const keepMemory = result => { if (state.info) set({ info: { ...state.info, memory: result.memory } }); };
 const lastTurn = conversation => conversation.turns[conversation.turns.length - 1];
 // The reply being written is the last turn; every change makes a new conversation object for React.
@@ -146,6 +147,14 @@ function handle(event) {
     const item = (state.conversation?.pending || []).find(entry => entry.id === event.id);
     setPending(pending => pending.filter(entry => entry.id !== event.id));
     if (item) writing(turn => ({ ...turn, said: [...(turn.said || []), { text: item.text, at: item.at, offset: event.offset ?? turn.text.length }] }));
+  }
+  // 助手设定时: a card about a schedule waits for the user's answer, and is gone once answered (or no longer waiting).
+  else if (event.type === 'ask') {
+    const conversation = state.conversation;
+    if (conversation) set({ conversation: { ...conversation, asks: [...(conversation.asks || []).filter(item => item.id !== event.ask.id), event.ask] } });
+  } else if (event.type === 'asked') {
+    const conversation = state.conversation;
+    if (conversation) set({ conversation: { ...conversation, asks: (conversation.asks || []).filter(item => item.id !== event.id) } });
   }
   // What one request to the model used, as each one ends.
   else if (event.type === 'step') writing(turn => ({ ...turn, steps: [...(turn.steps || []), event.step] }));
@@ -412,6 +421,14 @@ export const assistant = {
       set({ info: state.info && { ...state.info, kept: result.kept }, ...(state.conversation?.id === id ? { conversation: null } : {}) });
       if (state.runs.some(run => run.id === id)) void assistant.refreshRuns();
     } catch (failure) { set({ failure: failure.message }); }
+  },
+  // 助手设定时: the user's Save (save: true) or Cancel on a card about a schedule.
+  async answer(askId, save) {
+    const id = state.conversation?.id;
+    if (!id) return;
+    try { await api(`/api/assistant/conversations/${id}/answer`, { method: 'POST', body: { askId, save } }); } catch (failure) { set({ failure: failure.message }); }
+    const conversation = state.conversation;
+    if (conversation?.id === id) set({ conversation: { ...conversation, asks: (conversation.asks || []).filter(item => item.id !== askId) } });
   },
   async undo(actionId) {
     const id = state.conversation?.id;

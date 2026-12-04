@@ -565,7 +565,14 @@ test('the new English errors have Chinese for the window', async () => {
   catchIt(() => userCheck(schedules, { kind: 'once', at: '2026-10-20T08:00' }));
   for (let index = schedules.list().length; index < MAX_SCHEDULES; index += 1) userCheck(schedules, { kind: 'every', hours: 24 });
   catchIt(() => userCheck(schedules, { kind: 'every', hours: 24 }));
-  assert.equal(errors.length, 17);
+  // 助手设定时: the assistant's task and the undo of what the assistant did.
+  const { schedules: more } = center();
+  catchIt(() => more.create({ kind: 'assistant_task', rule: { kind: 'daily', time: '09:00' } }));
+  catchIt(() => more.create({ kind: 'assistant_task', rule: { kind: 'daily', time: '09:00' }, options: { task: 'x'.repeat(301) } }));
+  const task = more.create({ kind: 'assistant_task', rule: { kind: 'daily', time: '09:00' }, options: { task: 'Tell me the news' } });
+  catchIt(() => more.unmake(task.id, 'an older time'));
+  assert.equal(errors.length, 20);
+  errors.push('This schedule has run 4 times today, the most it may in a day.');
   for (const message of [...errors, 'Schedule not found.']) {
     const shown = serverText(message);
     assert.notEqual(shown, message, message);

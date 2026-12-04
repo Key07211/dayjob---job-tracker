@@ -244,7 +244,9 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   function restore(before, at = null) {
     const row = rowOf(before.id);
     if (at === null ? row : !row || row.updated_at !== at) throw new HttpError(409, CHANGED);
-    const stamp = iso();
+    // It is as it was in every way, its updated_at too: a change the assistant made before this one can then be
+    // taken back in turn.
+    const stamp = before.updated_at;
     const rule = json(before.rule, null);
     // The next run is worked out again: the one it had may have passed meanwhile.
     const next = before.enabled ? nextFor(rule, row?.last_due_at ?? before.last_due_at) : null;

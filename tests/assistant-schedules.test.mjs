@@ -108,7 +108,9 @@ async function start(t, { now, browser = fakeBrowser(), notify = () => {} } = {}
     const id = reply.events.find(event => event.type === 'start').conversation.id;
     // While it waits, the conversation says so to a pane that looks in.
     assert.deepEqual((await call(`/api/assistant/conversations/${id}`)).body.asks.map(item => item.id), [card.id]);
-    if (save !== null) assert.equal((await call(`/api/assistant/conversations/${id}/answer`, { method: 'POST', body: { askId: card.id, save } })).status, 200);
+    // null: left waiting, for the test to answer.
+    if (save === null) return { card, id, ended: reply.ended };
+    assert.equal((await call(`/api/assistant/conversations/${id}/answer`, { method: 'POST', body: { askId: card.id, save } })).status, 200);
     const events = await reply.ended;
     return { card, events, id, result: engine.results.at(-1), end: events.at(-1) };
   };
@@ -150,7 +152,7 @@ test('a schedule the assistant makes shows on a card first and is saved only by 
   assert.equal(takeover.card.after.options.task, task.task);
   assert.equal(mine().length, 1, 'nothing saved while the card waits');
   await call(`/api/assistant/conversations/${takeover.id}/answer`, { method: 'POST', body: { askId: takeover.card.id, save: true } });
-  await delay(50);
+  await takeover.ended;
   assert.equal(mine().length, 2);
   assert.equal(mine()[1].usesAllowance, true);
 
@@ -263,7 +265,7 @@ test('a cron string, more than once an hour, or a 21st schedule is refused with 
   await refusedWith({ kind: 'digest', rule: { kind: 'every', minutes: 30 } }, forms);
   await refusedWith({ kind: 'digest', rule: { kind: 'cron', expr: '* * * * *' } }, forms);
   await refusedWith({ kind: 'digest', rule: { kind: 'daily', time: '25:00' } }, forms);
-  await refusedWith({ kind: 'digest' }, forms);
+  await refusedWith({ kind: 'digest' }, /Invalid input \(rule/);
   await refusedWith({ kind: 'assistant_task', rule: { kind: 'daily', time: '09:00' } }, /Say in the task/);
   await refusedWith({ kind: 'status_check', rule: { kind: 'daily', time: '09:00' } }, /Invalid input/);
   for (let index = app.schedules.list().length; index < MAX_SCHEDULES; index += 1) app.schedules.create({ kind: 'digest', rule: { kind: 'daily', time: '09:00' } });

@@ -1063,10 +1063,11 @@ export function createAssistant({ schedules = null, db, repo, scheduler, goals, 
     task.state = outcome;
     const used = sumSteps(turn?.steps || []);
     const why = outcome === 'limit' ? TASK_ENDS[task.limit] : turn?.error || '';
+    // The notification says it in the user's language: which limit, or the error as it came.
     const language = repo.getSettings().language;
     const key = { done: 'taskDone', 'needs-you': 'taskNeedsYou' }[outcome] || 'taskEnded';
     if (outcome !== 'stopped') {
-      try { notify({ kind: 'assistant-task', ...message(language, key, { task: task.line, said: clip((turn?.text || '').trim(), 300), why }), refId: conversation.id }); }
+      try { notify({ kind: 'assistant-task', ...message(language, key, { task: task.line, said: clip((turn?.text || '').trim(), 300), limit: task.limit, why }), refId: conversation.id }); }
       catch (error) { log(`[dayjob] scheduled task: ${error.message}`); }
     }
     return { state: outcome, conversationId: conversation.id, steps: used.steps, cost: used.cost, ...(task.limit ? { limit: task.limit } : {}), ...(why ? { error: clip(why, 300) } : {}) };

@@ -3211,6 +3211,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     // Listed by a search two hours ago: due for a check (a job seen within the hour is not asked about).
     service.db.prepare('UPDATE postings SET last_seen_at = ? WHERE id IN (?, ?)').run(new Date(Date.now() - 2 * 3600e3).toISOString(), ...made);
     const name = 'Smoke saved jobs';
+    const proposed = 'Smoke digest';
     const named = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(name)})`;
     try {
       await ui("document.querySelector('.pkey[data-view=searches]').click(); true");
@@ -3244,9 +3245,33 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const [open, gone] = made.map(id => service.repo.getPosting(id));
       steps.schedulesClosed = Boolean(gone?.closedAt) && !open?.closedAt || JSON.stringify({ open: open?.closedAt, gone: gone?.closedAt });
       steps.schedulesShown = await until(() => ui(`Boolean(${named}) && /1 closed|关闭 1 个/.test(${named}.textContent)`), 5000);
+      // 助手设定时: the assistant (the stand-in model) proposes a daily digest; the card in the chat says what it does
+      // and that it spends nothing, nothing is saved until Save is pressed, and then the 定时 page shows the row,
+      // marked as made by the assistant.
+      await ui("document.querySelector('.assistant-card-forms button:nth-child(1)').click(); true");
+      await until(() => ui("Boolean(document.querySelector('.asst-compose textarea'))"), 5000);
+      await ui("document.querySelector('.asst-compose textarea').focus(); true");
+      await window.webContents.insertText(`smoke-call propose_schedule ${JSON.stringify({ kind: 'digest', rule: { kind: 'daily', time: '07:45' }, name: proposed })}`);
+      for (const type of ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: type === 'char' ? '\r' : 'Enter' });
+      const askCard = await until(() => ui("Boolean(document.querySelector('.asst-schedule-card[data-action=create] .button.primary'))"), 8000);
+      const askSays = askCard ? await ui("document.querySelector('.asst-schedule-card').textContent") : '';
+      const notYet = !service.schedules.list().some(item => item.name === proposed);
+      if (askCard) await ui("document.querySelector('.asst-schedule-card .button.primary').click(); true");
+      const saved = await until(() => service.schedules.list().some(item => item.name === proposed), 5000);
+      const digest = service.schedules.list().find(item => item.name === proposed);
+      const cardGone = await until(() => ui("!document.querySelector('.asst-schedule-card')"), 5000);
+      const row = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(proposed)})`;
+      const marked = await until(() => ui(`Boolean(${row}?.querySelector('em.by-assistant'))`), 5000);
+      steps.schedulesByAssistant = askCard && /07:45/.test(askSays) && /不花额度|No allowance/.test(askSays) && notYet && saved && digest?.kind === 'digest' && digest.createdBy === 'assistant'
+        && cardGone && marked || JSON.stringify({ askCard, askSays: askSays.slice(0, 200), notYet, saved, digest: digest || null, cardGone, marked });
+      await until(() => ui("!document.querySelector('.asst-send.stop')"), 5000);
+      await ui("document.querySelector('.assistant-card-forms button:nth-child(1)').click(); true");
+      await until(() => ui("!document.querySelector('.assistant-pane')"), 5000);
     } finally {
-      const created = service.schedules.list().find(item => item.name === name);
-      if (created) service.schedules.remove(created.id);
+      for (const label of [name, proposed]) {
+        const created = service.schedules.list().find(item => item.name === label);
+        if (created) service.schedules.remove(created.id);
+      }
       for (const id of made) service.repo.removePosting(id);
     }
   }
@@ -3324,7 +3349,7 @@ const SMOKE_REQUIRED = {
     'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
   ],
-  schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown'],
+  schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant'],
 };
 
 // The installed app finds a "9.9.9" release on a local feed (the installer

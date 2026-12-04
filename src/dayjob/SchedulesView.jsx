@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CircleStop, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { CircleStop, MessageSquare, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
 import { useI18n } from '../i18n.jsx';
 import { formatDay } from './format.js';
@@ -11,6 +11,7 @@ import { ListenWave } from './groove/ListenWave.jsx';
 import { DateField, Select, TimeField } from './groove/Picker.jsx';
 import { ViewDate } from './ViewDate.jsx';
 import { Tip } from './Tip.jsx';
+import { assistant } from './assistant/store.js';
 
 // 定时: everything Dayjob runs by itself, one row each: what it does, when (the rule in words), when it runs next,
 // how its last run went, its switch, and run now (stop while it runs). A page of its own; the 搜索与公司 key brings
@@ -65,6 +66,7 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
   const [rule, setRule] = useState(() => draftOf(initial?.rule));
   const [scope, setScope] = useState(initial?.options?.scope || ['applied', 'saved']);
   const [limit, setLimit] = useState(initial?.options?.limit || 60);
+  const [task, setTask] = useState(initial?.options?.task || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const own = useRef(null);
@@ -76,7 +78,7 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
     event.preventDefault();
     setBusy(true);
     setError('');
-    const body = { name, rule: ruleOf(rule), ...(kind === 'posting_check' ? { options: { scope, limit: Number(limit) } } : {}) };
+    const body = { name, rule: ruleOf(rule), ...(kind === 'posting_check' ? { options: { scope, limit: Number(limit) } } : kind === 'assistant_task' ? { options: { task } } : {}) };
     try {
       const saved = await api(existing ? `/api/schedules/${encodeURIComponent(initial.id)}` : '/api/schedules',
         { method: existing ? 'PATCH' : 'POST', body: existing ? body : { ...body, kind } });
@@ -90,12 +92,19 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
         {existing ? null : (
           <label>{t('做什么', 'What it does')}
             <Select value={kind} onChange={event => setKind(event.target.value)} name="kind" data-pick="kind">
-              {['posting_check', 'search'].map(item => <option key={item} value={item}>{t(...KIND_NAMES[item])}</option>)}
+              {['posting_check', 'search', 'digest', 'assistant_task'].map(item => <option key={item} value={item}>{t(...KIND_NAMES[item])}</option>)}
             </Select>
-            <Tip>{t('岗位还在吗：去招聘网站看收藏和投递的岗位是否已经下线，不用 AI，不花额度。每日抓取：按“搜索与公司”里的搜索抓新岗位并打分；打分用“简历与 AI”里设的 AI，会消耗额度（打分设为“只在我点的时候打分”则不会）。',
-              'Are the jobs still open: asks the job sites whether saved and applied jobs have been taken down, with no AI and no allowance spent. Daily search: looks for new jobs with your searches under Searches, and scores them; scoring uses the AI set under Resume & AI and spends your allowance (unless scoring is set to “Only when I ask”).')}</Tip>
+            <Tip>{t('岗位还在吗：去招聘网站看收藏和投递的岗位是否已经下线，不用 AI，不花额度。每日抓取：按“搜索与公司”里的搜索抓新岗位并打分；打分用“简历与 AI”里设的 AI，会消耗额度（打分设为“只在我点的时候打分”则不会）。每日摘要：发一条通知，写新岗位、关闭的岗位和该跟进的申请各有几个，不用 AI。助手定时任务：到时间让助手在后台做你写的一件事，做完发通知，对话可以打开看；会消耗额度，它不会提交申请、注册账号或改定时，需要确认的一步 30 分钟没人回答就停下。',
+              'Are the jobs still open: asks the job sites whether saved and applied jobs have been taken down, with no AI and no allowance spent. Daily search: looks for new jobs with your searches under Searches, and scores them; scoring uses the AI set under Resume & AI and spends your allowance (unless scoring is set to “Only when I ask”). Daily digest: a notification with how many new jobs, closed jobs and follow-ups there are, with no AI. Assistant task: at its time the assistant does the one thing you wrote, in the background, and tells you when it is done; you can open the conversation. It spends your allowance; it never sends an application, creates an account or changes a schedule, and a step that needs your OK stops it when nobody answers in 30 minutes.')}</Tip>
           </label>
         )}
+        {(initial?.kind || kind) === 'assistant_task' ? (
+          <label className="schedule-task-field">{t('让助手做什么', 'What the assistant does')}
+            <input name="task" value={task} onChange={event => setTask(event.target.value)} maxLength={300} required
+              placeholder={t('例如：看看我关注的公司有没有新的数据分析岗位，告诉我最合适的三个', 'For example: look for new data analyst jobs at the companies I follow and tell me the best three')} />
+            <Tip>{t('一句话。到时间助手按这句话在后台做，用“设置”里选的引擎和模型。', 'One line. At its time the assistant does it in the background, with the engine and model chosen in Settings.')}</Tip>
+          </label>
+        ) : null}
         <label>{t('名称（可选）', 'Name (optional)')}<input name="name" value={name} onChange={event => setName(event.target.value)} maxLength={80} placeholder={t(...(KIND_NAMES[initial?.kind || kind] || KIND_NAMES.posting_check))} /></label>
         <label>{t('什么时候', 'When')}
           <Select value={rule.kind} onChange={event => setPart('kind', event.target.value)} name="rule" data-pick="rule">
@@ -202,9 +211,11 @@ export function SchedulesView({ setView, dataVersion }) {
                 <div className="search-main">
                   <strong>{scheduleName(item, lang)}</strong>
                   <span>{ruleText(item.rule, lang, { atStart: item.options?.atStart })}{item.kind === 'posting_check' ? ` · ${(item.options.scope || []).map(scope => t(...SCOPE_NAMES[scope])).join(t('、', ', '))}` : ''}</span>
+                  {item.kind === 'assistant_task' ? <span className="schedule-task">{item.options.task}</span> : null}
                   <span className="chips">
                     {item.builtin ? <em>{t('Dayjob 自带', 'Came with Dayjob')}</em> : null}
-                    {item.createdBy === 'assistant' ? <em>{t('由助手创建', 'Made by the assistant')}</em> : null}
+                    {item.createdBy === 'assistant' ? <em className="by-assistant">{t('由助手创建', 'Made by the assistant')}</em>
+                      : item.changedBy === 'assistant' ? <em className="by-assistant">{t('助手改过', 'Changed by the assistant')}</em> : null}
                     {item.usesAllowance ? <em className="costs">{t('会消耗额度', 'Uses your allowance')}</em> : null}
                   </span>
                   <small className="schedule-times">
@@ -219,6 +230,8 @@ export function SchedulesView({ setView, dataVersion }) {
                     ? <button className="icon-button playing" title={t('停止', 'Stop')} onClick={() => stop(item)}><CircleStop size={15} /></button>
                     : <button className="icon-button" title={t('立即运行', 'Run now')} disabled={item.queued} onClick={() => run(item)}><Play size={15} /></button>}
                   <button className="icon-button" data-fx="wiggle" title={t('修改', 'Edit')} onClick={() => setEditing(item)}><Pencil size={15} /></button>
+                  {item.lastResult?.conversationId ? <button className="icon-button" title={t('打开上次的对话', 'Open the last conversation')}
+                    onClick={() => { assistant.setOpen(true); void assistant.openKept(item.lastResult.conversationId); }}><MessageSquare size={15} /></button> : null}
                   {item.builtin ? null : <button className="icon-button" title={t('移除', 'Remove')} onClick={() => remove(item)}><Trash2 size={15} /></button>}
                 </div>
               </li>
