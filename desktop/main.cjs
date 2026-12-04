@@ -1788,8 +1788,11 @@ async function smokeBrowser(token) {
       shadowRead = await shadowOpen();
       await shadowPage().executeJavaScript("document.querySelector('x-resume-upload').remove(); true");
       const answer = await call('upload').then(value => JSON.stringify(value), error => String(error.message || error));
+      // 自动填写 on it: the resume's line says why, and a form that never asked for a transcript gets no line about one.
+      const filled = await browser.autofill({});
       const seen = await shadowGot();
-      return /reads a resume to fill the form in/.test(answer) && /later step/.test(answer) && !seen.prefill && !seen.indeed || answer.slice(0, 400);
+      return /reads a resume to fill the form in/.test(answer) && /later step/.test(answer) && !seen.prefill && !seen.indeed
+        && filled.resume?.reason === 'prefill-only' && !('transcript' in filled) || JSON.stringify({ answer: answer.slice(0, 300), resume: filled.resume, transcript: filled.transcript });
     });
     // A list of several choices that stays open: the click ticks the row, and no key is pressed after it (Enter
     // on the lit row would untick it).
