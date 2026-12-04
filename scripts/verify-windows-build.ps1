@@ -16,45 +16,64 @@ $release = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\release')).Pa
 $work = Join-Path ([IO.Path]::GetTempPath()) "dayjob-verify-$PID"
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 
-function Invoke-Smoke([string]$Name, [string]$Exe) {
-  if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "$Name not found: $Exe" }
-  $dir = Join-Path $work $Name
+# The smoke runs in parts, each in a process and a profile of its own (desktop/main.cjs, --smoke-part): the built-in
+# browser's families, then the app's own steps (language, frame, guide, update, music, JobSpy), which end by closing
+# the window with "keep running" off, so that the app must quit by itself.
+$SmokeParts = @('forms', 'accounts', 'lists', 'assistant', 'app')
+
+function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
+  $dir = Join-Path $work "$Name-$Part"
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
   $result = Join-Path $dir 'result.json'
-  $process = Start-Process -FilePath $Exe -ArgumentList @('--smoke-test', "`"$result`"") -PassThru
-  # The smoke test takes about four and a half minutes on the build machine (nearly all of it in the built-in
-  # browser, and more with every step added there), and the portable app unpacks itself first: it gets eight.
-  # At five, a run of 4 min 45 s plus the unpacking stopped a release (v0.61.0).
-  if (-not $process.WaitForExit(480000)) { $process.Kill(); throw "$Name smoke test did not finish in 8 minutes" }
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $process = Start-Process -FilePath $Exe -ArgumentList @('--smoke-test', "`"$result`"", '--smoke-part', $Part) -PassThru
+  # Each part gets five minutes; the portable app unpacks itself first. From now on a part that takes more than
+  # 240 s on the build machine is split again in the PR that brings it there. (The whole smoke in one process took
+  # 352 to 355 s on 12-04 and had eight minutes; at five, a run of 4 min 45 s plus the unpacking stopped a release.)
+  if (-not $process.WaitForExit(300000)) { $process.Kill(); throw "$Name $Part smoke test did not finish in 5 minutes" }
   # The portable launcher can return before the app inside it writes the report.
   $deadline = (Get-Date).AddSeconds(120)
   while (-not (Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-  if (-not (Test-Path -LiteralPath $result)) { throw "$Name smoke test wrote no report (exit code $($process.ExitCode))" }
+  if (-not (Test-Path -LiteralPath $result)) { throw "$Name $Part smoke test wrote no report (exit code $($process.ExitCode))" }
+  $seconds = [Math]::Round($clock.Elapsed.TotalSeconds)
   # UTF-8 explicitly: Windows PowerShell 5.1 would read it in the system code page.
   $report = Get-Content -LiteralPath $result -Raw -Encoding UTF8 | ConvertFrom-Json
-  Write-Output ("{0}: ok={1} rendererLoaded={2} startedIn={12} (system {13}, ok={14}) english={3} languageSaved={4} guide={11} browser={5} update={6} jobspy={7} closeKeepsRunning={8} version={9} executable={10}" -f
-    $Name, $report.ok, $report.rendererLoaded, $report.english, $report.languageSaved, $report.browser.ok, $report.update.ok,
-    $(if ($report.jobspy.builtIn -and $report.jobspy.available) { "built in $($report.jobspy.version)" } else { 'missing' }), $report.closeKeepsRunning, $report.version, $report.executable, $report.guide.ok,
-    $report.languageAtStart.startedIn, $report.languageAtStart.system, $report.languageAtStart.ok)
-  if ($report.timings) { Write-Output "${Name} timings (ms since the window loaded): $($report.timings | ConvertTo-Json -Compress)" }
-  if ($report.error) { Write-Output "${Name} error: $($report.error)" }
-  foreach ($line in @($report.log)) { if ($line) { Write-Output "${Name} renderer: $line" } }
+  if ($Part -eq 'app') {
+    Write-Output ("{0} app: ok={1} in {2} s rendererLoaded={3} startedIn={4} (system {5}, ok={6}) english={7} languageSaved={8} guide={9} update={10} jobspy={11} closeKeepsRunning={12} version={13} executable={14}" -f
+      $Name, $report.ok, $seconds, $report.rendererLoaded, $report.languageAtStart.startedIn, $report.languageAtStart.system, $report.languageAtStart.ok,
+      $report.english, $report.languageSaved, $report.guide.ok, $report.update.ok,
+      $(if ($report.jobspy.builtIn -and $report.jobspy.available) { "built in $($report.jobspy.version)" } else { 'missing' }), $report.closeKeepsRunning, $report.version, $report.executable)
+  } else {
+    Write-Output ("{0} {1}: ok={2} in {3} s rendererLoaded={4} browser={5} version={6}" -f $Name, $Part, $report.ok, $seconds, $report.rendererLoaded, $report.browser.ok, $report.version)
+  }
+  if ($report.timings) { Write-Output "${Name} ${Part} timings (ms since the window loaded; a family's own length under its name): $($report.timings | ConvertTo-Json -Compress)" }
+  if ($report.error) { Write-Output "${Name} ${Part} error: $($report.error)" }
+  foreach ($line in @($report.log)) { if ($line) { Write-Output "${Name} ${Part} renderer: $line" } }
   if (-not $report.ok -and $report.content) {
     $text = $report.content -replace '\s+', ' '
-    Write-Output "${Name} window text: $($text.Substring(0, [Math]::Min(400, $text.Length)))"
+    Write-Output "${Name} ${Part} window text: $($text.Substring(0, [Math]::Min(400, $text.Length)))"
   }
-  if (-not $report.languageSaved) { Write-Output "${Name} language saved as: $($report.languageSavedAs | ConvertTo-Json -Compress)" }
+  if ($Part -eq 'app' -and -not $report.languageSaved) { Write-Output "${Name} language saved as: $($report.languageSavedAs | ConvertTo-Json -Compress)" }
   if (-not $report.ok -and $report.frame) { Write-Output "${Name} frame steps: $($report.frame | ConvertTo-Json -Compress)" }
   if (-not $report.ok -and $report.music) { Write-Output "${Name} music steps: $($report.music | ConvertTo-Json -Compress)" }
   if (-not $report.ok -and $report.guide) { Write-Output "${Name} guide steps: $($report.guide | ConvertTo-Json -Compress)" }
-  if (-not $report.ok -and $report.browser) { Write-Output "${Name} browser steps: $($report.browser | ConvertTo-Json -Compress)" }
-  if ($report.browser.error) { Write-Output "${Name} browser check: $($report.browser.error)" }
+  # The steps that are not true, with what they got (a step that failed holds it as a string).
+  if (-not $report.ok -and $report.browser) {
+    $notTrue = @($report.browser.PSObject.Properties | Where-Object { $_.Value -isnot [bool] -or -not $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value | ConvertTo-Json -Compress)" })
+    Write-Output "${Name} ${Part} browser steps not true: $($notTrue -join ' | ')"
+  }
+  if ($report.browser.error) { Write-Output "${Name} ${Part} browser check: $($report.browser.error)" }
   if ($report.update.error) { Write-Output "${Name} update check: $($report.update.error)" }
-  if ($env:DAYJOB_SMOKE_UPDATE_FEED -and $report.update.downloaded -ne $true) { throw "$Name did not download the test update" }
-  if (-not $report.ok) { throw "$Name smoke test failed" }
+  if ($Part -eq 'app' -and $env:DAYJOB_SMOKE_UPDATE_FEED -and $report.update.downloaded -ne $true) { throw "$Name did not download the test update" }
+  if (-not $report.ok) { throw "$Name $Part smoke test failed" }
   if ($report.version -cne $Version) { throw "$Name reports version $($report.version), expected $Version" }
   # Every released file carries a JobSpy that starts, so Glassdoor, ZipRecruiter and Google Jobs need no setup.
-  if (-not ($report.jobspy.builtIn -and $report.jobspy.available)) { throw "${Name}: the JobSpy inside the app did not start ($($report.jobspy | ConvertTo-Json -Compress))" }
+  if ($Part -eq 'app' -and -not ($report.jobspy.builtIn -and $report.jobspy.available)) { throw "${Name}: the JobSpy inside the app did not start ($($report.jobspy | ConvertTo-Json -Compress))" }
+}
+
+function Invoke-Smoke([string]$Name, [string]$Exe) {
+  if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "$Name not found: $Exe" }
+  foreach ($part in $SmokeParts) { Invoke-SmokePart $Name $Exe $part }
 }
 
 # The Python inside the app, started on its own: it is the JobSpy the build pinned, and it loads everything from

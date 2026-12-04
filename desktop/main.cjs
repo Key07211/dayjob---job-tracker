@@ -22,6 +22,16 @@ if (smokeArg >= 0 && (!smokeOutput || !path.isAbsolute(smokeOutput))) {
   app.exit(1);
 }
 const smoke = Boolean(smokeOutput);
+// The smoke in parts (scripts/verify-windows-build.ps1): --smoke-part <name> runs one part alone, in the profile
+// beside its own report; without it every part runs in one process, in this order. The families are the built-in
+// browser's (smokeBrowser); app is the rest: language, frame, guide, update, music, JobSpy and closing the window.
+const SMOKE_FAMILIES = ['forms', 'accounts', 'lists', 'assistant'];
+const smokePartArg = process.argv.indexOf('--smoke-part');
+const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
+if (smokePartArg >= 0 && !['app', ...SMOKE_FAMILIES].includes(smokePart)) {
+  console.error(`--smoke-part takes one of: app, ${SMOKE_FAMILIES.join(', ')}.`);
+  app.exit(1);
+}
 const profileDir = smoke ? path.join(path.dirname(smokeOutput), 'dayjob-smoke-profile') : path.join(app.getPath('appData'), 'Dayjob');
 app.setPath('userData', profileDir);
 const dataDir = path.join(profileDir, 'data');
@@ -1415,7 +1425,7 @@ async function until(check, ms) {
   return false;
 }
 
-async function smokeBrowser(token) {
+async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   const escape = value => String(value ?? '').replace(/[<>&"]/g, character => `&#${character.charCodeAt(0)};`);
   const embed = http.createServer((request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -1511,7 +1521,17 @@ async function smokeBrowser(token) {
     return value;
   };
   const steps = {};
-  try {
+  // The families (SMOKE_FAMILIES): each makes at its start what it needs and puts back at its end what it changed, so
+  // that it passes alone in a fresh profile (--smoke-part) as well as after the others. Helpers of more than one:
+  const pageAt = start => window.contentView.children.find(child => child.webContents?.getURL().startsWith(start))?.webContents;
+  const byAssistant = { by: 'assistant' };
+  // The application profile the families fill forms from.
+  const smokeApplicant = { firstName: 'Smoke', lastName: 'Tester', email: 'smoke@example.com', phone: '+1 510 555 0100',
+    linkedin: 'https://www.linkedin.com/in/smoke', workAuthorized: 'yes' };
+
+  // ── family: forms ── tabs, reading and typing, choices, lists and the pointer, autofill and records, uploads
+  // (resume, letter, transcript, chooser, drop) and web-component forms.
+  async function formsSteps() {
     // 保留标签页: the pages of the last run are tabs again, with their titles, and none has loaded. One loads when
     // it is switched to; what is open is written down for the next run. 关闭浏览器，确定 closes every tab and
     // keeps none.
@@ -1554,8 +1574,7 @@ async function smokeBrowser(token) {
     // 自动填写 fills the page and the embedded form from the application profile;
     // with auto-submit on it sends the form, and Claude's submit click goes ahead
     // without asking.
-    service.repo.updateSettings({ applicant: { firstName: 'Smoke', lastName: 'Tester', email: 'smoke@example.com', phone: '+1 510 555 0100',
-      linkedin: 'https://www.linkedin.com/in/smoke', workAuthorized: 'yes' } });
+    service.repo.updateSettings({ applicant: smokeApplicant });
     await call('open', { url: `${base}/apply` });
     const filled = await browser.autofill({ submit: true });
     steps.autofillKeys = filled.filled.map(item => item.key).sort().join(',');
@@ -1949,7 +1968,14 @@ async function smokeBrowser(token) {
     for (const item of transcriptList) await send(`/api/transcripts/${item.id}`, 'DELETE');
     steps.transcriptsGone = !fs.existsSync(path.join(dataDir, 'transcripts', 'Smoke Transcript.pdf')) && !fs.existsSync(path.join(dataDir, 'transcripts', 'Put By Hand.pdf'));
     await send(`/api/resumes/${kept.id}`, 'DELETE');
+  }
 
+  // ── family: accounts ── the vault, sign-in, sign-up, shared portals, password reset, Google and mailed codes.
+  async function accountsSteps() {
+    // What this family needs: the application profile (its email signs up and in) and auto-submit on, so that the
+    // vault's login form is sent without asking (turned off again below, before the sign-ups).
+    service.repo.updateSettings({ applicant: smokeApplicant });
+    browser.setAutoSubmit(true);
     // 密码保管: a saved sign-in is filled into its site's login form, where
     // Claude's read only sees that the password box is filled; it is kept
     // encrypted on disk; a password typed into a sign-up form is offered for
@@ -2008,7 +2034,6 @@ async function smokeBrowser(token) {
 
     // 自动登录: the open vault fills the login form and sends it. When the login page comes straight back (as after
     // a wrong password) it is not sent again and the user is told; 再试一次 sends it once more.
-    const pageAt = start => window.contentView.children.find(child => child.webContents?.getURL().startsWith(start))?.webContents;
     const signedInAs = async (who, start = `${base}/signed-in`) => (await pageAt(start)?.executeJavaScript('document.body.innerText').catch(() => ''))?.includes(`Signed in as ${who}`);
     browser.setAutoLogin(true);
     await browser.go(`${base}/login?auto=1`);
@@ -2024,7 +2049,6 @@ async function smokeBrowser(token) {
     // so the sign-ins sent above do not count against it.)
     vault.save({ site: 'asst.localhost', username: 'asst@example.com', password: 'Asst-pass!' });
     const asst = `http://asst.localhost:${site.address().port}`;
-    const byAssistant = { by: 'assistant' };
     await browser.agent('open', { url: `${asst}/login` }, byAssistant);
     const signedByAssistant = await browser.agent('signin', {}, byAssistant);
     steps.assistantSignedIn = signedByAssistant.status === 'signed-in' && await until(() => signedInAs('asst@example.com', `${asst}/signed-in`), 5000)
@@ -2297,84 +2321,15 @@ async function smokeBrowser(token) {
     await browser.go(`${local}/login-step1`);
     steps.autoTwoStep = await until(() => signedInAs('two@example.com', `${local}/signed-in`), 12000);
     browser.setAutoLogin(false);
-    // The assistant's click on a button that sends: it waits on a question marked as the assistant's, a "no" stops
-    // it, and under full takeover it goes through without the question.
-    await browser.agent('open', { url: `${base}/jobs/7` }, byAssistant);
-    const jobAgain = await browser.agent('read', {}, byAssistant);
-    await browser.agent('type', { ref: jobAgain.elements.find(item => item.name === 'Full name').ref, text: 'Asked First' }, byAssistant);
-    const sendRef = jobAgain.elements.find(item => item.name === 'Submit application').ref;
-    const asked = browser.agent('click', { ref: sendRef }, byAssistant).then(() => 'clicked', error => error.status);
-    steps.assistantAsked = await until(() => browser.state().approval?.by === 'assistant', 5000);
-    browser.answer(browser.state().approval?.id, false);
-    steps.assistantDeclined = (await asked) === 409 && Boolean(pageAt(`${base}/jobs/7`));
-    const taken = await browser.agent('click', { ref: sendRef }, { by: 'assistant', takeover: true });
-    steps.takeover = taken.allowed === 'auto' && /full takeover/.test(taken.note || '') && taken.page.url.startsWith(`${base}/submitted?name=Asked+First`);
-    // A form that is slow to send (Rippling's took minutes): the click that sent it waits while the button is grey
-    // and what was sent has not come back, and comes back once the page says thanks, well after the few seconds a
-    // form is otherwise given. One that is still sending when the wait is over is not called sent and not sent a
-    // second time: the result says that nobody knows. One that waits on a check that the visitor is a person is
-    // handed over sooner, with the check named.
-    const slowSend = async (after, more = '') => {
-      await browser.agent('open', { url: `${base}/slow-apply?after=${after}${more}` }, byAssistant);
-      const form = await browser.agent('read', {}, byAssistant);
-      await browser.agent('type', { ref: form.elements.find(item => item.name === 'First name').ref, text: 'Slow' }, byAssistant);
-      const from = Date.now();
-      const sent = await browser.agent('click', { ref: form.elements.find(item => item.name === 'Apply').ref }, { by: 'assistant', takeover: true });
-      const slowPage = pageAt(`${base}/slow-apply`);
-      return { sent, took: Date.now() - from, thanks: await slowPage.executeJavaScript("!document.getElementById('done').hidden"), times: await slowPage.executeJavaScript('window.sent') };
-    };
-    const waitedFor = await slowSend(3500);
-    steps.sendWaitedFor = waitedFor.took >= 3500 && waitedFor.took < 6000 && waitedFor.thanks === true && !waitedFor.sent.sending && waitedFor.times === 1;
-    const stillSending = await slowSend(30000);
-    steps.sendStillSending = stillSending.sent.sending?.still === true && stillSending.sent.sending.waitedSeconds >= 5 && !stillSending.sent.sending.humanCheck
-      && /not known/.test(stillSending.sent.sending.note || '') && /needs-user/.test(stillSending.sent.sending.note) && stillSending.took < 10000 && stillSending.thanks === false && stillSending.times === 1;
-    const humanWait = await slowSend(30000, '&check=1');
-    steps.sendWaitsOnHuman = humanWait.sent.sending?.still === true && humanWait.sent.sending.humanCheck === 'Cloudflare Turnstile' && /only the user can/.test(humanWait.sent.sending.note || '')
-      && humanWait.took < 6000 && humanWait.times === 1;
-    // 同时申请: two applications, each in a tab of its own, worked on at once while the user looks at another page.
-    const shown = browser.state().activeId;
-    const runA = { by: 'assistant', run: { key: 'run-a', own: true, job: 'Smoke Co · Data Analyst' } };
-    const runB = { by: 'assistant', run: { key: 'run-b', own: true, job: 'Smoke Co · Research Analyst' } };
-    const noPageYet = await browser.agent('read', {}, runA).then(() => 0, error => error.status);
-    const [openA, openB] = await Promise.all([browser.agent('open', { url: `${base}/jobs/7?run=a` }, runA), browser.agent('open', { url: `${base}/jobs/7?run=b` }, runB)]);
-    steps.runsOwnTabs = noPageYet === 409 && openA.page.id !== openB.page.id && ![openA.page.id, openB.page.id].includes(shown) && browser.state().activeId === shown
-      && browser.state().runs.map(run => `${run.key}:${run.tabId}:${run.busy}`).join() === `run-a:${openA.page.id}:true,run-b:${openB.page.id}:true`;
-    const [readA, readB] = await Promise.all([browser.agent('read', {}, runA), browser.agent('read', {}, runB)]);
-    const refIn = (read, name) => read.elements.find(item => item.name === name).ref;
-    await Promise.all([browser.agent('type', { ref: refIn(readA, 'Full name'), text: 'Run A' }, runA), browser.agent('type', { ref: refIn(readB, 'Full name'), text: 'Run B' }, runB)]);
-    // A tab that is not on show still takes the real mouse, and its page keeps drawing.
-    await browser.agent('click', { ref: refIn(readB, 'Email') }, runB);
-    const inB = await pageAt(`${base}/jobs/7?run=b`).executeJavaScript(`Promise.race([new Promise(resolve => requestAnimationFrame(() => resolve('drawn'))), new Promise(resolve => setTimeout(() => resolve('still'), 2000))])
-      .then(frame => [document.activeElement.name, document.querySelector('[name=name]').value, frame].join('|'))`);
-    const inA = await pageAt(`${base}/jobs/7?run=a`).executeJavaScript("document.querySelector('[name=name]').value");
-    steps.runsWorkUnseen = inB === 'email|Run B|drawn' && inA === 'Run A' && browser.state().activeId === shown;
-    // Both reach the button that sends. Each waits on a question of its own, and neither holds up anyone else.
-    const settled = promise => promise.then(value => value, error => ({ status: error.status }));
-    const sendA = settled(browser.agent('click', { ref: refIn(readA, 'Submit application') }, runA));
-    const sendB = settled(browser.agent('click', { ref: refIn(readB, 'Submit application') }, runB));
-    const waiting = key => browser.state().approvals.find(item => item.run === key);
-    steps.runsAskTogether = await until(() => browser.state().approvals.length === 2, 5000) && waiting('run-a').tabId === openA.page.id && waiting('run-b').tabId === openB.page.id
-      && waiting('run-a').job === 'Smoke Co · Data Analyst' && waiting('run-b').minutes === 60;
-    const meanwhile = await Promise.race([browser.agent('read', {}, byAssistant).then(read => read.page.id), new Promise(resolve => setTimeout(() => resolve('held up'), 4000))]);
-    browser.answer(waiting('run-b').id, true);
-    const sentB = await sendB;
-    const stillAsked = browser.state().approvals.map(item => item.run).join();
-    browser.answer(waiting('run-a').id, false);
-    const sentA = await sendA;
-    steps.runsAnswered = meanwhile === shown && sentB.allowed === 'user' && sentB.page.id === openB.page.id && sentB.page.url.startsWith(`${base}/submitted?name=Run+B`)
-      && stillAsked === 'run-a' && sentA.status === 409 && Boolean(pageAt(`${base}/jobs/7?run=a`)) && browser.state().activeId === shown;
-    // Nobody else acts in a tab an application is busy in. Once its reply is over they may; one that was sent has
-    // its tab closed, one that was not keeps it for the user.
-    browser.command('switch', openA.page.id);
-    const keptOut = await post('read');
-    browser.endRun('run-a');
-    const letIn = await post('read');
-    browser.command('switch', shown);
-    browser.endRun('run-b', { close: true });
-    steps.runsEnd = keptOut.status === 409 && /belongs to an application/.test((await keptOut.json()).error) && letIn.status === 200
-      && !browser.state().tabs.some(tab => tab.id === openB.page.id) && browser.state().tabs.some(tab => tab.id === openA.page.id) && browser.state().runs.length === 1;
-    browser.endRun('run-a', { forgotten: true });
-    browser.command('close', openA.page.id);
+
+    // 全部删除: every saved password goes, the vault password stays.
+    steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
+  }
+
+  // ── family: lists ── dropdowns, Workday's lists, boxed lists and what lies over a page (covers).
+  async function listsSteps() {
+    // What this family needs: the application profile, for Autofill on the boxed lists.
+    service.repo.updateSettings({ applicant: smokeApplicant });
     // 下拉框: a reading says which fields are dropdowns, also a box that looks like one to type in. Dayjob reads
     // the options of all of them in one go and closes each list again, with nothing chosen; the next reading shows
     // them. Text typed into a dropdown is taken as the option meant, and a box that suggests says what it suggests.
@@ -2546,6 +2501,142 @@ async function smokeBrowser(token) {
         'start-month--0=August', 'startYear=2024', 'auth=Yes', 'identity=I+prefer+not+to+answer', 'based=San+Jose%2C+CA'].every(part => boxFilled.includes(part))
       && (await pageAt(`${base}/boxed?again`).executeJavaScript("document.querySelectorAll('.select__menu').length + '|' + [...document.querySelectorAll('.select__input')].map(item => item.value).join('')")) === '0|';
     steps.boxedAutofillRepeat = (await browser.autofill({})).filled.length === 0;
+    // 遮挡 (desktop/page-overlays.cjs): what lies over a button is cleared the way a person clears it, and the click
+    // says so. A cookie banner's backdrop: the banner's "Reject all" (not "Accept all") is pressed.
+    const coverAt = start => pageAt(`${base}${start}`);
+    await call('open', { url: `${base}/cover-cookie` });
+    const coverCookie = await call('click', { ref: (await call('read')).elements.find(item => item.name === 'Next step').ref });
+    steps.coverCookie = (coverCookie.cleared || []).join('|') === 'cookie banner (“Reject all”)'
+      && (await coverAt('/cover-cookie').executeJavaScript("document.body.dataset.consent + '|' + document.getElementById('done').textContent")) === 'rejected|next';
+    // A chat box: its own close button; one drawn by another site is moved out of the way for the click and comes back.
+    await call('open', { url: `${base}/cover-chat` });
+    const coverChatRead = await call('read');
+    const coverLater = await call('click', { ref: coverChatRead.elements.find(item => item.name === 'Keep for later').ref });
+    const coverHelp = await call('click', { ref: coverChatRead.elements.find(item => item.name === 'Get help').ref });
+    steps.coverChat = (coverLater.cleared || []).join('|') === 'chat box (“Close”)' && (coverHelp.cleared || []).join('|') === 'chat box (moved out of the way for this click)'
+      && (await coverAt('/cover-chat').executeJavaScript("document.getElementById('later').textContent + '|' + document.getElementById('help').textContent + '|' + !document.querySelector('.intercom-lightweight-app') + '|' + getComputedStyle(document.getElementById('drift-widget-container')).visibility + '|' + document.querySelectorAll('[data-dayjob-aside]').length"))
+        === 'Kept|Helped|true|visible|0';
+    // A notice after "Apply" with only buttons in it: its "Not now". One with a field in it stays, and the click
+    // is refused with what covers it.
+    await call('open', { url: `${base}/cover-notice` });
+    const coverNotice = await call('read');
+    await call('click', { ref: coverNotice.elements.find(item => item.name === 'Apply').ref });
+    const coverOn = await call('click', { ref: coverNotice.elements.find(item => item.name === 'Continue to the form').ref });
+    steps.coverNotice = (coverOn.cleared || []).join('|') === 'a notice over the page (“Not now”)'
+      && (await coverAt('/cover-notice').executeJavaScript("document.body.dataset.alerts + '|' + document.getElementById('went').textContent")) === 'no|form';
+    await call('open', { url: `${base}/cover-notice?field=1` });
+    const coverForm = await call('read');
+    await call('click', { ref: coverForm.elements.find(item => item.name === 'Apply').ref });
+    const coverKept = await post('click', { ref: coverForm.elements.find(item => item.name === 'Continue to the form').ref });
+    const coverKeptSaid = (await coverKept.json()).error || '';
+    steps.coverFormKept = coverKept.status === 409 && /^e\d+ \(“Continue to the form”\) is covered by /.test(coverKeptSaid) && !/Dayjob cleared/.test(coverKeptSaid)
+      && (await coverAt('/cover-notice?field=1').executeJavaScript("Boolean(document.querySelector('[role=dialog] input')) + '|' + document.getElementById('went').textContent")) === 'true|';
+    // A dropdown that keeps its list open after a choice, in a dialog that closes on Escape: Dayjob closes the list
+    // before the call returns, without Escape; and a list the page left open over the next button is closed first.
+    await call('open', { url: `${base}/cover-list` });
+    const coverList = await call('read');
+    const coverTerm = coverList.elements.find(item => item.name === 'Start term').ref;
+    const coverChosen = await call('select', { ref: coverTerm, option: 'Spring 2027' });
+    const coverListState = () => coverAt('/cover-list').executeJavaScript("document.getElementById('closed').textContent + '|' + Boolean(document.querySelector('.sheet')) + '|' + document.querySelectorAll('#term-list').length + '|' + (document.getElementById('term-value') || {}).value + '|' + ((document.getElementById('more') || {}).textContent || '')");
+    steps.coverListClosed = coverChosen.selected.value === 'Spring 2027' && !coverChosen.selected.open && (await coverListState()) === '|true|0|Spring 2027|';
+    await call('click', { ref: coverTerm });
+    const coverAnother = await call('click', { ref: coverList.elements.find(item => item.name === 'Add another school').ref });
+    steps.coverListCleared = (coverAnother.cleared || []).join('|') === 'a list left open over it' && (await coverListState()) === '|true|0|Spring 2027|another';
+    // Out of view: under a bar over the middle of the window it is tried higher up; in a strip that scrolls sideways
+    // in a box that scrolls it is brought into view; in a box that cannot scroll the answer says so, and where.
+    await call('open', { url: `${base}/cover-scroll` });
+    const coverScroll = await call('read');
+    const coverRef = name => coverScroll.elements.find(item => item.name === name).ref;
+    const coverKeep = await call('click', { ref: coverRef('Keep this section') });
+    const coverSlot = await call('click', { ref: coverRef('Thursday 10:00') });
+    const coverFar = await post('click', { ref: coverRef('Hidden slide') });
+    const coverFarSaid = (await coverFar.json()).error || '';
+    steps.coverScroll = coverKeep.clicked.name === 'Keep this section' && coverSlot.clicked.name === 'Thursday 10:00'
+      && (await coverAt('/cover-scroll').executeJavaScript("document.getElementById('keep').textContent + '|' + document.getElementById('slot').textContent")) === 'Kept|Slot taken'
+      && coverFar.status === 409 && /not in view, and Dayjob could not scroll it into view inside div “First slide/.test(coverFarSaid) && !/covered by nothing/.test(coverFarSaid) || coverFarSaid;
+  }
+
+  // ── family: assistant ── send and takeover, runs, jobs and Handshake read, the bill, the plan, the browser's
+  // page and room, stop and say.
+  async function assistantSteps() {
+    // The assistant's click on a button that sends: it waits on a question marked as the assistant's, a "no" stops
+    // it, and under full takeover it goes through without the question.
+    await browser.agent('open', { url: `${base}/jobs/7` }, byAssistant);
+    const jobAgain = await browser.agent('read', {}, byAssistant);
+    await browser.agent('type', { ref: jobAgain.elements.find(item => item.name === 'Full name').ref, text: 'Asked First' }, byAssistant);
+    const sendRef = jobAgain.elements.find(item => item.name === 'Submit application').ref;
+    const asked = browser.agent('click', { ref: sendRef }, byAssistant).then(() => 'clicked', error => error.status);
+    steps.assistantAsked = await until(() => browser.state().approval?.by === 'assistant', 5000);
+    browser.answer(browser.state().approval?.id, false);
+    steps.assistantDeclined = (await asked) === 409 && Boolean(pageAt(`${base}/jobs/7`));
+    const taken = await browser.agent('click', { ref: sendRef }, { by: 'assistant', takeover: true });
+    steps.takeover = taken.allowed === 'auto' && /full takeover/.test(taken.note || '') && taken.page.url.startsWith(`${base}/submitted?name=Asked+First`);
+    // A form that is slow to send (Rippling's took minutes): the click that sent it waits while the button is grey
+    // and what was sent has not come back, and comes back once the page says thanks, well after the few seconds a
+    // form is otherwise given. One that is still sending when the wait is over is not called sent and not sent a
+    // second time: the result says that nobody knows. One that waits on a check that the visitor is a person is
+    // handed over sooner, with the check named.
+    const slowSend = async (after, more = '') => {
+      await browser.agent('open', { url: `${base}/slow-apply?after=${after}${more}` }, byAssistant);
+      const form = await browser.agent('read', {}, byAssistant);
+      await browser.agent('type', { ref: form.elements.find(item => item.name === 'First name').ref, text: 'Slow' }, byAssistant);
+      const from = Date.now();
+      const sent = await browser.agent('click', { ref: form.elements.find(item => item.name === 'Apply').ref }, { by: 'assistant', takeover: true });
+      const slowPage = pageAt(`${base}/slow-apply`);
+      return { sent, took: Date.now() - from, thanks: await slowPage.executeJavaScript("!document.getElementById('done').hidden"), times: await slowPage.executeJavaScript('window.sent') };
+    };
+    const waitedFor = await slowSend(3500);
+    steps.sendWaitedFor = waitedFor.took >= 3500 && waitedFor.took < 6000 && waitedFor.thanks === true && !waitedFor.sent.sending && waitedFor.times === 1;
+    const stillSending = await slowSend(30000);
+    steps.sendStillSending = stillSending.sent.sending?.still === true && stillSending.sent.sending.waitedSeconds >= 5 && !stillSending.sent.sending.humanCheck
+      && /not known/.test(stillSending.sent.sending.note || '') && /needs-user/.test(stillSending.sent.sending.note) && stillSending.took < 10000 && stillSending.thanks === false && stillSending.times === 1;
+    const humanWait = await slowSend(30000, '&check=1');
+    steps.sendWaitsOnHuman = humanWait.sent.sending?.still === true && humanWait.sent.sending.humanCheck === 'Cloudflare Turnstile' && /only the user can/.test(humanWait.sent.sending.note || '')
+      && humanWait.took < 6000 && humanWait.times === 1;
+    // 同时申请: two applications, each in a tab of its own, worked on at once while the user looks at another page.
+    const shown = browser.state().activeId;
+    const runA = { by: 'assistant', run: { key: 'run-a', own: true, job: 'Smoke Co · Data Analyst' } };
+    const runB = { by: 'assistant', run: { key: 'run-b', own: true, job: 'Smoke Co · Research Analyst' } };
+    const noPageYet = await browser.agent('read', {}, runA).then(() => 0, error => error.status);
+    const [openA, openB] = await Promise.all([browser.agent('open', { url: `${base}/jobs/7?run=a` }, runA), browser.agent('open', { url: `${base}/jobs/7?run=b` }, runB)]);
+    steps.runsOwnTabs = noPageYet === 409 && openA.page.id !== openB.page.id && ![openA.page.id, openB.page.id].includes(shown) && browser.state().activeId === shown
+      && browser.state().runs.map(run => `${run.key}:${run.tabId}:${run.busy}`).join() === `run-a:${openA.page.id}:true,run-b:${openB.page.id}:true`;
+    const [readA, readB] = await Promise.all([browser.agent('read', {}, runA), browser.agent('read', {}, runB)]);
+    const refIn = (read, name) => read.elements.find(item => item.name === name).ref;
+    await Promise.all([browser.agent('type', { ref: refIn(readA, 'Full name'), text: 'Run A' }, runA), browser.agent('type', { ref: refIn(readB, 'Full name'), text: 'Run B' }, runB)]);
+    // A tab that is not on show still takes the real mouse, and its page keeps drawing.
+    await browser.agent('click', { ref: refIn(readB, 'Email') }, runB);
+    const inB = await pageAt(`${base}/jobs/7?run=b`).executeJavaScript(`Promise.race([new Promise(resolve => requestAnimationFrame(() => resolve('drawn'))), new Promise(resolve => setTimeout(() => resolve('still'), 2000))])
+      .then(frame => [document.activeElement.name, document.querySelector('[name=name]').value, frame].join('|'))`);
+    const inA = await pageAt(`${base}/jobs/7?run=a`).executeJavaScript("document.querySelector('[name=name]').value");
+    steps.runsWorkUnseen = inB === 'email|Run B|drawn' && inA === 'Run A' && browser.state().activeId === shown;
+    // Both reach the button that sends. Each waits on a question of its own, and neither holds up anyone else.
+    const settled = promise => promise.then(value => value, error => ({ status: error.status }));
+    const sendA = settled(browser.agent('click', { ref: refIn(readA, 'Submit application') }, runA));
+    const sendB = settled(browser.agent('click', { ref: refIn(readB, 'Submit application') }, runB));
+    const waiting = key => browser.state().approvals.find(item => item.run === key);
+    steps.runsAskTogether = await until(() => browser.state().approvals.length === 2, 5000) && waiting('run-a').tabId === openA.page.id && waiting('run-b').tabId === openB.page.id
+      && waiting('run-a').job === 'Smoke Co · Data Analyst' && waiting('run-b').minutes === 60;
+    const meanwhile = await Promise.race([browser.agent('read', {}, byAssistant).then(read => read.page.id), new Promise(resolve => setTimeout(() => resolve('held up'), 4000))]);
+    browser.answer(waiting('run-b').id, true);
+    const sentB = await sendB;
+    const stillAsked = browser.state().approvals.map(item => item.run).join();
+    browser.answer(waiting('run-a').id, false);
+    const sentA = await sendA;
+    steps.runsAnswered = meanwhile === shown && sentB.allowed === 'user' && sentB.page.id === openB.page.id && sentB.page.url.startsWith(`${base}/submitted?name=Run+B`)
+      && stillAsked === 'run-a' && sentA.status === 409 && Boolean(pageAt(`${base}/jobs/7?run=a`)) && browser.state().activeId === shown;
+    // Nobody else acts in a tab an application is busy in. Once its reply is over they may; one that was sent has
+    // its tab closed, one that was not keeps it for the user.
+    browser.command('switch', openA.page.id);
+    const keptOut = await post('read');
+    browser.endRun('run-a');
+    const letIn = await post('read');
+    browser.command('switch', shown);
+    browser.endRun('run-b', { close: true });
+    steps.runsEnd = keptOut.status === 409 && /belongs to an application/.test((await keptOut.json()).error) && letIn.status === 200
+      && !browser.state().tabs.some(tab => tab.id === openB.page.id) && browser.state().tabs.some(tab => tab.id === openA.page.id) && browser.state().runs.length === 1;
+    browser.endRun('run-a', { forgotten: true });
+    browser.command('close', openA.page.id);
     // 读岗位: for the assistant, Dayjob reads each job's own page in a working tab that is not on show, one after
     // another, and closes it afterwards; the page the assistant is on stays where it is. Nobody but the assistant
     // in the Dayjob window can ask for it.
@@ -2683,59 +2774,6 @@ async function smokeBrowser(token) {
     steps.planPicture = typeof planPainted === 'object' && planPainted.pw > 0.9 && planPainted.card > 0.9 && planPainted.city < 0.5 && planPainted.shotWidth * planPainted.shotHeight <= 1100000
       && planLook.value.note === 'The picture of the page is attached.' && !JSON.stringify(planLook.value).includes(planLook.image.data.slice(0, 40))
       && planAfterLook === '4111 1111 1111 1111|width:260px;height:40px;font-size:26px|0' && [planPwBefore, planPwBefore === 'null' ? '' : planPwBefore].includes(await planPwStyle()) || JSON.stringify({ planPainted, planAfterLook, planPwBefore, planPwAfter: await planPwStyle() });
-    // 遮挡 (desktop/page-overlays.cjs): what lies over a button is cleared the way a person clears it, and the click
-    // says so. A cookie banner's backdrop: the banner's "Reject all" (not "Accept all") is pressed.
-    const coverAt = start => pageAt(`${base}${start}`);
-    await call('open', { url: `${base}/cover-cookie` });
-    const coverCookie = await call('click', { ref: (await call('read')).elements.find(item => item.name === 'Next step').ref });
-    steps.coverCookie = (coverCookie.cleared || []).join('|') === 'cookie banner (“Reject all”)'
-      && (await coverAt('/cover-cookie').executeJavaScript("document.body.dataset.consent + '|' + document.getElementById('done').textContent")) === 'rejected|next';
-    // A chat box: its own close button; one drawn by another site is moved out of the way for the click and comes back.
-    await call('open', { url: `${base}/cover-chat` });
-    const coverChatRead = await call('read');
-    const coverLater = await call('click', { ref: coverChatRead.elements.find(item => item.name === 'Keep for later').ref });
-    const coverHelp = await call('click', { ref: coverChatRead.elements.find(item => item.name === 'Get help').ref });
-    steps.coverChat = (coverLater.cleared || []).join('|') === 'chat box (“Close”)' && (coverHelp.cleared || []).join('|') === 'chat box (moved out of the way for this click)'
-      && (await coverAt('/cover-chat').executeJavaScript("document.getElementById('later').textContent + '|' + document.getElementById('help').textContent + '|' + !document.querySelector('.intercom-lightweight-app') + '|' + getComputedStyle(document.getElementById('drift-widget-container')).visibility + '|' + document.querySelectorAll('[data-dayjob-aside]').length"))
-        === 'Kept|Helped|true|visible|0';
-    // A notice after "Apply" with only buttons in it: its "Not now". One with a field in it stays, and the click
-    // is refused with what covers it.
-    await call('open', { url: `${base}/cover-notice` });
-    const coverNotice = await call('read');
-    await call('click', { ref: coverNotice.elements.find(item => item.name === 'Apply').ref });
-    const coverOn = await call('click', { ref: coverNotice.elements.find(item => item.name === 'Continue to the form').ref });
-    steps.coverNotice = (coverOn.cleared || []).join('|') === 'a notice over the page (“Not now”)'
-      && (await coverAt('/cover-notice').executeJavaScript("document.body.dataset.alerts + '|' + document.getElementById('went').textContent")) === 'no|form';
-    await call('open', { url: `${base}/cover-notice?field=1` });
-    const coverForm = await call('read');
-    await call('click', { ref: coverForm.elements.find(item => item.name === 'Apply').ref });
-    const coverKept = await post('click', { ref: coverForm.elements.find(item => item.name === 'Continue to the form').ref });
-    const coverKeptSaid = (await coverKept.json()).error || '';
-    steps.coverFormKept = coverKept.status === 409 && /^e\d+ \(“Continue to the form”\) is covered by /.test(coverKeptSaid) && !/Dayjob cleared/.test(coverKeptSaid)
-      && (await coverAt('/cover-notice?field=1').executeJavaScript("Boolean(document.querySelector('[role=dialog] input')) + '|' + document.getElementById('went').textContent")) === 'true|';
-    // A dropdown that keeps its list open after a choice, in a dialog that closes on Escape: Dayjob closes the list
-    // before the call returns, without Escape; and a list the page left open over the next button is closed first.
-    await call('open', { url: `${base}/cover-list` });
-    const coverList = await call('read');
-    const coverTerm = coverList.elements.find(item => item.name === 'Start term').ref;
-    const coverChosen = await call('select', { ref: coverTerm, option: 'Spring 2027' });
-    const coverListState = () => coverAt('/cover-list').executeJavaScript("document.getElementById('closed').textContent + '|' + Boolean(document.querySelector('.sheet')) + '|' + document.querySelectorAll('#term-list').length + '|' + (document.getElementById('term-value') || {}).value + '|' + ((document.getElementById('more') || {}).textContent || '')");
-    steps.coverListClosed = coverChosen.selected.value === 'Spring 2027' && !coverChosen.selected.open && (await coverListState()) === '|true|0|Spring 2027|';
-    await call('click', { ref: coverTerm });
-    const coverAnother = await call('click', { ref: coverList.elements.find(item => item.name === 'Add another school').ref });
-    steps.coverListCleared = (coverAnother.cleared || []).join('|') === 'a list left open over it' && (await coverListState()) === '|true|0|Spring 2027|another';
-    // Out of view: under a bar over the middle of the window it is tried higher up; in a strip that scrolls sideways
-    // in a box that scrolls it is brought into view; in a box that cannot scroll the answer says so, and where.
-    await call('open', { url: `${base}/cover-scroll` });
-    const coverScroll = await call('read');
-    const coverRef = name => coverScroll.elements.find(item => item.name === name).ref;
-    const coverKeep = await call('click', { ref: coverRef('Keep this section') });
-    const coverSlot = await call('click', { ref: coverRef('Thursday 10:00') });
-    const coverFar = await post('click', { ref: coverRef('Hidden slide') });
-    const coverFarSaid = (await coverFar.json()).error || '';
-    steps.coverScroll = coverKeep.clicked.name === 'Keep this section' && coverSlot.clicked.name === 'Thursday 10:00'
-      && (await coverAt('/cover-scroll').executeJavaScript("document.getElementById('keep').textContent + '|' + document.getElementById('slot').textContent")) === 'Kept|Slot taken'
-      && coverFar.status === 409 && /not in view, and Dayjob could not scroll it into view inside div “First slide/.test(coverFarSaid) && !/covered by nothing/.test(coverFarSaid) || coverFarSaid;
     // 浏览器的位置: the browser is a page of its own. Until its key is chosen another page is on show and it works
     // unseen; chosen, it has the whole page. Only 切出 in its bar puts it at the side, beside the page (going to
     // another page leaves it there), and 收回 takes it back.
@@ -3154,32 +3192,79 @@ async function smokeBrowser(token) {
     steps.cardClosesOnStop = cardAsked && /declined/.test(cardStopSaid) && cardGone || JSON.stringify({ cardAsked, cardStopSaid, cardGone });
     steps.cardClosesOnSay = cardAskedAgain && /^Not done yet: the user wrote to you/.test(cardHeardSaid) && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
     steps.unreadNotSent = /have not read it yet/.test(cardUnread) && cardStill || JSON.stringify({ cardUnread, cardStill });
+  }
 
-    // 全部删除: every saved password goes, the vault password stays.
-    steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
+  const parts = { forms: formsSteps, accounts: accountsSteps, lists: listsSteps, assistant: assistantSteps };
+  try {
+    for (const name of families) {
+      const begun = Date.now();
+      // What a family changed of the profile and of the browser's switches is put back for the next one, which
+      // then starts as it would alone in a fresh profile.
+      const before = { applicant: service.repo.getSettings().applicant, switches: browser.state() };
+      await parts[name]();
+      service.repo.updateSettings({ applicant: before.applicant });
+      browser.setAutoSubmit(before.switches.autoSubmit);
+      browser.setAutoLogin(before.switches.autoLogin);
+      browser.setAutoTrack(before.switches.autoTrack);
+      browser.setAgentControl(before.switches.agentControl);
+      timings[name] = Date.now() - begun;
+    }
   } catch (error) {
     steps.error = error.message;
   } finally {
     site.close();
     embed.close();
   }
-  steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
-    'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
-    'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
-    'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
-    'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
-    'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
-    'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
-    'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
-    'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
-    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop',
-    'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
-    'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside',
-    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames',
-    'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill', 'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent'].every(step => steps[step] === true);
+  steps.ok = !steps.error && families.every(name => SMOKE_REQUIRED[name].every(step => steps[step] === true));
   return steps;
 }
+
+// The steps each family of the browser smoke must find true (see smokeBrowser). A step is required by one family
+// only, and tests/smoke-parts.test.mjs checks that none is lost.
+const SMOKE_REQUIRED = {
+  forms: [
+    'refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
+    'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld',
+    'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand',
+    'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached',
+    'letterSaved', 'assistantOnly', 'dialogRecorded', 'redrawn', 'autoRecorded', 'autoRecordedShown', 'userRecorded',
+    'askedWhichJob', 'namedRecorded', 'autoTrackSwitch', 'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered',
+    'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused', 'markedRead', 'markedFilled',
+    'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList',
+    'noSuchRow', 'typeahead', 'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint',
+    'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves', 'recordPdfs', 'recordByHand',
+    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill',
+    'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop',
+  ],
+  accounts: [
+    'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered', 'vaultNoSecrets', 'vaultKept',
+    'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded',
+    'autoRetried', 'autoTwoStep', 'vaultCleared', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName',
+    'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused',
+    'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried',
+    'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn',
+    'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
+    'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
+    'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
+  ],
+  lists: [
+    'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap',
+    'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft',
+    'workdayOptions', 'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss',
+    'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked', 'boxedTyped', 'boxedWeak',
+    'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'coverCookie', 'coverChat',
+    'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
+  ],
+  assistant: [
+    'assistantAsked', 'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman',
+    'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'jobsRead', 'jobsUnread',
+    'jobsTabGone', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'pageAtLaunch',
+    'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow',
+    'roomGrows', 'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady',
+    'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy',
+    'stoppedPageStill', 'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
+  ],
+};
 
 // The installed app finds a "9.9.9" release on a local feed (the installer
 // that was just built, under a newer version number), shows the round
@@ -3345,29 +3430,11 @@ async function smokeGuide(seenBefore) {
   return steps;
 }
 
-async function runSmoke() {
-  const started = Date.now();
-  const timings = {};
-  // The window opens in the language saved earlier, or on a first launch in the system's (Chinese on a Chinese
-  // system, English on any other), which it then saves.
-  const WORDS = { zh: ['主页', '今日岗位', '投递追踪', '搜索与公司'], en: ['Home', 'Today', 'Applications', 'Searches'] };
-  const shows = lang => `${JSON.stringify(WORDS[lang])}.every(item => document.body.innerText.includes(item)) && document.documentElement.lang === '${lang === 'en' ? 'en' : 'zh-CN'}'`;
-  // A freshly built app on a cold Windows runner can take over ten seconds to draw.
-  await until(() => window.webContents.executeJavaScript(`(${shows('zh')}) || (${shows('en')})`), 45000);
-  timings.ready = Date.now() - started;
-  const startedIn = await window.webContents.executeJavaScript(shows('en')) ? 'en' : 'zh';
+// The app part's steps before the browser's: the language the window opens in and the switch, the guide, the frame
+// and the screenshot.
+async function smokeOpening(startedIn, shows, started, timings) {
   const languageKept = await until(() => service.repo.languageChosen() && service.repo.getSettings().language === startedIn, 5000);
   const languageAtStart = { expected: smokeLanguage, startedIn, system: systemLanguage(), kept: languageKept, ok: startedIn === smokeLanguage && languageKept };
-  const renderer = await window.webContents.executeJavaScript(`(async () => ({
-    title: document.title,
-    content: document.body.innerText.slice(0, 2000),
-    info: await window.dayjobDesktop.getInfo(),
-    nodeUnavailable: typeof window.require === 'undefined' && typeof window.process === 'undefined',
-    bridgeMethods: Object.keys(window.dayjobDesktop),
-  }))()`);
-  const response = await fetch(`${origin}/api/bootstrap`);
-  const state = await response.json();
-  const rendererLoaded = WORDS[startedIn].every(item => renderer.content.includes(item));
   const guideSeenBefore = Boolean(await window.webContents.executeJavaScript("localStorage.getItem('dayjob-guide')"));
   // The switch is tried from whichever language the window opened in, and the run goes on in English.
   const flip = "document.querySelector('.language-toggle').click()";
@@ -3408,8 +3475,28 @@ async function runSmoke() {
   const screenshotPath = smokeOutput.replace(/\.json$/i, '') + '.png';
   fs.writeFileSync(screenshotPath, (await window.webContents.capturePage()).toPNG());
   timings.english = Date.now() - started;
-  const browserCheck = await smokeBrowser(state.csrfToken);
-  timings.browser = Date.now() - started;
+  return { languageAtStart, english, englishTitle, languageSaved, languageSavedAs, openingClosed, frame: frameCheck, guide: guideCheck, screenshotPath };
+}
+
+// A part of the browser's alone: the window brought to where the app part leaves it (English, the opening over, the
+// guide sent away with "Not now"), with none of it checked here.
+async function smokeSettle(startedIn, shows) {
+  const run = code => window.webContents.executeJavaScript(code);
+  if (startedIn !== 'en') {
+    await run("document.querySelector('.language-toggle').click()");
+    if (!await until(() => run(shows('en')), 5000)) throw new Error('The window did not turn to English.');
+  }
+  await run('document.getAnimations().forEach(animation => { try { animation.finish(); } catch { /* one that never ends */ } }); new Promise(resolve => setTimeout(resolve, 100))');
+  await until(() => run("!document.querySelector('.opening')"), 3000);
+  if (await until(() => run("Boolean(document.querySelector('.guide-card.intro.placed'))"), 10000)) {
+    await run("document.querySelector('.guide-foot .button:not(.primary)').click()");
+    await until(() => run("!document.querySelector('.guide')"), 5000);
+  }
+  return {};
+}
+
+// The app part's steps after the browser's: the update, music, the JobSpy inside the app, and closing the window.
+async function smokeClosing(started, timings) {
   const updateCheck = await smokeUpdate();
   timings.update = Date.now() - started;
   const musicCheck = await nowPlaying.probe();
@@ -3432,11 +3519,46 @@ async function runSmoke() {
   window.close();
   await new Promise(resolve => setTimeout(resolve, 300));
   const closeKeepsRunning = !window.isDestroyed();
-  const ok = response.ok && Boolean(state.csrfToken) && rendererLoaded && languageAtStart.ok && english && languageSaved && renderer.nodeUnavailable && Boolean(renderer.info.dataPath)
-    && openingClosed && frameCheck.ok && guideCheck.ok && browserCheck.ok && updateCheck.ok && musicCheck.ok && jobspy.ok && closeKeepsRunning;
-  fs.writeFileSync(smokeOutput, JSON.stringify({ ok, origin, rendererLoaded, languageAtStart, english, englishTitle, languageSaved, languageSavedAs, openingClosed, frame: frameCheck, guide: guideCheck, browser: browserCheck, update: updateCheck, music: musicCheck, jobspy, closeKeepsRunning, ...renderer, screenshotPath, trayAvailable: Boolean(tray),
+  return { update: updateCheck, music: musicCheck, jobspy, closeKeepsRunning };
+}
+
+async function runSmoke() {
+  const started = Date.now();
+  const timings = {};
+  // The part asked for with --smoke-part, or all of them.
+  const appSteps = !smokePart || smokePart === 'app';
+  const families = smokePart ? SMOKE_FAMILIES.filter(name => name === smokePart) : SMOKE_FAMILIES;
+  // The window opens in the language saved earlier, or on a first launch in the system's (Chinese on a Chinese
+  // system, English on any other), which it then saves.
+  const WORDS = { zh: ['主页', '今日岗位', '投递追踪', '搜索与公司'], en: ['Home', 'Today', 'Applications', 'Searches'] };
+  const shows = lang => `${JSON.stringify(WORDS[lang])}.every(item => document.body.innerText.includes(item)) && document.documentElement.lang === '${lang === 'en' ? 'en' : 'zh-CN'}'`;
+  // A freshly built app on a cold Windows runner can take over ten seconds to draw.
+  await until(() => window.webContents.executeJavaScript(`(${shows('zh')}) || (${shows('en')})`), 45000);
+  timings.ready = Date.now() - started;
+  const startedIn = await window.webContents.executeJavaScript(shows('en')) ? 'en' : 'zh';
+  const renderer = await window.webContents.executeJavaScript(`(async () => ({
+    title: document.title,
+    content: document.body.innerText.slice(0, 2000),
+    info: await window.dayjobDesktop.getInfo(),
+    nodeUnavailable: typeof window.require === 'undefined' && typeof window.process === 'undefined',
+    bridgeMethods: Object.keys(window.dayjobDesktop),
+  }))()`);
+  const response = await fetch(`${origin}/api/bootstrap`);
+  const state = await response.json();
+  const rendererLoaded = WORDS[startedIn].every(item => renderer.content.includes(item));
+  const opening = appSteps ? await smokeOpening(startedIn, shows, started, timings) : await smokeSettle(startedIn, shows);
+  const browserCheck = families.length ? await smokeBrowser(state.csrfToken, families, timings) : null;
+  if (browserCheck) timings.browser = Date.now() - started;
+  const closing = appSteps ? await smokeClosing(started, timings) : {};
+  const ok = response.ok && Boolean(state.csrfToken) && rendererLoaded && renderer.nodeUnavailable && Boolean(renderer.info.dataPath)
+    && (!appSteps || (opening.languageAtStart.ok && opening.english && opening.languageSaved && opening.openingClosed && opening.frame.ok && opening.guide.ok
+      && closing.update.ok && closing.music.ok && closing.jobspy.ok && closing.closeKeepsRunning))
+    && (!browserCheck || browserCheck.ok);
+  fs.writeFileSync(smokeOutput, JSON.stringify({ ok, part: smokePart || 'all', origin, rendererLoaded, ...opening, browser: browserCheck || undefined, ...closing, ...renderer, trayAvailable: Boolean(tray),
     windowSecurity: window.webContents.getLastWebPreferences(), version: app.getVersion(), executable: process.execPath, timings, log: smokeLog }, null, 2));
   if (!ok) throw Object.assign(new Error('Desktop smoke assertions failed.'), { reported: true });
+  // A part with no app steps ends here: closing the window with "keep running" off is the app part's check.
+  if (!appSteps) { app.quit(); return; }
   // With "keep running" turned off, closing the window quits Dayjob: the
   // build check fails if the app is still running after this.
   const off = await fetch(`${origin}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': state.csrfToken },
