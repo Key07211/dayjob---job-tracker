@@ -68,7 +68,10 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     createdBy: row.created_by, builtin: row.builtin || null, lastRunAt: row.last_run_at, lastResult: json(row.last_result, null),
     nextRunAt: row.enabled ? row.next_run_at : null, createdAt: row.created_at, updatedAt: row.updated_at,
     running: current?.id === row.id, queued: queue.some(item => item.id === row.id),
+    // The status check is the assistant; a search scores what it finds with the AI unless scoring waits to be asked.
+    usesAllowance: row.kind === 'status_check' || (row.kind === 'search' && scoresBySelf()),
   });
+  const scoresBySelf = () => { try { return repo.getSettings().ai?.scoreMode !== 'manual'; } catch { return true; } };
   const rowOf = id => q('SELECT * FROM schedules WHERE id = ?').get(id);
   const rows = () => q("SELECT * FROM schedules ORDER BY builtin IS NULL, CASE builtin WHEN 'search' THEN 0 WHEN 'posting_check' THEN 1 ELSE 2 END, created_at, rowid").all();
   const nextFor = (rule, lastDueAt) => nextRun(rule, { after: now(), lastRunAt: lastDueAt || null });
@@ -87,12 +90,18 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       { builtin: 'posting_check', enabled: settings.tracking?.checkClosed !== false, options: validateOptions('posting_check', {}), last: lastTracking },
       { builtin: 'status_check', enabled: statusOn, options: { atStart: true }, last: lastCheck?.at || null },
     ];
+    // The next run counts from the last one the old setting made, so a run the old Dayjob still owed (yesterday's
+    // done, today's time passed while it was closed) is made up by the ordinary catch-up on the day of the upgrade.
+    // The status check runs once a day after the start as before; a new installation counts from now.
+    const seedNext = item => (item.last && !item.options.atStart
+      ? nextRun(rule, { after: new Date(item.last), lastRunAt: item.last })
+      : nextFor(rule, item.last));
     const at = iso();
     for (const item of seeds) {
       if (q('SELECT 1 FROM schedules WHERE builtin = ?').get(item.builtin)) continue;
       q(`INSERT INTO schedules (id, kind, name, rule, options, enabled, created_by, builtin, last_run_at, last_due_at, next_run_at, created_at, updated_at)
         VALUES (?, ?, '', ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?)`).run(randomUUID(), item.builtin, JSON.stringify(rule), JSON.stringify(item.options), item.enabled ? 1 : 0,
-        item.builtin, item.last, item.last, nextFor(rule, item.last), at, at);
+        item.builtin, item.last, item.last, seedNext(item), at, at);
     }
   }
   seed();
@@ -131,10 +140,16 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     return name.trim().slice(0, 80);
   };
 
+  // A one-time rule is set for a time still to come; one that came due while Dayjob was closed is caught up in tick().
+  const ahead = clean => {
+    if (clean.kind === 'once' && Date.parse(nextRun(clean, {})) <= now().getTime()) throw new HttpError(400, 'The time to run once has already passed.');
+    return clean;
+  };
+
   function create({ kind, name, rule, options, enabled = true, createdBy = 'user' } = {}) {
     if (!ADDABLE.includes(kind)) throw new HttpError(400, `A schedule can search or check postings: kind must be one of ${ADDABLE.join(', ')}.`);
     if (!['user', 'assistant'].includes(createdBy)) throw new HttpError(400, 'createdBy must be user or assistant.');
-    const clean = validateRule(rule);
+    const clean = ahead(validateRule(rule));
     const opts = validateOptions(kind, options ?? {});
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
     const id = randomUUID();
@@ -153,6 +168,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     const row = found(id);
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new HttpError(400, 'The request body must be an object.');
     const rule = patch.rule === undefined ? json(row.rule, null) : validateRule(patch.rule);
+    if (patch.rule !== undefined && JSON.stringify(rule) !== row.rule) ahead(rule);
     let options = json(row.options, {});
     if (patch.options !== undefined) options = validateOptions(row.kind, { ...options, ...patch.options });
     // A status check given a time of its own no longer runs when Dayjob starts.
@@ -164,7 +180,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     const ruleChanged = patch.rule !== undefined && JSON.stringify(rule) !== row.rule;
     let next = row.next_run_at;
     if (!enabled) next = null;
-    else if (resumed && rule.kind === 'every') next = new Date(now().getTime() + rule.hours * 3600e3).toISOString();
+    else if (resumed && rule.kind === 'every') next = nextFor(rule, null);
     else if (resumed || ruleChanged || !next) next = nextFor(rule, row.last_due_at);
     q('UPDATE schedules SET name = ?, rule = ?, options = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?')
       .run(name, JSON.stringify(rule), JSON.stringify(options), enabled ? 1 : 0, next, iso(), id);

@@ -130,6 +130,7 @@ const EXACT = {
   'enabled must be true or false.': '开关只能是开或关。',
   'There can be at most 20 schedules. Remove one first.': '最多 20 个定时。请先移除一个。',
   'This schedule came with Dayjob: it can be paused, not removed.': '这个定时是 Dayjob 自带的，只能暂停，不能移除。',
+  'The time to run once has already passed.': '这个一次性定时的时间已经过了。',
   'The name must be text.': '名称只能是文字。',
   'The request body must be an object.': '请求的格式不对，请更新 Dayjob。',
   // What the Dayjob browser answers the assistant with; the commoner ones.

@@ -37,7 +37,10 @@ const whenText = (value, t) => {
   const day = date.toDateString() === new Date().toDateString() ? t('今天', 'today') : date.toDateString() === tomorrow.toDateString() ? t('明天', 'tomorrow') : formatDay(value);
   return `${day} ${clock(value)}`;
 };
-const today = () => { const date = new Date(); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`; };
+const dayText = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+const today = () => dayText(new Date());
+// A new one-time rule starts on tomorrow: its time has to be ahead when it is saved.
+const nextDay = () => { const date = new Date(); date.setDate(date.getDate() + 1); return dayText(date); };
 const RULE_KINDS = [['daily', ['每天', 'Every day']], ['weekdays', ['每周某几天', 'Some days of the week']], ['every', ['每隔几小时', 'Every few hours']], ['once', ['某天一次', 'Once']]];
 const DAYS = [[1, ['一', 'Mon']], [2, ['二', 'Tue']], [3, ['三', 'Wed']], [4, ['四', 'Thu']], [5, ['五', 'Fri']], [6, ['六', 'Sat']], [7, ['日', 'Sun']]];
 const HOURS = [1, 2, 3, 4, 6, 8, 12, 24];
@@ -48,7 +51,7 @@ const draftOf = rule => ({
   time: rule?.time || '09:00',
   days: rule?.days || [1, 2, 3, 4, 5],
   hours: rule?.hours || 6,
-  date: rule?.at ? rule.at.slice(0, 10) : today(),
+  date: rule?.at ? rule.at.slice(0, 10) : nextDay(),
   at: rule?.at ? rule.at.slice(11) : '09:00',
 });
 const ruleOf = draft => ({ daily: { kind: 'daily', time: draft.time }, weekdays: { kind: 'weekdays', days: draft.days, time: draft.time },
@@ -89,8 +92,8 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
             <Select value={kind} onChange={event => setKind(event.target.value)} name="kind" data-pick="kind">
               {['posting_check', 'search'].map(item => <option key={item} value={item}>{t(...KIND_NAMES[item])}</option>)}
             </Select>
-            <Tip>{t('岗位还在吗：去招聘网站看收藏和投递的岗位是否已经下线，不用 AI，不花额度。每日抓取：按“搜索与公司”里的搜索抓新岗位并打分。',
-              'Are the jobs still open: asks the job sites whether saved and applied jobs have been taken down, with no AI and no allowance spent. Daily search: looks for new jobs with your searches under Searches, and scores them.')}</Tip>
+            <Tip>{t('岗位还在吗：去招聘网站看收藏和投递的岗位是否已经下线，不用 AI，不花额度。每日抓取：按“搜索与公司”里的搜索抓新岗位并打分；打分用“简历与 AI”里设的 AI，会消耗额度（打分设为“只在我点的时候打分”则不会）。',
+              'Are the jobs still open: asks the job sites whether saved and applied jobs have been taken down, with no AI and no allowance spent. Daily search: looks for new jobs with your searches under Searches, and scores them; scoring uses the AI set under Resume & AI and spends your allowance (unless scoring is set to “Only when I ask”).')}</Tip>
           </label>
         )}
         <label>{t('名称（可选）', 'Name (optional)')}<input name="name" value={name} onChange={event => setName(event.target.value)} maxLength={80} placeholder={t(...(KIND_NAMES[initial?.kind || kind] || KIND_NAMES.posting_check))} /></label>
@@ -202,7 +205,7 @@ export function SchedulesView({ setView, dataVersion }) {
                   <span className="chips">
                     {item.builtin ? <em>{t('Dayjob 自带', 'Came with Dayjob')}</em> : null}
                     {item.createdBy === 'assistant' ? <em>{t('由助手创建', 'Made by the assistant')}</em> : null}
-                    {item.kind === 'status_check' ? <em className="costs">{t('会消耗额度', 'Uses your allowance')}</em> : null}
+                    {item.usesAllowance ? <em className="costs">{t('会消耗额度', 'Uses your allowance')}</em> : null}
                   </span>
                   <small className="schedule-times">
                     {item.running ? t('正在运行', 'Running now') : item.queued ? t('排队中', 'Waiting its turn')

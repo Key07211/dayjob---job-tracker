@@ -49,5 +49,6 @@ export function resultText(result, lang = 'zh') {
   if (result.newCount !== undefined) parts.push(pick(lang, `新岗位 ${result.newCount} 个`, `${result.newCount} new`));
   if (result.changes !== undefined && !result.nothing) parts.push(pick(lang, `更新 ${result.changes} 处`, `${result.changes} updated`));
   if (result.nothing) parts.push(pick(lang, '没有要查的申请', 'no applications to check'));
+  if (result.stillRunning) parts.push(pick(lang, '检查仍在后台进行，可以在申请状态检查卡片上停止', 'the check goes on in the background; its card can stop it'));
   return parts.join(pick(lang, '，', ', '));
 }

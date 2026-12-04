@@ -42,6 +42,9 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+// How long the 定时 queue waits for a status check before going on without it (see kinds.status_check).
+const STATUS_CHECK_HOLD_MS = 30 * 60 * 1000;
+
 export const DEFAULT_PORT = 4318;
 
 const flag = value => value === '1' || value === 'true';
@@ -612,16 +615,21 @@ export async function createApp(options = {}) {
             ...(found.warnings.length ? { warnings: found.warnings.slice(0, 3) } : {}) };
         },
       },
-      // The assistant's check, once a day whoever started it: it runs in the background until it ends.
+      // The assistant's check, once a day whoever started it: it runs in the background until it ends. Nothing else
+      // bounds how long that is (Claude Code's quiet watch only ends one that says nothing for 4 minutes, and it
+      // stands still while a tool of Dayjob's runs), so the queue waits for it at most statusCheckHoldMs: after that
+      // the run is put down as still going and the queue goes on; the check itself goes on and its card can stop it.
       status_check: {
         doneToday: () => assistant.checks.last()?.day === localDay(now()),
         async run({ trigger, signal }) {
           const begun = assistant.startCheck({ trigger: trigger === 'manual' ? 'manual' : 'start' });
           const stopIt = () => assistant.stopCheck();
           signal.addEventListener('abort', stopIt, { once: true });
+          const until = Date.now() + (options.statusCheckHoldMs ?? STATUS_CHECK_HOLD_MS);
           try {
-            while (assistant.checkView().running) await new Promise(resolve => setTimeout(resolve, 100));
+            while (assistant.checkView().running && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 100));
           } finally { signal.removeEventListener('abort', stopIt); }
+          if (assistant.checkView().running && !signal.aborted) return { state: 'done', stillRunning: true };
           const last = assistant.checks.last();
           if (begun.started === false) return { state: 'done', changes: 0, nothing: true };
           return { state: ['failed', 'stopped'].includes(last?.state) ? last.state : 'done', changes: last?.changes?.length || 0, ...(last?.error ? { error: String(last.error).slice(0, 300) } : {}) };

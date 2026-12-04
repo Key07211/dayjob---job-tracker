@@ -229,14 +229,14 @@ function fakeBrowser() {
     },
     endRun(key, options = {}) { ended.push({ key, ...options }); } };
 }
-async function start({ browser = fakeBrowser(), servers, now, checkTimes } = {}) {
+async function start({ browser = fakeBrowser(), servers, now, checkTimes, holdMs } = {}) {
   const engine = staged('claude-cli', servers === undefined ? {} : { servers });
   const api = staged('anthropic-api');
   const notes = [];
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: item => notes.push(item), log: () => {}, ...(now ? { now } : {}),
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
-    assistantEngines: { 'claude-cli': engine, 'anthropic-api': api }, ...(browser ? { browser } : {}) });
+    assistantEngines: { 'claude-cli': engine, 'anthropic-api': api }, ...(browser ? { browser } : {}), ...(holdMs ? { statusCheckHoldMs: holdMs } : {}) });
   const url = await app.listen(0);
   // The app starts this watch itself when it starts its daily search; here only the watch is wanted.
   // Since 0.64.0 the check runs from its schedule on the 定时 page (jobs/schedules.mjs).
@@ -449,6 +449,24 @@ test('the check runs by itself once a day, a little after Dayjob starts, and can
   await until(() => engine.seen.length === 3, 'the third day\'s check');
   await over();
   assert.deepEqual(notes.map(note => [note.kind, note.title]), [['error', '申请状态检查没有完成']]);
+});
+
+test('a status check that goes on and on holds the other schedules only so long; it goes on in the background', async t => {
+  const { app, apply, view, until, engine } = await start({ holdMs: 150 });
+  t.after(() => app.close());
+  apply('Northwind', 'Data Analyst', 'https://northwind.wd5.myworkdayjobs.com/careers/job/1');
+  engine.plan = () => [{ wait: 'hold' }, { say: 'Nothing new.' }];
+  const check = app.schedules.builtin('status_check');
+  const behind = app.schedules.create({ kind: 'posting_check', rule: { kind: 'daily', time: '09:00' } });
+  app.schedules.runNow(check.id);
+  app.schedules.runNow(behind.id);
+  await until(() => engine.waiting('hold'), 'the check waiting');
+  await until(() => app.schedules.get(behind.id).lastResult, 'the schedule behind it');
+  assert.deepEqual(app.schedules.get(check.id).lastResult.stillRunning, true);
+  assert.ok((await view()).running, 'the check itself was not stopped');
+  engine.open('hold');
+  await until(async () => !(await view()).running, 'the end of the check');
+  assert.equal((await view()).last.state, 'done');
 });
 
 test('a check stopped with the stop button of its conversation ends within a second or two, even with a page look that never comes back', async t => {

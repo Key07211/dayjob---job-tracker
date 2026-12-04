@@ -60,7 +60,8 @@ export function nextRun(rule, { after, lastRunAt = null } = {}) {
   const last = lastRunAt ? new Date(lastRunAt) : null;
   if (rule.kind === 'once') return last ? null : localDate(LOCAL_AT.exec(rule.at)).toISOString();
   if (rule.kind === 'every') {
-    if (!last) return new Date(after).toISOString();
+    // Never run: one interval after now, so that saving (or resuming) a schedule does not run it; "Run now" does.
+    if (!last) return new Date(new Date(after).getTime() + rule.hours * HOUR).toISOString();
     return new Date(last.getTime() + rule.hours * HOUR).toISOString();
   }
   const days = rule.kind === 'daily' ? [1, 2, 3, 4, 5, 6, 7] : rule.days;

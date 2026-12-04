@@ -58,7 +58,7 @@ test('a weekday rule runs on its days only, across the week', () => {
 test('an every-N-hours rule counts from its last run, and a one-time rule runs once', () => {
   const every = { kind: 'every', hours: 6 };
   const now = local(2026, 9, 21, 10, 0);
-  assert.equal(at(every, now), now.toISOString(), 'never run: now');
+  assert.equal(at(every, now), local(2026, 9, 21, 16, 0).toISOString(), 'never run: one interval from now (saving does not run it)');
   assert.equal(at(every, now, local(2026, 9, 21, 7, 0).toISOString()), local(2026, 9, 21, 13, 0).toISOString());
   // Over the night the clocks go back, six hours are six hours.
   assert.equal(at({ kind: 'every', hours: 1 }, local(2026, 10, 1, 0, 0), '2026-11-01T08:30:00.000Z'), '2026-11-01T09:30:00.000Z');
@@ -191,7 +191,10 @@ test('a run missed while Dayjob was closed runs once, and a one-time rule a day 
   const { schedules, runs, tick, repo } = center({ now, settings: { schedule: { enabled: false }, tracking: { checkClosed: false } } });
   const every = userCheck(schedules, { kind: 'every', hours: 2 });
   await tick();
-  assert.deepEqual(runs.map(run => run.trigger), ['schedule'], 'every 2 hours, never run: now');
+  assert.deepEqual(runs, [], 'saved is not run: every 2 hours runs first two hours later');
+  now.advance(2 * HOUR);
+  await tick();
+  assert.deepEqual(runs.map(run => run.trigger), ['schedule']);
   // Closed for a day and a half: one run when it is open again, not eighteen.
   now.advance(36 * HOUR);
   await tick();
@@ -201,20 +204,85 @@ test('a run missed while Dayjob was closed runs once, and a one-time rule a day 
 
   // A daily one whose time is later today waits for it instead of catching up yesterday's.
   const daily = userCheck(schedules, { kind: 'daily', time: '20:00' });
+  // One-time rules are saved while their time is ahead; Dayjob is then closed past them.
+  const soon = userCheck(schedules, { kind: 'once', at: '2026-10-24T08:00' });
+  const gone = userCheck(schedules, { kind: 'once', at: '2026-10-23T08:00' });
   now.set(local(2026, 9, 24, 9, 0));
   await tick();
   assert.equal(runs.filter(run => run.id === daily.id).length, 0);
   assert.equal(schedules.get(daily.id).nextRunAt, local(2026, 9, 24, 20, 0).toISOString());
-
-  const soon = userCheck(schedules, { kind: 'once', at: '2026-10-24T08:00' });
-  const gone = userCheck(schedules, { kind: 'once', at: '2026-10-22T08:00' });
-  await tick();
   assert.equal(runs.filter(run => run.id === soon.id).length, 1, 'an hour late: runs');
-  assert.equal(runs.filter(run => run.id === gone.id).length, 0, 'two days late: does not');
+  assert.equal(runs.filter(run => run.id === gone.id).length, 0, 'a day and an hour late: does not');
   assert.equal(schedules.get(gone.id).lastResult.state, 'missed');
   assert.equal(schedules.get(gone.id).nextRunAt, null);
   assert.equal(schedules.get(soon.id).nextRunAt, null, 'a one-time rule that ran does not come back');
   void repo;
+});
+
+test('saving a schedule does not run it: an every-N-hours rule first runs one interval later', async () => {
+  // A search scores what it finds with the model: it runs because of its rule or "Run now", never because it was saved.
+  const now = clock(local(2026, 9, 21, 10, 0));
+  const { schedules, runs, tick } = center({ now, settings: { schedule: { enabled: false }, tracking: { checkClosed: false } } });
+  const search = schedules.create({ kind: 'search', rule: { kind: 'every', hours: 6 } });
+  const check = userCheck(schedules, { kind: 'every', hours: 1 });
+  await tick();
+  assert.deepEqual(runs, []);
+  assert.equal(schedules.get(search.id).nextRunAt, local(2026, 9, 21, 16, 0).toISOString());
+  assert.equal(schedules.get(check.id).nextRunAt, local(2026, 9, 21, 11, 0).toISOString());
+  // Changed to every N hours later on, before it ever ran: the same.
+  const daily = userCheck(schedules, { kind: 'daily', time: '22:00' });
+  schedules.update(daily.id, { rule: { kind: 'every', hours: 3 } });
+  await tick();
+  assert.deepEqual(runs, []);
+  assert.equal(schedules.get(daily.id).nextRunAt, local(2026, 9, 21, 13, 0).toISOString());
+});
+
+test('the day of the upgrade: a run the old Dayjob still owed today is made up once, and one made today is not made again', async () => {
+  // The last search and posting check were yesterday 08:30; the new version starts today at 14:00.
+  const yesterday = local(2026, 9, 20, 8, 30).toISOString();
+  const owed = center({ now: clock(local(2026, 9, 21, 14, 0)), settings: { schedule: { enabled: true, time: '08:30' }, tracking: { checkClosed: true } },
+    meta: { lastDailyRun: { day: '2026-10-20', startedAt: yesterday }, lastTracking: { at: yesterday } } });
+  await owed.tick();
+  await owed.tick();
+  assert.deepEqual(owed.runs.map(run => `${run.kind}:${run.trigger}`), ['search:catch-up', 'posting_check:catch-up'], 'as the old scheduler did at its next start, once');
+  assert.equal(owed.schedules.builtin('search').nextRunAt, local(2026, 9, 22, 8, 30).toISOString());
+  assert.equal(owed.schedules.builtin('posting_check').nextRunAt, local(2026, 9, 22, 8, 30).toISOString());
+
+  const today = local(2026, 9, 21, 8, 30).toISOString();
+  const done = center({ now: clock(local(2026, 9, 21, 14, 0)), settings: { schedule: { enabled: true, time: '08:30' }, tracking: { checkClosed: true } },
+    meta: { lastDailyRun: { day: '2026-10-21', startedAt: today }, lastTracking: { at: today } } });
+  await done.tick();
+  assert.deepEqual(done.runs, []);
+  assert.equal(done.schedules.builtin('search').nextRunAt, local(2026, 9, 22, 8, 30).toISOString());
+
+  // A new installation (nothing run yet) counts from now: today's time when it is still ahead.
+  const fresh = center({ now: clock(local(2026, 9, 21, 7, 0)), settings: { schedule: { enabled: true, time: '08:30' } } });
+  await fresh.tick();
+  assert.deepEqual(fresh.runs, []);
+  assert.equal(fresh.schedules.builtin('search').nextRunAt, local(2026, 9, 21, 8, 30).toISOString());
+});
+
+test('a search schedule says it uses the allowance unless scoring waits to be asked; a posting check never does', () => {
+  const { schedules, repo } = center({ meta: { statusCheck: { enabled: true } } });
+  const uses = () => Object.fromEntries(schedules.list().map(item => [item.builtin, item.usesAllowance]));
+  assert.deepEqual(uses(), { search: true, posting_check: false, status_check: true });
+  repo.updateSettings({ ai: { scoreMode: 'manual' } });
+  assert.deepEqual(uses(), { search: false, posting_check: false, status_check: true });
+  repo.updateSettings({ ai: { scoreMode: 'saved' } });
+  assert.equal(schedules.create({ kind: 'search', rule: { kind: 'every', hours: 4 } }).usesAllowance, true, 'one you add too');
+});
+
+test('a one-time rule whose time has passed is refused when it is saved or changed to', () => {
+  const now = clock(local(2026, 9, 21, 10, 0));
+  const { schedules } = center({ now });
+  const passed = error => error.status === 400 && /already passed/.test(error.message);
+  assert.throws(() => userCheck(schedules, { kind: 'once', at: '2026-10-21T09:59' }), passed);
+  assert.throws(() => userCheck(schedules, { kind: 'once', at: '2026-10-21T10:00' }), passed, 'now is not ahead');
+  const later = userCheck(schedules, { kind: 'once', at: '2026-10-21T18:00' });
+  assert.throws(() => schedules.update(later.id, { rule: { kind: 'once', at: '2026-10-20T18:00' } }), passed);
+  // Its time passing while it waits is not a reason to refuse a change of something else.
+  now.set(local(2026, 9, 21, 19, 0));
+  assert.equal(schedules.update(later.id, { name: 'renamed' }).name, 'renamed');
 });
 
 test('a schedule never runs beside itself; those due together run one after another; run now, stop, pause and resume', async () => {
@@ -494,9 +562,10 @@ test('the new English errors have Chinese for the window', async () => {
   catchIt(() => schedules.create({ kind: 'posting_check', rule: { kind: 'daily', time: '09:00' }, name: 7 }));
   catchIt(() => schedules.remove(schedules.builtin('search').id));
   catchIt(() => schedules.update('nothing', {}));
+  catchIt(() => userCheck(schedules, { kind: 'once', at: '2026-10-20T08:00' }));
   for (let index = schedules.list().length; index < MAX_SCHEDULES; index += 1) userCheck(schedules, { kind: 'every', hours: 24 });
   catchIt(() => userCheck(schedules, { kind: 'every', hours: 24 }));
-  assert.equal(errors.length, 16);
+  assert.equal(errors.length, 17);
   for (const message of [...errors, 'Schedule not found.']) {
     const shown = serverText(message);
     assert.notEqual(shown, message, message);
