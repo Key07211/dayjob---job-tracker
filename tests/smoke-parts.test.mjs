@@ -5,7 +5,8 @@ import fs from 'node:fs';
 // 冒烟分组: the built-in browser's smoke runs in families (desktop/main.cjs, smokeBrowser), each alone in a process of
 // its own on the build machine (scripts/verify-windows-build.ps1, --smoke-part). Splitting it loses no step: every step
 // the one smoke required is required by exactly one family, and set in that family's own steps.
-const source = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+// Line ends as git checks the file out (CRLF on Windows) do not matter.
+const source = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 // What the one browser smoke required before it was split (desktop/main.cjs at 93afaa1).
 const REQUIRED_BEFORE = [
