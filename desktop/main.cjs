@@ -3223,18 +3223,20 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
 // only, and tests/smoke-parts.test.mjs checks that none is lost.
 const SMOKE_REQUIRED = {
   forms: [
-    'refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
-    'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld',
-    'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand',
-    'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached',
-    'letterSaved', 'assistantOnly', 'dialogRecorded', 'redrawn', 'autoRecorded', 'autoRecordedShown', 'userRecorded',
-    'askedWhichJob', 'namedRecorded', 'autoTrackSwitch', 'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered',
+    'tabsBack', 'tabWoke', 'tabsKept', 'tabsClosed', 'refusesDayjob', 'opened', 'jobPosting', 'typed', 'redrawn',
+    'selected', 'askedFirst', 'submitted', 'screenshot', 'autofilled', 'autofillRepeat', 'autoSubmitted',
+    'autoRecorded', 'autoRecordedShown', 'recordPdfs', 'userRecorded', 'recordByHand', 'askedWhichJob',
+    'namedRecorded', 'dialogRecorded', 'autoTrackSwitch', 'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered',
     'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused', 'markedRead', 'markedFilled',
     'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList',
     'noSuchRow', 'typeahead', 'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint',
-    'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves', 'recordPdfs', 'recordByHand',
-    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill',
-    'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop',
+    'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves', 'autoAllowed',
+    'resumeUploaded', 'resumeOnce', 'letterAttached', 'letterSaved', 'assistantOnly', 'fileDialogHeld',
+    'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'transcriptsKept', 'resumeUnderLine',
+    'transcriptUploaded', 'trapLeftEmpty', 'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick',
+    'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop', 'uploadByChooser',
+    'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared',
+    'transcriptsGone',
   ],
   accounts: [
     'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered', 'vaultNoSecrets', 'vaultKept',
@@ -3258,11 +3260,12 @@ const SMOKE_REQUIRED = {
   assistant: [
     'assistantAsked', 'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman',
     'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'jobsRead', 'jobsUnread',
-    'jobsTabGone', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'pageAtLaunch',
-    'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow',
-    'roomGrows', 'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady',
-    'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy',
-    'stoppedPageStill', 'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
+    'jobsTabGone', 'handshakeRead', 'handshakeListLeft', 'handshakeHardFold', 'handshakeGate', 'handshakeHere',
+    'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'pageAtLaunch', 'pageDocks',
+    'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows',
+    'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady',
+    'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
+    'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
   ],
 };
 

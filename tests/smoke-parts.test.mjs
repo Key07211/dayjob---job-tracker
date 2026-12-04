@@ -44,12 +44,10 @@ const REQUIRED_BEFORE = [
   'stopMidTool', 'sayWhileBusy', 'stoppedPageStill', 'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',,
 ];
 
-// Steps that only inform: written to the report, never required. Some of these hold true or false and were not
-// required before the split either.
+// Steps that only inform: written to the report, never required. Only what is not a yes or no (the keys Autofill
+// filled, a time, what was left); every step that is true or false is required by its family.
 const INFORM = [
-  'tabsBack', 'tabWoke', 'tabsKept', 'tabsClosed', 'autofillKeys', 'transcriptsKept', 'resumeUnderLine',
-  'transcriptUploaded', 'trapLeftEmpty', 'shadowMs', 'transcriptsGone', 'boxedAutofillKeys', 'boxedAutofillLeft',
-  'handshakeRead', 'handshakeListLeft', 'handshakeHardFold', 'handshakeGate', 'handshakeHere',,
+  'autofillKeys', 'shadowMs', 'boxedAutofillKeys', 'boxedAutofillLeft',
 ];
 
 const literal = (name, open, close) => {
