@@ -155,14 +155,15 @@ test('the old settings become three schedules once, with the same switches, and 
 
 test('the schedules are kept: opened again, the database has the same three and nothing doubles', t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-schedules-'));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  let second = null;
+  // Close before removing: Windows will not remove a folder whose database is still open.
+  t.after(async () => { try { await second?.close(); } finally { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } });
   return (async () => {
     const first = await createApp({ dataDir, startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, detectJobspy: async () => ({ available: false }) });
     first.schedules.update(first.schedules.builtin('search').id, { rule: { kind: 'weekdays', days: [1, 2, 3, 4, 5], time: '09:10' } });
     first.repo.updateSettings({ schedule: { time: '05:00' } });
     await first.close();
-    const second = await createApp({ dataDir, startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, detectJobspy: async () => ({ available: false }) });
-    t.after(() => second.close());
+    second = await createApp({ dataDir, startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, detectJobspy: async () => ({ available: false }) });
     assert.equal(second.schedules.list().length, 3);
     assert.deepEqual(second.schedules.builtin('search').rule, { kind: 'weekdays', days: [1, 2, 3, 4, 5], time: '09:10' }, 'the table, not the old setting');
   })();
