@@ -886,8 +886,13 @@ const imagesOnly = accept => Boolean(accept) && accept.split(',').every(item => 
 // autocomplete your application", "Apply with resume", "Import your CV"), beside the form's own resume field. What
 // goes in it is not sent with the application, and what it fills in is the site's guess, so Dayjob never puts a
 // file there: its words or its code's names saying so make it a place for something else, for every kind of file.
-const PREFILL = /\beasy\s*apply\b|\bauto\s*(complete|fill|populate)\s+(in\s+)?(your|the|this|my)?\s*(job\s+)?application|\b(pre\s*fill|prefill|pre\s*populate|prepopulate)\b|\bapply\s+with\s+(your\s+|a\s+)?(resume|r[eé]sum[eé]|cv)\b|\b(import|parse)\s+(your\s+|a\s+)?(resume|r[eé]sum[eé]|cv)\b|\b(resume|cv)\s+(pars(e|er|ing)|import)\b|\bfill\s+(in\s+|out\s+)?(the\s+|your\s+)?(form|application)\s+(with|from|using)\s+(your\s+|a\s+)?(resume|cv)\b|用简历(自动)?(填写|填表|申请)|简历(自动)?(解析|填写|导入)|自动填写(申请|表单)/i;
+// Only words that say a resume is read to fill the form in count. "Easy Apply" alone does not: many job boards call
+// the application itself so (its dialog, the ids and test marks of its fields, its own resume field among them).
+const PREFILL = /\bauto\s*(complete|fill|populate)\s+(in\s+)?(your|the|this|my)?\s*(job\s+)?application|\b(pre\s*fill|prefill|pre\s*populate|prepopulate)\b|\bapply\s+with\s+(your\s+|a\s+)?(resume|r[eé]sum[eé]|cv)\b|\b(import|parse)\s+(your\s+|a\s+)?(resume|r[eé]sum[eé]|cv)\b|\b(resume|cv)\s+(pars(e|er|ing)|import)\b|\bfill\s+(in\s+|out\s+)?(the\s+|your\s+)?(form|application)\s+(with|from|using)\s+(your\s+|a\s+)?(resume|cv)\b|用简历(自动)?(填写|填表|申请)|简历(自动)?(解析|填写|导入)|自动填写(申请|表单)/i;
 const prefills = (...texts) => texts.some(text => PREFILL.test(plainWords(String(text || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2'))));
+// Whether every file field of the page is such a place (and there is one): then nothing on the page takes a file
+// for the application yet, and whoever asked is told why.
+const prefillOnly = fields => fields.length > 0 && fields.every(field => prefills(field.label, field.name, field.id, field.hint, field.area));
 // 别家申请. A button that applies through another site (Apply with LinkedIn, Apply With Indeed): Dayjob never takes
 // it for a place to give a file.
 const APPLY_ELSEWHERE = /\b(apply|sign\s*(in|up)|log\s*in|continue|connect|import|autofill|fill)\s+(with|using|via|from|through)\s+(linkedin|indeed|seek|xing|glassdoor|monster|ziprecruiter|dice)\b|(用|通过)\s*(linkedin|领英|indeed)\s*(申请|填写|导入)/i;
@@ -972,4 +977,4 @@ function autofillScript(name, method, args) {
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, prefillOnly, safeFileName, acceptsFile, isTrap };

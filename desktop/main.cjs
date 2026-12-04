@@ -477,6 +477,7 @@ main{padding:110px 24px 1400px}x-resume-upload,.easy{display:block;margin:16px 0
 <x-field label="First name" data-kind="first"></x-field>
 <x-autocomplete id="city" label="City"></x-autocomplete>
 <x-autocomplete id="place" label="Preferred location" fixed></x-autocomplete>
+<x-autocomplete id="cities" label="Cities you would work in" multi></x-autocomplete>
 <x-resume-upload><x-say say="Resume"></x-say><x-dropzone data-kind="resume"></x-dropzone></x-resume-upload>
 <x-closed></x-closed>
 <x-button id="save"><x-say say="Save draft"></x-say></x-button>
@@ -514,7 +515,9 @@ customElements.define('x-autocomplete', class extends HTMLElement {
     const root = this.attachShadow({ mode: 'open' });
     const at = this.hasAttribute('fixed') ? 'position:fixed;top:10px;left:320px' : 'position:absolute;left:0;top:100%';
     root.innerHTML = '<style>:host{display:block;position:relative;margin:16px 0}.list{' + at + ';z-index:5;background:#fff;border:1px solid #99a;min-width:260px}</style>'
-      + '<div class="list" role="listbox" id="lb" hidden><slot></slot></div>';
+      + '<div class="list" role="listbox" id="lb"' + (this.hasAttribute('multi') ? ' aria-multiselectable="true"' : '') + ' hidden><slot></slot></div>';
+    this.multi = this.hasAttribute('multi');
+    this.picked = new Set();
     const field = document.createElement('x-input');
     field.setAttribute('label', this.getAttribute('label'));
     root.querySelector('.list').before(field);
@@ -545,15 +548,25 @@ customElements.define('x-autocomplete', class extends HTMLElement {
       row.dataset.place = place;
       row.append(words);
       this.append(row);
+      if (this.multi) row.shadowRoot.querySelector('.row').setAttribute('aria-selected', String(this.picked.has(place)));
     }
     this.list.hidden = !this.rows().length;
     this.input.setAttribute('aria-expanded', String(!this.list.hidden));
   }
   light(index) {
     this.lit = index;
-    this.rows().forEach((row, at) => { const inner = row.shadowRoot.querySelector('.row'); inner.classList.toggle('highlighted', at === index); inner.setAttribute('aria-selected', String(at === index)); });
+    this.rows().forEach((row, at) => { const inner = row.shadowRoot.querySelector('.row'); inner.classList.toggle('highlighted', at === index); if (!this.multi) inner.setAttribute('aria-selected', String(at === index)); });
   }
-  choose(row) { this.input.value = row.dataset.place; this.clear(); note(this.id, row.dataset.place); }
+  choose(row) {
+    // Several choices: a row ticks or unticks, and the list stays open with what was typed.
+    if (this.multi) {
+      const place = row.dataset.place;
+      if (this.picked.has(place)) this.picked.delete(place); else this.picked.add(place);
+      row.shadowRoot.querySelector('.row').setAttribute('aria-selected', String(this.picked.has(place)));
+      return note(this.id, [...this.picked].join('+'));
+    }
+    this.input.value = row.dataset.place; this.clear(); note(this.id, row.dataset.place);
+  }
 });
 customElements.define('x-closed', class extends HTMLElement { connectedCallback() { if (this.done) return; this.done = true; const root = this.attachShadow({ mode: 'closed' }); root.innerHTML = '<label>Closed field <input type="text"></label>'; } });
 define('x-button', (host, root) => {
@@ -1770,6 +1783,21 @@ async function smokeBrowser(token) {
       return filled.resume?.attached === true && filled.resume.field === 'Resume' && seen.resume === `Smoke Resume.txt|${Buffer.byteLength(resumeText)}` && !seen.prefill && !seen.indeed
         && seen.first === 'Smoke' || JSON.stringify({ resume: filled.resume, filled: filled.filled?.map(item => item.key), seen });
     });
+    // The same form with only the Easy Apply box: nothing goes in it, and the answer says why and where to look.
+    steps.shadowPrefillOnly = await attempt(async () => {
+      shadowRead = await shadowOpen();
+      await shadowPage().executeJavaScript("document.querySelector('x-resume-upload').remove(); true");
+      const answer = await call('upload').then(value => JSON.stringify(value), error => String(error.message || error));
+      const seen = await shadowGot();
+      return /reads a resume to fill the form in/.test(answer) && /later step/.test(answer) && !seen.prefill && !seen.indeed || answer.slice(0, 400);
+    });
+    // A list of several choices that stays open: the click ticks the row, and no key is pressed after it (Enter
+    // on the lit row would untick it).
+    steps.shadowMulti = await attempt(async () => {
+      shadowRead = await shadowOpen();
+      const picked = await call('select', { ref: shadowItem('combobox', 'Cities you would work in').ref, option: 'Seattle, WA, US' });
+      return !picked.selected.by && (await shadowGot()).cities === 'Seattle, WA, US' || JSON.stringify({ selected: picked.selected, got: await shadowGot() });
+    });
     steps.shadowMs = Date.now() - shadowStarted;
     // 上传按钮: a form with no file field at all (see BUTTON_UPLOAD_PAGE). The résumé's button is pressed with the
     // dialog held back, and the field it made is handed the kept file; the transcript goes the same way through a
@@ -2805,7 +2833,7 @@ async function smokeBrowser(token) {
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
-    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill',
+    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
     'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside',
     'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames'].every(step => steps[step] === true);

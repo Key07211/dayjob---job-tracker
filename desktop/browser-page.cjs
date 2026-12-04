@@ -286,7 +286,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   function held(element) {
     if (element.tagName !== 'INPUT' || element.value) return '';
     const label = name(element).replace(/[\s*:]+$/, '').toLowerCase();
-    for (let box = element.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
+    for (let box = upOf(element), depth = 0; box && depth < 3; box = upOf(box), depth += 1) {
       // A box that holds the label, another field or the open list is past the dropdown's own.
       if (box.matches('label, fieldset, form') || box.querySelector('label, [role="listbox"]')) break;
       if (box.querySelectorAll('input:not([type="hidden"]), textarea, select').length > 1) break;
@@ -334,7 +334,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     const owner = element.matches('[aria-controls], [aria-owns]') ? element : around(element, '[role="combobox"]') || element;
     const rows = ['aria-controls', 'aria-owns'].flatMap(attribute => String(owner.getAttribute(attribute) || '').split(/\s+/)).filter(Boolean)
       .map(id => byId(owner, id)).filter(Boolean).flatMap(list => [...list.querySelectorAll(ROWS)]);
-    const names = [...new Set(rows.map(row => clean(row.getAttribute('aria-label') || row.textContent, 80)).filter(Boolean))];
+    const names = [...new Set(rows.map(row => clean(row.getAttribute('aria-label') || textOf(row), 80)).filter(Boolean))];
     return names.length >= 2 ? names : null;
   }
   function value(element) {
@@ -1048,6 +1048,18 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       if (!on) return { name: '', on: false, focused: focusedNow };
       const said = rowOf.has(on) ? line(on) : textOf(on) || name(on);
       return { name: clean(said, 120), on: Boolean(wanted) && (on === wanted || within(on, wanted) || within(wanted, on)), focused: focusedNow };
+    },
+    // Whether a row of a list says it is chosen now: a click on it took, in a list that stays open on purpose
+    // (several choices, rows that tick). aria-checked or a ticked box in it say so; aria-selected only in a list of
+    // several choices (aria-multiselectable), since many single lists mark the row the mouse is over with it.
+    rowChosen({ ref }) {
+      const row = find(ref);
+      if (!row) return { chosen: false };
+      const several = around(row, '[aria-multiselectable="true"]');
+      const marks = several ? '[aria-selected="true"], [aria-checked="true"]' : '[aria-checked="true"]';
+      const chosen = row.matches(marks) || deepAll(row, marks, 20).length > 0
+        || deepAll(row, 'input[type="checkbox"], input[type="radio"]', 20).some(box => box.checked);
+      return { chosen };
     },
     // Whether the field now shows the option meant: a list that finds one row only may take it by itself.
     shows({ ref, option }) {

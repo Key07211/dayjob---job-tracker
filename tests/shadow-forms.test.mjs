@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import autofill from '../desktop/autofill.cjs';
 
-const { pickFileField, pickUploader } = autofill;
+const { pickFileField, pickUploader, prefillOnly } = autofill;
 
 let next = 0;
 const upload = (label, extra = {}) => ({ index: next++, frame: 0, label, section: '', name: '', id: '', hint: '', area: '', accept: '', multiple: false, filled: false, shown: true, ...extra });
@@ -42,7 +42,8 @@ test('R2: a box that reads a resume to fill the form in is never taken, for any 
     { label: 'Apply with your resume' },
     { label: 'Upload your CV to autofill your application' },
     { hint: 'resume-prefill-upload' },
-    { hint: 'easyApplyDropzone' },
+    { hint: 'applyWithResumeContainer' },
+    { hint: 'easyApplyPrefillDropzone' },
     { area: 'Import your resume to save time. Choose a file' },
     { area: 'Let us parse your résumé: Choose a file or drop it here' },
     { area: 'Fill in the form with your resume' },
@@ -63,8 +64,21 @@ test('R2: an ordinary resume field is not taken for a prefill box', () => {
     upload('Attach', { section: 'Resume', hint: 'resume' }),
     upload(DROP, { area: 'Resume Choose a file or drop it here 10MB size limit' }),
     upload('Resume', { area: 'Autofill with Resume is on the previous page' }),
+    // An application that is itself called Easy Apply: its dialog, its ids and test marks say so.
+    upload('Upload resume', { id: 'jobs-document-upload-file-input-upload-resume-easyApplyFormElement-1' }),
+    upload('Upload resume', { hint: 'easy-apply-resume-upload' }),
+    upload('Resume', { area: 'Easy Apply Resume Upload resume DOC, DOCX, PDF (2 MB)' }),
+    upload(DROP, { section: 'Resume', area: 'Easy Apply Resume Choose a file or drop it here' }),
+    upload('Upload file', { hint: 'easy-apply-file' }),
+    upload('Attach', { hint: 'easyApplyDropzone' }),
   ];
   for (const field of ordinary) assert.equal(pickFileField([field]), field, JSON.stringify(field));
+  const letter = upload('Upload cover letter', { id: 'easyApplyFormElement-cover-letter' });
+  assert.equal(pickFileField([upload('Upload resume', { id: 'easyApplyFormElement-resume' }), letter], 'coverLetter'), letter);
+  // The box of the reported form is still left out: its words say it fills the form in, its mark says so too.
+  assert.equal(pickFileField([prefill({ hint: '' })]), null);
+  assert.equal(pickFileField([prefill({ area: 'Easy Apply Choose a file or drop it here' })]), null);
+  assert.equal(pickFileField([prefill(), upload('Resume')]).label, 'Resume');
 });
 
 test('R2: a drop box or button that only fills the form in is not an upload place either', () => {
@@ -77,6 +91,19 @@ test('R2: a drop box or button that only fills the form in is not an upload plac
   // Beside it, the page's only other place counts as its only one when asked for by name.
   const bare = spot('Upload', '');
   assert.equal(pickUploader([easy, bare], 'resume', { loose: true }), bare);
+  // The upload buttons of an application that is itself called Easy Apply are upload places.
+  const button = spot('Upload resume', 'Easy Apply Resume Be sure to include an updated resume Upload resume');
+  assert.equal(pickUploader([button]), button);
+  const letter = spot('Upload cover letter', 'Easy Apply Cover letter Upload cover letter');
+  assert.equal(pickUploader([button, letter], 'coverLetter'), letter);
+});
+
+test('R2: when every file field only fills the form in, the page is said to be so', () => {
+  assert.equal(prefillOnly([prefill()]), true);
+  assert.equal(prefillOnly([prefill(), prefill({ hint: 'resume-prefill-upload', area: '' })]), true);
+  assert.equal(prefillOnly([prefill(), upload('Upload file')]), false);
+  assert.equal(prefillOnly([upload('Upload resume', { hint: 'easy-apply-resume-upload' })]), false);
+  assert.equal(prefillOnly([]), false);
 });
 
 test('R3: Dayjob never presses Apply with LinkedIn or Apply With Indeed', () => {

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { searchTerms } = require('./search-terms.cjs');
-const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, pickUploader, planFill, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
+const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
@@ -91,6 +91,8 @@ const tidyOption = text => String(text ?? '').normalize('NFKD').replace(/[\u0300
 const sameOption = (one, two) => Boolean(tidyOption(one)) && tidyOption(one) === tidyOption(two);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const host = url => { try { return new URL(url).host; } catch { return ''; } };
+// 预填框: every file field of the page only reads a resume to fill the form in (see prefillOnly in autofill.cjs).
+const PREFILL_ONLY = (what, fields = []) => `This page's only place for files (${fields.join(' | ') || 'no label'}) reads a resume to fill the form in for the user. It is not the application's ${what} field, and Dayjob does not put files there. The application's own ${what} field may be further down or on a later step: go on with the form and try again there. If the form has none, ask the user to attach the ${what} in the Dayjob window.`;
 const AUTO_NOTE = 'Auto-submit is on in Dayjob, so this went ahead without asking the user.';
 const TAKEOVER_NOTE = 'The user has handed applications over to the assistant (full takeover), so this went ahead without asking.';
 const escapeHtml = value => String(value).replace(/[&<>"]/g, mark => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[mark]);
@@ -1665,7 +1667,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!target) {
       // No field for it: a button of the page's own may ask for the file (see giveFile).
       const spot = await uploadSpot(tab, 'transcript', false);
-      const none = fields.length ? { attached: false, reason: 'other-field', fields: fields.map(fieldName).filter(Boolean).slice(0, 8) } : { attached: false, reason: 'no-field' };
+      const none = fields.length ? { attached: false, reason: prefillOnly(fields) ? 'prefill-only' : 'other-field', fields: fields.map(fieldName).filter(Boolean).slice(0, 8) } : { attached: false, reason: 'no-field' };
       if (!spot) return none;
       const field = spot.name || 'Transcript';
       const picked = transcripts ? transcripts.pick({ label: `${spot.name} ${spot.about}`, section: '', ids }) : { transcripts: [], reason: 'none' };
@@ -1699,7 +1701,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!target) {
       // No field for it: a button of the page's own may ask for the file (see giveFile).
       const spot = await uploadSpot(tab, 'resume', loose && !fields.length);
-      if (!spot) return fields.length ? { attached: false, reason: 'other-field', fields: labels } : { attached: false, reason: 'no-field' };
+      if (!spot) return fields.length ? { attached: false, reason: prefillOnly(fields) ? 'prefill-only' : 'other-field', fields: labels } : { attached: false, reason: 'no-field' };
       const field = spot.name || 'Resume';
       const picked = await resumeFor(tab, choice);
       if (!picked.resume) return { attached: false, reason: picked.reason === 'no-resume' || picked.reason === 'unknown' ? 'no-resume' : 'no-file', field, better: picked.better };
@@ -2591,7 +2593,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (!keyed && boxed && same() && (now.value || '') === was && !(now.value && pickOption([now.value], found.match.name) >= 0)) {
         let stands = { shown: false };
         try { stands = await page(tab, 'listOpen', { ref }); } catch { /* the page went on */ }
-        if (stands.shown && await byKeys(tab, ref, found.match, same)) {
+        // A row that now says it is chosen took the click (a list that stays open on purpose): Enter would undo it.
+        let chosen = { chosen: false };
+        if (stands.shown) try { chosen = await page(tab, 'rowChosen', { ref: found.match.ref }); } catch { /* the page went on */ }
+        if (stands.shown && !chosen.chosen && await byKeys(tab, ref, found.match, same)) {
           keyed = true;
           if (same()) try { now = await page(tab, 'read', { ref }); } catch { /* the page drew the control again */ }
         }
@@ -2681,6 +2686,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const why = {
         'no-field': 'There is nowhere to attach a file on this page. Open the application form first (often behind an “Apply” button).',
         'other-field': `This page takes files, but none of the fields is for a resume (${(outcome.fields || []).join(' | ') || 'no labels'}).`,
+        'prefill-only': PREFILL_ONLY('resume', outcome.fields),
         already: `“${outcome.field}” already has a file. Ask the user to remove it in the Dayjob window if another resume should go there.`,
         'no-resume': 'No resume has been uploaded to Dayjob yet. Ask the user to add one under Resume & AI.',
         'no-file': outcome.better ? `Dayjob has only the text of “${outcome.better.name}”, not its file. Ask the user to add the file under Resume & AI.`
@@ -2704,6 +2710,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const why = {
         'no-field': 'There is nowhere to attach a file on this page. Open the application form first (often behind an “Apply” button).',
         'other-field': `This page takes files, but none of the fields is for a transcript (${(outcome.fields || []).join(' | ') || 'no labels'}).`,
+        'prefill-only': PREFILL_ONLY('transcript', outcome.fields),
         already: `“${outcome.field}” already has a file. Ask the user to remove it in the Dayjob window if another transcript should go there.`,
         'no-transcript': 'No transcript is kept in Dayjob yet. Ask the user to add one (a PDF) under Resume & AI, in Transcripts.',
         unknown: `That is not the id of a transcript Dayjob keeps. The transcripts: ${kept || 'none'}.`,
