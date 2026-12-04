@@ -693,7 +693,7 @@ export async function createApp(options = {}) {
       if (response.headersSent) { response.destroy(); return; }
       if (!(error instanceof HttpError) && !(error instanceof URIError)) console.error('[Dayjob]', error);
       respond(response, error instanceof URIError ? 400 : error.status || 500,
-        { error: error instanceof URIError ? 'Malformed URL.' : error.status ? error.message : 'An unexpected server error occurred.' });
+        { error: error instanceof URIError ? 'Malformed URL.' : error.status ? error.message : 'An unexpected server error occurred.', ...(error.status && error.extra ? error.extra : {}) });
     }
   });
   server.requestTimeout = 5 * 60 * 1000;

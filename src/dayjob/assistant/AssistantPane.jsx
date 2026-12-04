@@ -62,6 +62,8 @@ const ERRORS = {
   'no-summary': ['助手这次没有写出摘要，上文没有压缩。再试一次。', 'The assistant did not write a summary, so nothing was compacted. Try again.'],
   internal: ['助手出了点问题，再试一次。', 'The assistant ran into a problem. Try again.'],
   'busy-ask': ['助手还在回答这段对话。等它说完，或者先点停止，再点一次。', 'The assistant is still answering here. Wait for it, or stop it, then press again.'],
+  'stop-slow': ['助手 5 秒内没有停下来。面板已经放开它，可以继续输入；如果它还在动，再点一次停止。', 'The assistant did not stop within 5 seconds. The pane has let go of it and you can write again; if it still moves, press Stop once more.'],
+  'say-early': ['助手正在开始，稍等一下再发。消息已经放回输入框。', 'The assistant is just starting. Send it again in a moment; the message is back in the box.'],
   'busy-here': ['助手还在回答这段对话。等它说完，或者先点停止，再去看那个申请。', 'The assistant is still answering here. Wait for it, or stop it, before opening that application.'],
 };
 // "/compact", alone or followed by what the summary should keep an eye on, compacts the conversation, as in Claude Code.
@@ -216,15 +218,19 @@ const settled = text => ((text.match(/\*\*/g) || []).length % 2 ? text.slice(0, 
 // A reply: its text with each tool call shown where it happened.
 function Reply({ turn, busy, openItem }) {
   const { t } = useI18n();
-  const tools = [...(turn.tools || [])].sort((a, b) => (a.offset ?? 0) - (b.offset ?? 0));
+  const tools = turn.tools || [];
+  // 追加消息: what the user wrote while this reply ran stands where the assistant read it, among its words and tools.
+  const marks = [...tools.map(tool => ({ at: tool.offset ?? turn.text.length, tool })), ...(turn.said || []).map(said => ({ at: said.offset ?? turn.text.length, said }))]
+    .sort((a, b) => a.at - b.at);
   const parts = [];
   let from = 0;
-  tools.forEach((tool, index) => {
-    const at = Math.min(Math.max(tool.offset ?? turn.text.length, from), turn.text.length);
+  marks.forEach((mark, index) => {
+    const at = Math.min(Math.max(mark.at, from), turn.text.length);
     if (at > from) parts.push({ text: turn.text.slice(from, at) });
     from = at;
     const last = parts[parts.length - 1];
-    if (last?.tools) last.tools.push(tool); else parts.push({ tools: [tool], key: `tools-${index}` });
+    if (mark.said) parts.push({ said: mark.said, key: `said-${index}` });
+    else if (last?.tools) last.tools.push(mark.tool); else parts.push({ tools: [mark.tool], key: `tools-${index}` });
   });
   if (turn.text.length > from) parts.push({ text: turn.text.slice(from) });
   const waiting = turn.writing && !turn.text && !tools.length;
@@ -233,6 +239,7 @@ function Reply({ turn, busy, openItem }) {
     <div className="asst-reply">
       {parts.map((part, index) => (part.tools
         ? <div key={part.key} className="asst-chips">{part.tools.map(tool => <ToolChip key={tool.id} tool={tool} busy={busy} openItem={openItem} />)}</div>
+        : part.said ? <div key={part.key} className="asst-said asst-said-mid"><p>{part.said.text}</p></div>
         : <Markdown key={`text-${index}`} text={turn.writing ? settled(part.text) : part.text} />))}
       {waiting ? <i className="asst-dots" role="status" aria-label={t('正在想', 'Thinking')}><b /><b /><b /></i> : null}
       {turn.stopped ? <p className="asst-note">{t('已停止', 'Stopped')}</p> : null}
@@ -326,7 +333,7 @@ function HistoryList({ kept, currentId, onPick }) {
 // arrival: counts the times the side chat came into view with its entrance (0: none); it plays when this changes.
 export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, openItem, browser = null }) {
   const { t } = useI18n();
-  const { info, conversation, busy, phase, failure, draft, runs } = useAssistant();
+  const { info, conversation, busy, stopping, phase, failure, draft, runs } = useAssistant();
   const short = useShortWindow();
   const [showHistory, setShowHistory] = useState(false);
   const scroller = useRef(null);
@@ -372,14 +379,16 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
     setShowHistory(false);
     void assistant.compact(focus);
   }
+  // While the assistant works, a message goes to it as it works (追加消息); /compact waits until it is done.
   function send(text = draft) {
-    if (busy || !text.trim()) return;
+    if (!text.trim() || stopping) return;
     const command = COMPACT_COMMAND.exec(text.trim());
+    if (command && busy) return;
     setDraft('');
     if (command) { compact((command[1] || '').trim()); return; }
     pinned.current = true;
     setShowHistory(false);
-    void assistant.send(text);
+    if (busy) void assistant.say(text); else void assistant.send(text);
   }
   function onKeyDown(event) {
     // Enter sends; Shift+Enter is a new line. An Enter that only confirms a Chinese input candidate is left alone.
@@ -469,6 +478,9 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
               </div>
             </div>
           )}
+          {(conversation?.pending || []).map(item => (
+            <div key={item.id} className="asst-said asst-said-waiting"><p>{item.text}</p><small>{t('等助手读到', 'Waiting for the assistant to read it')}</small></div>
+          ))}
           {phase === 'compacting' ? <p className="asst-note asst-compacting" role="status"><i className="asst-dots" aria-hidden="true"><b /><b /><b /></i>{t('正在把上文压缩成摘要…', 'Compacting the conversation into a summary…')}</p> : null}
           {approval ? <ConfirmCard key={approval.id} approval={approval} run={showRun ? run : null} onShow={showPage} /> : null}
         </div>
@@ -490,9 +502,11 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
         <form className="asst-compose" onSubmit={event => { event.preventDefault(); send(); }}>
           <textarea ref={field} rows={1} value={draft} maxLength={8000} disabled={queued} placeholder={queued ? t('轮到这个申请后才能说话', 'You can write once this application has started') : t('问点什么，或让它帮你做', 'Ask something, or hand it a job')} title={t('输入 /compact 可以压缩上文', 'Type /compact to compact the conversation')} aria-label={t('给助手的消息', 'Message to the assistant')}
             onChange={event => setDraft(event.target.value)} onKeyDown={onKeyDown} />
-          {busy
-            ? <button type="button" className="asst-send stop" title={t('停止', 'Stop')} aria-label={t('停止', 'Stop')} onClick={() => assistant.stop()}><Square size={14} /></button>
-            : <button type="submit" className="asst-send" title={t('发送', 'Send')} aria-label={t('发送', 'Send')} disabled={!draft.trim()}><ArrowUp size={17} /></button>}
+          {/* While it works, both: a message goes to it as it works (追加消息), and the stop button stays beside it. */}
+          {busy ? <button type="button" className={`asst-send stop${stopping ? ' stopping' : ''}`} title={stopping ? t('正在停止…', 'Stopping…') : t('停止', 'Stop')}
+            aria-label={stopping ? t('正在停止…', 'Stopping…') : t('停止', 'Stop')} disabled={stopping} onClick={() => assistant.stop()}>{stopping ? <span className="asst-stopping">{t('正在停止…', 'Stopping…')}</span> : <Square size={14} />}</button> : null}
+          {!busy || !stopping ? <button type="submit" className="asst-send" title={busy ? t('发给正在工作的助手', 'Send to the assistant while it works') : t('发送', 'Send')}
+            aria-label={busy ? t('发给正在工作的助手', 'Send to the assistant while it works') : t('发送', 'Send')} disabled={!draft.trim() || queued}><ArrowUp size={17} /></button> : null}
         </form>
       </div>
     </aside>

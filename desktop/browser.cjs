@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { searchTerms } = require('./search-terms.cjs');
 const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
@@ -96,6 +97,16 @@ const fail = (status, message) => { throw new BrowserError(status, message); };
 // A choice that found no option like the one asked for: the options it did find go with the error ({ option,
 // options, count, short? }), for the in-app assistant to tell the closest of them (see browser_select in
 // server/assistant/tools.mjs). short: the message without its list of options, for a long list.
+// 停止: the call agent() is working on, through every await of its action. Once the reply that asked for it is
+// stopped, nothing more is done to the page: no click, key, typed text, upload or new address. A step already
+// under way finishes; what reads the page goes on, since it changes nothing.
+const acting = new AsyncLocalStorage();
+const halt = () => { if (acting.getStore()?.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.'); };
+const insert = (contents, text) => { halt(); return contents.insertText(text); };
+// Clearing a field changes the page too.
+const clear = contents => { halt(); contents.delete(); };
+// The page's own methods (browser-page.cjs, autofill.cjs) that change what is on it.
+const CHANGES = new Set(['fill', 'choose', 'dropFile', 'attach', 'submit']);
 const failChoices = (status, message, choices) => { throw Object.assign(new BrowserError(status, message), { choices }); };
 // 跑腿: an option that is the answer as written, once both are tidied (no case, accents, punctuation; single spaces).
 // The same tidying as server/assistant/fill-plan.mjs, which the check compares with.
@@ -688,6 +699,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     try { return await contents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }]); } catch { return null; }
   }
   function pressIn(contents, { x, y }) {
+    halt();
     const zoom = contents.getZoomFactor();
     const at = { x: Math.round(x * zoom), y: Math.round(y * zoom) };
     contents.sendInputEvent({ type: 'mouseMove', ...at });
@@ -701,13 +713,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const wire = wired(tab);
     if (!wire) return false;
     const at = { x: Math.round(x), y: Math.round(y) };
+    halt();
     try { await page(tab, 'pointer', { x, y, press: true }); } catch { /* the press matters, not the picture of it */ }
-    try {
-      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    // 停止: nothing more goes to the page once the reply is stopped, between the move and the press too.
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      halt();
+      try {
         await wire.sendCommand('Input.dispatchMouseEvent', { type, ...at, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
-      }
-      return true;
-    } catch { return false; }
+      } catch { return type !== 'mouseMoved'; } // a press that failed half way may have landed: no second press by mouse()
+    }
+    return true;
   }
   async function withGoogle(tab, context, { make = false, site, username, scope = '', done }) {
     const tabContents = tab.view.webContents;
@@ -721,6 +736,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const allowed = make ? { allowed: auto ? 'auto' : 'user' } : {};
     const again = await alone(() => inLogin(tab, 'googleButton', { hosts: googleHosts }));
     if (!again) return done('no-button', allowed);
+    halt();
     const pressed = Date.now();
     // Google's own button (GSI) is a frame of Google's site, which runs in a process of its own: a press sent to
     // the page (sendInputEvent) never reaches into it. The debugger's press goes where a real one would.
@@ -1010,6 +1026,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
 
   function openTab(url, { activate = true, from = null, asleep = null } = {}) {
+    halt();
     if (tabs.length >= MAX_TABS) fail(409, `The Dayjob browser already has ${MAX_TABS} tabs open. Close one first (dayjob_browser_tabs).`);
     const view = new WebContentsView({ webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
       webSecurity: true, backgroundThrottling: false, devTools } });
@@ -1091,6 +1108,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
 
   async function page(tab, method, args = {}) {
+    if (CHANGES.has(method)) halt();
     try {
       return await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.${method}(${JSON.stringify(args)})` }]);
     } catch (error) { return fail(502, `The page could not be read: ${error.message}`); }
@@ -1289,6 +1307,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // 跑腿: the helper model only fills in, and Dayjob's own click on a fill plan's "next" only goes on: neither
     // sends, signs up or fetches a code, whatever auto-submit and takeover say, and the user is not asked.
     if (context.helper || context.noSend) fail(403, `Nothing happened: “${String(name || action).slice(0, 80)}” would send or submit something, and this step only fills in. Sending is the assistant's, not the helper's.`);
+    // 追加消息: nothing is sent while a message the user wrote has not been read, with full takeover too.
+    if (context.unread?.()) fail(409, 'Nothing happened: the user has written to you and you have not read it yet. Read their message first, then decide whether to send.');
     if (autoSubmit || context.takeover) return true;
     const id = randomUUID();
     const byAssistant = context.by === 'assistant';
@@ -1304,18 +1324,26 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const stopped = () => resolve(false);
     context.signal?.addEventListener('abort', stopped, { once: true });
     if (context.signal?.aborted) stopped();
-    await reveal(context);
-    window.flashFrame(true);
-    broadcast();
-    onApproval(asked(asking));
-    // Waiting is not acting: the turn is given back meanwhile, so the applications in other tabs go on. (Anything
-    // else meant for this tab waits for the answer too, see agent.)
-    const allowed = context.hold ? await context.hold.away(answered) : await answered;
-    clearTimeout(timer);
-    context.signal?.removeEventListener('abort', stopped);
-    approvals.delete(id);
-    if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
-    broadcast();
+    // A message the user writes meanwhile is not their answer: the card closes as "not yet", and the model reads it.
+    const unheed = context.heed?.(() => resolve('wrote'));
+    let allowed;
+    try {
+      await reveal(context);
+      window.flashFrame(true);
+      broadcast();
+      onApproval(asked(asking));
+      // Waiting is not acting: the turn is given back meanwhile, so the applications in other tabs go on. (Anything
+      // else meant for this tab waits for the answer too, see agent.)
+      allowed = context.hold ? await context.hold.away(answered) : await answered;
+    } finally {
+      clearTimeout(timer);
+      context.signal?.removeEventListener('abort', stopped);
+      unheed?.();
+      approvals.delete(id);
+      if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
+      broadcast();
+    }
+    if (allowed === 'wrote') fail(409, 'Not done yet: the user wrote to you while this waited for their answer. Read their message; ask again only if it still fits.');
     if (allowed === null) fail(408, `The user did not answer in Dayjob within ${minutes} minutes, so nothing happened. Ask them in the chat before trying again.`);
     if (!allowed) fail(409, 'The user declined this in Dayjob, so nothing happened.');
     return false;
@@ -1325,6 +1353,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
 
   function press(contents, key) {
+    halt();
     const keyCode = KEY_CODES[key] || key;
     contents.sendInputEvent({ type: 'keyDown', keyCode });
     if (key === 'Enter') contents.sendInputEvent({ type: 'char', keyCode: '\r' });
@@ -1357,6 +1386,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
     }
     await page(tab, 'mark');
+    halt();
     const zoom = contents.getZoomFactor();
     const x = Math.round(target.x * zoom);
     const y = Math.round(target.y * zoom);
@@ -1594,6 +1624,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     let first = '';
     let dark = 0;
     for (let step = 0; step <= KEY_ROWS_MAX && same(); step += 1) {
+      // 停止: a stop leaves the list at once, with no key pressed after it (press halts as well).
+      halt();
       let now = null;
       try { now = await page(tab, 'lit', { ref, row: match.ref }); } catch { return false; }
       if (!now || now.error) return false;
@@ -1640,6 +1672,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return roots;
   }
   async function inFrame(tab, root, name, method, args) {
+    if (CHANGES.has(method)) halt();
     const code = autofillScript(name, method, args);
     try {
       return root.frame ? await root.frame.executeJavaScript(code) : await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]);
@@ -1698,7 +1731,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           if (box?.error) break;
           await page(tab, 'mark');
           const shown = listSign(seen);
-          await contents.insertText(term);
+          await insert(contents, term);
           typed = true;
           seen = await rows(tab, ref, '', same, 4500, shown);
           index = seen.count ? rowFor(pick, seen.options) : -1;
@@ -1712,7 +1745,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     } catch { return false; } finally {
       if (open && same()) {
         try {
-          if (typed) { const box = await page(tab, 'focus', { ref }); if (!box?.error) contents.delete(); }
+          if (typed) { const box = await page(tab, 'focus', { ref }); if (!box?.error) clear(contents); }
           await shut(tab, ref, true);
         } catch { /* the page went on */ }
       }
@@ -1841,6 +1874,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const objectId = (await held)?.object?.objectId;
           places ||= onDisk(tab, files);
           try {
+            halt();
             await wire.sendCommand('DOM.setFileInputFiles', { files: places, ...(objectId ? { objectId } : { backendNodeId: opened.backendNodeId }) });
           } catch { continue; }
           return { attached: true, via: 'chooser', shown: await fileShown(tab, files, 3000) };
@@ -2249,7 +2283,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         ({ tab, loading } = openTab(target, { activate: !own }));
         if (own && !run) { run = { key: context.run.key, tabs: [], job: String(context.run.job || '').slice(0, 200), busy: true }; runs.set(run.key, run); }
         if (run) { run.tabs.push(tab); layout(); }
-      } else { tab.asleep = null; loading = tab.view.webContents.loadURL(target); }
+      } else { halt(); tab.asleep = null; loading = tab.view.webContents.loadURL(target); }
       engage(tab);
       remember(tab, target);
       const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
@@ -2441,8 +2475,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (suggesting) await page(tab, 'mark');
       const target = checked(await page(tab, 'focus', { ref, append }), ref);
       const contents = tab.view.webContents;
-      if (text) await contents.insertText(text);
-      else if (!append) contents.delete();
+      if (text) await insert(contents, text);
+      else if (!append) clear(contents);
       let typed = checked(await page(tab, 'read', { ref }), ref);
       if (text && !typed.value) typed = checked(await page(tab, 'fill', { ref, text, append }), ref);
       // A box that suggests as you type: what it suggests comes back, since a form keeps only a row chosen there.
@@ -2636,7 +2670,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const type = async (text = option) => {
         await page(tab, 'mark');
         checked(await page(tab, 'focus', { ref }), ref);
-        await contents.insertText(text);
+        await insert(contents, text);
       };
       let found;
       // Chosen by the page itself: what the field shows once a search found one row only.
@@ -2660,7 +2694,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           searched = true;
           const shown = `${found.count}|${found.options.join('|')}`;
           checked(await page(tab, 'focus', { ref }), ref);
-          await contents.insertText(option);
+          await insert(contents, option);
           found = await rows(tab, ref, option, same, 1200, shown);
           if (!found.match && same()) {
             press(contents, 'Enter');
@@ -2679,7 +2713,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           // answer, and the list, which now shows what the search left of it, is closed.
           if (!found.match && !taken && same()) {
             const box = await page(tab, 'focus', { ref });
-            if (!box?.error) contents.delete();
+            if (!box?.error) clear(contents);
             closed = await shut(tab, ref, true);
           }
         }
@@ -2714,7 +2748,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           // Nothing like it: what was typed is taken out again (a box of this kind drops it anyway), and the list
           // is closed, so that the next answer starts from a form at rest.
           if (!found.match && same()) {
-            if (searched) { const box = await page(tab, 'focus', { ref }); if (!box?.error) contents.delete(); }
+            if (searched) { const box = await page(tab, 'focus', { ref }); if (!box?.error) clear(contents); }
             if (early) found = await rows(tab, ref, early, same, 1500);
             if (!found.match) closed = await shut(tab, ref, true);
           }
@@ -2735,7 +2769,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           const box = await page(tab, 'focus', { ref: found.search });
           if (!box?.error) {
             const shown = listSign(found);
-            await contents.insertText(option);
+            await insert(contents, option);
             found = await rows(tab, ref, option, same, 4500, shown);
           }
         }
@@ -3175,6 +3209,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const target = typeof link === 'string' && link.length <= 2000 ? pageUrl(link) : null;
       if (!target || !loginSite(target) || !sameSite(loginSite(target), reset.site)) return done('elsewhere');
       await reveal(context);
+      halt();
       tab.asleep = null;
       const loading = tab.view.webContents.loadURL(target);
       engage(tab);
@@ -3492,7 +3527,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
-      const result = await actions[action](input, call);
+      const result = await acting.run(call, () => actions[action](input, call));
       // 重设登录: the address of the page a reset link led to goes back without the link's secret.
       const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
       return withoutGoogle(shown ? withoutLink(result, shown) : result);

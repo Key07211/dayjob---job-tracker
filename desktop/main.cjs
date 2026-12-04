@@ -70,6 +70,8 @@ let browser;
 let vault;
 // The password file last imported, kept here (never in the interface) so that it can be moved to the Recycle Bin.
 let importedFile = null;
+// The smoke's stop step (googleFrameStop): what the held page's call to /gsi/hold does before it is answered.
+let gsiHold = null;
 let updates;
 let music;
 let quitting = false;
@@ -1248,14 +1250,22 @@ if (q.get('mode') === 'gsi') { window.opener.postMessage({ credential: 'smoke-cr
 else if (q.get('mode') === 'popup') { window.opener.location.href = back; window.close(); } else location.href = back;">Continue</button></body></html>`;
 // Google's own button (GSI) is a frame from Google's site inside the site's page: a press there opens Google's
 // window, and Google hands the site its answer by message, the site's page going on by itself.
-const GSI_JOIN_PAGE = port => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Join · Frame Co</title></head>
+// hold: the page is held up once Dayjob's pointer appears on it (as a slow page is), on a call to the smoke's own
+// server that answers only once the step has stopped the reply (see gsiHold); the frame tells the page when it is
+// pressed (data-down). For the stop step.
+const GSI_JOIN_PAGE = (port, hold = false) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Join · Frame Co</title></head>
 <body><h1>Join Frame Co</h1><p>One click to start.</p>
-<iframe src="http://accounts-google.localhost:${port}/gsi/button?client_id=smoke&mode=gsi" title="Sign in with Google Button" width="240" height="52" style="border:0"></iframe>
-<script>addEventListener('message', event => { if (event.data && event.data.credential === 'smoke-cred') location.href = '/gwelcome'; });</script></body></html>`;
+<iframe src="http://accounts-google.localhost:${port}/gsi/button?client_id=smoke&mode=gsi${hold ? '&hold=1' : ''}" title="Sign in with Google Button" width="240" height="52" style="border:0"></iframe>
+<script>addEventListener('message', event => { if (event.data && event.data.credential === 'smoke-cred') location.href = '/gwelcome';
+if (event.data === 'down') document.body.dataset.down = '1'; });
+${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelector('[data-dayjob-pointer]')) return; watching.disconnect();
+const held = new XMLHttpRequest(); held.open('GET', '/gsi/hold', false); held.send(); document.body.dataset.held = held.responseText; })
+.observe(document.documentElement, { childList: true, subtree: true });` : ''}</script></body></html>`;
 const GSI_BUTTON_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in with Google Button</title></head>
 <body style="margin:0"><div role="button" tabindex="0" style="box-sizing:border-box;width:236px;height:48px;padding:14px;border:1px solid #ccc;cursor:pointer"
 onclick="window.open('/gsi/select' + location.search, 'google', 'width=480,height=600')">Sign in with Google</div>
-<script>addEventListener('message', event => { if (event.data && event.data.credential) parent.postMessage({ credential: event.data.credential }, '*'); });</script></body></html>`;
+<script>addEventListener('message', event => { if (event.data && event.data.credential) parent.postMessage({ credential: event.data.credential }, '*'); });
+if (location.search.includes('hold=1')) addEventListener('mousedown', () => parent.postMessage('down', '*'));</script></body></html>`;
 // A page of the site with no sign-in form, only Google's way in.
 const GOOGLE_ONLY_PAGE = port => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Welcome back · Google Co</title></head>
 <body><h1>Welcome back</h1><p>See your applications.</p>${GOOGLE_BUTTON(port, 'Sign in with Google')}</body></html>`;
@@ -1439,7 +1449,8 @@ async function smokeBrowser(token) {
     if (url.pathname === '/gjoin') return response.end(GOOGLE_SIGNUP_PAGE(site.address().port, { popup: url.searchParams.has('popup'), ask: url.searchParams.get('ask') || '' }));
     if (url.pathname === '/glogin') return response.end(GOOGLE_LOGIN_PAGE(site.address().port));
     if (url.pathname === '/gonly') return response.end(GOOGLE_ONLY_PAGE(site.address().port));
-    if (url.pathname === '/gsijoin') return response.end(GSI_JOIN_PAGE(site.address().port));
+    if (url.pathname === '/gsijoin') return response.end(GSI_JOIN_PAGE(site.address().port, url.searchParams.has('hold')));
+    if (url.pathname === '/gsi/hold') return response.end(gsiHold ? gsiHold() : '');
     if (url.pathname === '/gsi/button') return response.end(GSI_BUTTON_PAGE);
     if (url.pathname === '/gsi/select') return response.end(GOOGLE_CHOOSER_PAGE);
     // Google answers after a moment, as it does: the tab starts going there while it still shows the site's page.
@@ -1481,6 +1492,8 @@ async function smokeBrowser(token) {
     if (url.pathname === '/cover-list') return response.end(COVER_LIST_PAGE);
     if (url.pathname === '/cover-scroll') return response.end(COVER_SCROLL_PAGE);
     if (url.pathname === '/wide') return response.end(WIDE_PAGE);
+    // 停止: a page that takes its time to come, for a tool that is still at work when the user stops.
+    if (url.pathname === '/slow-page') return void setTimeout(() => response.end('<!doctype html><title>Slow page</title><p>slow</p>'), 6000).unref();
     if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
     if (url.pathname === '/applied') return response.end(`<!doctype html><title>Applied</title><h1>Thank you for applying, ${escape(url.searchParams.get('first'))}</h1>`);
     return response.end(url.pathname === '/submitted'
@@ -1863,6 +1876,24 @@ async function smokeBrowser(token) {
       const picked = await call('select', { ref: shadowItem('combobox', 'Cities you would work in').ref, option: 'Seattle' });
       return !picked.selected.by && (await shadowGot()).cities === 'Seattle, WA, US' || JSON.stringify({ selected: picked.selected, got: await shadowGot() });
     });
+    // 停止 while Dayjob goes down the list with the keyboard: the page is held up a moment on the first ArrowDown
+    // (as a slow page is), the stop comes then, and no key is pressed after it: the first row stays the lit one and
+    // nothing is chosen.
+    steps.shadowKeysStop = await attempt(async () => {
+      shadowRead = await shadowOpen();
+      await shadowPage().executeJavaScript("(() => { const input = document.getElementById('place').input; input.addEventListener('keydown', event => { if (event.key !== 'ArrowDown' || document.body.dataset.held) return; document.body.dataset.held = '1'; for (const until = Date.now() + 600; Date.now() < until;); }); return true; })()");
+      const stopping = new AbortController();
+      const asked = browser.agent('select', { ref: shadowItem('combobox', 'Preferred location').ref, option: 'San Jose, CA, US' }, { by: 'assistant', signal: stopping.signal })
+        .then(value => JSON.stringify(value.selected), error => error.message);
+      const litRow = "[...document.querySelectorAll('#place x-dropdown-item')].findIndex(row => row.shadowRoot.querySelector('.row.highlighted'))";
+      let lit = -1;
+      for (const until = Date.now() + 8000; Date.now() < until && lit < 0;) { lit = await shadowPage().executeJavaScript(litRow); if (lit < 0) await new Promise(resolve => setTimeout(resolve, 10)); }
+      stopping.abort();
+      const said = await asked;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const litAfter = await shadowPage().executeJavaScript(litRow);
+      return lit === 0 && litAfter === 0 && /stopped the reply/.test(said) && !(await shadowGot()).place || JSON.stringify({ lit, litAfter, said, got: await shadowGot() });
+    });
     steps.shadowMs = Date.now() - shadowStarted;
     // 上传按钮: a form with no file field at all (see BUTTON_UPLOAD_PAGE). The résumé's button is pressed with the
     // dialog held back, and the field it made is handed the kept file; the transcript goes the same way through a
@@ -2194,6 +2225,25 @@ async function smokeBrowser(token) {
     steps.googleFrame = await frameStep(gsi);
     // The same on a page shown smaller (the narrow layout zooms pages out): the press still lands on the button.
     steps.googleFrameZoomed = await frameStep(`http://gsiz.localhost:${port}`, 0.6);
+    // 停止 just before the press on Google's own button: the page holds up the pointer that goes before the press,
+    // the reply is stopped then, and nothing is pressed after it: no press in the frame, no Google window, no account.
+    steps.googleFrameStop = await (async () => {
+      const gstop = `http://gstop.localhost:${port}`;
+      const windows = BrowserWindow.getAllWindows().length;
+      await browser.agent('open', { url: `${gstop}/gsijoin?hold=1` }, byAssistant);
+      const stopping = new AbortController();
+      // The page waits on this answer, so the reply is stopped while the pointer before the press is still going.
+      gsiHold = () => { stopping.abort(); gsiHold = null; return '1'; };
+      const said = await browser.agent('signup', { with: 'google' }, { ...handedOver, signal: stopping.signal }).then(value => JSON.stringify({ status: value.status, why: value.why }), error => error.message);
+      gsiHold = null;
+      const seen = what => pageAt(`${gstop}/gsijoin`).executeJavaScript(`document.body.dataset.${what} || ''`);
+      const moved = await seen('held');
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      const down = await seen('down');
+      const opened = BrowserWindow.getAllWindows().length - windows;
+      return moved === '1' && /stopped the reply/.test(said) && down === '' && opened === 0 && !googleKept('gstop.localhost')
+        || JSON.stringify({ moved, said, down, opened, kept: Boolean(googleKept('gstop.localhost')) });
+    })().catch(error => String(error.message || error));
     if (steps.googleNoForm !== true) steps.googleNoForm = JSON.stringify({ status: googleNoForm.status, error: googleNoForm.error, url: googleNoForm.page?.url });
     // Google asks for its password: the user's. Nothing is typed, the page stays, and nobody's tools read it.
     const gpw = `http://gpw.localhost:${port}`;
@@ -2952,6 +3002,159 @@ async function smokeBrowser(token) {
     window.setBounds(roomBefore);
     await roomSeen((now, at) => at.width === roomBefore.width || at.width === window.getBounds().width);
     await new Promise(resolve => setTimeout(resolve, 300));
+    // 停止 and 追加消息 in the window: the stop button is hit by a real click in every way the chat is laid out, ends the
+    // reply within a second or two whatever it does, and the next message goes through; a message written while the
+    // assistant works shows as waiting until it is read, the stop button still there beside it. Then the browser's
+    // side of it: nothing more is done to a page once the reply is stopped, a card waiting for the user closes when
+    // the reply stops or the user writes, and nothing is sent while a message waits unread.
+    const run = code => window.webContents.executeJavaScript(code);
+    // Where a thing is and whether a click there lands on it (what is on top there), as a hand would find it.
+    const aim = selector => run(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) return null; const box = node.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2, top = document.elementFromPoint(x, y);
+      return { x, y, hit: Boolean(top && top.closest(${JSON.stringify(selector)})), top: top ? String(top.getAttribute('class') || top.tagName).slice(0, 60) : null }; })()`);
+    // What the mouse-down landed on is read back from the page (landed), and where the thing was by then (after).
+    const press = async selector => {
+      await run(`window.__landed = null; window.addEventListener('pointerdown', event => { window.__landed = { hit: Boolean(event.target.closest(${JSON.stringify(selector)})), on: String(event.target.getAttribute('class') || event.target.tagName).slice(0, 60), x: event.clientX }; }, { capture: true, once: true }); true`);
+      const spot = await aim(selector);
+      if (!spot?.hit) return spot;
+      const zoom = window.webContents.getZoomFactor();
+      const x = Math.round(spot.x * zoom), y = Math.round(spot.y * zoom);
+      window.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+      window.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      window.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      let landed = null;
+      for (let tries = 0; tries < 25 && !landed; tries += 1) { await new Promise(resolve => setTimeout(resolve, 20)); landed = await run('window.__landed'); }
+      return { ...spot, landed, after: await aim(selector) };
+    };
+    const writeInChat = async text => {
+      await run("document.querySelector('.asst-compose textarea').focus(); true");
+      await window.webContents.insertText(text);
+      for (const type of ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: type === 'char' ? '\r' : 'Enter' });
+    };
+    const chatBusy = () => until(() => run("Boolean(document.querySelector('.asst-send.stop:not(:disabled)'))"), 5000);
+    const lastReply = () => run("([...document.querySelectorAll('.asst-reply')].at(-1) || {}).textContent || ''");
+    const stopEnded = () => until(async () => !(await run("Boolean(document.querySelector('.asst-send.stop'))")) && /已停止|Stopped/.test(await lastReply()), 2000);
+    // The chat at rest in its place, done coming out (it opens in a third of a second, too soon for a hand to write
+    // a message and reach for the stop button).
+    const chatAtRest = () => until(() => run("Boolean(document.querySelector('.assistant-slot')) && !document.querySelector('.assistant-slot.in, .assistant-slot.pending')"), 3000);
+    // One reply that waits for the stop, stopped by a click on the button.
+    const stopHere = async (where, between = async () => {}) => {
+      await writeInChat('smoke-wait');
+      const busy = await chatBusy();
+      await between();
+      const spot = await press('.asst-send.stop');
+      const ended = spot?.hit ? await stopEnded() : false;
+      return busy && spot?.hit && ended || JSON.stringify({ where, busy, spot, ended, room: assistantRoom.state() });
+    };
+    await wideKey('home');
+    await wideForm(1);
+    await until(async () => Boolean(await wideChat()), 5000);
+    await chatAtRest();
+    const stopSide = await stopHere('side');
+    await wideForm(2);
+    await until(async () => /\bfull\b/.test(await wideChat()), 5000);
+    const stopFull = await stopHere('full');
+    await wideForm(1);
+    await until(async () => { const chat = await wideChat(); return Boolean(chat) && !/\bfull\b/.test(chat); }, 5000);
+    // Halfway through sliding in: the chat was put away and brought back while the reply runs.
+    const stopSliding = await stopHere('sliding in', async () => { await wideForm(1); await until(async () => !(await wideChat()), 5000); await wideForm(1); await new Promise(resolve => setTimeout(resolve, 60)); });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await wideForm(1);
+    await until(async () => !(await wideChat()), 5000);
+    // In a small window that grows to the right for the chat.
+    const stopRoom = await roomPut({ x: roomArea.x, width: SMALL });
+    window.setMinimumSize(480, 400);
+    await wideForm(1);
+    await roomSeen(now => / on grow/.test(now.how));
+    const stopGrown = await stopHere('grown window');
+    // Halfway through sliding in while the window grows (the user's PC): the button moves with the window's edge.
+    const stopGrowing = await stopHere('sliding in, window growing', async () => {
+      await wideForm(1);
+      await roomSeen(now => now.slot === -1 && now.inner === stopRoom.inner);
+      await wideForm(1);
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    await chatAtRest();
+    await wideForm(1);
+    await roomSeen(now => now.slot === -1 && now.inner === stopRoom.inner);
+    window.setMinimumSize(MIN_WIDTH, 640);
+    window.setBounds(roomBefore);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    // With the browser put at the side (切出) and the chat open as well.
+    await wideKey('browser');
+    await wideStands(wideWhole);
+    await wideDock('side');
+    await wideStands(wideAside);
+    await wideForm(1);
+    await until(async () => Boolean(await wideChat()), 5000);
+    await chatAtRest();
+    const stopBesideBrowser = await stopHere('browser at the side');
+    steps.stopHits = [stopSide, stopFull, stopSliding, stopGrown, stopGrowing, stopBesideBrowser].every(item => item === true) || JSON.stringify({ stopSide, stopFull, stopSliding, stopGrown, stopGrowing, stopBesideBrowser });
+    // A tool that is still at work (a page that takes six seconds to load): stopped, the reply ends within two
+    // seconds and the next message is answered.
+    await writeInChat(`smoke-slow ${base}/slow-page`);
+    const slowBusy = await chatBusy() && await until(() => run("Boolean(document.querySelector('.asst-chip'))"), 3000);
+    const slowFrom = Date.now();
+    const slowSpot = await press('.asst-send.stop');
+    const slowEnded = await stopEnded();
+    const slowTook = Date.now() - slowFrom;
+    await writeInChat('hello again');
+    const slowNext = await until(async () => /The smoke run stops here/.test(await lastReply()) && !(await run("Boolean(document.querySelector('.asst-send.stop'))")), 5000);
+    steps.stopMidTool = slowBusy && slowSpot?.hit && slowEnded && slowTook < 2000 && slowNext || JSON.stringify({ slowBusy, slowSpot, slowEnded, slowTook, slowNext, reply: await lastReply() });
+    // 追加消息: written while it works, the message shows as waiting with the stop button still hit beside it; once
+    // the assistant has read it, it stands in the reply.
+    await writeInChat('smoke-listen');
+    const sayBusy = await chatBusy();
+    await writeInChat('only remote ones');
+    const sayWaiting = await until(() => run("Boolean(document.querySelector('.asst-said-waiting'))"), 2000);
+    const sayStopThere = await aim('.asst-send.stop');
+    const sayRead = await until(async () => !(await run("Boolean(document.querySelector('.asst-said-waiting'))")) && await run("Boolean(document.querySelector('.asst-reply .asst-said-mid'))")
+      && /Read: only remote ones/.test(await lastReply()), 6000);
+    steps.sayWhileBusy = sayBusy && sayWaiting && sayStopThere?.hit && sayRead || JSON.stringify({ sayBusy, sayWaiting, sayStopThere, sayRead, reply: await lastReply() });
+    await until(async () => !(await run("Boolean(document.querySelector('.asst-send.stop'))")), 5000);
+    await wideForm(1);
+    await until(async () => !(await wideChat()), 5000);
+    await wideKey('browser');
+    await wideDock('page');
+    await wideStands(wideWhole);
+    await wideKey('home');
+    // The browser: a step under way finishes, but nothing more is done to the page after the stop.
+    browser.setAutoSubmit(false);
+    await call('open', { url: `${base}/jobs/7` });
+    const haltRead = await call('read');
+    const haltRef = name => haltRead.elements.find(item => item.name === name)?.ref;
+    const haltPage = () => pageAt(`${base}/jobs/7`).executeJavaScript("[...document.querySelectorAll('input')].map(input => input.value).join('|') + '|' + location.pathname");
+    const haltBefore = await haltPage();
+    // The page is kept busy for a moment, so the step's first look at the field waits: the stop comes then, after the
+    // step has begun and before anything is typed.
+    const haltBusy = pageAt(`${base}/jobs/7`).executeJavaScript('for (const until = Date.now() + 700; Date.now() < until;); true');
+    const halting = new AbortController();
+    const haltTyping = browser.agent('type', { ref: haltRef('Full name'), text: 'Not after the stop' }, { by: 'assistant', signal: halting.signal }).then(() => 'typed', error => error.message);
+    setTimeout(() => halting.abort(), 150);
+    const haltSaid = await haltTyping;
+    await haltBusy;
+    await new Promise(resolve => setTimeout(resolve, 800));
+    steps.stoppedPageStill = /stopped the reply/.test(haltSaid) && (await haltPage()) === haltBefore || JSON.stringify({ haltSaid, before: haltBefore, after: await haltPage() });
+    // A card that waits for the user: the stop closes it as not allowed; so does a message from the user, as "not yet";
+    // and with a message unread nothing is sent, full takeover too.
+    const cardStop = new AbortController();
+    const cardStopped = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', signal: cardStop.signal }).then(() => 'sent', error => error.message);
+    const cardAsked = await until(() => Boolean(browser.state().approval), 5000);
+    cardStop.abort();
+    const cardStopSaid = await cardStopped;
+    const cardGone = await until(() => !browser.state().approval, 2000);
+    let cardWrite = null;
+    const cardHeard = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', heed: listener => { cardWrite = listener; return () => { cardWrite = null; }; }, unread: () => false })
+      .then(() => 'sent', error => error.message);
+    const cardAskedAgain = await until(() => Boolean(browser.state().approval) && Boolean(cardWrite), 5000);
+    cardWrite?.();
+    const cardHeardSaid = await cardHeard;
+    const cardUnread = await browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', takeover: true, unread: () => true }).then(() => 'sent', error => error.message);
+    const cardStill = (await haltPage()).endsWith('/jobs/7');
+    steps.cardClosesOnStop = cardAsked && /declined/.test(cardStopSaid) && cardGone || JSON.stringify({ cardAsked, cardStopSaid, cardGone });
+    steps.cardClosesOnSay = cardAskedAgain && /^Not done yet: the user wrote to you/.test(cardHeardSaid) && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
+    steps.unreadNotSent = /have not read it yet/.test(cardUnread) && cardStill || JSON.stringify({ cardUnread, cardStill });
+
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {
@@ -2963,17 +3166,18 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
-    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti',
+    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
     'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside',
-    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames'].every(step => steps[step] === true);
+    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames',
+    'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill', 'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent'].every(step => steps[step] === true);
   return steps;
 }
 
@@ -3058,9 +3262,28 @@ const smokePlanSeen = { calls: [], helper: [] };
 function smokeAssistantEngines() {
   const stand = id => ({
     id, status: async () => ({ available: true, detail: 'smoke' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
-    async send({ id: talk, text, model, callTool, onStep = () => {}, onText, onRound }) {
+    async send({ id: talk, text, model, callTool, onStep = () => {}, onText, onRound, signal, inbox = null, onHeard = () => {} }) {
       onRound();
       const used = (input, read) => ({ inputTokens: input, outputTokens: 40, cacheReadTokens: read, cacheWriteTokens: read ? 0 : 3000 });
+      const stopped = () => { if (signal?.aborted) throw signal.reason || new Error('Stopped.'); };
+      // 停止: "smoke-wait" goes on until it is stopped; "smoke-slow <url>" opens a page that takes its time.
+      if (/smoke-wait\s*$/.test(text)) { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
+      const slow = /smoke-slow (\S+)\s*$/.exec(text);
+      if (slow) { await callTool('browser_open', { url: slow[1] }); stopped(); onText('Opened.'); return { usage: used(10, 0), model: 'claude-opus-5-5', rounds: 1 }; }
+      // 追加消息: "smoke-listen" looks for the user's messages now and then, the way a reply comes to a step, and
+      // answers the first that came.
+      if (/smoke-listen\s*$/.test(text)) {
+        onText('Listening. ');
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          stopped();
+          const taken = inbox?.take() || [];
+          if (!taken.length) continue;
+          for (const item of taken) onHeard(item.id);
+          onText(`Read: ${taken.map(item => item.text).join(' / ')}`);
+          return { usage: used(10, 0), model: 'claude-opus-5-5', rounds: 2 };
+        }
+      }
       // The helper: it answers every field of the plan at once, as written, and says which ones did not go in.
       if (String(talk).startsWith('helper-')) {
         const planned = JSON.parse(/The plan, as JSON:\s*(\{.*\})\s*Carry it out/s.exec(text)?.[1] || '{}');

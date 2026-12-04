@@ -450,6 +450,29 @@ test('the check runs by itself once a day, a little after Dayjob starts, and can
   assert.deepEqual(notes.map(note => [note.kind, note.title]), [['error', '申请状态检查没有完成']]);
 });
 
+test('a check stopped with the stop button of its conversation ends within a second or two, even with a page look that never comes back', async t => {
+  let looks = 0;
+  const browser = { ...fakeBrowser(), async run(action) { looks += 1; if (action === 'browser_read' || action === 'read') await new Promise(() => {}); return { page: { url: 'https://northwind.wd5.myworkdayjobs.com/careers/userHome', title: 'Candidate Home' } }; } };
+  const { app, call, apply, view, over, until, engine } = await start({ browser });
+  t.after(() => app.close());
+  apply('Northwind', 'Data Analyst', 'https://northwind.wd5.myworkdayjobs.com/careers/job/1');
+  engine.plan = () => [{ call: ['browser_read', {}] }, { call: ['browser_click', { ref: 'e9' }] }, { say: 'never said' }];
+  const started = await call('/api/assistant/check/run', { method: 'POST' });
+  const id = started.body.running.conversationId;
+  await until(() => looks === 1, 'the look starting');
+  const asked = Date.now();
+  // The stop of the pane (停止), not the check card's own button.
+  assert.equal((await call(`/api/assistant/conversations/${id}/stop`, { method: 'POST' })).status, 200);
+  await over();
+  assert.ok(Date.now() - asked < 2000, `ended ${Date.now() - asked} ms after the stop`);
+  assert.equal((await view()).last.state, 'stopped');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(looks, 1, 'nothing more is done in the browser');
+  const turn = (await call(`/api/assistant/conversations/${id}`)).body.turns.at(-1);
+  assert.equal(turn.stopped, true);
+  assert.doesNotMatch(turn.text, /never said/);
+});
+
 test('starting with the computer is a setting of the desktop app', async t => {
   const { app, call } = await start();
   t.after(() => app.close());
