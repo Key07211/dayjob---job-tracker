@@ -5,7 +5,8 @@ import { costOf } from '../jobs/scoring/prices.mjs';
 import { createApiEngine, createTokenCounter } from './engine-api.mjs';
 import { createCliEngine } from './engine-cli.mjs';
 import { handleMcp } from './mcp-http.mjs';
-import { AssistantError, SUMMARISE_MAX, SYSTEM_PROMPT, compactPrompt, cutFor, handover, isMarker, lastSummary, summaryOf, withNotes } from './prompt.mjs';
+import { untilStopped } from './stop.mjs';
+import { AssistantError, SUMMARISE_MAX, SYSTEM_PROMPT, compactPrompt, cutFor, handover, isMarker, lastSummary, saidText, summaryOf, withNotes } from './prompt.mjs';
 import { createConversationStore } from './store.mjs';
 import { createMemory, MEMORY_EMPTY } from './memory.mjs';
 import { createFeedback, scrub, sumSteps } from './feedback.mjs';
@@ -39,6 +40,18 @@ const MAX_LIVE = 8;
 const MAX_TEXT = 8000;
 const MAX_FOCUS = 1000;
 const RESULT_CAP = 60000;
+// 追加消息: how many messages written while the assistant works may wait for it at once.
+const MAX_PENDING = 5;
+// 停止: what a tool the user stopped answers with, and how long a new message waits for a stopped reply to end.
+const STOPPED = 'The user stopped the reply, so this was not done.';
+// 停止 while a tool was running: it is given a short while to come back with what it really did (a step in the
+// Dayjob browser ends at its next check, within milliseconds). One that has not come back by then may have taken
+// effect, and the model is told so, never that it was not done.
+const INFLIGHT_MS = 800;
+const MAYBE = 'The user stopped the reply while this was running, so it may or may not have taken effect. Look at the page (or whatever it changes) before doing it again.';
+const SETTLE_MS = 5000;
+const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
+const addUsage = (a, b) => (a && b ? Object.fromEntries(USAGE_KEYS.map(key => [key, (a[key] || 0) + (b[key] || 0)])) : a || b || null);
 const SUMMARY_CAP = 1500;
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}… [cut]` : text);
@@ -145,7 +158,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   }
 
   // ---------- conversations ----------
-  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {}, flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, pin: null, listeners: new Set() });
+  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {}, flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, pin: null, listeners: new Set(), pending: [], heeders: new Set() });
   function release(conversation) {
     conversation.flight?.abort();
     for (const engine of Object.values(available)) engine.close(conversation.id);
@@ -163,7 +176,8 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   }
   function create() {
     const at = iso();
-    const conversation = { id: randomUUID(), title: '', createdAt: at, updatedAt: at, archivedAt: null, turns: [], kept: false, actions: new Map(), notes: [], memo: {}, flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, pin: null, listeners: new Set() };
+    const conversation = { id: randomUUID(), title: '', createdAt: at, updatedAt: at, archivedAt: null, turns: [], kept: false, actions: new Map(), notes: [], memo: {}, flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, pin: null, listeners: new Set(),
+      pending: [], heeders: new Set() };
     conversations.set(conversation.id, conversation);
     trim();
     return conversation;
@@ -205,18 +219,30 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   // context: how large the engine's copy was at its last reply ({ tokens, limit }, limit being the size it is
   // compacted at), or null when no engine holds the conversation.
   const view = conversation => ({ id: conversation.id, title: conversation.title, kept: conversation.kept, archivedAt: conversation.archivedAt || null,
-    createdAt: conversation.createdAt, updatedAt: conversation.updatedAt, busy: Boolean(conversation.flight),
+    createdAt: conversation.createdAt, updatedAt: conversation.updatedAt, busy: Boolean(conversation.flight), stopping: Boolean(conversation.flight?.signal.aborted),
+    pending: conversation.pending.map(pendingView),
     context: conversation.context || null, compactable: compactable(conversation), run: runView(conversation), check: Boolean(conversation.check),
     turns: conversation.turns.map(turn => (isMarker(turn) ? markerView(turn) : turn.role === 'user' ? { role: 'user', text: turn.text, at: turn.at }
       : { role: 'assistant', text: turn.text, at: turn.at, engine: turn.engine, model: turn.model || null, stopped: Boolean(turn.stopped), error: turn.error || null, errorCode: turn.errorCode || null,
-        usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)), bill: turn.bill || null, billing: Boolean(turn.billing) })) });
+        usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)), bill: turn.bill || null, billing: Boolean(turn.billing),
+        ...(turn.said?.length ? { said: turn.said } : {}) })) });
+  // 追加消息: a message the user wrote while the assistant works, as the pane shows it until the assistant has read it.
+  const pendingView = item => ({ id: item.id, text: item.text, at: item.at });
 
   // ---------- tools ----------
   // helper: the id of the helper conversation (helper.mjs) that asked for this call, which runs on this reply:
   // its calls never send (see desktop/browser.cjs), and the engine's quiet watch is held for the helper's own process.
+  // A tool's outcome as the model reads it, and as the record keeps it.
+  const resultText = outcome => clip(JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
+  const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error,
+    summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
+    ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) });
   async function runTool(conversation, name, input, { helper = null } = {}) {
     const live = conversation.live;
     if (!live) return { ok: false, content: JSON.stringify({ error: 'No reply is in progress.' }) };
+    // 停止: once the user has stopped the reply, no tool starts any more (Claude Code may still be asking over MCP).
+    const signal = conversation.flight?.signal;
+    if (signal?.aborted) return { ok: false, content: JSON.stringify({ error: STOPPED }) };
     const callId = randomUUID().slice(0, 12);
     const tier = tools.get(name)?.tier || 'read';
     live.emit({ type: 'tool', phase: 'start', id: callId, name, tier });
@@ -230,27 +256,58 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     engine?.hold?.(holding, true);
     // run: whose step in the Dayjob browser this is. An application with a conversation of its own works in a tab
     // of its own (own); any other conversation works in the tab on show.
-    const context = { signal: conversation.flight?.signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
+    // heed, unread: 追加消息. A card waiting for the user's answer closes when they write instead (heed), and nothing
+    // is sent while a message of theirs waits to be read (unread); see approve in desktop/browser.cjs.
+    const context = { signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
+      heed: listener => { conversation.heeders.add(listener); return () => conversation.heeders.delete(listener); },
+      unread: () => conversation.pending.length > 0,
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : '') } };
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
     step?.tools.push(name);
-    try { outcome = refused ? { ok: false, error: refused, tier, view: null } : await tools.run(name, input, context); } catch (error) {
+    // The stop does not wait long for a tool at work: what it did, if it comes back within INFLIGHT_MS; else that
+    // it may have taken effect, and what it brings later still goes on the record (see below). The Dayjob browser
+    // itself does nothing more to the page once the signal is aborted (desktop/browser.cjs).
+    let late = null;
+    try {
+      if (refused) outcome = { ok: false, error: refused, tier, view: null };
+      else {
+        const running = tools.run(name, input, context);
+        outcome = await untilStopped(running, signal, null);
+        if (outcome === null) outcome = await Promise.race([running, new Promise(resolve => setTimeout(resolve, INFLIGHT_MS, null))]);
+        if (outcome === null) {
+          late = running;
+          late.catch(() => {});
+          outcome = { ok: false, error: MAYBE, tier, view: null };
+        }
+      }
+    } catch (error) {
       log(`[dayjob] assistant tool ${name}: ${error.stack || error.message}`);
       outcome = { ok: false, error: 'Dayjob could not do that.', tier, view: null };
     } finally { engine?.hold?.(holding, false); }
-    const content = clip(JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
+    const content = resultText(outcome);
     // A reading of a page comes with the line that stands for it once it is old: in the engine's copy when newer
     // readings have come, and in the turns kept here, which are what a conversation is handed over from.
     const stale = outcome.ok && outcome.stale ? JSON.stringify(outcome.stale) : null;
     // For the token bill: the result's size is kept on the record (never its text); the text itself only while the
     // reply runs, when the bill is to count it with the API.
     live.hold?.(callId, name, content);
-    const record = { id: callId, name, tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error,
-      input: input ?? {}, summary: stale || clip(content, SUMMARY_CAP), offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}), ...sizeOf(content),
-      ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) };
+    const record = { id: callId, name, input: input ?? {}, offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}), ...recordOf(outcome, content, stale) };
     if (outcome.ok && outcome.undo) conversation.actions.set(callId, outcome.undo);
     live.turn.tools.push(record);
+    // The reply ended before this came back (Claude Code's reply ends with its process): the record is kept all the same.
+    if (conversation.live !== live) { try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${error.message}`); } }
+    // What a tool still at work when the reply was stopped did in the end goes on the record when it comes: the next
+    // reply is handed what really happened, and an undo there is one.
+    if (late) {
+      late.then(real => {
+        if (!real) return;
+        const text = resultText(real);
+        Object.assign(record, recordOf(real, text, real.ok && real.stale ? JSON.stringify(real.stale) : null));
+        if (real.ok && real.undo) conversation.actions.set(callId, real.undo);
+        try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${error.message}`); }
+      }, () => {});
+    }
     live.emit({ type: 'tool', phase: 'done', id: callId, tool: toolView(conversation, record), changed: Boolean(outcome.changed), applied: Boolean(outcome.applied), ui: outcome.ui || null });
     // 看页面: a picture goes to the engine beside the words, and nowhere else (not on the record, not in the bill's text).
     const image = outcome.ok && outcome.image?.data ? { data: outcome.image.data, mimeType: outcome.image.mimeType || 'image/jpeg' } : null;
@@ -269,7 +326,8 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     if (model === 'off') throw new HttpError(409, 'The helper model is switched off.');
     const engine = available[conversation.engine];
     const own = tools.list.filter(tool => HELPER_TOOLS.includes(tool.name));
-    const runs = await fillWithHelper({ engine, model, fallback: FALLBACK_MODEL, plan, signal: context.signal,
+    // 追加消息: a message from the user ends the helper after the step it is on, so the main model reads it soon.
+    const runs = await fillWithHelper({ engine, model, fallback: FALLBACK_MODEL, plan, signal: context.signal, heed: context.heed, unread: context.unread,
       definitions: tools.definitions(HELPER_TOOLS), offered: own,
       callTool: (name, input, id) => runTool(conversation, name, input, { helper: id }),
       onStep: step => live.step?.(step),
@@ -277,11 +335,12 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     const { outcome, result } = await tools.checkPlan(plan, context);
     const helper = runs.map(item => ({ model: item.model, ended: item.status, rounds: item.rounds, ...(item.why ? { why: item.why } : {}), ...(item.left.length ? { left: item.left } : {}) }));
     let next = null;
-    if (plan.next && allMatch(outcome)) {
+    const unread = Boolean(context.unread?.());
+    if (plan.next && allMatch(outcome) && !unread) {
       const went = await tools.run('browser_click', plan.next, { ...context, noSend: true });
       next = went.ok ? { clicked: went.result.clicked?.name || plan.next.text || plan.next.ref, page: went.result.page ? { title: went.result.page.title, url: went.result.page.url } : null,
         note: 'Read the new page before planning it.' } : { notClicked: went.error };
-    } else if (plan.next) next = { notClicked: 'Dayjob goes on to the next page only when everything matches.' };
+    } else if (plan.next) next = { notClicked: unread ? 'The user has written to you: read their message before going on.' : 'Dayjob goes on to the next page only when everything matches.' };
     return { ...result, helper, ...(next ? { next } : {}) };
   }
 
@@ -399,16 +458,38 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
 
   // ---------- a message and its reply ----------
   // Checks the message before any reply starts, so a bad request is an ordinary error and not half a stream.
-  function begin({ conversationId, text }) {
+  async function begin({ conversationId, text }) {
     if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Type a message first.');
     if (text.length > MAX_TEXT) throw new HttpError(400, `A message can be up to ${MAX_TEXT} characters.`);
     if (conversationId !== undefined && conversationId !== null && typeof conversationId !== 'string') throw new HttpError(400, 'conversationId must be text.');
     const conversation = conversationId ? need(load(conversationId)) : create();
+    await settled(conversation);
     if (conversation.flight) throw new HttpError(409, 'The assistant is still answering.');
     if (conversation.run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
     const controller = new AbortController();
     conversation.flight = controller;
     return { conversation, controller, run: emit => reply(conversation, text.trim(), emit, controller) };
+  }
+
+  // 追加消息: the user writes while the assistant works, the way they would to a person at work beside them. The
+  // message waits on the conversation (pending) until the engine takes it at the reply's next step; whoever looks
+  // on hears `said`, then `heard`. A card waiting for the user's answer closes (it is not their answer), and the
+  // helper filling in a form ends after the step it is on. idle: there is no reply to add to (the pane then sends
+  // the message as usual).
+  function say(id, input) {
+    if (typeof input.text !== 'string' || !input.text.trim()) throw new HttpError(400, 'Type a message first.');
+    if (input.text.length > MAX_TEXT) throw new HttpError(400, `A message can be up to ${MAX_TEXT} characters.`);
+    const conversation = conversations.get(id);
+    if (!conversation) need(store.get(id));
+    if (conversation?.run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
+    if (!conversation?.replying || conversation.flight?.signal.aborted) throw new HttpError(409, 'The assistant is not answering now. Send the message as usual.', { idle: true });
+    if (conversation.pending.length >= MAX_PENDING) throw new HttpError(409, `Up to ${MAX_PENDING} messages can wait for the assistant. Wait until it has read them.`);
+    const item = { id: randomUUID().slice(0, 12), text: input.text.trim(), at: iso() };
+    conversation.pending.push(item);
+    cast(conversation, { type: 'said', message: pendingView(item) });
+    for (const listener of [...conversation.heeders]) listener();
+    available[conversation.engine]?.nudge?.(conversation.id);
+    return { message: pendingView(item) };
   }
 
   // ---------- 同时申请: applications with a conversation of their own ----------
@@ -487,9 +568,17 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     });
   }
   // Stops an application: one at work is stopped like any reply, one still waiting never starts.
+  // 停止: the one way every conversation is stopped (the pane, an application in the list, the status check). Whoever
+  // looks on hears `stopping` at once; `end` follows as soon as the reply has let go, within about a second.
   function stop(conversation) {
-    if (conversation.run?.state === 'queued') Object.assign(conversation.run, { state: 'done', outcome: 'stopped', endedAt: iso() });
-    else conversation.flight?.abort();
+    if (conversation.run?.state === 'queued') { Object.assign(conversation.run, { state: 'done', outcome: 'stopped', endedAt: iso() }); return; }
+    if (!conversation.flight || conversation.flight.signal.aborted) return;
+    conversation.flight.abort();
+    cast(conversation, { type: 'stopping' });
+  }
+  // A new message to a reply that was just stopped waits for it to end, instead of being refused.
+  async function settled(conversation) {
+    for (const until = Date.now() + SETTLE_MS; conversation.flight?.signal.aborted && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 10));
   }
 
   // After a reply that worked on an application: how it ended, noted on the application and in the feedback file.
@@ -563,6 +652,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     if (!conversation.title) conversation.title = titleOf(text);
     const turn = { role: 'assistant', text: '', tools: [], steps: [], at, engine: engineId, model: null };
     conversation.turns.push(turn);
+    conversation.replying = true;
     emit({ type: 'start', conversation: { id: conversation.id, title: conversation.title, kept: conversation.kept, run: runView(conversation) }, engine: engineId });
     // 每一步的 token: a step is one request to the model, with the tools it then ran. It is written to the database
     // once the next one begins (its tools are known by then), and the last one when the reply is over.
@@ -593,6 +683,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     };
     // Whether the reply as a whole has been put down with the rest of the AI usage.
     let counted = false;
+    let unsent = [];
     // With the Dayjob browser at hand, each message says how the user wants applications sent just now.
     // The memory comes with the first message an engine session gets, and again whenever it has changed since.
     // An empty memory is only said once it has been emptied: the model has no notes to unlearn before that.
@@ -625,9 +716,20 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1))}\n\n${message}`;
       }
       conversation.live = { turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
-      const outcome = await engine.send({
-        id: conversation.id, text: message, system: SYSTEM_PROMPT, model, tools: tools.definitions(), signal: controller.signal,
-        groups: tools.groups(), preload: preload(conversation, text), open: conversation.check?.open || null,
+      // 追加消息: what the user writes meanwhile. The engine takes it at the next step (inbox.take) and says when the
+      // model has it (onHeard); it is kept on this reply where it came (said, with the offset in the reply's text).
+      const hear = id => {
+        const index = conversation.pending.findIndex(item => item.id === id);
+        if (index < 0) return;
+        const [item] = conversation.pending.splice(index, 1);
+        (turn.said ||= []).push({ text: item.text, at: item.at, offset: turn.text.length });
+        gap = turn.text.length > 0;
+        emit({ type: 'heard', id: item.id, offset: turn.text.length });
+      };
+      const inbox = { take: () => conversation.pending.filter(item => !item.sent).map(item => { item.sent = true; return { id: item.id, text: item.text }; }) };
+      const sending = words => engine.send({
+        id: conversation.id, text: words, system: SYSTEM_PROMPT, model, tools: tools.definitions(), signal: controller.signal,
+        groups: tools.groups(), preload: preload(conversation, text), open: conversation.check?.open || null, inbox, onHeard: hear,
         onOutside(name, ok) { if (conversation.check) conversation.check.outside.push({ name, ok: Boolean(ok) }); },
         notes: standing.length ? withNotes('', standing).trim() : '',
         callTool: (name, input) => runTool(conversation, name, input), onStep,
@@ -651,6 +753,17 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
           emit({ type: 'compact', index, turn: markerView(marker) });
         },
       });
+      const outcome = await sending(message);
+      // A message that came after the reply's last step (or to an engine that cannot take one midway) is answered
+      // in the same reply, so nothing the user wrote is left behind; the reply counts as one either way.
+      for (let left = conversation.pending; left.length && !controller.signal.aborted; left = conversation.pending) {
+        const taken = [...left];
+        for (const item of taken) hear(item.id);
+        const more = await sending(taken.map(item => saidText(item.text)).join('\n\n'));
+        outcome.usage = addUsage(outcome.usage, more.usage);
+        outcome.rounds = (outcome.rounds || 1) + (more.rounds || 1);
+        Object.assign(outcome, { model: more.model || outcome.model, context: more.context ?? outcome.context });
+      }
       turn.model = outcome.model || null;
       turn.usage = outcome.usage || null;
       conversation.context = outcome.context || null;
@@ -670,6 +783,9 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
         turn.errorCode = known ? error.code : 'internal';
       }
     } finally {
+      // 追加消息: what the model never got goes back to the user's draft (the end event carries it).
+      unsent = conversation.pending.splice(0).map(item => item.text);
+      conversation.replying = false;
       conversation.flight = null;
       conversation.live = null;
       if (!engine.live(conversation.id)) conversation.context = null;
@@ -697,7 +813,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       }
       try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${error.message}`); }
     }
-    emit({ type: 'end', conversation: view(conversation) });
+    emit({ type: 'end', conversation: view(conversation), ...(unsent.length ? { unsent } : {}) });
     // A place in the line is free again.
     if (run) pump();
   }
@@ -917,7 +1033,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   async function http({ request, response, pathname, method, authorize }) {
     if (pathname === '/api/assistant/mcp') return mcp(request, response);
     if (request.headers['x-dayjob-client'] === 'mcp') throw new HttpError(403, 'The in-app assistant is used from the Dayjob window only.');
-    const match = pathname.match(/^\/api\/assistant\/conversations\/([^/]+)(\/undo|\/keep|\/archive|\/close|\/compact|\/live|\/stop)?$/);
+    const match = pathname.match(/^\/api\/assistant\/conversations\/([^/]+)(\/undo|\/keep|\/archive|\/close|\/compact|\/live|\/stop|\/say)?$/);
     const listed = pathname.match(/^\/api\/assistant\/runs\/([^/]+)$/);
     const runs = () => ({ runs: runList().map(runView), parallel: settings().parallel });
     if (method === 'GET') {
@@ -930,12 +1046,12 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     }
     authorize();
     const input = await readJson(request);
-    if (pathname === '/api/assistant/chat' && method === 'POST') return stream(response, begin(input));
+    if (pathname === '/api/assistant/chat' && method === 'POST') return stream(response, await begin(input));
     if (pathname === '/api/assistant/settings' && method === 'PATCH') return respond(response, 200, saveSettings(input));
     // 申请状态检查: its switches, starting one now, and stopping the one that runs.
     if (pathname === '/api/assistant/check' && method === 'PATCH') { checks.save(input); return respond(response, 200, checkView()); }
     if (pathname === '/api/assistant/check/run' && method === 'POST') { startCheck({ trigger: 'manual' }); return respond(response, 202, checkView()); }
-    if (pathname === '/api/assistant/check/stop' && method === 'POST') { checking?.flight?.abort(); return respond(response, 200, checkView()); }
+    if (pathname === '/api/assistant/check/stop' && method === 'POST') { if (checking) stop(checking); return respond(response, 200, checkView()); }
     // 同时申请: an application of its own for a posting; and taking one off the list (one at work is stopped first).
     if (pathname === '/api/assistant/applications' && method === 'POST') {
       const { conversation, already } = startApplication(input.postingId);
@@ -948,12 +1064,16 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
       return respond(response, 200, runs());
     }
     if (match && method === 'POST' && match[2] === '/live') return follow(response, need(load(match[1])));
+    // Stopping one that is idle, stopped already or only kept in the database does nothing, and is no error.
     if (match && method === 'POST' && match[2] === '/stop') {
-      const conversation = need(conversations.get(match[1]));
+      const conversation = conversations.get(match[1]);
+      if (!conversation) { need(store.get(match[1])); return respond(response, 200, { ok: true, run: null }); }
       stop(conversation);
       pump();
       return respond(response, 200, { ok: true, run: runView(conversation) });
     }
+    // 追加消息: a message for the reply under way, read at its next step.
+    if (match && method === 'POST' && match[2] === '/say') return respond(response, 202, say(match[1], input));
     // 助手的记忆: the user's own notes for the assistant, read and edited under Settings.
     if (pathname === '/api/assistant/memory' && method === 'POST') { memory.add(input.text, 'user'); return respond(response, 201, { memory: memory.list() }); }
     const note = pathname.match(/^\/api\/assistant\/memory\/([^/]+)$/);

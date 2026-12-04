@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { apiDetail, clientOptions, keyInUse, keyProblem, keyProblemText } from '../jobs/scoring/anthropic-key.mjs';
 import { modelFor, modelInfo } from '../jobs/scoring/models.mjs';
-import { AssistantError, carryOn, compactPrompt, estimateTokens, summaryOf } from './prompt.mjs';
+import { AssistantError, carryOn, compactPrompt, estimateTokens, saidText, summaryOf } from './prompt.mjs';
 
 const MAX_TOKENS = 16000;
 const NO_USAGE = () => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
@@ -165,7 +165,11 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
     // groups, preload: the tools that can wait and the groups wanted at once (see arrange); they count when the
     // conversation starts here and not after. A tool result may come with `stale`, the line that stands for it once
     // it is an old reading of a page.
-    async send({ id, text, system, model: wanted, tools, groups = null, preload = [], callTool, onText, onThinking, onRound, onDiscard, onCompacting = () => {}, onCompact = () => {}, onStep = () => {}, notes = '', compacting = false, signal }) {
+    // inbox, onHeard: 追加消息. What the user wrote while the reply runs is taken at each step and goes with the next
+    // request as their own words: text beside the tool results, or a message of its own where the reply would end.
+    async send({ id, text, system, model: wanted, tools, groups = null, preload = [], callTool, onText, onThinking, onRound, onDiscard, onCompacting = () => {}, onCompact = () => {}, onStep = () => {}, notes = '', compacting = false, signal,
+      inbox = null, onHeard = () => {} }) {
+      if (signal?.aborted) throw signal.reason || new Error('Stopped.');
       const using = key();
       if (!using.apiKey) throw new AssistantError('no-key', 'Add an Anthropic API key in Settings.');
       const model = modelFor('anthropic-api', wanted);
@@ -189,6 +193,8 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
       // One request with the conversation as given. Everything but the messages is the same every time, so the
       // prompt, the tools and the conversation so far are read from the cache.
       const request = messages => {
+        // Stopped before this request went out (the stop may come before the first): it never goes.
+        if (signal?.aborted) throw signal.reason || new Error('Stopped.');
         session.sentAt = clock();
         return client.messages.stream({
           model,
@@ -254,6 +260,13 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
       // The round a reply was last compacted in: it is not tried again for a few rounds, whatever came of it.
       let squeezedAt = -Infinity;
       let base = session.messages.length;
+      // The user's messages that wait, as text blocks; each is heard as it is taken.
+      const said = () => {
+        if (signal?.aborted || compacting) return [];
+        const taken = inbox?.take() || [];
+        for (const item of taken) onHeard(item.id);
+        return taken.map(item => ({ type: 'text', text: saidText(item.text) }));
+      };
       try {
         // A conversation that has reached the line is compacted before the new message joins it.
         const head = line && base && session.context >= line ? await squeeze() : '';
@@ -279,6 +292,11 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
           session.messages.push({ role: 'assistant', content: message.content });
           if (message.stop_reason === 'pause_turn') continue;
           const calls = message.content.filter(block => block.type === 'tool_use');
+          // The reply would end here; a message the user wrote meanwhile is answered first, in the same reply.
+          if (!calls.length && message.stop_reason !== 'max_tokens') {
+            const more = said();
+            if (more.length) { session.messages.push({ role: 'user', content: more }); rounds += 1; continue; }
+          }
           // A plain answer that ran out of room simply ends where it stopped.
           if (!calls.length) return { usage, model: served, rounds: rounds + 1, context: { tokens: session.context, limit: compactAt(model) || null } };
           // A reply cut off while writing a tool call may carry half an input: answer every call with an error instead of running any.
@@ -301,12 +319,15 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
                   ...(group || !session.hidden ? {} : { is_error: true }) });
               continue;
             }
+            // 停止: a stop does not cut a tool short here: Dayjob gives a running tool a moment to say what it did (index.mjs runTool).
             const outcome = await callTool(call.name, call.input);
             // 看页面: a picture comes as an image block after the words.
             const content = outcome.image ? [{ type: 'text', text: outcome.content }, { type: 'image', source: { type: 'base64', media_type: outcome.image.mimeType, data: outcome.image.data } }] : outcome.content;
             results.push({ type: 'tool_result', tool_use_id: call.id, content, ...(outcome.ok ? {} : { is_error: true }) });
             if (outcome.ok && outcome.stale) session.reads.push({ id: call.id, stale: outcome.stale, ...(outcome.image ? { picture: true } : {}) });
           }
+          // Whatever the user wrote meanwhile comes after the results, in the same message, never inside one of them.
+          if (!cut) results.push(...said());
           session.messages.push({ role: 'user', content: results });
           session.context += results.reduce((sum, result) => sum + sizeOf(result.content), 0);
           if (cut) throw new AssistantError('cut-off', 'The reply was cut off.');

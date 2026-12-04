@@ -1421,6 +1421,8 @@ async function smokeBrowser(token) {
     if (url.pathname === '/cover-list') return response.end(COVER_LIST_PAGE);
     if (url.pathname === '/cover-scroll') return response.end(COVER_SCROLL_PAGE);
     if (url.pathname === '/wide') return response.end(WIDE_PAGE);
+    // 停止: a page that takes its time to come, for a tool that is still at work when the user stops.
+    if (url.pathname === '/slow-page') return void setTimeout(() => response.end('<!doctype html><title>Slow page</title><p>slow</p>'), 6000).unref();
     if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
     if (url.pathname === '/applied') return response.end(`<!doctype html><title>Applied</title><h1>Thank you for applying, ${escape(url.searchParams.get('first'))}</h1>`);
     return response.end(url.pathname === '/submitted'
@@ -1802,6 +1804,24 @@ async function smokeBrowser(token) {
       // as it was after the click, and the list stays open.
       const picked = await call('select', { ref: shadowItem('combobox', 'Cities you would work in').ref, option: 'Seattle' });
       return !picked.selected.by && (await shadowGot()).cities === 'Seattle, WA, US' || JSON.stringify({ selected: picked.selected, got: await shadowGot() });
+    });
+    // 停止 while Dayjob goes down the list with the keyboard: the page is held up a moment on the first ArrowDown
+    // (as a slow page is), the stop comes then, and no key is pressed after it: the first row stays the lit one and
+    // nothing is chosen.
+    steps.shadowKeysStop = await attempt(async () => {
+      shadowRead = await shadowOpen();
+      await shadowPage().executeJavaScript("(() => { const input = document.getElementById('place').input; input.addEventListener('keydown', event => { if (event.key !== 'ArrowDown' || document.body.dataset.held) return; document.body.dataset.held = '1'; for (const until = Date.now() + 600; Date.now() < until;); }); return true; })()");
+      const stopping = new AbortController();
+      const asked = browser.agent('select', { ref: shadowItem('combobox', 'Preferred location').ref, option: 'San Jose, CA, US' }, { by: 'assistant', signal: stopping.signal })
+        .then(value => JSON.stringify(value.selected), error => error.message);
+      const litRow = "[...document.querySelectorAll('#place x-dropdown-item')].findIndex(row => row.shadowRoot.querySelector('.row.highlighted'))";
+      let lit = -1;
+      for (const until = Date.now() + 8000; Date.now() < until && lit < 0;) { lit = await shadowPage().executeJavaScript(litRow); if (lit < 0) await new Promise(resolve => setTimeout(resolve, 10)); }
+      stopping.abort();
+      const said = await asked;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const litAfter = await shadowPage().executeJavaScript(litRow);
+      return lit === 0 && litAfter === 0 && /stopped the reply/.test(said) && !(await shadowGot()).place || JSON.stringify({ lit, litAfter, said, got: await shadowGot() });
     });
     steps.shadowMs = Date.now() - shadowStarted;
     // 上传按钮: a form with no file field at all (see BUTTON_UPLOAD_PAGE). The résumé's button is pressed with the
@@ -2820,6 +2840,159 @@ async function smokeBrowser(token) {
     window.setBounds(roomBefore);
     await roomSeen((now, at) => at.width === roomBefore.width || at.width === window.getBounds().width);
     await new Promise(resolve => setTimeout(resolve, 300));
+    // 停止 and 追加消息 in the window: the stop button is hit by a real click in every way the chat is laid out, ends the
+    // reply within a second or two whatever it does, and the next message goes through; a message written while the
+    // assistant works shows as waiting until it is read, the stop button still there beside it. Then the browser's
+    // side of it: nothing more is done to a page once the reply is stopped, a card waiting for the user closes when
+    // the reply stops or the user writes, and nothing is sent while a message waits unread.
+    const run = code => window.webContents.executeJavaScript(code);
+    // Where a thing is and whether a click there lands on it (what is on top there), as a hand would find it.
+    const aim = selector => run(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) return null; const box = node.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2, top = document.elementFromPoint(x, y);
+      return { x, y, hit: Boolean(top && top.closest(${JSON.stringify(selector)})), top: top ? String(top.getAttribute('class') || top.tagName).slice(0, 60) : null }; })()`);
+    // What the mouse-down landed on is read back from the page (landed), and where the thing was by then (after).
+    const press = async selector => {
+      await run(`window.__landed = null; window.addEventListener('pointerdown', event => { window.__landed = { hit: Boolean(event.target.closest(${JSON.stringify(selector)})), on: String(event.target.getAttribute('class') || event.target.tagName).slice(0, 60), x: event.clientX }; }, { capture: true, once: true }); true`);
+      const spot = await aim(selector);
+      if (!spot?.hit) return spot;
+      const zoom = window.webContents.getZoomFactor();
+      const x = Math.round(spot.x * zoom), y = Math.round(spot.y * zoom);
+      window.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+      window.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      window.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      let landed = null;
+      for (let tries = 0; tries < 25 && !landed; tries += 1) { await new Promise(resolve => setTimeout(resolve, 20)); landed = await run('window.__landed'); }
+      return { ...spot, landed, after: await aim(selector) };
+    };
+    const writeInChat = async text => {
+      await run("document.querySelector('.asst-compose textarea').focus(); true");
+      await window.webContents.insertText(text);
+      for (const type of ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: type === 'char' ? '\r' : 'Enter' });
+    };
+    const chatBusy = () => until(() => run("Boolean(document.querySelector('.asst-send.stop:not(:disabled)'))"), 5000);
+    const lastReply = () => run("([...document.querySelectorAll('.asst-reply')].at(-1) || {}).textContent || ''");
+    const stopEnded = () => until(async () => !(await run("Boolean(document.querySelector('.asst-send.stop'))")) && /已停止|Stopped/.test(await lastReply()), 2000);
+    // The chat at rest in its place, done coming out (it opens in a third of a second, too soon for a hand to write
+    // a message and reach for the stop button).
+    const chatAtRest = () => until(() => run("Boolean(document.querySelector('.assistant-slot')) && !document.querySelector('.assistant-slot.in, .assistant-slot.pending')"), 3000);
+    // One reply that waits for the stop, stopped by a click on the button.
+    const stopHere = async (where, between = async () => {}) => {
+      await writeInChat('smoke-wait');
+      const busy = await chatBusy();
+      await between();
+      const spot = await press('.asst-send.stop');
+      const ended = spot?.hit ? await stopEnded() : false;
+      return busy && spot?.hit && ended || JSON.stringify({ where, busy, spot, ended, room: assistantRoom.state() });
+    };
+    await wideKey('home');
+    await wideForm(1);
+    await until(async () => Boolean(await wideChat()), 5000);
+    await chatAtRest();
+    const stopSide = await stopHere('side');
+    await wideForm(2);
+    await until(async () => /\bfull\b/.test(await wideChat()), 5000);
+    const stopFull = await stopHere('full');
+    await wideForm(1);
+    await until(async () => { const chat = await wideChat(); return Boolean(chat) && !/\bfull\b/.test(chat); }, 5000);
+    // Halfway through sliding in: the chat was put away and brought back while the reply runs.
+    const stopSliding = await stopHere('sliding in', async () => { await wideForm(1); await until(async () => !(await wideChat()), 5000); await wideForm(1); await new Promise(resolve => setTimeout(resolve, 60)); });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await wideForm(1);
+    await until(async () => !(await wideChat()), 5000);
+    // In a small window that grows to the right for the chat.
+    const stopRoom = await roomPut({ x: roomArea.x, width: SMALL });
+    window.setMinimumSize(480, 400);
+    await wideForm(1);
+    await roomSeen(now => / on grow/.test(now.how));
+    const stopGrown = await stopHere('grown window');
+    // Halfway through sliding in while the window grows (the user's PC): the button moves with the window's edge.
+    const stopGrowing = await stopHere('sliding in, window growing', async () => {
+      await wideForm(1);
+      await roomSeen(now => now.slot === -1 && now.inner === stopRoom.inner);
+      await wideForm(1);
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    await chatAtRest();
+    await wideForm(1);
+    await roomSeen(now => now.slot === -1 && now.inner === stopRoom.inner);
+    window.setMinimumSize(MIN_WIDTH, 640);
+    window.setBounds(roomBefore);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    // With the browser put at the side (切出) and the chat open as well.
+    await wideKey('browser');
+    await wideStands(wideWhole);
+    await wideDock('side');
+    await wideStands(wideAside);
+    await wideForm(1);
+    await until(async () => Boolean(await wideChat()), 5000);
+    await chatAtRest();
+    const stopBesideBrowser = await stopHere('browser at the side');
+    steps.stopHits = [stopSide, stopFull, stopSliding, stopGrown, stopGrowing, stopBesideBrowser].every(item => item === true) || JSON.stringify({ stopSide, stopFull, stopSliding, stopGrown, stopGrowing, stopBesideBrowser });
+    // A tool that is still at work (a page that takes six seconds to load): stopped, the reply ends within two
+    // seconds and the next message is answered.
+    await writeInChat(`smoke-slow ${base}/slow-page`);
+    const slowBusy = await chatBusy() && await until(() => run("Boolean(document.querySelector('.asst-chip'))"), 3000);
+    const slowFrom = Date.now();
+    const slowSpot = await press('.asst-send.stop');
+    const slowEnded = await stopEnded();
+    const slowTook = Date.now() - slowFrom;
+    await writeInChat('hello again');
+    const slowNext = await until(async () => /The smoke run stops here/.test(await lastReply()) && !(await run("Boolean(document.querySelector('.asst-send.stop'))")), 5000);
+    steps.stopMidTool = slowBusy && slowSpot?.hit && slowEnded && slowTook < 2000 && slowNext || JSON.stringify({ slowBusy, slowSpot, slowEnded, slowTook, slowNext, reply: await lastReply() });
+    // 追加消息: written while it works, the message shows as waiting with the stop button still hit beside it; once
+    // the assistant has read it, it stands in the reply.
+    await writeInChat('smoke-listen');
+    const sayBusy = await chatBusy();
+    await writeInChat('only remote ones');
+    const sayWaiting = await until(() => run("Boolean(document.querySelector('.asst-said-waiting'))"), 2000);
+    const sayStopThere = await aim('.asst-send.stop');
+    const sayRead = await until(async () => !(await run("Boolean(document.querySelector('.asst-said-waiting'))")) && await run("Boolean(document.querySelector('.asst-reply .asst-said-mid'))")
+      && /Read: only remote ones/.test(await lastReply()), 6000);
+    steps.sayWhileBusy = sayBusy && sayWaiting && sayStopThere?.hit && sayRead || JSON.stringify({ sayBusy, sayWaiting, sayStopThere, sayRead, reply: await lastReply() });
+    await until(async () => !(await run("Boolean(document.querySelector('.asst-send.stop'))")), 5000);
+    await wideForm(1);
+    await until(async () => !(await wideChat()), 5000);
+    await wideKey('browser');
+    await wideDock('page');
+    await wideStands(wideWhole);
+    await wideKey('home');
+    // The browser: a step under way finishes, but nothing more is done to the page after the stop.
+    browser.setAutoSubmit(false);
+    await call('open', { url: `${base}/jobs/7` });
+    const haltRead = await call('read');
+    const haltRef = name => haltRead.elements.find(item => item.name === name)?.ref;
+    const haltPage = () => pageAt(`${base}/jobs/7`).executeJavaScript("[...document.querySelectorAll('input')].map(input => input.value).join('|') + '|' + location.pathname");
+    const haltBefore = await haltPage();
+    // The page is kept busy for a moment, so the step's first look at the field waits: the stop comes then, after the
+    // step has begun and before anything is typed.
+    const haltBusy = pageAt(`${base}/jobs/7`).executeJavaScript('for (const until = Date.now() + 700; Date.now() < until;); true');
+    const halting = new AbortController();
+    const haltTyping = browser.agent('type', { ref: haltRef('Full name'), text: 'Not after the stop' }, { by: 'assistant', signal: halting.signal }).then(() => 'typed', error => error.message);
+    setTimeout(() => halting.abort(), 150);
+    const haltSaid = await haltTyping;
+    await haltBusy;
+    await new Promise(resolve => setTimeout(resolve, 800));
+    steps.stoppedPageStill = /stopped the reply/.test(haltSaid) && (await haltPage()) === haltBefore || JSON.stringify({ haltSaid, before: haltBefore, after: await haltPage() });
+    // A card that waits for the user: the stop closes it as not allowed; so does a message from the user, as "not yet";
+    // and with a message unread nothing is sent, full takeover too.
+    const cardStop = new AbortController();
+    const cardStopped = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', signal: cardStop.signal }).then(() => 'sent', error => error.message);
+    const cardAsked = await until(() => Boolean(browser.state().approval), 5000);
+    cardStop.abort();
+    const cardStopSaid = await cardStopped;
+    const cardGone = await until(() => !browser.state().approval, 2000);
+    let cardWrite = null;
+    const cardHeard = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', heed: listener => { cardWrite = listener; return () => { cardWrite = null; }; }, unread: () => false })
+      .then(() => 'sent', error => error.message);
+    const cardAskedAgain = await until(() => Boolean(browser.state().approval) && Boolean(cardWrite), 5000);
+    cardWrite?.();
+    const cardHeardSaid = await cardHeard;
+    const cardUnread = await browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', takeover: true, unread: () => true }).then(() => 'sent', error => error.message);
+    const cardStill = (await haltPage()).endsWith('/jobs/7');
+    steps.cardClosesOnStop = cardAsked && /declined/.test(cardStopSaid) && cardGone || JSON.stringify({ cardAsked, cardStopSaid, cardGone });
+    steps.cardClosesOnSay = cardAskedAgain && /^Not done yet: the user wrote to you/.test(cardHeardSaid) && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
+    steps.unreadNotSent = /have not read it yet/.test(cardUnread) && cardStill || JSON.stringify({ cardUnread, cardStill });
+
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
   } catch (error) {
@@ -2838,10 +3011,11 @@ async function smokeBrowser(token) {
     'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint', 'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves',
     'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss', 'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked',
     'boxedTyped', 'boxedWeak', 'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'recordPdfs', 'recordByHand',
-    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti',
+    'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick', 'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop',
     'coverCookie', 'coverChat', 'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
     'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside',
-    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames'].every(step => steps[step] === true);
+    'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames',
+    'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill', 'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent'].every(step => steps[step] === true);
   return steps;
 }
 
@@ -2926,9 +3100,28 @@ const smokePlanSeen = { calls: [], helper: [] };
 function smokeAssistantEngines() {
   const stand = id => ({
     id, status: async () => ({ available: true, detail: 'smoke' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
-    async send({ id: talk, text, model, callTool, onStep = () => {}, onText, onRound }) {
+    async send({ id: talk, text, model, callTool, onStep = () => {}, onText, onRound, signal, inbox = null, onHeard = () => {} }) {
       onRound();
       const used = (input, read) => ({ inputTokens: input, outputTokens: 40, cacheReadTokens: read, cacheWriteTokens: read ? 0 : 3000 });
+      const stopped = () => { if (signal?.aborted) throw signal.reason || new Error('Stopped.'); };
+      // 停止: "smoke-wait" goes on until it is stopped; "smoke-slow <url>" opens a page that takes its time.
+      if (/smoke-wait\s*$/.test(text)) { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
+      const slow = /smoke-slow (\S+)\s*$/.exec(text);
+      if (slow) { await callTool('browser_open', { url: slow[1] }); stopped(); onText('Opened.'); return { usage: used(10, 0), model: 'claude-opus-5-5', rounds: 1 }; }
+      // 追加消息: "smoke-listen" looks for the user's messages now and then, the way a reply comes to a step, and
+      // answers the first that came.
+      if (/smoke-listen\s*$/.test(text)) {
+        onText('Listening. ');
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          stopped();
+          const taken = inbox?.take() || [];
+          if (!taken.length) continue;
+          for (const item of taken) onHeard(item.id);
+          onText(`Read: ${taken.map(item => item.text).join(' / ')}`);
+          return { usage: used(10, 0), model: 'claude-opus-5-5', rounds: 2 };
+        }
+      }
       // The helper: it answers every field of the plan at once, as written, and says which ones did not go in.
       if (String(talk).startsWith('helper-')) {
         const planned = JSON.parse(/The plan, as JSON:\s*(\{.*\})\s*Carry it out/s.exec(text)?.[1] || '{}');

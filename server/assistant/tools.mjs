@@ -101,7 +101,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // 跑腿: the helper model fills in only (helper: it never sends, signs in or follows a link, and chooses an
       // option only when it is the answer as written); Dayjob's own click on a plan's "next" never sends (noSend).
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && applyMode() === 'takeover', signal: context?.signal,
-        ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}) });
+        ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
+        // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
+        ...(context?.heed ? { heed: context.heed, unread: context.unread } : {}) });
       if (outcome?.page) delete outcome.page.favicon;
       // 遮挡: what Dayjob cleared from over a field (a cookie banner, a chat box, ...) is told to the model in words
       // (cleared); its kinds are kept for the feedback file instead (memo.cleared: how many of each), see index.mjs.
