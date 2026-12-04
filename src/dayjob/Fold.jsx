@@ -12,11 +12,15 @@ import { FOLD_REMEMBERS } from './fold-rules.js';
 // title: the name (with its icon); summary: [zh, en], counts only; beside: what sits next to the button in the
 // heading (the guide's ?); headProps: attributes for the h2 (id, data-guide); tip: the section's <Tip>, which becomes
 // the head button's tooltip as it was the heading's, folded or not.
-// want: something points into the box (openItem): it opens and the page brings it into view.
+// want: something points into the box (openItem): it opens and the page brings it into view. A number that changes
+// with every such pointing (0: none), so that pointing again opens a box the user has folded since.
 // guide: the Settings guide's group in the box: it opens while that guide is up.
 // hold: [zh, en] while folding would hide or lose something (unsaved changes, work under way, an error): pressing
 // the head then leaves it open and says why.
 const remembered = new Map();
+// A fold that is told to go waits for its animation, or for the animation's length and this much more, whichever is
+// first: a window that draws no frames (covered, minimised) never ends an animation, and the box must fold anyway.
+const FOLD_SPARE = 250;
 
 export function Fold({ name, title, summary, tip = null, beside = null, headProps = {}, want = false, guide = null, hold = null, children }) {
   const { t } = useI18n();
@@ -24,7 +28,9 @@ export function Fold({ name, title, summary, tip = null, beside = null, headProp
   const head = useRef(null);
   const body = useRef(null);
   const guideOn = useGuide();
-  const [open, setOpen] = useState(() => (FOLD_REMEMBERS && remembered.get(name)) || want);
+  const [open, setOpen] = useState(() => (FOLD_REMEMBERS && remembered.get(name)) || Boolean(want));
+  const folding = useRef({ timer: 0, anim: null }); // a fold under way: its animation, and the timer that ends it anyway
+  const bringUp = useRef(false);                  // pointed into: brought into view once it is open
   const [turn, setTurn] = useState(null);         // 'unfold' for one render after opening by hand
   const [why, setWhy] = useState(false);          // pressed while held: the head says why it stays open
   // The Settings guide names what is inside: it is on show for as long as that guide is up (in the same render
@@ -32,13 +38,28 @@ export function Fold({ name, title, summary, tip = null, beside = null, headProp
   const showing = Boolean(guide && guideOn.on && guideOn.tour === 'settings');
 
   const set = value => { setOpen(value); if (FOLD_REMEMBERS) remembered.set(name, value); };
-  // Pointed into: open, then bring the box up once it has opened.
+  // A fold under way is called off (a box pointed into while it folds stays open).
+  const stopFolding = () => {
+    clearTimeout(folding.current.timer);
+    folding.current.anim?.cancel();
+    folding.current = { timer: 0, anim: null };
+    if (body.current) body.current.style.overflow = '';
+  };
+  // Pointed into: open, then bring the box up once it has opened. Each pointing counts, the second one too.
   useEffect(() => {
     if (!want) return;
+    stopFolding();
+    bringUp.current = true;
     set(true);
-    requestAnimationFrame(() => head.current?.closest('h2')?.scrollIntoView({ block: 'start' }));
   }, [want]);
+  const shownNow = open || showing;
+  useEffect(() => {
+    if (!shownNow || !bringUp.current) return;
+    bringUp.current = false;
+    head.current?.closest('h2')?.scrollIntoView({ block: 'start' });
+  }, [shownNow, want]);
   useEffect(() => { if (!hold) setWhy(false); }, [hold]);
+  useEffect(() => () => clearTimeout(folding.current.timer), []);
   useLayoutEffect(() => {
     if (turn !== 'unfold' || !body.current) return;
     body.current.classList.add('unfold');
@@ -47,13 +68,25 @@ export function Fold({ name, title, summary, tip = null, beside = null, headProp
     return () => clearTimeout(timer);
   }, [turn]);
 
-  const shown = open || showing;
+  const shown = shownNow;
   const toggle = () => {
     if (!shown) { setWhy(false); setTurn('unfold'); set(true); return; }
     if (hold) { setWhy(true); return; }
     if (showing) return;
     const node = body.current;
-    if (node) leave(node, 'fold', () => set(false)); else set(false);
+    let done = false;
+    const fold = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(folding.current.timer);
+      folding.current = { timer: 0, anim: null };
+      set(false);
+    };
+    stopFolding();
+    const anim = node ? leave(node, 'fold', fold) : null;
+    if (!anim) { fold(); return; }
+    const length = Number(anim.effect?.getComputedTiming?.().endTime) || 0;
+    folding.current = { anim, timer: setTimeout(fold, length + FOLD_SPARE) };
   };
   const said = shown && why && hold ? hold : shown ? null : summary;
   return (

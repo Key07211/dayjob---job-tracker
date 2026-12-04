@@ -127,7 +127,7 @@ export function Transcripts({ reload = () => {} }) {
           );
         })}
       </ul>
-      {error ? <p className="notice error">{error}</p> : null}
+      {error ? <p className="notice error" onClick={() => setError('')}>{error}</p> : null}
       {desktop?.openDataFolder && state?.folder ? (
         <button type="button" className="button" data-fx="folder" onClick={() => desktop.openDataFolder('transcripts').catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开成绩单文件夹', 'Open the transcript folder')}</button>
       ) : null}

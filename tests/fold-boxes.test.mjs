@@ -62,3 +62,17 @@ test('a box folds only when nothing would be hidden or lost, and folds afresh ea
   assert.deepEqual(holdReason({ error: true }), ['有一条错误提示', 'An error is shown']);
   assert.equal(FOLD_REMEMBERS, false, 'folded every time the page is opened; nothing is stored');
 });
+
+test('a box told to fold folds after its animation\'s length even when the window draws no frames, and every pointing opens it', async () => {
+  const fs = await import('node:fs');
+  const fold = fs.readFileSync(new URL('../src/dayjob/Fold.jsx', import.meta.url), 'utf8');
+  // Not from the animation's end alone: a window that is covered or minimised never ends one.
+  assert.match(fold, /folding\.current = \{ anim, timer: setTimeout\(fold, length \+ FOLD_SPARE\) \}/);
+  assert.match(fold, /const anim = node \? leave\(node, 'fold', fold\) : null;/);
+  // Brought into view without waiting for a frame either.
+  assert.doesNotMatch(fold, /requestAnimationFrame/);
+  // A pointing is a number that changes each time, and the page is not made again for it.
+  const main = fs.readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
+  assert.match(main, /setFocus\(\{ view: target, id, at: pointings\.current \}\)/);
+  assert.match(main, /<SettingsView key=\{`settings-\$\{focusFor\('settings'\)\}`\} focus=\{focusFor\('settings'\)\} focusAt=\{focusAt\('settings'\)\}/);
+});

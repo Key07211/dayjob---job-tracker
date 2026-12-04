@@ -57,6 +57,7 @@ function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
   if (-not $report.ok -and $report.frame) { Write-Output "${Name} frame steps: $($report.frame | ConvertTo-Json -Compress)" }
   if (-not $report.ok -and $report.music) { Write-Output "${Name} music steps: $($report.music | ConvertTo-Json -Compress)" }
   if (-not $report.ok -and $report.guide) { Write-Output "${Name} guide steps: $($report.guide | ConvertTo-Json -Compress)" }
+  if (-not $report.ok -and $report.folds) { Write-Output "${Name} fold steps: $($report.folds | ConvertTo-Json -Compress)" }
   # The steps that are not true, with what they got (a step that failed holds it as a string).
   if (-not $report.ok -and $report.browser) {
     $notTrue = @($report.browser.PSObject.Properties | Where-Object { $_.Value -isnot [bool] -or -not $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value | ConvertTo-Json -Compress)" })

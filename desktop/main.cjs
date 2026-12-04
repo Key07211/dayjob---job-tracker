@@ -3463,6 +3463,10 @@ async function smokeFolds() {
     steps.foldsAgain = await until(() => run("!document.querySelector('#applicant .fold-body')"), 3000);
     await run("document.querySelector('.transcripts .fold-toggle').click(); true");
     await until(() => run("Boolean(document.querySelector('.transcripts .fold-body'))"), 3000);
+    // A window that draws no frames (covered, minimised) never ends an animation: with every animation held still
+    // the moment it is told to fold, the box folds all the same, a little after the animation's length.
+    await run("document.querySelector('.transcripts .fold-toggle').click(); document.getAnimations().forEach(animation => animation.pause()); true");
+    steps.foldsFrozen = await until(() => run("!document.querySelector('.transcripts .fold-body')"), 2000);
     await go('home');
     await until(() => run("!document.querySelector('#applicant')"), 3000);
     await go('resume');
@@ -3485,13 +3489,19 @@ async function smokeFolds() {
     if (await until(() => run(`Boolean(${allNotes})`), 8000)) {
       await run(`${allNotes}.click(); true`);
       steps.byMemory = await until(() => run(inView('#assistant-memory', '#assistant-memory + .fold-body .memory-list')), 5000);
+      // Folded by hand, then pointed into again from the same link: it opens again (the page stays as it was).
+      await run("document.querySelector('#assistant-memory .fold-toggle').click(); true");
+      await until(() => run("!document.querySelector('#assistant-memory + .fold-body')"), 3000);
+      await run("document.querySelector('.settings-page').dataset.smokeStays = 'yes'; true");
+      await run(`${allNotes}.click(); true`);
+      steps.byMemoryAgain = await until(() => run(`${inView('#assistant-memory', '#assistant-memory + .fold-body .memory-list')} && document.querySelector('.settings-page').dataset.smokeStays === 'yes'`), 5000);
     } else steps.byMemory = 'no link';
     await run(`(${button('.assistant-card button', 'Side chat')})?.click(); true`);
     // The note goes again, by its own button; then the box is folded and the guide's ? opens it while the guide is up.
     await run("document.querySelector('#assistant-memory + .fold-body .memory-list button[aria-label=\"Remove\"]')?.click(); true");
     await until(() => run("!document.querySelector('#assistant-memory + .fold-body .memory-list')"), 5000);
     await run("document.querySelector('#assistant-memory .fold-toggle').click(); true");
-    await until(() => run("!document.querySelector('#assistant-memory + .fold-body')"), 3000);
+    steps.memoryFolds = await until(() => run("!document.querySelector('#assistant-memory + .fold-body')"), 3000);
     await run("document.querySelector('#assistant-memory .guide-help').click(); true");
     steps.guideOpens = await until(() => run("Boolean(document.querySelector('.guide')) && document.querySelector('#assistant-memory .fold-toggle').getAttribute('aria-expanded') === 'true' && Boolean(document.querySelector('.memory-add'))"), 5000);
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
@@ -3505,7 +3515,7 @@ async function smokeFolds() {
   steps.ok = !steps.error && FOLD_STEPS.every(step => steps[step] === true);
   return steps;
 }
-const FOLD_STEPS = ['foldedAtOpen', 'headOpens', 'heldOpen', 'foldsAgain', 'reopenedFolded', 'byApplicant', 'byMemory', 'guideOpens', 'guideLeaves'];
+const FOLD_STEPS = ['foldedAtOpen', 'headOpens', 'heldOpen', 'foldsAgain', 'foldsFrozen', 'reopenedFolded', 'byApplicant', 'byMemory', 'byMemoryAgain', 'memoryFolds', 'guideOpens', 'guideLeaves'];
 
 // The app part's steps before the browser's: the language the window opens in and the switch, the guide, the frame
 // and the screenshot.

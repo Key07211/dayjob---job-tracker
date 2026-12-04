@@ -475,7 +475,8 @@ function ProfileEntries({ kind, items, setItems, inputs, blank, max, legend, add
   );
 }
 
-function ApplicantProfile({ boot, reload, focused }) {
+// pointed: a number that changes each time something points here (0: nothing does).
+function ApplicantProfile({ boot, reload, pointed }) {
   const { t } = useI18n();
   const card = useRef(null);
   const [form, setForm] = useState(() => withKeys(boot.settings.applicant));
@@ -546,7 +547,7 @@ function ApplicantProfile({ boot, reload, focused }) {
   );
   return (
     <form className="card-section" id="applicant" ref={card} onSubmit={save}>
-      <Fold name="applicant" title={<><UserRound size={18} />{t('申请资料', 'Application profile')}</>} summary={profileSummary(form)} want={focused}
+      <Fold name="applicant" title={<><UserRound size={18} />{t('申请资料', 'Application profile')}</>} summary={profileSummary(form)} want={pointed}
         hold={holdReason({ unsaved: profileChanged(form, stored), busy: reading || busy, error: Boolean(error) })}
         tip={<Tip>{t('在 Dayjob 浏览器里点“自动填写”时，Dayjob 按申请表上的问题把这些内容填进空着的格子。申请表有简历栏时，会一并附上和岗位最匹配的那份简历的原件。只保存在这台电脑上；提交前的检查始终由你来。',
         'When you click “Autofill” in the Dayjob browser, Dayjob puts these into the empty boxes of an application form by their questions. When the form has a resume field, the file of the resume that fits the job goes in with them. They stay on this computer; the final check is always yours.')}</Tip>}>
@@ -561,7 +562,7 @@ function ApplicantProfile({ boot, reload, focused }) {
       </label>
       <label className="check"><input type="checkbox" checked={form.declineEeo} onChange={event => set('declineEeo', event.target.checked)} />
         {t('性别、种族、退伍军人、残障等自愿填写的问题，选“不愿透露”', 'Answer voluntary self-identification questions (gender, race, veteran, disability) with “decline to answer”')}</label>
-      {error ? <p className="notice error">{error}</p> : null}
+      {error ? <p className="notice error" onClick={() => setError('')}>{error}</p> : null}
       {message ? <p className="notice">{message}</p> : null}
       <div className="form-actions">
         <button type="button" className="button" data-fx="sparkle" onClick={fromResume} disabled={!boot.resumes.length || reading} title={boot.resumes.length ? undefined : t('先上传简历', 'Upload a resume first')}>
@@ -574,7 +575,7 @@ function ApplicantProfile({ boot, reload, focused }) {
   );
 }
 
-export function ResumeView({ boot, reload, status, focus, openItem }) {
+export function ResumeView({ boot, reload, status, focus, focusAt = 0, openItem }) {
   const { t } = useI18n();
   return (
     <section className="settings-page">
@@ -585,7 +586,7 @@ export function ResumeView({ boot, reload, status, focus, openItem }) {
           <Resumes resumes={boot.resumes} reload={reload} />
           <CoverLetters />
           <Transcripts reload={reload} />
-          <ApplicantProfile boot={boot} reload={reload} focused={focus === 'applicant'} />
+          <ApplicantProfile boot={boot} reload={reload} pointed={focus === 'applicant' ? focusAt || 1 : 0} />
         </div>
         <div className="page-column">
           <AiSettings boot={boot} reload={reload} status={status} openItem={openItem} />

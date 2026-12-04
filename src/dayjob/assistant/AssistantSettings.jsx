@@ -21,7 +21,8 @@ const MEMORY_TEXT = 400;
 
 // 助手的记忆: the standing answers and preferences the assistant works from ("Protected veteran: I am not one"). The
 // user adds, rewords and removes them here; the assistant adds its own when told "remember…" in the chat.
-function Memory({ notes, focused }) {
+// pointed: a number that changes each time something points here, 全部记忆 in the chat (0: nothing does).
+function Memory({ notes, pointed }) {
   const { t } = useI18n();
   const [text, setText] = useState('');
   const [editing, setEditing] = useState(null);
@@ -37,7 +38,7 @@ function Memory({ notes, focused }) {
   return (
     <>
       <Fold name="assistant-memory" title={<><NotebookPen size={18} />{t('助手的记忆', 'What the assistant keeps in mind')}</>} summary={memorySummary(notes.length)}
-        beside={<GuideHelp id="memory" />} headProps={{ id: 'assistant-memory', 'data-guide': 'memory' }} want={focused} guide="memory"
+        beside={<GuideHelp id="memory" />} headProps={{ id: 'assistant-memory', 'data-guide': 'memory' }} want={pointed} guide="memory"
         hold={holdReason({ unsaved: Boolean(editing) || Boolean(text.trim()), busy, error: Boolean(error) })}
         tip={<Tip>{t('写下每次都一样的答案和你的偏好，一条一行。助手填申请表、回答问题时会照着做，不再每次问你；在对话里说“记住……”，它也会自己记到这里。这些内容保存在这台电脑上，对话时会发给模型，所以不要写密码。',
         'Write down the answers that are the same every time and how you like things done, one to a line. The assistant follows them when it fills in applications and answers questions, without asking each time; say “remember…” in the chat and it adds a note here itself. The notes stay on this computer and go to the model with a conversation, so do not write passwords.')}</Tip>}>
@@ -79,7 +80,7 @@ function Memory({ notes, focused }) {
 const HELPER_CHOICES = [['off', '关', 'Off'], ['claude-haiku-5-5', 'Claude Haiku 5.5（默认）', 'Claude Haiku 5.5 (default)'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'Claude Sonnet 5.5']];
 
 // Settings → Assistant: which engine answers in the pane, and with which model.
-export function AssistantSettings({ hasKey, focus }) {
+export function AssistantSettings({ hasKey, focus, focusAt = 0 }) {
   const { t } = useI18n();
   const { info } = useAssistant();
   // Asked again when a key is added or removed above, so the line below is never out of date.
@@ -145,7 +146,7 @@ export function AssistantSettings({ hasKey, focus }) {
         </div>
       ) : null}
       <ApplyingSettings />
-      <Memory notes={info.memory || []} focused={focus === 'assistant-memory'} />
+      <Memory notes={info.memory || []} pointed={focus === 'assistant-memory' ? focusAt || 1 : 0} />
     </section>
   );
 }
