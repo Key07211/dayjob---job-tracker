@@ -15,7 +15,7 @@ import { BROWSER_ACTIONS } from '../server/validation.mjs';
 // model learns a status only.
 const require = createRequire(import.meta.url);
 const { createGoogleMail, domainOf, GOOGLE_WAYS } = require('../desktop/google-mail.cjs');
-const { askedOf, basicOnly, googleStep, placeOf, refusedOnGoogle, withoutGoogle, withoutCallback, isGoogleHost } = require('../desktop/google-way.cjs');
+const { askedOf, basicOnly, googleStep, placeOf, refusedOnGoogle, signinWay, withoutGoogle, withoutCallback, isGoogleHost } = require('../desktop/google-way.cjs');
 const { createVault, sameSite } = require('../desktop/vault.cjs');
 const { installLogin } = require('../desktop/login.cjs');
 
@@ -211,7 +211,7 @@ function stand(build) {
   const doc = { body, documentElement: body, querySelectorAll: selector => [body, ...body.descendants()].filter(element => matches(element, selector)) };
   const make = (tag, attrs, text, more) => new Element(tag, attrs, text, more);
   build(make, body);
-  const context = vm.createContext({ document: doc, Node: { DOCUMENT_POSITION_FOLLOWING: 4 } });
+  const context = vm.createContext({ document: doc, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, URL });
   context.window = context;
   doc.defaultView = context;
   vm.runInContext(`(${installLogin.toString()})(() => () => false)`, context);
@@ -312,6 +312,88 @@ test('T4 on the consent page "Continue" is pressed for the basic profile only', 
   assert.deepEqual(later.scopes, ['openid', 'email', 'profile']);
   // Only accounts.google.com tells what was asked.
   assert.equal(askedOf('https://evil.example.com/o/oauth2/auth?scope=openid', { scopes: null, gsi: false }).scopes, null);
+});
+
+test('T4 review 1: Continue is pressed only on a consent page for the profile\'s own account', () => {
+  const page = (...lines) => stand((make, body) => body.add(...lines.map(line => make('div', {}, line)),
+    make('button', {}, 'Cancel', { box: [100, 500, 90, 36] }), make('button', {}, 'Continue', { box: [220, 500, 90, 36] }))).login.googlePage();
+  // Google skips the chooser when one account is signed in, and that one may be another.
+  const other = page('Sign in to Northwind Careers', 'someone.else@gmail.com', 'Google will share your name, email address and profile picture with Northwind Careers.');
+  assert.equal(other.state, 'consent');
+  assert.deepEqual(googleStep(other, { email: PROFILE_EMAIL, asked: BASIC }), { act: 'leave', why: 'choose' });
+  // No address named: whose account it is cannot be told.
+  assert.deepEqual(googleStep(page('Sign in to Northwind Careers', 'Google will share your name with Northwind Careers.'), { email: PROFILE_EMAIL, asked: BASIC }), { act: 'leave', why: 'choose' });
+  // Two named: not pressed either.
+  assert.deepEqual(googleStep(page(`${PROFILE_EMAIL}`, 'someone.else@gmail.com'), { email: PROFILE_EMAIL, asked: BASIC }), { act: 'leave', why: 'choose' });
+  // The profile's own address (any case): pressed.
+  assert.equal(googleStep(page('Sign in to Northwind Careers', 'Mei.Lin@School.example.edu'), { email: PROFILE_EMAIL, asked: BASIC }).act, 'press');
+  // Google's own button asks "Continue as <name>" (or 以…的身份继续): that is the consent button, under the same rule.
+  const as = (address, label) => stand((make, body) => body.add(make('div', {}, 'Sign in to Northwind Careers with google.com'),
+    make('div', { 'data-email': address }, address), make('button', {}, label, { box: [100, 300, 200, 40] }))).login.googlePage();
+  const gsi = { scopes: null, gsi: true };
+  for (const label of ['Continue as Mei', '以 Mei 的身份继续']) {
+    assert.equal(as(PROFILE_EMAIL, label).state, 'consent', label);
+    assert.deepEqual(googleStep(as(PROFILE_EMAIL, label), { email: PROFILE_EMAIL, asked: gsi }), { act: 'press', at: { x: 200, y: 320 } }, label);
+    assert.deepEqual(googleStep(as('someone.else@gmail.com', label), { email: PROFILE_EMAIL, asked: gsi }), { act: 'leave', why: 'choose' }, label);
+  }
+});
+
+test('T3 review 2: a button that only names Google is a way to sign in only when it or what is around it says so', () => {
+  const notWays = [
+    ['Google Pay', make => make('button', { 'aria-label': 'Google Pay' })],
+    ['Buy with Google Pay', make => make('button', {}, 'Buy with Google Pay')],
+    ['Add to Google Wallet', make => make('button', {}, 'Add to Google Wallet')],
+    ['Review us on Google', make => make('button', {}, 'Review us on Google')],
+    ['Join with Google Meet', make => make('button', {}, 'Join with Google Meet')],
+    ['Share on Google Classroom', make => make('div', { role: 'button', title: 'Share on Google Classroom' })],
+    ['Upload from Google Drive', make => make('button', {}, 'Upload from Google Drive')],
+    ['Use Google Calendar', make => make('button', {}, 'Use Google Calendar')],
+  ];
+  for (const [name, build] of notWays) {
+    // Even beside a sign-in form: the words say what else it is for.
+    const { login } = stand((make, body) => body.add(make('input', { type: 'email' }), build(make)));
+    assert.equal(login.googleButton(), null, name);
+  }
+  // A lone "Google" with nothing about signing in around it.
+  assert.equal(stand((make, body) => body.add(make('p', {}, 'Our tools'), make('button', {}, 'Google'))).login.googleButton(), null);
+  // The user's screenshot: a line "或通过以下方式注册：", then "Google" and "GitHub".
+  const shot = stand((make, body) => body.add(make('div').add(make('p', {}, '或通过以下方式注册：'),
+    make('div').add(make('button', {}, 'Google', { box: [10, 200, 120, 36] }), make('button', {}, 'GitHub', { box: [140, 200, 120, 36] }))))).login.googleButton();
+  assert.equal(shot?.name, 'Google');
+  assert.equal(shot.y, 218);
+  // Beside another provider's button only.
+  const beside = stand((make, body) => body.add(make('div').add(make('button', {}, 'Google', { box: [10, 200, 120, 36] }), make('button', { 'aria-label': 'Apple' })))).login.googleButton();
+  assert.equal(beside?.name, 'Google');
+  // Words that say the way count on their own, in English and Chinese.
+  for (const words of ['Sign up with Google', 'Continue with Google', 'Log in with Google', 'Register with Google', 'Google sign in', '使用 Google 账号登录', '谷歌注册']) {
+    assert.ok(stand((make, body) => body.add(make('button', {}, words))).login.googleButton(), words);
+  }
+});
+
+test('T3 review 4: Google\'s own button is a frame of Google\'s sign-in host only', () => {
+  const frame = src => stand((make, body) => body.add(make('iframe', { src, title: 'Sign in with Google Button' }))).login;
+  assert.ok(frame('https://accounts.google.com/gsi/button?client_id=1').googleButton());
+  assert.equal(frame('http://accounts.google.com/gsi/button?client_id=1').googleButton(), null);
+  assert.equal(frame('https://accounts.google.com.example.net/gsi/button').googleButton(), null);
+  assert.equal(frame('https://careers.northwind.example.com/gsi/button').googleButton(), null);
+  // The smoke test's stand-in Google is one only when it is named.
+  assert.equal(frame('http://accounts-google.localhost:4318/gsi/button?client_id=smoke').googleButton(), null);
+  assert.equal(frame('http://accounts-google.localhost:4318/gsi/button?client_id=smoke').googleButton({ hosts: ['accounts-google.localhost'] }).frame, true);
+});
+
+test('T6 review 5: an account made with Google goes through the Google button also with no form or a locked vault', () => {
+  const page = { form: false, firstStep: false, recent: false, fillable: true, entry: false, google: true };
+  // A page with no login form: through Google if it has the button, else no-form as before.
+  assert.equal(signinWay(page), 'google?/no-form');
+  assert.equal(signinWay({ ...page, google: false }), 'no-form');
+  assert.equal(signinWay({ ...page, recent: true }), 'signed-in');
+  // The saved passwords wait for the vault password: Google's way needs none.
+  assert.equal(signinWay({ ...page, form: true, fillable: false }), 'google?/locked');
+  assert.equal(signinWay({ ...page, form: true, fillable: false, google: false }), 'locked');
+  // A login form: a saved password first, Google's way when there is none.
+  assert.equal(signinWay({ ...page, form: true }), 'google');
+  assert.equal(signinWay({ ...page, form: true, entry: true }), 'password');
+  assert.equal(signinWay({ ...page, firstStep: true, google: false }), 'no-saved');
 });
 
 test('T4 a password, a code, a check, a passkey or Google\'s own sign-in are the user\'s: nothing is pressed or typed', () => {

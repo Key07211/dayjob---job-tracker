@@ -329,13 +329,40 @@ function installLogin(makeHidden) {
   //   a link straight to Google's sign-in (accounts.google.com/o/oauth2)
   // Never: reCAPTCHA's box, "Get it on Google Play", "search with Google", a map, and a button that names other
   // ways too ("Google or Apple"). Hidden and disabled ones are not there.
-  const GOOGLE = /google/i;
+  // Its words must say the way (sign up, sign in, log in, continue, register with Google, 通过 Google 注册): "with"
+  // or "use" alone do not ("Buy with Google Pay", "Join with Google Meet"), and Google followed by a product's name
+  // (Pay, Wallet, Meet, Classroom, Drive …) never counts. A button that says only "Google", or is only the G, counts
+  // when what is around it says it is a way to sign in: in the same group a sign-in or sign-up form, another
+  // provider's button (GitHub, Apple …), or a line such as "or sign up with", "或通过以下方式注册".
+  const GOOGLE = /google|谷歌/i;
   const OTHERS = /apple|microsoft|facebook|linkedin|github|twitter|yahoo|amazon|okta/i;
-  const NOT_SIGN_IN = /google ?play|play\.google|app ?store|get it on|search|搜索|map|地图|translate|翻译|captcha|recaptcha|calendar|drive|docs|youtube|analytics|tag ?manager/i;
-  const SAYS_WAY = /sign|log ?in|continue|use|with|join|register|注册|登录|登入|继续|使用|通过/i;
-  const OAUTH = /^https:\/\/accounts\.google\.com\/(o\/oauth2|signin\/oauth)/i;
-  const GSI = /^https:\/\/accounts\.google\.com\/gsi\//i;
-  function googleButton() {
+  const NOT_SIGN_IN = /google ?play|play\.google|app ?store|get it on|search|搜索|map|地图|translate|翻译|captcha|recaptcha|calendar|drive|docs|youtube|analytics|tag ?manager|g ?pay\b|review|rate us|评价|share on|分享/i;
+  const PRODUCT = /(google|谷歌)\s*(pay|wallet|meet|classroom|drive|play|maps?|calendar|news|chrome|ads|adsense|reviews?|docs|sheets|slides|forms|photos|earth|scholar|translate|cloud|workspace|fonts|analytics|assistant|home|nest|fi|one|keep|lens|shopping|flights|hotels|jamboard|sites|voice|chat|groups|books|arts|tv|store|business|my business|podcasts|lens|tasks|contacts|merchant)\b/i;
+  const SAYS_WAY = /\b(sign\s*(up|in|on)|log\s*(in|on)|login|continue|register|create\s+(an\s+|your\s+)?account|get started)\b[^.!?]{0,24}\b(google)\b|\bgoogle\s+(sign\s*(up|in)|log\s*in|login|account)\b|(使用|用|通过|以)\s*(google|谷歌)\s*(帐号|账号|账户|帳號)?\s*(注册|登录|登入|继续|登陆)|(google|谷歌)\s*(帐号|账号|账户|帳號)?\s*(注册|登录|登入|登陆)/i;
+  const BARE = text => !String(text || '').replace(/google|谷歌|logo|icon|图标|\bg\b/gi, ' ').replace(/[^\p{L}\p{N}]+/gu, '');
+  const AROUND_SIGN = /(sign|log)\s*(up|in|on)|continue with|create (an |your )?account|register|注册|登录|登入|登陆|以下方式|第三方|其他方式/i;
+  // hosts: Google's sign-in hosts (accounts.google.com; the smoke test's stand-in Google adds its own).
+  const OAUTH = /^\/(o\/oauth2|signin\/oauth)/i;
+  const GSI = /^\/gsi\//i;
+  const onGoogle = (address, path, hosts) => {
+    try {
+      const url = new URL(address, globalThis.location?.href || undefined);
+      return hosts.includes(url.hostname) && (url.protocol === 'https:' || url.hostname.endsWith('.localhost')) && path.test(url.pathname);
+    } catch { return false; }
+  };
+  // Whether what is around a bare Google button says it is a way to sign in: a few boxes out, a box to sign in or up
+  // with, another provider's button, or a line about signing in.
+  function signInAround(element, words) {
+    for (let box = element.parentElement, depth = 0; box && depth < 4; box = box.parentElement, depth += 1) {
+      if (box.querySelectorAll('input[type="password"], input[type="email"], input[autocomplete="username"], input[autocomplete="email"]').length) return true;
+      const others = [...box.querySelectorAll('button, a[href], [role="button"]')].filter(other => other !== element && !element.contains(other) && !other.contains(element));
+      if (others.some(other => OTHERS.test(clean([other.innerText, other.getAttribute('aria-label'), other.title].filter(Boolean).join(' '))))) return true;
+      const said = clean(box.innerText || '', 600).replace(words, ' ');
+      if (said.length <= 300 && AROUND_SIGN.test(said)) return true;
+    }
+    return false;
+  }
+  function googleButton({ hosts = ['accounts.google.com'] } = {}) {
     const found = [];
     const offset = element => {
       let x = 0, y = 0;
@@ -359,19 +386,21 @@ function installLogin(makeHidden) {
         let rank = 0;
         if (element.tagName === 'IFRAME') {
           const src = String(element.src || element.getAttribute('src') || '');
-          if (!GSI.test(src)) continue;
+          if (!onGoogle(src, GSI, hosts)) continue;
           words = clean(element.title || 'Sign in with Google');
           rank = 3;
         } else {
           const href = element.tagName === 'A' ? String(element.href || '') : '';
           words = clean([element.innerText, element.value, element.getAttribute('aria-label'), element.title,
             ...[...element.querySelectorAll('img, svg title')].map(image => image.alt || image.textContent)].filter(Boolean).join(' '));
-          if (OAUTH.test(href)) rank = 3;
+          if (onGoogle(href, OAUTH, hosts)) rank = 3;
           else {
-            if (!GOOGLE.test(words) || OTHERS.test(words) || NOT_SIGN_IN.test(words)) continue;
+            if (!GOOGLE.test(words) || OTHERS.test(words) || NOT_SIGN_IN.test(words) || PRODUCT.test(words)) continue;
             // A link to Google's own sites (its policies, Play, a map) is not a way to sign in.
-            if (href && /^https?:\/\/([a-z0-9-]+\.)*(google|goo\.gl|youtube)\.[a-z.]+\//i.test(href) && !OAUTH.test(href)) continue;
-            rank = SAYS_WAY.test(words) ? 2 : 1;
+            if (href && /^https?:\/\/([a-z0-9-]+\.)*(google|goo\.gl|youtube)\.[a-z.]+\//i.test(href) && !onGoogle(href, OAUTH, hosts)) continue;
+            if (SAYS_WAY.test(words)) rank = 2;
+            else if (BARE(words) && signInAround(element, words)) rank = 1;
+            else continue;
           }
         }
         found.push({ element, words, rank });
@@ -422,9 +451,14 @@ function installLogin(makeHidden) {
     // Of a row and an element inside it that names the same address, the outer one is pressed (the whole row).
     const outer = rows.filter(row => !rows.some(other => other !== row && other.element.contains(row.element) && other.address === row.address));
     // The consent page names the account it is for (one address at most) and has a button that allows.
+    // ("Continue as Mei", "以 Mei 的身份继续" on Google's own button's page is that button too.) accounts: the addresses
+    // the page names, for Dayjob to check it is the profile's account (see googleStep); never told to anyone.
     const allow = [...document.querySelectorAll('button, [role="button"], input[type="submit"]')].find(element => shown(element) && !element.disabled
-      && /^(continue|allow|继续|允许)$/i.test(clean(element.innerText || element.value || element.getAttribute('aria-label'))));
-    if (allow && outer.length <= 1) return { state: 'consent', ...spot(allow) };
+      && /^(continue|allow|继续|允许|continue as\b.{1,60}|以.{1,60}的身份继续)$/i.test(clean(element.innerText || element.value || element.getAttribute('aria-label'))));
+    if (allow && outer.length <= 1) {
+      const accounts = [...new Set([...outer.map(row => row.address), ...(text.match(new RegExp(MAILISH.source, 'gi')) || []).map(address => address.toLowerCase())])];
+      return { state: 'consent', accounts, ...spot(allow) };
+    }
     if (outer.length) return { state: 'chooser', rows: outer.map(row => ({ address: row.address, ...spot(row.element) })) };
     return { state: 'waiting' };
   }

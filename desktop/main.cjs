@@ -1129,7 +1129,21 @@ const GOOGLE_CONSENT_PAGE = `<!doctype html><html lang="en"><head><meta charset=
 <body><h1>Sign in to Google Co</h1><p>smoke.google@gmail.com</p><p>Google will share your name, email address and profile picture with Google Co.</p>
 <button onclick="history.back()">Cancel</button> <button onclick="const q = new URLSearchParams(location.search);
 const back = q.get('redirect_uri') + '?code=smoke-code&state=' + q.get('state');
-if (q.get('mode') === 'popup') { window.opener.location.href = back; window.close(); } else location.href = back;">Continue</button></body></html>`;
+if (q.get('mode') === 'gsi') { window.opener.postMessage({ credential: 'smoke-cred' }, '*'); window.close(); }
+else if (q.get('mode') === 'popup') { window.opener.location.href = back; window.close(); } else location.href = back;">Continue</button></body></html>`;
+// Google's own button (GSI) is a frame from Google's site inside the site's page: a press there opens Google's
+// window, and Google hands the site its answer by message, the site's page going on by itself.
+const GSI_JOIN_PAGE = port => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Join · Frame Co</title></head>
+<body><h1>Join Frame Co</h1><p>One click to start.</p>
+<iframe src="http://accounts-google.localhost:${port}/gsi/button?client_id=smoke&mode=gsi" title="Sign in with Google Button" width="240" height="52" style="border:0"></iframe>
+<script>addEventListener('message', event => { if (event.data && event.data.credential === 'smoke-cred') location.href = '/gwelcome'; });</script></body></html>`;
+const GSI_BUTTON_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in with Google Button</title></head>
+<body style="margin:0"><div role="button" tabindex="0" style="box-sizing:border-box;width:236px;height:48px;padding:14px;border:1px solid #ccc;cursor:pointer"
+onclick="window.open('/gsi/select' + location.search, 'google', 'width=480,height=600')">Sign in with Google</div>
+<script>addEventListener('message', event => { if (event.data && event.data.credential) parent.postMessage({ credential: event.data.credential }, '*'); });</script></body></html>`;
+// A page of the site with no sign-in form, only Google's way in.
+const GOOGLE_ONLY_PAGE = port => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Welcome back · Google Co</title></head>
+<body><h1>Welcome back</h1><p>See your applications.</p>${GOOGLE_BUTTON(port, 'Sign in with Google')}</body></html>`;
 const GOOGLE_PASSWORD_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in - Google Accounts</title></head>
 <body><h1>Welcome</h1><p>smoke.google@gmail.com</p><label>Enter your password <input type="password" name="Passwd"></label> <button>Next</button></body></html>`;
 // A hiring portal that many employers share (see scopeOf in vault.cjs): one host, the employer told by company=
@@ -1309,6 +1323,10 @@ async function smokeBrowser(token) {
     if (url.pathname === '/signup') return response.end(SIGNUP_PAGE);
     if (url.pathname === '/gjoin') return response.end(GOOGLE_SIGNUP_PAGE(site.address().port, { popup: url.searchParams.has('popup'), ask: url.searchParams.get('ask') || '' }));
     if (url.pathname === '/glogin') return response.end(GOOGLE_LOGIN_PAGE(site.address().port));
+    if (url.pathname === '/gonly') return response.end(GOOGLE_ONLY_PAGE(site.address().port));
+    if (url.pathname === '/gsijoin') return response.end(GSI_JOIN_PAGE(site.address().port));
+    if (url.pathname === '/gsi/button') return response.end(GSI_BUTTON_PAGE);
+    if (url.pathname === '/gsi/select') return response.end(GOOGLE_CHOOSER_PAGE);
     // Google answers after a moment, as it does: the tab starts going there while it still shows the site's page.
     if (url.pathname === '/o/oauth2/v2/auth') return void setTimeout(() => response.end(url.searchParams.get('ask') === 'password' ? GOOGLE_PASSWORD_PAGE : GOOGLE_CHOOSER_PAGE), 700).unref();
     if (url.pathname === '/signin/oauth/consent') return response.end(GOOGLE_CONSENT_PAGE);
@@ -1964,6 +1982,17 @@ async function smokeBrowser(token) {
     await browser.agent('open', { url: `${gjoin}/glogin` }, byAssistant);
     const googleIn = await browser.agent('signin', {}, byAssistant);
     steps.googleSignIn = googleIn.status === 'signed-in' && googleIn.google === true && googleIn.page.url === `${gjoin}/gwelcome` && noGoogle(googleIn);
+    // A page of the site with no sign-in form, only Google's button: the account made with Google goes that way.
+    await browser.agent('open', { url: `${gjoin}/gonly` }, byAssistant);
+    const googleNoForm = await browser.agent('signin', {}, byAssistant).catch(error => ({ error: error.message }));
+    steps.googleNoForm = googleNoForm.status === 'signed-in' && googleNoForm.google === true && googleNoForm.page?.url === `${gjoin}/gwelcome`;
+    // Google's own button, a frame of another site inside the site's page: the press lands in the frame, Google's
+    // window opens from it, and the site goes on when Google's answer comes by message.
+    const gsi = `http://gsi.localhost:${port}`;
+    await browser.agent('open', { url: `${gsi}/gsijoin` }, byAssistant);
+    const inFrame = await browser.agent('signup', { with: 'google' }, handedOver).catch(error => ({ error: error.message }));
+    steps.googleFrame = inFrame.status === 'google' && inFrame.page?.url === `${gsi}/gwelcome` && Boolean(googleKept('gsi.localhost')) && noGoogle(inFrame);
+    if (!steps.googleNoForm || !steps.googleFrame) console.log('google review', JSON.stringify({ googleNoForm, inFrame }));
     // Google asks for its password: the user's. Nothing is typed, the page stays, and nobody's tools read it.
     const gpw = `http://gpw.localhost:${port}`;
     await browser.agent('open', { url: `${gpw}/gjoin?ask=password` }, byAssistant);
@@ -2732,7 +2761,7 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googleNoForm', 'googleFrame', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',

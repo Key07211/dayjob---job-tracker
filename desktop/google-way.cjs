@@ -46,7 +46,14 @@ function googleStep(seen, { email = '', asked = { scopes: null, gsi: false } } =
     const mine = (Array.isArray(seen.rows) ? seen.rows : []).filter(row => address && String(row?.address || '').toLowerCase() === address);
     return mine.length === 1 ? { act: 'press', at: { x: mine[0].x, y: mine[0].y } } : { act: 'leave', why: 'choose' };
   }
-  if (state === 'consent') return basicOnly(asked) ? { act: 'press', at: { x: seen.x, y: seen.y } } : { act: 'leave', why: 'scope' };
+  if (state === 'consent') {
+    // Continue only for the profile's own account: Google skips the chooser when one account is signed in, and that
+    // one may be another (a private Gmail beside the school address). The page must name one address, and it.
+    const address = String(email || '').trim().toLowerCase();
+    const named = (Array.isArray(seen.accounts) ? seen.accounts : []).map(item => String(item || '').trim().toLowerCase()).filter(Boolean);
+    if (!address || named.length !== 1 || named[0] !== address) return { act: 'leave', why: 'choose' };
+    return basicOnly(asked) ? { act: 'press', at: { x: seen.x, y: seen.y } } : { act: 'leave', why: 'scope' };
+  }
   return { act: 'wait' };
 }
 
@@ -86,5 +93,19 @@ function withoutCallback(address) {
   if (!GOOGLE_CALLBACK.test(String(address || ''))) return address;
   try { const url = new URL(address); return `${url.origin}${url.pathname}`; } catch { return ''; }
 }
+// Dayjob's sign-in on a page (signin in browser.cjs), by what the page shows and what the vault has for the site.
+// An account made with Google has no password to fill: its way in is the page's Google button, also on a page
+// with no login form (a landing page that only offers Google) and while the saved passwords wait for the vault
+// password. 'google?' means: through Google if the page has a Google button, else the answer after the slash.
+//   form, firstStep  a login form, or its first step (a user name box), is on the page
+//   recent           Dayjob sent a sign-in for this site a moment ago
+//   fillable         the vault can fill saved passwords now
+//   entry, google    a saved password for the site, a sign-in the user made with Google there
+function signinWay({ form, firstStep, recent, fillable, entry, google }) {
+  if (!form && !firstStep) return recent ? 'signed-in' : google ? 'google?/no-form' : 'no-form';
+  if (!fillable) return google ? 'google?/locked' : 'locked';
+  if (!entry) return google ? 'google' : 'no-saved';
+  return 'password';
+}
 
-module.exports = { GOOGLE_HOSTS, BASIC_SCOPE, GOOGLE_CALLBACK, isGoogleHost, askedOf, basicOnly, googleStep, placeOf, refusedOnGoogle, withoutGoogle, withoutCallback };
+module.exports = { GOOGLE_HOSTS, BASIC_SCOPE, GOOGLE_CALLBACK, isGoogleHost, askedOf, basicOnly, googleStep, placeOf, refusedOnGoogle, signinWay, withoutGoogle, withoutCallback };

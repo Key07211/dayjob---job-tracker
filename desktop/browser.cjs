@@ -11,7 +11,7 @@ const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require(
 const { loginScript } = require('./login.cjs');
 const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = require('./vault.cjs');
 const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
-const { GOOGLE_HOSTS, GOOGLE_CALLBACK, isGoogleHost, askedOf, googleStep, placeOf, refusedOnGoogle, withoutGoogle: hideGoogle, withoutCallback } = require('./google-way.cjs');
+const { GOOGLE_HOSTS, GOOGLE_CALLBACK, isGoogleHost, askedOf, googleStep, placeOf, refusedOnGoogle, signinWay, withoutGoogle: hideGoogle, withoutCallback } = require('./google-way.cjs');
 
 // The Dayjob browser: tabs shown inside the Dayjob window, with their own
 // sign-ins kept on this computer, which the user browses and Claude can drive
@@ -692,20 +692,37 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     contents.sendInputEvent({ type: 'mouseDown', ...at, button: 'left', clickCount: 1 });
     contents.sendInputEvent({ type: 'mouseUp', ...at, button: 'left', clickCount: 1 });
   }
+  // A press through the debugger (Input.dispatchMouseEvent), which reaches into another site's frame. -> false
+  // when the debugger cannot be had (the tab's developer tools hold it).
+  async function pressThrough(tab, { x, y }) {
+    const wire = wired(tab);
+    if (!wire) return false;
+    const zoom = tab.view.webContents.getZoomFactor();
+    const at = { x: Math.round(x * zoom), y: Math.round(y * zoom) };
+    try { await page(tab, 'pointer', { x, y, press: true }); } catch { /* the press matters, not the picture of it */ }
+    try {
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+        await wire.sendCommand('Input.dispatchMouseEvent', { type, ...at, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+      }
+      return true;
+    } catch { return false; }
+  }
   async function withGoogle(tab, context, { make = false, site, username, scope = '', done }) {
     const tabContents = tab.view.webContents;
     const address = tabContents.getURL();
     const siteHost = hostname(address);
-    const button = await alone(() => inLogin(tab, 'googleButton'));
+    const button = await alone(() => inLogin(tab, 'googleButton', { hosts: googleHosts }));
     if (!button) return done('no-button');
     const auto = make ? await approve(tab, 'account', username, context, 'google') : null;
     if (context.signal?.aborted) fail(409, 'Nothing happened: the reply was stopped.');
     if (!tabs.includes(tab) || tabContents.getURL() !== address) fail(409, 'The page changed while Dayjob was waiting for the user. Call dayjob_browser_read again.');
     const allowed = make ? { allowed: auto ? 'auto' : 'user' } : {};
-    const again = await alone(() => inLogin(tab, 'googleButton'));
+    const again = await alone(() => inLogin(tab, 'googleButton', { hosts: googleHosts }));
     if (!again) return done('no-button', allowed);
     const pressed = Date.now();
-    await mouse(tab, again);
+    // Google's own button (GSI) is a frame of Google's site, which runs in a process of its own: a press sent to
+    // the page (sendInputEvent) never reaches into it. The debugger's press goes where a real one would.
+    if (!(again.frame && await pressThrough(tab, again))) await mouse(tab, again);
     const email = String(username || '').trim().toLowerCase();
     const asked = { scopes: null, gsi: false };
     const presses = new Set();
@@ -2897,20 +2914,22 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         let { seen, form, firstStep } = await look();
         const last = sent.get(sentKey(site, scope));
         const recent = last && Date.now() - last.at < GUARD_MS ? last : null;
-        if (!form && !firstStep) return done(recent ? 'signed-in' : 'no-form');
-        if (!vault.fillable()) return done('locked');
         const entry = pick(site, scope);
+        // 用 Google 登录: an account made with Google is signed in to with the site's Google button (see
+        // withGoogle and signinWay): signed-in, needs-user, refused-browser or no-button.
+        const google = vault.forHost(site, scope).find(item => item.google);
+        const byGoogle = async () => {
+          checking = false;
+          return await withGoogle(tab, context, { site, username: google.username, scope, done: (status, more = {}) => ({ ...done(status), google: true, ...more }) });
+        };
+        const way = signinWay({ form, firstStep, recent: Boolean(recent), fillable: vault.fillable(), entry, google: Boolean(google) });
+        if (way.startsWith('google?/')) return (await inLogin(tab, 'googleButton', { hosts: googleHosts })) ? await byGoogle() : done(way.slice(8));
+        if (['signed-in', 'no-form', 'locked'].includes(way)) return done(way);
         loose = Boolean(recent?.loose);
         // The form came back after this very sign-in was sent: not again. Another one (see checkLogin) has its try.
         if (form && seen.empty && recent?.step === 'password' && (!entry || recent.id === entry.id)) return done('failed');
-        if (!entry) {
-          // 用 Google 登录: an account made with Google is signed in to with the site's Google button (see
-          // withGoogle): signed-in, needs-user, refused-browser or no-button.
-          const google = vault.forHost(site, scope).find(item => item.google);
-          if (!google) return done('no-saved');
-          checking = false;
-          return await withGoogle(tab, context, { site, username: google.username, scope, done: (status, more = {}) => ({ ...done(status), google: true, ...more }) });
-        }
+        if (way === 'google') return await byGoogle();
+        if (!entry) return done('no-saved');
         loose = !entry.scope;
         if (firstStep) {
           if (seen.step === 'empty' && !(await inLogin(tab, 'fillUser', { username: entry.username }))?.filled) return done('no-form');
