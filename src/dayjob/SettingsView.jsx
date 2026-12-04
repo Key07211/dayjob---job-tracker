@@ -455,6 +455,32 @@ function AutoLogin() {
   return <label className="check-line vault-auto-login"><input type="checkbox" checked={on} onChange={toggle} />{t('在 Dayjob 浏览器打开登录页时，自动填好并登录', 'Fill in and sign in by itself on login pages in the Dayjob browser')}</label>;
 }
 
+// 用 Google 注册 is the Dayjob browser's setting too: whether the application profile's email counts as a Google
+// account, so that the assistant makes an account with a site's Google button rather than a password.
+function GoogleWay() {
+  const { t } = useI18n();
+  const [way, setWay] = useState(null);
+  useEffect(() => {
+    if (!desktop?.browser) return undefined;
+    desktop.browser.getState().then(state => setWay(state.googleWay || 'auto')).catch(() => {});
+    return desktop.browser.onState(state => setWay(state.googleWay || 'auto'));
+  }, []);
+  if (way === null || !desktop.browser.setGoogleWay) return null;
+  const change = event => desktop.browser.setGoogleWay(event.target.value).then(state => setWay(state.googleWay || 'auto')).catch(() => {});
+  return (
+    <div className="vault-google-way">
+      <span>{t('用 Google 注册', 'Sign up with Google')}</span>
+      <Select value={way} onChange={change} aria-label={t('用 Google 注册', 'Sign up with Google')}>
+        <option value="auto">{t('自动', 'Automatic')}</option>
+        <option value="always">{t('总是', 'Always')}</option>
+        <option value="never">{t('不用', 'Never')}</option>
+      </Select>
+      <Tip>{t('网站有“用 Google 注册”按钮，而申请资料里的邮箱是 Google 账号时，助手先用 Google 注册，不设密码。自动：Gmail 地址，或者邮件由 Google 收的学校、公司邮箱（Dayjob 只查邮箱的域名）。总是：把资料邮箱都当作 Google 账号，适合邮件先经过过滤服务、查不出是 Google 的学校或公司邮箱。不用：一律用密码注册。Google 的密码、两步验证和学校登录都由你自己完成，助手看不到 Google 的页面。',
+        'When a site has a “Sign up with Google” button and the email in your application profile is a Google account, the assistant signs up with Google first, with no password. Automatic: a Gmail address, or a school or company address whose mail Google receives (Dayjob looks up the domain only). Always: count the profile email as a Google account, for a school or company mailbox whose mail passes a filter first so the lookup cannot tell. Never: always sign up with a password. Google\'s password, 2-step verification and school sign-in stay yours to do; the assistant never sees Google\'s pages.')}</Tip>
+    </div>
+  );
+}
+
 function PasswordVault() {
   const { t } = useI18n();
   const [data, setData] = useState(null);
@@ -547,8 +573,8 @@ function PasswordVault() {
   return (
     <section className="card-section" id="vault" data-guide="vault">
       <h2><KeyRound size={18} />{t('密码保管', 'Passwords')}<GuideHelp id="vault" /></h2>
-      <Tip>{t('密码只保存在这台电脑上，由系统加密。Dayjob 浏览器打开对应网站的登录页时会自动填进去并登录，密码箱上锁时也照样填写；只有你在这里点“显示密码”时才会显示出来，也不会交给 Claude。助手替你注册新账户时，密码由 Dayjob 生成并存进这里，助手同样看不到。可以从 Edge、Chrome 导出的 CSV 一次导入。',
-        'Passwords stay on this computer, encrypted by the system. They are filled into their own site\'s login page in the Dayjob browser to sign in, also while the vault is locked. They show only when you click “Show passwords” here, and are never given to Claude. When the assistant creates an account for you, Dayjob makes the password up and keeps it here; the assistant does not see it either. A CSV exported from Edge or Chrome imports them all at once.')}</Tip>
+      <Tip>{t('密码只保存在这台电脑上，由系统加密。Dayjob 浏览器打开对应网站的登录页时会自动填进去并登录，密码箱上锁时也照样填写；只有你在这里点“显示密码”时才会显示出来，也不会交给 Claude。助手替你注册新账户时，密码由 Dayjob 生成并存进这里，助手同样看不到；用 Google 注册的账户也记在这里，没有密码，登录时点网站的 Google 按钮。可以从 Edge、Chrome 导出的 CSV 一次导入。',
+        'Passwords stay on this computer, encrypted by the system. They are filled into their own site\'s login page in the Dayjob browser to sign in, also while the vault is locked. They show only when you click “Show passwords” here, and are never given to Claude. When the assistant creates an account for you, Dayjob makes the password up and keeps it here; the assistant does not see it either. An account made with Google is kept here too, with no password: it signs in with the site\'s Google button. A CSV exported from Edge or Chrome imports them all at once.')}</Tip>
       {data && !data.available ? <p className="notice error">{t('这台电脑不能加密保存密码，所以暂时不能使用。', 'This computer cannot encrypt saved passwords, so the vault is not available.')}</p> : null}
       {note ? <p className="vault-note"><CheckCircle2 size={14} />{note}</p> : null}
       {data?.locked ? <VaultUnlock count={data.count} onChanged={changed} /> : null}
@@ -575,8 +601,8 @@ function PasswordVault() {
               <KeyRound size={14} />
               <span className="vault-site">{entry.site}</span>
               <span className="vault-user">{entry.username}</span>
-              {secrets ? <code className="vault-pass">{secrets[entry.id] ?? ''}</code> : null}
-              <small>{entry.scope ? t(`公司代号 ${entry.scope.split('=')[1]} · `, `Company ${entry.scope.split('=')[1]} · `) : ''}{entry.made ? t('Dayjob 生成 · ', 'Made by Dayjob · ') : ''}{entry.usedAt ? t(`上次填写 ${formatTime(entry.usedAt)}`, `Last filled ${formatTime(entry.usedAt)}`) : t('还没填写过', 'Not filled yet')}</small>
+              {secrets ? <code className="vault-pass">{entry.google ? 'Google' : secrets[entry.id] ?? ''}</code> : null}
+              <small>{entry.scope ? t(`公司代号 ${entry.scope.split('=')[1]} · `, `Company ${entry.scope.split('=')[1]} · `) : ''}{entry.google ? t('用 Google 登录，没有密码 · ', 'Signs in with Google, no password · ') : entry.made ? t('Dayjob 生成 · ', 'Made by Dayjob · ') : ''}{entry.usedAt ? t(`上次填写 ${formatTime(entry.usedAt)}`, `Last filled ${formatTime(entry.usedAt)}`) : t('还没填写过', 'Not filled yet')}</small>
               <button className="icon-button" title={t('修改', 'Edit')} onClick={() => setEditing(entry)}><Pencil size={14} /></button>
               <button className="icon-button" title={t('删除', 'Delete')} onClick={event => remove(entry, event.currentTarget.closest('li'))}><Trash2 size={14} /></button>
             </li>
@@ -611,6 +637,7 @@ function PasswordVault() {
         </details>
       )}
       {data?.available && !data?.locked ? <AutoLogin /> : null}
+      {data?.available ? <GoogleWay /> : null}
       {error ? <p className="notice error">{error}</p> : null}
     </section>
   );
