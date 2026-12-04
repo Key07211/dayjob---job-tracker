@@ -140,8 +140,8 @@ const EXACT = {
   'Schedules are not available here.': '这里用不了定时。',
   'Say what to change: rule, name, task, scope, limit or enabled.': '没有说要改什么。',
   'The schedule was changed while the card waited, so nothing was saved. Look at it again first.': '卡片等待时这个定时被改过了，所以没有保存。',
-  'A conversation that a schedule started cannot use this tool: sending, signing up, resetting a sign-in, starting applications and changing schedules are left for the user. Tell them in your report.':
-    '定时任务的对话不能做这一步：提交、注册、重设登录、开始申请和修改定时都留给你自己来。',
+  'A conversation that a schedule started cannot use this tool: sending, signing up, resetting a sign-in, starting applications, changing schedules, the memory, the profile and the score formula are left for the user. Tell them in your report.':
+    '定时任务的对话不能做这一步：提交、注册、重设登录、开始申请、修改定时，以及改助手的记忆、申请资料和评分公式，都留给你自己来。',
   'Nothing happened: this is a scheduled task, which never sends, submits or creates anything on a site. Tell the user what is ready for them instead.':
     '什么都没做：定时任务从不在网站上提交、发送或创建任何东西。',
   'createdBy must be user or assistant.': '定时的创建者只能是你或助手。',

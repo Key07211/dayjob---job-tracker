@@ -1,5 +1,7 @@
 // 定时 in words: a rule, a schedule's name, and how its last run went, for the 定时 page. lang: 'zh' | 'en'.
 
+import { TASK_LIMITS } from '../../server/jobs/schedule-rules.mjs';
+
 const DAYS = { zh: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'], en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
 const pick = (lang, zh, en) => (lang === 'en' ? en : zh);
 
@@ -16,6 +18,11 @@ export const SCOPE_NAMES = {
   new_today: ['今天新抓到的', 'New today'],
   open: ['全部未关闭的', 'Every open one'],
 };
+
+// 定时任务: what one run may use and how many a day, in a line (TASK_LIMITS, server/jobs/schedule-rules.mjs).
+export const taskLimitsText = (lang = 'zh') => pick(lang,
+  `每次最多 ${TASK_LIMITS.steps} 步、${TASK_LIMITS.minutes} 分钟、约 ${TASK_LIMITS.cost} 美元；每天最多运行 ${TASK_LIMITS.perDay} 次。`,
+  `Each run: at most ${TASK_LIMITS.steps} steps, ${TASK_LIMITS.minutes} minutes and about ${TASK_LIMITS.cost} dollar; at most ${TASK_LIMITS.perDay} runs a day.`);
 
 // "每天 08:30", "周一、周三、周五 09:00", "每 6 小时", "2026-10-25 14:00 一次".
 export function ruleText(rule, lang = 'zh', { atStart = false } = {}) {

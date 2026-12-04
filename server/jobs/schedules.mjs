@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http.mjs';
 import { transaction } from './db.mjs';
-import { MAX_SCHEDULES, nextRun, validateRule } from './schedule-rules.mjs';
+import { MAX_SCHEDULES, TASK_LIMITS, nextRun, validateRule } from './schedule-rules.mjs';
 import { localDay } from './scheduler.mjs';
 import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
 
@@ -31,7 +31,7 @@ export const KINDS = ['search', 'status_check', 'posting_check', 'assistant_task
 // The kinds a person (or the assistant, on a card they answer) can add; the status check is the one that came with Dayjob.
 export const ADDABLE = ['search', 'posting_check', 'assistant_task', 'digest'];
 // How often a schedule of a kind may run in one day, whoever starts it (the assistant's task: 4).
-export const RUNS_A_DAY = { assistant_task: 4 };
+export const RUNS_A_DAY = { assistant_task: TASK_LIMITS.perDay };
 // What an assistant task says it is to do: one line.
 export const TASK_MAX = 300;
 const KEEP_RUNS = 50;

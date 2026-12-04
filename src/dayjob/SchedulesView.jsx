@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { useI18n } from '../i18n.jsx';
 import { formatDay } from './format.js';
 import { serverText } from './server-text.js';
-import { KIND_NAMES, SCOPE_NAMES, resultText, ruleText, scheduleName } from './schedule-text.js';
+import { KIND_NAMES, SCOPE_NAMES, resultText, ruleText, scheduleName, taskLimitsText } from './schedule-text.js';
 import { cue } from './groove/sound.js';
 import { leave } from './groove/fx.js';
 import { ListenWave } from './groove/ListenWave.jsx';
@@ -94,8 +94,8 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
             <Select value={kind} onChange={event => setKind(event.target.value)} name="kind" data-pick="kind">
               {['posting_check', 'search', 'digest', 'assistant_task'].map(item => <option key={item} value={item}>{t(...KIND_NAMES[item])}</option>)}
             </Select>
-            <Tip>{t('岗位还在吗：去招聘网站看收藏和投递的岗位是否已经下线，不用 AI，不花额度。每日抓取：按“搜索与公司”里的搜索抓新岗位并打分；打分用“简历与 AI”里设的 AI，会消耗额度（打分设为“只在我点的时候打分”则不会）。每日摘要：发一条通知，写新岗位、关闭的岗位和该跟进的申请各有几个，不用 AI。助手定时任务：到时间让助手在后台做你写的一件事，做完发通知，对话可以打开看；会消耗额度，它不会提交申请、注册账号或改定时，需要确认的一步 30 分钟没人回答就停下。',
-              'Are the jobs still open: asks the job sites whether saved and applied jobs have been taken down, with no AI and no allowance spent. Daily search: looks for new jobs with your searches under Searches, and scores them; scoring uses the AI set under Resume & AI and spends your allowance (unless scoring is set to “Only when I ask”). Daily digest: a notification with how many new jobs, closed jobs and follow-ups there are, with no AI. Assistant task: at its time the assistant does the one thing you wrote, in the background, and tells you when it is done; you can open the conversation. It spends your allowance; it never sends an application, creates an account or changes a schedule, and a step that needs your OK stops it when nobody answers in 30 minutes.')}</Tip>
+            <Tip>{t(`岗位还在吗：去招聘网站看收藏和投递的岗位是否已经下线，不用 AI，不花额度。每日抓取：按“搜索与公司”里的搜索抓新岗位并打分；打分用“简历与 AI”里设的 AI，会消耗额度（打分设为“只在我点的时候打分”则不会）。每日摘要：发一条通知，写新岗位、关闭的岗位和该跟进的申请各有几个，不用 AI。助手定时任务：到时间让助手在后台做你写的一件事，做完发通知，对话可以打开看；会消耗额度，它不会提交申请、注册账号、改定时、改记忆和申请资料，需要确认的一步 30 分钟没人回答就停下。${taskLimitsText('zh')}`,
+              `Are the jobs still open: asks the job sites whether saved and applied jobs have been taken down, with no AI and no allowance spent. Daily search: looks for new jobs with your searches under Searches, and scores them; scoring uses the AI set under Resume & AI and spends your allowance (unless scoring is set to “Only when I ask”). Daily digest: a notification with how many new jobs, closed jobs and follow-ups there are, with no AI. Assistant task: at its time the assistant does the one thing you wrote, in the background, and tells you when it is done; you can open the conversation. It spends your allowance; it never sends an application, creates an account, changes a schedule or changes the memory or the profile, and a step that needs your OK stops it when nobody answers in 30 minutes. ${taskLimitsText('en')}`)}</Tip>
           </label>
         )}
         {(initial?.kind || kind) === 'assistant_task' ? (

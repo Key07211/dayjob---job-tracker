@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CalendarClock } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
-import { KIND_NAMES, SCOPE_NAMES, ruleText } from '../schedule-text.js';
+import { KIND_NAMES, SCOPE_NAMES, ruleText, taskLimitsText } from '../schedule-text.js';
 import { cue } from '../groove/sound.js';
 import { assistant } from './store.js';
 
@@ -63,6 +63,7 @@ export function ScheduleCard({ ask }) {
       <p className={`asst-schedule-cost${shown?.usesAllowance ? ' costs' : ''}`}>{shown?.usesAllowance
         ? t('会消耗额度：每次运行都会用你的 AI 额度。', 'Uses your allowance: each run spends your AI allowance.')
         : t('不花额度：不用 AI。', 'No allowance spent: no AI is used.')}</p>
+      {shown?.kind === 'assistant_task' ? <p className="asst-schedule-limits">{taskLimitsText(lang)}</p> : null}
       <div className="asst-confirm-actions">
         <button type="button" className="button primary" disabled={busy} onClick={() => answer(true)}>{yes}</button>
         <button type="button" className="button" disabled={busy} onClick={() => answer(false)}>{t('取消', 'Cancel')}</button>

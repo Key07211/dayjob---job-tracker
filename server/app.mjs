@@ -644,10 +644,11 @@ export async function createApp(options = {}) {
       digest: {
         run({ schedule }) {
           const at = now();
-          const since = schedule.lastRunAt || new Date(at.getTime() - 24 * 3600e3).toISOString();
+          // From where the last digest's count ended (kept in its result), so nothing is counted twice.
+          const since = schedule.lastResult?.until || schedule.lastRunAt || new Date(at.getTime() - 24 * 3600e3).toISOString();
           const counts = digestCounts(db, { since, now: at });
           notify({ kind: 'digest', ...message(repo.getSettings().language, 'digest', counts) });
-          return { state: 'done', ...counts };
+          return { state: 'done', ...counts, until: at.toISOString() };
         },
       },
     },
