@@ -1989,10 +1989,21 @@ async function smokeBrowser(token) {
     // Google's own button, a frame of another site inside the site's page: the press lands in the frame, Google's
     // window opens from it, and the site goes on when Google's answer comes by message.
     const gsi = `http://gsi.localhost:${port}`;
-    await browser.agent('open', { url: `${gsi}/gsijoin` }, byAssistant);
-    const inFrame = await browser.agent('signup', { with: 'google' }, handedOver).catch(error => ({ error: error.message }));
-    steps.googleFrame = inFrame.status === 'google' && inFrame.page?.url === `${gsi}/gwelcome` && Boolean(googleKept('gsi.localhost')) && noGoogle(inFrame);
-    if (!steps.googleNoForm || !steps.googleFrame) console.log('google review', JSON.stringify({ googleNoForm, inFrame }));
+    // A failed step says what it got: the answer, the page's zoom, and the windows that opened meanwhile.
+    const frameStep = async (start, zoom) => {
+      const windows = BrowserWindow.getAllWindows().length;
+      await browser.agent('open', { url: `${start}/gsijoin` }, byAssistant);
+      if (zoom) pageAt(`${start}/gsijoin`).setZoomFactor(zoom);
+      const shownAt = pageAt(`${start}/gsijoin`)?.getZoomFactor();
+      const got = await browser.agent('signup', { with: 'google' }, handedOver).catch(error => ({ error: error.message }));
+      const site = new URL(start).hostname;
+      return got.status === 'google' && got.page?.url === `${start}/gwelcome` && Boolean(googleKept(site)) && noGoogle(got)
+        || JSON.stringify({ status: got.status, why: got.why, clicked: got.clicked, error: got.error, url: got.page?.url, zoom: shownAt, windowsOpened: BrowserWindow.getAllWindows().length - windows, kept: Boolean(googleKept(site)) });
+    };
+    steps.googleFrame = await frameStep(gsi);
+    // The same on a page shown smaller (the narrow layout zooms pages out): the press still lands on the button.
+    steps.googleFrameZoomed = await frameStep(`http://gsiz.localhost:${port}`, 0.6);
+    if (steps.googleNoForm !== true) steps.googleNoForm = JSON.stringify({ status: googleNoForm.status, error: googleNoForm.error, url: googleNoForm.page?.url });
     // Google asks for its password: the user's. Nothing is typed, the page stays, and nobody's tools read it.
     const gpw = `http://gpw.localhost:${port}`;
     await browser.agent('open', { url: `${gpw}/gjoin?ask=password` }, byAssistant);
@@ -2761,7 +2772,7 @@ async function smokeBrowser(token) {
   steps.ok = !steps.error && ['refusesDayjob', 'opened', 'jobPosting', 'typed', 'selected', 'askedFirst', 'submitted', 'screenshot',
     'autofilled', 'autofillRepeat', 'autoSubmitted', 'autoAllowed', 'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered',
     'vaultNoSecrets', 'vaultKept', 'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded', 'autoRetried',
-    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googleNoForm', 'googleFrame', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
+    'autoTwoStep', 'vaultCleared', 'resumeUploaded', 'resumeOnce', 'fileDialogHeld', 'uploadByChooser', 'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared', 'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'letterAttached', 'letterSaved', 'assistantOnly', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName', 'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused', 'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried', 'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn', 'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn', 'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googlePassword', 'googleNotGoogle', 'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail', 'assistantAsked',
     'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman', 'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'dialogRecorded', 'redrawn', 'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap', 'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft', 'workdayOptions', 'jobsRead', 'jobsUnread', 'jobsTabGone', 'autoRecorded', 'autoRecordedShown', 'userRecorded', 'askedWhichJob', 'namedRecorded', 'autoTrackSwitch',
     'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered', 'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused',
     'markedRead', 'markedFilled', 'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList', 'noSuchRow', 'typeahead',

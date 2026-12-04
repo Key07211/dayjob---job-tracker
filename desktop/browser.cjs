@@ -693,12 +693,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     contents.sendInputEvent({ type: 'mouseUp', ...at, button: 'left', clickCount: 1 });
   }
   // A press through the debugger (Input.dispatchMouseEvent), which reaches into another site's frame. -> false
-  // when the debugger cannot be had (the tab's developer tools hold it).
+  // when the debugger cannot be had (the tab's developer tools hold it). The debugger takes the page's own measure
+  // (CSS pixels), the zoom already in it: unlike sendInputEvent, nothing is multiplied by the zoom factor.
   async function pressThrough(tab, { x, y }) {
     const wire = wired(tab);
     if (!wire) return false;
-    const zoom = tab.view.webContents.getZoomFactor();
-    const at = { x: Math.round(x * zoom), y: Math.round(y * zoom) };
+    const at = { x: Math.round(x), y: Math.round(y) };
     try { await page(tab, 'pointer', { x, y, press: true }); } catch { /* the press matters, not the picture of it */ }
     try {
       for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
