@@ -9,6 +9,7 @@ import { HomeView } from './dayjob/HomeView.jsx';
 import { FeedView } from './dayjob/FeedView.jsx';
 import { ApplicationsView } from './dayjob/ApplicationsView.jsx';
 import { SearchesView } from './dayjob/SearchesView.jsx';
+import { SchedulesView } from './dayjob/SchedulesView.jsx';
 import { ResumeView } from './dayjob/ResumeView.jsx';
 import { SettingsView } from './dayjob/SettingsView.jsx';
 import { paneLimits, panesFor } from './dayjob/panes.js';
@@ -56,6 +57,8 @@ const VIEWS = [
   { id: 'resume', label: ['简历与 AI', 'Resume & AI'], icon: FileUser, note: 6 },
   { id: 'settings', label: ['设置', 'Settings'], icon: Settings, note: 7 },
 ];
+// Pages without a key of their own, and the key that brings them up (定时 is reached from 搜索与公司's page).
+const UNDER = { schedules: 'searches' };
 const read = (storage, key) => { try { return storage.getItem(key); } catch { return null; } };
 const keep = (storage, key, value) => { try { storage.setItem(key, value); } catch { /* optional */ } };
 
@@ -103,7 +106,7 @@ function App() {
   const [error, setError] = useState('');
   const [view, setView] = useState(() => {
     const saved = read(sessionStorage, 'dayjob-view');
-    return saved !== 'browser' && VIEWS.some(item => item.id === saved) ? saved : 'home';
+    return saved !== 'browser' && (VIEWS.some(item => item.id === saved) || UNDER[saved]) ? saved : 'home';
   });
   // The desktop app's browser is there from the start: it is not opened or put away. It is a page like the others,
   // as large as the page, chosen with its key in the sidebar.
@@ -430,7 +433,7 @@ function App() {
   const asking = (browser?.approvals || (browser?.approval ? [browser.approval] : [])).some(item => item.by === 'assistant');
   const pianoKeys = VIEWS.map(item => ({
     id: item.id, icon: item.icon, label: t(...item.label), note: item.note, alert: item.id === 'browser' && Boolean(browser?.approval),
-    active: item.id === 'browser' ? browserOpen && !folded : view === item.id && !wide && !assistantFull,
+    active: item.id === 'browser' ? browserOpen && !folded : (view === item.id || UNDER[view] === item.id) && !wide && !assistantFull,
     badge: badges[item.id] ? (badges[item.id] > 999 ? '999+' : badges[item.id]) : null,
     busy: item.id === 'browser' && folded && Boolean(browser?.agentBusy) ? t('Claude 正在操作', 'Claude is working') : null,
     // The browser's key brings the browser forward; it never puts it away.
@@ -496,7 +499,8 @@ function App() {
           <Turntable busy={deckBusy} disabled={halting} progress={deckProgress} playing={Boolean(track)} onStart={scheduler.running ? stopRun : runNow}
             label={scheduler.running ? (halting ? t('正在停止…', 'Stopping…') : t('再点一下停止抓取', 'Click again to stop the search')) : t('点唱片开始抓取', 'Click the record to search now')}
             title={track ? track.title : t('每日推荐', 'Daily picks')}
-            sub={runText || deckNote || trackSub || nextRunText(scheduler.nextRunAt)} dim={scoring.paused && !deckBusy} />
+            sub={runText || deckNote || trackSub || nextRunText(scheduler.nextRunAt)} dim={scoring.paused && !deckBusy}
+            onSub={!runText && !deckNote && !trackSub && scheduler.nextRunAt ? () => goTo('schedules') : null} subTitle={t('打开定时', 'Open Schedules')} />
           {scoring.paused || runMessage || scoringNow ? (
             <div className="run-extra" ref={side.extraRef}>
               {scoring.paused ? <p className="run-paused"><Pause size={14} />{scoring.held ? t(`AI 打分已暂停，${scoring.held} 个岗位等着打分`, `AI scoring is paused; ${scoring.held} ${scoring.held === 1 ? 'job is' : 'jobs are'} waiting`) : t('AI 打分已暂停', 'AI scoring is paused')}</p> : null}
@@ -518,6 +522,7 @@ function App() {
               {view === 'saved' ? <FeedView key={`saved-${focusFor('saved')}`} mode="saved" focus={focusFor('saved')} {...shared} browser={browser} /> : null}
               {view === 'applications' ? <ApplicationsView key={`applications-${focusFor('applications')}`} focus={focusFor('applications')} {...shared} /> : null}
               {view === 'searches' ? <SearchesView {...shared} status={status} /> : null}
+              {view === 'schedules' ? <SchedulesView {...shared} /> : null}
               {view === 'resume' ? <ResumeView key={`resume-${focusFor('resume')}`} focus={focusFor('resume')} {...shared} status={status} openItem={openItem} /> : null}
               {view === 'settings' ? <SettingsView key={`settings-${focusFor('settings')}`} focus={focusFor('settings')} {...shared} update={update} /> : null}
             </>

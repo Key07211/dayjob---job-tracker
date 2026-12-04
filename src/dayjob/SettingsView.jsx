@@ -845,7 +845,7 @@ export function SettingsView({ boot, reload, update, focus }) {
         <h2 data-guide="daily">{t('每日抓取', 'Daily search')}<GuideHelp id="daily" /></h2>
         <div className="form-grid" data-guide="daily">
           <label className="check-line"><input type="checkbox" checked={form.scheduleEnabled} onChange={event => set('scheduleEnabled', event.target.checked)} />{t('每天自动抓取', 'Search every day')}</label>
-          <label>{t('时间', 'Time')}<TimeField value={form.time} onChange={event => set('time', event.target.value)} /><Tip>{t('电脑关机错过时，下次打开 Dayjob 会补上当天的抓取。', 'If the computer was off, Dayjob catches up when it next opens that day.')}</Tip></label>
+          <label>{t('时间', 'Time')}<TimeField value={form.time} onChange={event => set('time', event.target.value)} /><Tip>{t('电脑关机错过时，下次打开 Dayjob 会补上当天的抓取。要按星期几或每隔几小时抓，到“搜索与公司”上方的“定时”里改。', 'If the computer was off, Dayjob catches up when it next opens that day. To search on some days of the week or every few hours, change it under “Schedules” at the top of Searches.')}</Tip></label>
           <label>{t('岗位保留天数', 'Keep jobs (days)')}<input type="number" min={7} max={365} value={form.retentionDays} onChange={event => set('retentionDays', event.target.value)} /><Tip>{t('未收藏、未投递的旧岗位到期清理。', 'Old jobs you did not save or apply to are cleared after this.')}</Tip></label>
         </div>
         <SourceQuota value={form.sources} onChange={value => set('sources', value)} sites={sites} searches={boot.searches} />
@@ -853,7 +853,7 @@ export function SettingsView({ boot, reload, update, focus }) {
         <div className="form-grid" data-guide="tracking">
           <label>{t('跟进提醒（天）', 'Follow-up reminder (days)')}<input type="number" min={0} max={90} value={form.followUpDays} onChange={event => set('followUpDays', event.target.value)} /><Tip>{t('投递或状态变化后多少天提醒你跟进；0 为关闭。', 'Days after applying or a status change before Dayjob reminds you; 0 turns it off.')}</Tip></label>
           <label>{t('无回音提示（天）', 'No-reply flag (days)')}<input type="number" min={0} max={180} value={form.ghostDays} onChange={event => set('ghostDays', event.target.value)} /><Tip>{t('“已投递”状态超过这么多天没有变化时提示。', 'Flag an application still at “Applied” after this many days.')}</Tip></label>
-          <label className="check-line"><input type="checkbox" checked={form.checkClosed} onChange={event => set('checkClosed', event.target.checked)} />{t('每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed')}</label>
+          <label className="check-line"><input type="checkbox" checked={form.checkClosed} onChange={event => set('checkClosed', event.target.checked)} />{t('每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed')}<Tip>{t('它是“定时”里的“岗位还在吗”：查哪些、每次多少、什么时候查，在那里改。', 'This is “Are the jobs still open” under “Schedules”: what it checks, how many and when are changed there.')}</Tip></label>
         </div>
         <h2 data-guide="notify">{t('通知', 'Notifications')}<GuideHelp id="notify" /></h2>
         <div className="form-grid" data-guide="notify">

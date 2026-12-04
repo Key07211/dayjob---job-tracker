@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 # The smoke runs in parts, each in a process and a profile of its own (desktop/main.cjs, --smoke-part): the built-in
 # browser's families, then the app's own steps (language, frame, guide, update, music, JobSpy), which end by closing
 # the window with "keep running" off, so that the app must quit by itself.
-$SmokeParts = @('forms', 'accounts', 'lists', 'assistant', 'app')
+$SmokeParts = @('forms', 'accounts', 'lists', 'assistant', 'schedules', 'app')
 
 function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
   $dir = Join-Path $work "$Name-$Part"

@@ -752,7 +752,7 @@ export async function createApp(options = {}) {
   server.headersTimeout = 15000;
   let listening = false;
   return {
-    server, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts,
+    server, db, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts,
     // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
     jobspy: (refresh = false) => jobspyStatus(refresh),
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {

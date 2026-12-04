@@ -12,6 +12,7 @@ import { ViewDate } from './ViewDate.jsx';
 import { ListenWave } from './groove/ListenWave.jsx';
 import { Select } from './groove/Picker.jsx';
 import { Tip } from './Tip.jsx';
+import { PageSwitch } from './SchedulesView.jsx';
 
 // A search or company that was just added drops in like a new track on a mixing desk, its level meter jumping for a moment.
 function useArrived() {
@@ -535,7 +536,7 @@ export function SearchesView({ boot, reload, status, setView, refreshStatus, run
       <header className="view-header">
         <ListenWave />
         <div className="title-block"><ViewDate /><h1>{t('搜索与公司', 'Searches & companies')}</h1></div>
-        <div className="header-actions"><button className="button primary" onClick={() => (editing === 'new' ? leave(document.querySelector('.searches-page > .panel-form'), 'up', () => setEditing(null)) : setEditing('new'))}><Plus size={15} />{t('新建搜索', 'New search')}</button></div>
+        <div className="header-actions"><PageSwitch current="searches" setView={setView} /><button className="button primary" onClick={() => (editing === 'new' ? leave(document.querySelector('.searches-page > .panel-form'), 'up', () => setEditing(null)) : setEditing('new'))}><Plus size={15} />{t('新建搜索', 'New search')}</button></div>
       </header>
       {editing ? (
         <SearchForm initial={editing === 'new' ? null : editing} sites={boot.sites} countries={boot.countries} quota={boot.settings.sources.mode !== 'search'}
