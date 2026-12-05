@@ -359,7 +359,10 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
       const host = hostOf(address);
       const onHandshake = handshake(host);
       const visit = visits.get(tabId);
-      const items = groupRadios((Array.isArray(reading.items) ? reading.items : []).slice(0, caps.elements * 2));
+      // (A row named by its own words in sight: a "Selected" only the chosen row has is no part of its choice.)
+      const named = (Array.isArray(reading.items) ? reading.items : []).slice(0, caps.elements * 2)
+        .map(item => { const words = reading.facts?.[item.ref]?.rowWords; return typeof words === 'string' && words ? { ...item, name: words } : item; });
+      const items = groupRadios(named);
       const keyed = items.filter(item => fieldRole(item) && !reading.facts?.[item.ref]?.secret && keyOf(say(item))).length;
       const fileField = items.some(item => item.role === 'file' || item.picksFile) || (Array.isArray(reading.files) && reading.files.length > 0);
       const form = isForm({ watched: reading.watched === true, keyed, fileField, spots: Array.isArray(reading.spots) ? reading.spots : [] });
