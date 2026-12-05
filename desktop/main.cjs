@@ -698,6 +698,17 @@ const GATE_WIDGETS = {
   select2: a => `<div class="form-group"><label for="w-nation">Nationality</label><select id="w-nation" name="w-nation" class="select2-hidden-accessible" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)">${['', 'Peru', GATE_LONG, 'Canada'].map(c => `<option${c === a.country ? ' selected' : ''}>${c || 'Choose…'}</option>`).join('')}</select><span class="select2 select2-container"><span class="selection"><span class="select2-selection select2-selection--single" role="combobox" aria-haspopup="true" aria-expanded="false" tabindex="0" aria-labelledby="select2-w-nation-container"><span class="select2-selection__rendered" id="select2-w-nation-container" title="${a.country}">${a.country}</span><span class="select2-selection__arrow" role="presentation"><b role="presentation"></b></span></span></span></span></div>`,
   // The answers so far, shown again as plain words further down (a summary beside the form).
   summary: a => `<fieldset><legend>Are you over 18?</legend><label><input type="radio" name="w-adult" value="yes"${a.visa === 'yes' ? ' checked' : ''}> Yes</label> <label><input type="radio" name="w-adult" value="no"${a.visa === 'no' ? ' checked' : ''}> No</label></fieldset><section class="summary"><div><div><div><dl><dt>Over 18</dt><dd>${a.visa === 'yes' ? 'Yes' : 'No'}</dd></dl></div></div></div></section>`,
+  // A switch: a generated class, a thumb, and "On" / "Off" written inside it.
+  toggle: a => `<p id="w-remote">Open to remote work</p><button type="button" role="switch" aria-checked="${a.agree}" aria-labelledby="w-remote" class="sw ${a.agree ? 'sw_on_ab12' : 'sw_off_cd34'}"><span class="thumb"></span><span class="sw-text">${a.agree ? 'On' : 'Off'}</span></button>`,
+  // Rows that say "Selected" in words only a screen reader gets, in the chosen row.
+  srtext: a => `<p id="w-place">Where do you want to work?</p><div role="radiogroup" aria-labelledby="w-place">${['Remote', 'Office'].map((words, at) =>
+    `<div role="radio" aria-checked="${a.shift === at + 1}" tabindex="${a.shift === at + 1 ? 0 : -1}" class="place"><span>${words}</span>${a.shift === at + 1 ? '<span class="sr">Selected</span>' : ''}</div>`).join('')}</div>`,
+  // A dropdown drawn as a plain box that only shows the choice, with a dropdown class.
+  plain: a => `<p id="w-state">Country of citizenship</p><div class="dropdown"><div role="button" tabindex="0" class="dropdown-toggle" style="cursor:pointer">${a.country}</div></div>`,
+  // bootstrap-select: the page's own list beside a button that shows the choice, also in its title.
+  bootstrap: a => `<div class="form-group"><label for="w-notice">Notice period</label><div class="dropdown bootstrap-select"><select id="w-notice" class="selectpicker" tabindex="-98" style="position:absolute;opacity:0;width:1px;height:1px">${['', 'Two weeks', 'One calendar month or longer than that', 'None'].map((c, at) => `<option${at === a.shift ? ' selected' : ''}>${c || 'Choose…'}</option>`).join('')}</select><button type="button" class="btn dropdown-toggle btn-light" data-toggle="dropdown" role="combobox" aria-owns="bs-select-1" aria-haspopup="listbox" aria-expanded="false" title="${a.shift === 1 ? 'Two weeks' : 'One calendar month or longer than that'}"><div class="filter-option"><div class="filter-option-inner"><div class="filter-option-inner-inner">${a.shift === 1 ? 'Two weeks' : 'One calendar month or longer than that'}</div></div></div></button></div></div>`,
+  // A file already given, its name shown with a button to take it away.
+  filechip: a => `<div class="upload"><p>Writing sample</p><div class="file-row"><span class="file-name">${a.shift === 1 ? 'letter_final_v3.pdf' : 'Motivation 2026 draft.docx'}</span><button type="button" aria-label="Remove ${a.shift === 1 ? 'letter_final_v3.pdf' : 'Motivation 2026 draft.docx'}">×</button></div></div>`,
   // Plain buttons with a roving tabindex: the chosen one 0, the others -1.
   roving: a => `<p id="w-size">Team size</p><div role="toolbar" aria-labelledby="w-size">${['Small', 'Medium', 'Large'].map((words, at) =>
     `<button type="button" class="size" tabindex="${a.roving === at ? 0 : -1}">${words}</button>`).join('')}</div>`,
@@ -3750,7 +3761,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       // And nothing planted on the page or given by a hand is in any file of those records.
       const words = ['Zephyrine', 'Okonkwo', 'zephyrine.planted', 'Quillhaven', 'tok-111', 'tok-222', 'planted', 'Male', 'Prefer not to say', 'longer note', 'short note',
         'Somebody Else', 'Nobody', 'Third Person', 'A Fourth', 'Typed by hand', 'typed by a hand', 'Other Words Here', 'Smoke Resume', 'mailto',
-        'Peru', 'United Kingdom', 'do not wish', 'Python', 'Tableau', 'Looker', 'Bachelor', 'Doctorate', 'kLmNoP', 'qRsTuV', 'cb_on', 'cb_base', '_active_', 'seg-a8f3e', 'seg-01bc2'];
+        'Peru', 'United Kingdom', 'do not wish', 'Python', 'Tableau', 'Looker', 'Bachelor', 'Doctorate', 'kLmNoP', 'qRsTuV', 'cb_on', 'cb_base', '_active_', 'seg-a8f3e', 'seg-01bc2',
+        'letter_final', 'Motivation', 'sw_on', 'sw_off'];
       let bytes = '';
       for (const name of gateFolders) for (const file of fs.readdirSync(path.join(root, name))) bytes += fs.readFileSync(path.join(root, name, file), 'utf8');
       const leaked = words.filter(word => new RegExp(`(?<![\\p{L}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'iu').test(bytes));

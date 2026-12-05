@@ -845,19 +845,22 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   // "Selected" only a screen reader gets, in the chosen row) only when the row has none in sight. '' when that is
   // what name() says anyway.
   const ROW_ROLES = '[role="radio"], [role="option"], [role="checkbox"], [role="switch"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="treeitem"]';
-  function rowWordsOf(element) {
-    if (!element.matches(ROW_ROLES) || element.getAttribute('aria-label')?.trim() || element.getAttribute('aria-labelledby')) return '';
+  const outOfSight = box => { const rect = box.getBoundingClientRect(); return box.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false || rect.width <= 1 || rect.height <= 1; };
+  function seenWords(element) {
     const seen = [];
     const unseen = [];
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const walker = (element.ownerDocument || document).createTreeWalker(element, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(), count = 0; node && count < 200; node = walker.nextNode(), count += 1) {
       const text = node.textContent.trim();
       const box = node.parentElement;
       if (!text || !box || box.closest('[aria-hidden="true"]')) continue;
-      const rect = box.getBoundingClientRect();
-      const hidden = box.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false || rect.width <= 1 || rect.height <= 1;
-      (hidden ? unseen : seen).push(text);
+      (outOfSight(box) ? unseen : seen).push(text);
     }
+    return { seen, unseen };
+  }
+  function rowWordsOf(element) {
+    if (!element.matches(ROW_ROLES) || element.getAttribute('aria-label')?.trim() || element.getAttribute('aria-labelledby')) return '';
+    const { seen, unseen } = seenWords(element);
     const words = clean((seen.length ? seen : unseen).join(' '), 200);
     return words && words !== name(element) ? words : '';
   }
@@ -865,6 +868,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   const LIST_CLASS = /dropdown|select|combo|picker/i;
   const listByClass = element => element.matches('button, [role="button"]') && !movesOn(element)
     && String(element.getAttribute('class') || '').split(/\s+/).some(token => LIST_CLASS.test(token));
+  // A control named by its own choice (its label is dropped, form-records.cjs elementOf): it shows its answer.
+  const namedByChoice = element => (labelFrom(element) === 'text' && (opensList(element) || role(element) === 'combobox' || listByClass(element))) || namedByValue(element);
   // What 申请页面记录 keeps of an element besides what describe says: how it is built, never what it holds.
   function factsOf(element, item) {
     const given = hints(element);
@@ -1115,6 +1120,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       const ownBoxes = [];
       const showing = new Set();
       const labelBoxes = new Set();
+      const selfNamed = new Set();
       for (const element of recorded.keys()) {
         let shows = '';
         try { shows = value(element) || ''; } catch { /* none */ }
@@ -1122,7 +1128,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         if (shows) answers.push({ near: upOf(upOf(element)) || element, words: shows.toLowerCase() });
         const byValue = namedByValue(element);
         if (byValue) answers.push({ near: element, words: name(element).toLowerCase() });
-        if ((shows || byValue) && !element.matches('input, select, textarea')) showing.add(element);
+        // (One named by its own choice says nothing of its own: no words, no word attribute, no width.)
+        if (!element.matches('input, select, textarea') && namedByChoice(element)) selfNamed.add(element);
+        if ((shows || byValue || selfNamed.has(element)) && !element.matches('input, select, textarea')) showing.add(element);
         if (showsValue(element)) ownBoxes.push([ownBox(element), element]);
         for (const label of element.labels || []) labelBoxes.add(label);
       }
@@ -1166,10 +1174,13 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       const late = () => performance.now() - began > budget;
       const sizeOf = node => 1 + (node.querySelectorAll?.('*').length || 0);
       const round = number => Math.round(number / 20) * 20;
+      const WORDY = new Set(['title', 'alt', 'placeholder', 'aria-label', 'aria-description', 'aria-placeholder', 'aria-roledescription']);
       function attributes(element) {
         const kept = {};
+        const quietWords = selfNamed.has(element);
         for (const { name: key, value: said } of element.attributes) {
           if (STATE_ATTRIBUTES.has(key) || !(KEEP_ATTRIBUTES.has(key) || key.startsWith('aria-'))) continue;
+          if (quietWords && WORDY.has(key)) continue;
           if (key === 'class') { const tokens = said.split(/\s+/).filter(token => token && !STATE_CLASS.test(token)).slice(0, 24).map(token => token.slice(0, 60)); if (tokens.length) kept.class = tokens.join(' '); continue; }
           kept[key] = said.slice(0, 2000);
         }
@@ -1227,12 +1238,21 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       // Where a choice's or a button's words say what it is (r: kept as words only there).
       // (Content a slot puts inside a button or a row speaks for it too.)
       const slottedIn = element => { const slot = element.assignedSlot; return Boolean(slot && (slot.closest(`${ROWISH}, ${PRESSABLE}`) || [...recorded.keys()].some(item => within(item, slot)))); };
-      const rowWords = element => recorded.has(element) || slottedIn(element) || element.matches(`${ROWISH}, ${PRESSABLE}, ${CHOICE_INPUT}`) || Boolean(element.querySelector(CHOICE_CHILD)) || (element.tagName === 'LABEL' && Boolean(element.control?.matches(`${CHOICE_INPUT}, ${ROWISH}, ${PRESSABLE}`) || element.querySelector(CHOICE_INPUT)));
+      // r: 1 in a row of choices (a choice's words say what it is there), 2 in a button or a recorded element (its own
+      // label does).
+      const choiceRow = element => element.matches(`${ROWISH}, ${CHOICE_INPUT}`) || Boolean(element.querySelector(CHOICE_CHILD))
+        || (element.tagName === 'LABEL' && Boolean(element.control?.matches(`${CHOICE_INPUT}, ${ROWISH}`) || element.querySelector(CHOICE_INPUT)));
+      const pressWords = element => recorded.has(element) || slottedIn(element) || element.matches(PRESSABLE) || (element.tagName === 'LABEL' && Boolean(element.control?.matches(PRESSABLE)));
+      const rowWords = (element, row) => (row === 1 || choiceRow(element) ? 1 : row === 2 || pressWords(element) ? 2 : 0);
       // (A control or a label of its own, recorded or not, is never such a thing: the other rows of a group stay.)
       const SOME_CONTROL = 'input, select, textarea, button, a[href], label, slot, [role], [tabindex], [contenteditable]';
       const hasControl = element => element.matches(SOME_CONTROL) || Boolean(element.querySelector(SOME_CONTROL));
       const textIn = element => /\S/.test(element.textContent || '') || Boolean(element.shadowRoot && /\S/.test(deepText(element, 40) || ''));
-      function walk(element, limit, { overlay = false, pressing = false, quiet = false, row = false, control = false } = {}) {
+      // In a row of choices that has words in sight, words out of sight or aria-hidden (a "Selected" in the chosen
+      // row only) are left out, as in the list (rowWordsOf).
+      const sighted = new Map();
+      const rowSeen = element => { if (!sighted.has(element)) sighted.set(element, seenWords(element).seen.length > 0); return sighted.get(element); };
+      function walk(element, limit, { overlay = false, pressing = false, quiet = false, row = 0, control = false, rowBox = null } = {}) {
         count += 1;
         const node = { t: element.tagName.toLowerCase().slice(0, 40) };
         const kept = attributes(element);
@@ -1253,12 +1273,13 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         if (fixed && !node.box) node.box = windowBox();
         if (element.matches(`${ROWISH}, button, [role="button"]`) || element.querySelector(CHOICE_CHILD)) node.row = true;
         const press = pressing || (overlay && element.matches('button, [role="button"], a[href], input[type="submit"], input[type="button"]'));
-        const hush = quiet || element.matches(LIVE);
-        const rowed = row || rowWords(element);
-        if (rowed) node.r = 1;
+        const hush = quiet || element.matches(LIVE) || selfNamed.has(element);
+        const rowed = rowWords(element, row);
+        if (rowed) node.r = rowed;
+        const rowAt = rowBox || (element.matches(ROW_ROLES) ? element : null);
         const inControl = control || choosable(element);
         // A button drawn by an input says its words in its value: those are its label.
-        if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type) && element.value) { node.x = clean(element.value, 2000); node.r = 1; }
+        if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type) && element.value) { node.x = clean(element.value, 2000); node.r = node.r || 2; }
         if (element.tagName === 'IFRAME' || element.tagName === 'FRAME') {
           let inner = null;
           try { inner = element.contentDocument; } catch { /* another site */ }
@@ -1281,7 +1302,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
               const w = (/^\s/.test(raw) ? 1 : 0) + (/\s$/.test(raw) ? 2 : 0);
               if (!text) { if (raw && out.length && !out.at(-1).w) out.push({ w: 3 }); continue; }
               // (Words a live region says, "option Male, selected.", are left out altogether.)
-              if (!hush && !answer(text, child)) out.push({ x: text, ...(press ? { b: 1 } : {}), ...(rowed ? { r: 1 } : {}), ...(w ? { w } : {}) });
+              if (rowAt && (element.closest('[aria-hidden="true"]') || outOfSight(element)) && rowSeen(rowAt)) continue;
+              if (!hush && !answer(text, child)) out.push({ x: text, ...(press ? { b: 1 } : {}), ...(rowed ? { r: rowed } : {}), ...(w ? { w } : {}) });
               continue;
             }
             if (child.nodeType !== 1 || LEFT_OUT.has(child.tagName)) continue;
@@ -1296,7 +1318,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
             if (count >= limit || cut === 'time' || (count % 25 === 0 && late() && (cut = 'time'))) {
               if (!keep.has(child) || cut === 'time') { if (count >= limit && !cut) cut = 'elements'; out.push({ cut: sizeOf(child) }); continue; }
             }
-            const inner = walk(child, limit, { overlay, pressing: press, quiet: hush, row: rowed, control: inControl });
+            const inner = walk(child, limit, { overlay, pressing: press, quiet: hush, row: rowed, control: inControl, rowBox: rowAt });
             // (Inside such a control, what has words is kept only when the record keeps one of them: s.)
             if (decoration) inner.s = 1;
             out.push(inner);
