@@ -39,10 +39,10 @@ function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
   # UTF-8 explicitly: Windows PowerShell 5.1 would read it in the system code page.
   $report = Get-Content -LiteralPath $result -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($Part -eq 'app') {
-    Write-Output ("{0} app: ok={1} in {2} s rendererLoaded={3} startedIn={4} (system {5}, ok={6}) english={7} languageSaved={8} guide={9} update={10} jobspy={11} closeKeepsRunning={12} version={13} executable={14}" -f
+    Write-Output ("{0} app: ok={1} in {2} s rendererLoaded={3} startedIn={4} (system {5}, ok={6}) english={7} languageSaved={8} guide={9} folds={15} update={10} jobspy={11} closeKeepsRunning={12} version={13} executable={14}" -f
       $Name, $report.ok, $seconds, $report.rendererLoaded, $report.languageAtStart.startedIn, $report.languageAtStart.system, $report.languageAtStart.ok,
       $report.english, $report.languageSaved, $report.guide.ok, $report.update.ok,
-      $(if ($report.jobspy.builtIn -and $report.jobspy.available) { "built in $($report.jobspy.version)" } else { 'missing' }), $report.closeKeepsRunning, $report.version, $report.executable)
+      $(if ($report.jobspy.builtIn -and $report.jobspy.available) { "built in $($report.jobspy.version)" } else { 'missing' }), $report.closeKeepsRunning, $report.version, $report.executable, $report.folds.ok)
   } else {
     Write-Output ("{0} {1}: ok={2} in {3} s rendererLoaded={4} browser={5} version={6}" -f $Name, $Part, $report.ok, $seconds, $report.rendererLoaded, $report.browser.ok, $report.version)
   }
@@ -57,6 +57,7 @@ function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
   if (-not $report.ok -and $report.frame) { Write-Output "${Name} frame steps: $($report.frame | ConvertTo-Json -Compress)" }
   if (-not $report.ok -and $report.music) { Write-Output "${Name} music steps: $($report.music | ConvertTo-Json -Compress)" }
   if (-not $report.ok -and $report.guide) { Write-Output "${Name} guide steps: $($report.guide | ConvertTo-Json -Compress)" }
+  if (-not $report.ok -and $report.folds) { Write-Output "${Name} fold steps: $($report.folds | ConvertTo-Json -Compress)" }
   # The steps that are not true, with what they got (a step that failed holds it as a string).
   if (-not $report.ok -and $report.browser) {
     $notTrue = @($report.browser.PSObject.Properties | Where-Object { $_.Value -isnot [bool] -or -not $_.Value } | ForEach-Object { "$($_.Name)=$($_.Value | ConvertTo-Json -Compress)" })

@@ -16,6 +16,8 @@ import { Select } from './groove/Picker.jsx';
 import { EFFORTS, PROVIDERS, effortFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
 import { EMPTY_EDUCATION, EMPTY_EXPERIENCE, MAX_EDUCATION, MAX_EXPERIENCE, monthOf } from '../../server/jobs/applicant.mjs';
 import { Tip } from './Tip.jsx';
+import { Fold } from './Fold.jsx';
+import { holdReason, profileChanged, profileSummary } from './fold-rules.js';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -473,7 +475,8 @@ function ProfileEntries({ kind, items, setItems, inputs, blank, max, legend, add
   );
 }
 
-function ApplicantProfile({ boot, reload, focused }) {
+// pointed: a number that changes each time something points here (0: nothing does).
+function ApplicantProfile({ boot, reload, pointed }) {
   const { t } = useI18n();
   const card = useRef(null);
   const [form, setForm] = useState(() => withKeys(boot.settings.applicant));
@@ -482,7 +485,8 @@ function ApplicantProfile({ boot, reload, focused }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [saved, flashSaved] = useSaved();
-  useEffect(() => { if (focused) card.current?.scrollIntoView({ block: 'start' }); }, [focused]);
+  // What was last stored, to tell changes not yet saved (the box does not fold over them).
+  const [stored, setStored] = useState(() => boot.settings.applicant);
   const set = (key, value) => { setForm(current => ({ ...current, [key]: value })); setMessage(''); };
   const setList = kind => change => { setForm(current => ({ ...current, [kind]: change(current[kind]) })); setMessage(''); };
 
@@ -526,6 +530,7 @@ function ApplicantProfile({ boot, reload, focused }) {
     try {
       const stored = await api('/api/settings', { method: 'PATCH', body: { applicant: form } });
       setForm(withKeys(stored.applicant));
+      setStored(stored.applicant);
       await reload();
       flashSaved();
     } catch (failure) { setError(serverText(failure.message)); } finally { setBusy(false); }
@@ -542,9 +547,10 @@ function ApplicantProfile({ boot, reload, focused }) {
   );
   return (
     <form className="card-section" id="applicant" ref={card} onSubmit={save}>
-      <h2><UserRound size={18} />{t('申请资料', 'Application profile')}</h2>
-      <Tip>{t('在 Dayjob 浏览器里点“自动填写”时，Dayjob 按申请表上的问题把这些内容填进空着的格子。申请表有简历栏时，会一并附上和岗位最匹配的那份简历的原件。只保存在这台电脑上；提交前的检查始终由你来。',
-        'When you click “Autofill” in the Dayjob browser, Dayjob puts these into the empty boxes of an application form by their questions. When the form has a resume field, the file of the resume that fits the job goes in with them. They stay on this computer; the final check is always yours.')}</Tip>
+      <Fold name="applicant" title={<><UserRound size={18} />{t('申请资料', 'Application profile')}</>} summary={profileSummary(form)} want={pointed}
+        hold={holdReason({ unsaved: profileChanged(form, stored), busy: reading || busy, error: Boolean(error) })}
+        tip={<Tip>{t('在 Dayjob 浏览器里点“自动填写”时，Dayjob 按申请表上的问题把这些内容填进空着的格子。申请表有简历栏时，会一并附上和岗位最匹配的那份简历的原件。只保存在这台电脑上；提交前的检查始终由你来。',
+        'When you click “Autofill” in the Dayjob browser, Dayjob puts these into the empty boxes of an application form by their questions. When the form has a resume field, the file of the resume that fits the job goes in with them. They stay on this computer; the final check is always yours.')}</Tip>}>
       {PROFILE_GROUPS.map(group)}
       <ProfileEntries kind="education" items={form.education} setItems={setList('education')} inputs={EDUCATION_INPUTS} blank={EMPTY_EDUCATION} max={MAX_EDUCATION}
         legend={t('教育经历', 'Education')} addText={t('添加教育经历', 'Add a school')} />
@@ -556,7 +562,7 @@ function ApplicantProfile({ boot, reload, focused }) {
       </label>
       <label className="check"><input type="checkbox" checked={form.declineEeo} onChange={event => set('declineEeo', event.target.checked)} />
         {t('性别、种族、退伍军人、残障等自愿填写的问题，选“不愿透露”', 'Answer voluntary self-identification questions (gender, race, veteran, disability) with “decline to answer”')}</label>
-      {error ? <p className="notice error">{error}</p> : null}
+      {error ? <p className="notice error" onClick={() => setError('')}>{error}</p> : null}
       {message ? <p className="notice">{message}</p> : null}
       <div className="form-actions">
         <button type="button" className="button" data-fx="sparkle" onClick={fromResume} disabled={!boot.resumes.length || reading} title={boot.resumes.length ? undefined : t('先上传简历', 'Upload a resume first')}>
@@ -564,11 +570,12 @@ function ApplicantProfile({ boot, reload, focused }) {
         </button>
         <button type="submit" className="button primary" disabled={busy}><SavedLabel saved={saved}>{t('保存', 'Save')}</SavedLabel></button>
       </div>
+      </Fold>
     </form>
   );
 }
 
-export function ResumeView({ boot, reload, status, focus, openItem }) {
+export function ResumeView({ boot, reload, status, focus, focusAt = 0, openItem }) {
   const { t } = useI18n();
   return (
     <section className="settings-page">
@@ -579,7 +586,7 @@ export function ResumeView({ boot, reload, status, focus, openItem }) {
           <Resumes resumes={boot.resumes} reload={reload} />
           <CoverLetters />
           <Transcripts reload={reload} />
-          <ApplicantProfile boot={boot} reload={reload} focused={focus === 'applicant'} />
+          <ApplicantProfile boot={boot} reload={reload} pointed={focus === 'applicant' ? focusAt || 1 : 0} />
         </div>
         <div className="page-column">
           <AiSettings boot={boot} reload={reload} status={status} openItem={openItem} />

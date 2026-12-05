@@ -7,6 +7,8 @@ import { GuideHelp } from '../guide/GuideHelp.jsx';
 import { ApplyingSettings } from './Runs.jsx';
 import { assistant, useAssistant } from './store.js';
 import { Tip } from '../Tip.jsx';
+import { Fold } from '../Fold.jsx';
+import { holdReason, memorySummary } from '../fold-rules.js';
 
 const ENGINES = [
   ['claude-cli', 'Claude Code', ['用这台电脑上已登录的 Claude Code，不需要 API key，用的是你订阅里的额度。', 'Uses the Claude Code signed in on this computer. No API key needed; it draws on your subscription.']],
@@ -19,13 +21,13 @@ const MEMORY_TEXT = 400;
 
 // 助手的记忆: the standing answers and preferences the assistant works from ("Protected veteran: I am not one"). The
 // user adds, rewords and removes them here; the assistant adds its own when told "remember…" in the chat.
-function Memory({ notes, focused }) {
+// pointed: a number that changes each time something points here, 全部记忆 in the chat (0: nothing does).
+function Memory({ notes, pointed }) {
   const { t } = useI18n();
   const [text, setText] = useState('');
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { if (focused) document.getElementById('assistant-memory')?.scrollIntoView({ block: 'start' }); }, [focused]);
   const run = async (work, after) => {
     setBusy(true);
     setError('');
@@ -35,9 +37,11 @@ function Memory({ notes, focused }) {
   const save = event => { event.preventDefault(); void run(() => assistant.memory.update(editing.id, editing.text), () => setEditing(null)); };
   return (
     <>
-      <h2 id="assistant-memory" data-guide="memory"><NotebookPen size={18} />{t('助手的记忆', 'What the assistant keeps in mind')}<GuideHelp id="memory" /></h2>
-      <Tip>{t('写下每次都一样的答案和你的偏好，一条一行。助手填申请表、回答问题时会照着做，不再每次问你；在对话里说“记住……”，它也会自己记到这里。这些内容保存在这台电脑上，对话时会发给模型，所以不要写密码。',
-        'Write down the answers that are the same every time and how you like things done, one to a line. The assistant follows them when it fills in applications and answers questions, without asking each time; say “remember…” in the chat and it adds a note here itself. The notes stay on this computer and go to the model with a conversation, so do not write passwords.')}</Tip>
+      <Fold name="assistant-memory" title={<><NotebookPen size={18} />{t('助手的记忆', 'What the assistant keeps in mind')}</>} summary={memorySummary(notes.length)}
+        beside={<GuideHelp id="memory" />} headProps={{ id: 'assistant-memory', 'data-guide': 'memory' }} want={pointed} guide="memory"
+        hold={holdReason({ unsaved: Boolean(editing) || Boolean(text.trim()), busy, error: Boolean(error) })}
+        tip={<Tip>{t('写下每次都一样的答案和你的偏好，一条一行。助手填申请表、回答问题时会照着做，不再每次问你；在对话里说“记住……”，它也会自己记到这里。这些内容保存在这台电脑上，对话时会发给模型，所以不要写密码。',
+        'Write down the answers that are the same every time and how you like things done, one to a line. The assistant follows them when it fills in applications and answers questions, without asking each time; say “remember…” in the chat and it adds a note here itself. The notes stay on this computer and go to the model with a conversation, so do not write passwords.')}</Tip>}>
       <form className="memory-add" data-guide="memory" onSubmit={add}>
         <input value={text} maxLength={MEMORY_TEXT} onChange={event => setText(event.target.value)} disabled={notes.length >= MEMORY_MAX}
           placeholder={t('例如：是否受保护退伍军人，选“不是”', 'For example: Protected veteran status: choose “I am not a protected veteran”')} aria-label={t('新的一条记忆', 'A new note')} />
@@ -67,6 +71,7 @@ function Memory({ notes, focused }) {
         <Tip>{t('常用的几条：是否需要签证担保、是否受保护退伍军人、是否残障、性别和族裔怎么选、期望薪资怎么填、最早入职时间。',
           'The usual ones: whether you need visa sponsorship, protected veteran status, disability status, how to answer gender and ethnicity, what to put for expected salary, your earliest start date.')}</Tip></p>}
       {notes.length >= MEMORY_MAX ? <small className="hint">{t(`最多 ${MEMORY_MAX} 条，删掉一条才能再加。`, `Up to ${MEMORY_MAX} notes; remove one to add another.`)}</small> : null}
+      </Fold>
     </>
   );
 }
@@ -75,7 +80,7 @@ function Memory({ notes, focused }) {
 const HELPER_CHOICES = [['off', '关', 'Off'], ['claude-haiku-5-5', 'Claude Haiku 5.5（默认）', 'Claude Haiku 5.5 (default)'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'Claude Sonnet 5.5']];
 
 // Settings → Assistant: which engine answers in the pane, and with which model.
-export function AssistantSettings({ hasKey, focus }) {
+export function AssistantSettings({ hasKey, focus, focusAt = 0 }) {
   const { t } = useI18n();
   const { info } = useAssistant();
   // Asked again when a key is added or removed above, so the line below is never out of date.
@@ -141,7 +146,7 @@ export function AssistantSettings({ hasKey, focus }) {
         </div>
       ) : null}
       <ApplyingSettings />
-      <Memory notes={info.memory || []} focused={focus === 'assistant-memory'} />
+      <Memory notes={info.memory || []} pointed={focus === 'assistant-memory' ? focusAt || 1 : 0} />
     </section>
   );
 }
