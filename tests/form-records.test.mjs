@@ -290,3 +290,102 @@ test('autofill\'s own reading joins the step, and its fields get refs', async ()
   const added = recordsIn(dir)[0].steps[0].elements.find(item => item.ref === 'a1.0');
   assert.deepEqual([added.kind, added.frame, added.key], ['tel', 'other site', 'phone']);
 });
+
+// ---------- after the first review (PR #93) ----------
+
+const zonePage = zone => ({
+  url: 'https://jobs.example.test/apply', title: 'Apply', headings: [],
+  items: [{ ref: 'e1', role: 'textbox', name: 'First name' }, { ref: 'e2', role: 'textbox', name: 'Email', type: 'email' }],
+  facts: { e1: { tag: 'INPUT', labelFrom: 'label element' }, e2: { tag: 'INPUT', labelFrom: 'label element' } },
+  drops: [{ label: zone, about: `Resume ${zone}` }], spots: [{ ref: null, name: zone, about: `Resume ${zone}` }],
+});
+
+test('a file the user gives never reaches a record, read before or after it is heard', async () => {
+  for (const by of ['user', 'assistant']) {
+    const dir = temp();
+    const rec = recorder(dir);
+    rec.saw(1, zonePage('Choose a file or drop it here'), by);
+    // The tick (and the read hook) hand the names over before the page is read again.
+    rec.given(1, ['Offer from Thistle Bank signed.pdf']);
+    rec.saw(1, zonePage('Offer from Thistle Bank signed.pdf Remove'), by);
+    rec.heard(1, [{ at: Date.now(), what: 'file', kind: 'file', label: 'Resume', files: ['Offer from Thistle Bank signed.pdf'] }], []);
+    await rec.flush();
+    assert.ok(!/Thistle|Offer from|Remove/.test(allBytes(dir)), by);
+  }
+  // A name nobody heard (a file from an earlier visit): its shape makes the whole text one placeholder.
+  const dir = temp();
+  const rec = recorder(dir);
+  rec.saw(2, zonePage('Choose a file or drop it here'), 'user');
+  rec.saw(2, zonePage('Offer from Thistle Bank signed.pdf Remove'), 'user');
+  await rec.flush();
+  const zones = recordsIn(dir)[0].steps.map(step => step.elements.find(item => item.kind === 'drop zone').label);
+  assert.deepEqual(zones, ['Choose a file or drop it here', '«file-1»']);
+  // Names given before the visit began join its scrub when it does.
+  const early = recorder(temp());
+  early.given(3, ['Quarterly Lantern review.docx']);
+  const step = early.saw(3, zonePage('Quarterly Lantern review.docx'), 'user');
+  assert.equal(step.elements.find(item => item.kind === 'drop zone').label, '«file-1»');
+});
+
+test('an upload hint that only lists kinds of file is no file name', () => {
+  const { scrub } = makeScrub({}, []);
+  assert.equal(scrub('Drop or select (.doc / .docx / .pdf)'), 'Drop or select (.doc / .docx / .pdf)');
+  assert.equal(scrub('cv.pdf'), '«file-1»');
+});
+
+test('single sign-on pages are never recorded', () => {
+  const rec = recorder(temp());
+  for (const url of ['https://acme.okta.com/login', 'https://login.microsoftonline.com/x', 'https://sso.school.test/apply', 'https://idp.school.test/a',
+    'https://jobs.example.test/adfs/ls', 'https://jobs.example.test/saml/login', 'https://jobs.example.test/cas/login', 'https://x.onelogin.com/a', 'https://y.auth0.com/u']) {
+    assert.equal(rec.saw(url, { ...FORM, url }, 'user'), null, url);
+  }
+  assert.ok(rec.saw('ok', { ...FORM, url: 'https://jobs.example.test/apply' }, 'user'));
+});
+
+test('a step seen again is the current one; the way in to another application starts a new visit; a step says its host', async () => {
+  const dir = temp();
+  const rec = recorder(dir);
+  rec.saw('t', FORM, 'claude');
+  rec.saw('t', { ...FORM, url: 'https://apply.other.test/form', items: [...FORM.items, { ref: 'e30', role: 'textbox', name: 'Middle name' }] }, 'claude');
+  // Back to the first page: what is done now is the first step's.
+  assert.equal(rec.saw('t', FORM, 'claude'), null);
+  rec.did('t', { by: 'claude', ref: 'e1', did: 'typed', ok: true });
+  // Then a job's page with its way in: a new visit.
+  rec.saw('t', { url: 'https://jobs.example.test/job/2', items: [{ ref: 'e1', role: 'button', name: 'Apply now' }] }, 'claude');
+  rec.end('t', 'closed');
+  await rec.flush();
+  const records = recordsIn(dir).sort((a, b) => b.steps.length - a.steps.length);
+  assert.equal(records.length, 2);
+  const [form, next] = records;
+  assert.deepEqual(form.steps[0].actions.map(item => item.ref), ['e1']);
+  assert.equal(form.steps[1].actions.length, 0);
+  assert.equal(form.steps[1].host, 'apply.other.test');
+  assert.equal('host' in form.steps[0], false);
+  assert.equal(form.ended, 'left');
+  assert.equal(next.steps[0].wayInOnly, true);
+});
+
+test('自动填写 reading a box as another kind finds the same element', async () => {
+  const rec = recorder(temp());
+  rec.saw('t', { url: 'https://jobs.example.test/apply', items: [
+    { ref: 'e1', role: 'combobox', name: 'How Did You Hear About Us?*', opens: 'suggestions' }, { ref: 'e2', role: 'textbox', name: 'City' }, { ref: 'e3', role: 'textbox', name: 'Email', type: 'email' },
+  ] }, 'claude');
+  const refs = rec.scanned('t', { url: 'https://jobs.example.test/apply', fields: [{ frame: 0, index: 0, kind: 'text', type: 'text', label: 'How Did You Hear About Us?' }, { frame: 0, index: 1, kind: 'combo', type: 'text', label: 'City' }] });
+  assert.deepEqual(refs, ['e1', 'e2']);
+});
+
+test('refusals that name robots or an Apply button get their own codes', () => {
+  assert.equal(refusalCode('e7 (“Website”) is a box the page put there to catch robots: its label says to leave it empty.'), 'trap');
+  assert.equal(refusalCode('There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).'), 'missing');
+  assert.equal(refusalCode('There is nowhere to attach a file on this page. Open the application form first (often behind an “Apply” button).'), 'missing');
+  assert.equal(refusalCode('The page shows a check that you are not a robot.'), 'human check');
+  assert.equal(refusalCode('e4 is behind a cookie banner'), 'covered');
+});
+
+test('the oldest records go even when only the open ones are left over the cap', async () => {
+  const dir = temp();
+  const rec = recorder(dir, { caps: { records: 0 } });
+  rec.saw('t', FORM, 'claude');
+  await rec.flush();
+  assert.equal(rec.count(), 1);
+});

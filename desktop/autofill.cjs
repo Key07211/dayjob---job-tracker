@@ -270,6 +270,9 @@ function installAutofill(name, makeHidden, makeShadow) {
   // which control, by its name; never a value, and a file's name only so that it can be put out of sight.
   const hands = [];
   const handled = new WeakSet();
+  // Put in only once the recorder asks (its switch is on), and quiet again when it is turned off.
+  const handRoots = new WeakSet();
+  let handsOn = false;
   let lastTyped = null;
   let handAt = 0;
   // A control's name, in the order the page reader (browser-page.cjs name) takes them.
@@ -287,7 +290,8 @@ function installAutofill(name, makeHidden, makeShadow) {
       if (joined) return clean(joined);
     }
     if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type)) return clean(element.value || element.type);
-    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName)) { const own = textOf(element); if (own) return own; }
+    // (Never the words of something typed in: what a box holds is what was typed.)
+    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) && !element.isContentEditable && element.getAttribute('role') !== 'textbox') { const own = textOf(element); if (own) return own; }
     return clean(element.getAttribute('placeholder') || element.getAttribute('title') || element.getAttribute('name') || '');
   }
   // The question a radio button answers, as the page reader groups them.
@@ -300,6 +304,7 @@ function installAutofill(name, makeHidden, makeShadow) {
     return box.tagName === 'FIELDSET' ? clean(textOf(box.querySelector(':scope > legend')), 160) : '';
   }
   function heardHand(what, kind, label, files = []) {
+    if (!handsOn) return;
     handAt = Date.now();
     if (hands.length >= 50) return;
     hands.push({ at: handAt, what, kind, label: clean(label, 200), ...(files.length ? { files: files.slice(0, 10).map(file => clean(file, 200)) } : {}) });
@@ -323,6 +328,8 @@ function installAutofill(name, makeHidden, makeShadow) {
     return event.composedPath?.()[0] || event.target;
   }
   function listenHand(root) {
+    if (handRoots.has(root)) return;
+    handRoots.add(root);
     const passive = { capture: true, passive: true };
     root.addEventListener('input', event => {
       const target = heardOnce(event);
@@ -371,7 +378,6 @@ function installAutofill(name, makeHidden, makeShadow) {
       try { console.debug(`${name}:sent`); } catch { /* it is asked again when the page is next looked at */ }
     };
     root.addEventListener('submit', sent, true);
-    listenHand(root);
     root.addEventListener('click', event => {
       const button = event.target?.closest?.('button, input[type="submit"], input[type="image"], [role="button"], a');
       if (!button) return;
@@ -380,10 +386,12 @@ function installAutofill(name, makeHidden, makeShadow) {
   }
   // say: give the page's words whatever it looks like; forget: what was sent has been dealt with; take: hand over
   // what the user's hand did (申请页面记录), with how long the page has been still.
-  function watch({ say = false, forget = false, take = false } = {}) {
+  function watch({ say = false, forget = false, take = false, handsOff = false } = {}) {
     if (forget) { sentAt = 0; sentFrom = ''; saidBefore = false; }
+    if (handsOff) { handsOn = false; hands.splice(0); lastTyped = null; return { hands: [] }; }
     if (take) {
-      for (const root of roots()) listen(root);
+      handsOn = true;
+      for (const root of roots()) { listen(root); listenHand(root); }
       return { hands: hands.splice(0), still: handAt ? Date.now() - handAt : null, url: location.href };
     }
     for (const root of roots()) listen(root);

@@ -211,7 +211,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     try { return await fn(); } finally {
       span[1] = Date.now();
       const old = Date.now() - 10 * 60 * 1000;
-      while (ownSpans.length && ownSpans[0][1] < old) ownSpans.shift();
+      const kept = ownSpans.filter(item => item[1] >= old);
+      ownSpans.splice(0, ownSpans.length, ...kept);
     }
   }
   // How long the readings for records took (ms): in the page, and in this process. The last 200 of each.
@@ -277,7 +278,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const waiting = [...approvals.values()];
     const approval = waiting.find(item => item.tab === active) || waiting[0] || null;
     return { tabs: tabs.map(info), activeId: active?.id || null, agentControl, autoSubmit, autoLogin, autoTrack, googleWay, agentBusy: busy,
-      formRecords: { on: formRecords, count: recorder && formRecords ? recorder.count() : recorder ? recorder.count() : 0 },
+      formRecords: { on: formRecords, count: recorder ? recorder.count() : 0 },
       approval: approval && asked(approval), approvals: waiting.map(asked),
       runs: [...runs.values()].filter(run => tabOf(run)).map(run => ({ key: run.key, tabId: tabOf(run).id, job: run.job, busy: run.busy })), login: loginState(),
       applied: applied && { id: applied.id, state: applied.state, tabId: applied.tabId, by: applied.by, company: applied.company, title: applied.title,
@@ -2039,6 +2040,20 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // and the page is read for it: when the user did something there or the page is another one, once it has been
   // still for 800 ms, at most once a tab every 5 s and 6 times a minute; never in a tab an application of the
   // assistant's holds, or that Claude or the assistant acted in during the last 10 minutes.
+  // What a tab's listeners heard is handed over; the names of files given there go into its record's scrub at once,
+  // before the page is read again (the page may show them). -> how long the page has been still (ms).
+  async function takeHands(tab) {
+    let still = Infinity;
+    tab.hands = tab.hands || [];
+    for (const root of formRoots(tab)) {
+      const got = await inFrame(tab, root, watchName, 'watch', { take: true });
+      if (Array.isArray(got?.hands)) tab.hands.push(...got.hands.slice(0, 50));
+      if (Number.isFinite(got?.still)) still = Math.min(still, got.still);
+    }
+    tab.hands = tab.hands.slice(-50);
+    recorder.given(tab.id, tab.hands.flatMap(item => (Array.isArray(item.files) ? item.files : [])));
+    return still;
+  }
   let idleReads = [];
   let ticking = false;
   async function recordTick() {
@@ -2049,19 +2064,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       for (const tab of [...tabs]) {
         if (!recordable(tab) || tab.view.webContents.isLoading()) continue;
         const url = tab.view.webContents.getURL();
-        let still = Infinity;
-        tab.hands = tab.hands || [];
-        for (const root of formRoots(tab)) {
-          const got = await inFrame(tab, root, watchName, 'watch', { take: true });
-          if (Array.isArray(got?.hands)) tab.hands.push(...got.hands.slice(0, 50));
-          if (Number.isFinite(got?.still)) still = Math.min(still, got.still);
-        }
-        tab.hands = tab.hands.slice(-50);
+        const still = await takeHands(tab);
         if (!tabs.includes(tab)) continue;
         const now = Date.now();
         const held = [...runs.values()].some(run => run.tabs.includes(tab)) || now - (tab.agentAt || 0) < RECORD_CAPS.claudeQuietMs;
         idleReads = idleReads.filter(at => now - at < 60000);
-        const due = tab.hands.length > 0 || tab.recordUrl !== url;
+        // A new address is looked at; on the same page, only what the user did there, and a mere press only where a
+        // visit is open (a click on a job list asks for nothing).
+        const due = tab.recordUrl !== url || tab.hands.some(item => item.what !== 'pressed') || (tab.hands.length > 0 && Boolean(recorder.open(tab.id)));
         if (!held && due) {
           // Waits for the page to be still, and for its turn.
           if (still < RECORD_CAPS.idleStillMs || now - (tab.recordAt || 0) < RECORD_CAPS.idleEveryMs || idleReads.length >= RECORD_CAPS.idlePerMinute) continue;
@@ -2077,7 +2087,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   if (recorder) setInterval(() => { void recordTick().catch(() => {}); }, RECORD_CAPS.idleEveryMs);
   function setFormRecords(value) {
     formRecords = Boolean(value);
-    if (!formRecords) recorder?.stop();
+    if (!formRecords) {
+      recorder?.stop();
+      // The listeners for the user's hand go quiet, and what they held is dropped.
+      for (const tab of tabs) {
+        tab.hands = [];
+        if (!tab.asleep) for (const root of formRoots(tab)) void inFrame(tab, root, watchName, 'watch', { handsOff: true });
+      }
+    }
     saveSettings();
     broadcast();
     return state();
@@ -3617,7 +3634,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     actions.read = async (input, context) => {
       const result = await plainRead(input, context);
       const tab = tabs.find(item => item.id === result?.page?.id);
-      if (tab && !input?.query && Array.isArray(result.elements)) void recordSaw(tab, handOf(context), result.elements);
+      if (tab && !input?.query && Array.isArray(result.elements) && recordable(tab)) {
+        // What the user gave in this tab is in the scrub before the step is built.
+        void takeHands(tab).then(() => recordSaw(tab, handOf(context), result.elements)).catch(() => {});
+      }
       return result;
     };
     const DID = { type: 'typed', select: 'chose a row', click: 'pressed', upload: 'gave a file', transcript: 'gave a file', letter: 'gave a file' };

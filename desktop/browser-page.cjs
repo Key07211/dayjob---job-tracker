@@ -168,12 +168,16 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     }
     return false;
   }
-  // Every control a person could use on the page just now, in page order.
-  function controls(found) {
+  // Every control a person could use on the page just now, in page order. until, max: 申请页面记录's reading stops
+  // at a time (performance.now()) or a count, and says so (list.cut).
+  function controls(found, { until = Infinity, max = Infinity } = {}) {
     const list = [];
     let looked = 0;
+    let seen = 0;
     for (const root of found) {
       for (const element of root.querySelectorAll('*')) {
+        if ((seen += 1) % 200 === 0 && performance.now() > until) { list.cut = 'time'; return list; }
+        if (list.length >= max) { list.cut = 'elements'; return list; }
         let take = element.matches(FIELDS);
         if (!take && looked < 8000) {
           looked += 1;
@@ -769,7 +773,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   }
   const shadowDepth = element => { let depth = 0; for (let root = element.getRootNode(); root instanceof ShadowRoot && depth < 20; root = root.host.getRootNode()) depth += 1; return depth; };
   // The part of the form a control is in, by its caption: a fieldset's legend, a group's name.
-  function under(element) {
+  function section(element) {
     const box = around(element, 'fieldset, [role="group"], [role="region"], section[aria-label], section[aria-labelledby]');
     if (!box) return '';
     if (box.tagName === 'FIELDSET') return clean(textOf(box.querySelector(':scope > legend')), 80);
@@ -778,6 +782,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     const by = box.getAttribute('aria-labelledby');
     return by ? clean(by.split(/\s+/).map(id => textOf(byId(box, id))).filter(Boolean).join(' '), 80) : '';
   }
+  // The way in to an application (form-records.cjs WAY_IN, the same words).
+  const WAY_IN = /^(?:(?:easy|quick)\s+)?apply(?:\s+now)?$|^apply\s+(?:for|to)\s+this\s+(?:job|position|role)$|^apply\s+(?:manually|externally)$|^apply\s+on\s+(?:the\s+)?company(?:'s)?\s+(?:site|website)$|^autofill\s+with\s+(?:my\s+)?r[eé]sum[eé]$|^start\s+(?:your\s+|an\s+)?application$|^continue\s+(?:your\s+)?application$|^(?:立即|一键|快速)?(?:申请|投递)(?:职位|简历)?$/i;
   const CARD = /\b(card ?number|credit card|debit card|cvv|cvc|security code|expir(y|ation))\b|卡号|信用卡/i;
   // What 申请页面记录 keeps of an element besides what describe says: how it is built, never what it holds.
   function factsOf(element, item) {
@@ -788,8 +794,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     if (given.some(hint => hint.startsWith('cc-')) || (element.matches('input') && CARD.test(said(element)))) fact.card = true;
     if (uploadButton(element)) fact.upload = true;
     if (element.ownerDocument !== document) fact.frame = 'same site';
-    const part = under(element);
-    if (part && part !== item?.name) fact.under = part;
+    const part = section(element);
+    if (part && part !== item?.name) fact.section = part;
     // A box that shows its choice as its own words (a dropdown with no label) is named by that choice: no label then.
     if (fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox')) fact.noLabel = true;
     return fact;
@@ -825,15 +831,52 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     // (marks): a ref is given only to what already has one. refs: those of a reading just made (snapshot), whose
     // facts alone are wanted; without them the whole page is read, for the user's own hand.
     // Values are not sent back: only whether a field holds one.
-    recordRead({ refs: wanted = null, max = 250 } = {}) {
+    recordRead({ refs: wanted = null, max = 300, budget = 60 } = {}) {
       const began = performance.now();
+      const late = () => performance.now() - began > budget;
       const { found } = roots();
-      const all = controls(found);
+      const ms = () => Math.round((performance.now() - began) * 10) / 10;
+      // For the user's hand, a cheap look first: a page with no field to speak of, no file field, no place for a
+      // file and no way in to an application (a job list, an article) is not read any further.
+      let only = null;
+      if (!wanted) {
+        let fields = 0;
+        let file = false;
+        for (const root of found) {
+          for (const element of root.querySelectorAll('input, select, textarea, [role="combobox"], [role="textbox"], [contenteditable="true"]')) {
+            const type = element.tagName === 'INPUT' ? (element.type || 'text').toLowerCase() : '';
+            if (type === 'file') { file = true; continue; }
+            if (['hidden', 'search', 'range', 'color', ...BUTTON_TYPES].includes(type)) continue;
+            fields += 1;
+          }
+        }
+        const pressable = [];
+        let upload = false;
+        let looked = 0;
+        for (const root of found) {
+          for (const element of root.querySelectorAll('a[href], button, [role="button"], [role="link"], input[type="submit"], input[type="button"]')) {
+            if ((looked += 1) > 6000) break;
+            const said = clean(element.getAttribute('aria-label') || element.textContent || element.value || '', 80);
+            if (!said || said.length > 60) continue;
+            if (WAY_IN.test(said)) pressable.push(element);
+            if (UPLOAD_WORDS.test(said)) upload = true;
+          }
+        }
+        const drop = found.some(root => DROP_WORDS.test(((root.body || root).textContent || '').slice(0, 100000)));
+        if (fields < 2 && !file && !upload && !drop) {
+          if (!pressable.length) return { url: location.href, title: document.title, look: 'none', ms: ms() };
+          only = pressable.filter(element => shown(element)).slice(0, 12);
+        }
+      }
+      const all = only || controls(found, { until: began + budget, max: wanted ? Infinity : max });
+      let cut = all.cut || '';
       const facts = {};
       const items = [];
       let fresh = 0;
       const take = new Set(Array.isArray(wanted) ? wanted : []);
+      let done = 0;
       for (const element of all) {
+        if ((done += 1) % 10 === 0 && late()) { cut = 'time'; break; }
         const known = ids.get(element);
         if (wanted && !take.has(known)) continue;
         const item = describe(element, known || `r${(fresh += 1)}`, { mark: false });
@@ -844,9 +887,10 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
           items.push({ ...rest, ...(value ? { value: true } : {}), ...(fact.noLabel ? { name: '' } : {}) });
         }
       }
+      if (only) return { url: location.href, title: document.title, facts, items, wayInOnly: true, spots: [], drops: [], files: [], humans: [], headings: [], ms: ms() };
       // Places for a file that are no control: the drop zones, and the file fields a page keeps out of sight.
       const buttons = all.filter(uploadButton).slice(0, 12);
-      const zones = dropZones(found).slice(0, 12);
+      const zones = late() ? [] : dropZones(found).slice(0, 12);
       const spots = [];
       const used = new Set();
       for (const button of buttons) {
@@ -881,7 +925,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
           if (text && !headings.includes(text)) headings.push(text);
         }
       }
-      return { url: location.href, title: document.title, facts, ...(wanted ? {} : { items }), spots, drops, files, humans, headings, ms: Math.round((performance.now() - began) * 10) / 10 };
+      if (late()) cut = 'time';
+      return { url: location.href, title: document.title, facts, ...(wanted ? {} : { items }), spots, drops, files, humans, headings, ...(cut ? { cut } : {}), ms: ms() };
     },
 
     // Where to click. An element the mouse already reaches is left where it is (a list that dropped down may close

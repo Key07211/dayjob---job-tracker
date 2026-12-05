@@ -638,6 +638,8 @@ const RECORD_FORM_PAGE = `<!doctype html><html lang="en"><head><meta charset="ut
 <p><label for="r-pw">Account password</label> <input id="r-pw" name="pw" type="password"></p>
 <p><label for="r-otp">One-time code</label> <input id="r-otp" name="otp" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></p>
 <p><label for="r-file">Resume</label> <input id="r-file" name="resume" type="file"></p>
+<div id="r-zone">Drag and drop your resume here <span id="r-chosen"></span></div>
+<script>document.getElementById('r-file').addEventListener('change', event => { const file = event.target.files[0]; if (file) document.getElementById('r-chosen').textContent = file.name + ' Remove'; });</script>
 <button type="submit">Submit application</button>
 </form></body></html>`;
 
@@ -2010,7 +2012,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         education: [{ school: 'Brackenridge Polytechnic', degree: 'Master of Science', major: 'Lichenology', start: '2024-08', end: '2026-05', gpa: '' }],
         experience: [{ company: 'Thistledown Freight', title: 'Route Planner', location: 'Quillhaven', start: '2022-01', end: '', current: true, summary: '' }] };
       const words = ['Zephyrine', 'Okonkwo', 'zephyrine.planted', '628 555 0177', '6285550177', 'Quillhaven', 'Brackenridge', 'Lichenology', 'Thistledown', 'Route Planner',
-        'Pl4nted-Secret', '482913', 'Planted Row', 'Wildfern', 'planted@'];
+        'Pl4nted-Secret', '482913', 'Planted Row', 'Wildfern', 'planted@', 'Velvet Harbour', 'Marigold Quarry', 'Remove'];
       service.repo.updateSettings({ applicant: { ...smokeApplicant, ...planted } });
       browser.setFormRecords(true);
       const before = new Set(folders());
@@ -2023,8 +2025,11 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       // The assistant types planted words, and is refused the password box.
       await browser.agent('type', { ref: refOf('Notes for the recruiter'), text: 'Zephyrine Okonkwo-Marsh, 628 555 0177, Thistledown Freight' }, byAssistant);
       const noPassword = await browser.agent('type', { ref: refOf('Account password'), text: 'Pl4nted-Secret!' }, byAssistant).then(() => false, () => true);
-      // 自动填写 fills the rest from the planted profile.
+      // 自动填写 fills the rest from the planted profile, and gives a resume whose name the page then shows.
+      const planResume = await (await send('/api/resumes', 'POST', { name: 'Velvet Harbour Ledger.txt', mime: 'text/plain', data: Buffer.from(`Zephyrine Okonkwo-Marsh\nRoute Planner at Thistledown Freight.\n${'Planned routes and kept the ledgers of the depot in order. '.repeat(4)}`).toString('base64') })).json();
       const filled = await browser.autofill({});
+      const shownName = await pageAt(`${base}/record-form`).executeJavaScript("document.getElementById('r-zone').textContent");
+      await call('read');
       // The user's own hand, in another tab Claude never read: a password, a code and a note.
       const own = browser.show(`${base}/record-form?by=hand`);
       const hand = await (async () => { await until(() => Boolean(pageAt(`${base}/record-form?by=hand`)) && !pageAt(`${base}/record-form?by=hand`).isLoading(), 8000); return pageAt(`${base}/record-form?by=hand`); })();
@@ -2038,12 +2043,23 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       await typeByHand('r-pw', 'Pl4nted-Secret!');
       await typeByHand('r-otp', '482913');
       await typeByHand('r-notes', 'Zephyrine from Quillhaven');
+      // And a file chosen by hand (the browser's own way of giving one, so the page hears it as the user's).
+      const handFile = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dayjob-hand-')), 'Marigold Quarry plan.pdf');
+      fs.writeFileSync(handFile, '%PDF-1.4\n% planted\n');
+      let handGave = false;
+      try {
+        if (!hand.debugger.isAttached()) hand.debugger.attach('1.3');
+        const { root: top } = await hand.debugger.sendCommand('DOM.getDocument', { depth: 0 });
+        const { nodeId } = await hand.debugger.sendCommand('DOM.querySelector', { nodeId: top.nodeId, selector: '#r-file' });
+        await hand.debugger.sendCommand('DOM.setFileInputFiles', { nodeId, files: [handFile] });
+        handGave = await until(() => hand.executeJavaScript("document.getElementById('r-zone').textContent.includes('Marigold')"), 3000);
+      } catch (error) { handGave = error.message; }
       // Google's pages are never recorded, whoever's hand is on them.
       const googlePort = site.address().port;
       browser.show(`http://accounts-google.localhost:${googlePort}/record-form`);
       await until(() => Boolean(pageAt(`http://accounts-google.localhost:${googlePort}/record-form`)), 8000);
       const userRecord = () => recordsNow().find(item => !before.has(item.name) && item.source.length === 1 && item.source[0] === 'user');
-      const seenByHand = await until(async () => { await browser.flushFormRecords(); return Boolean(userRecord()?.steps?.[0]?.actions?.length >= 2); }, 20000);
+      const seenByHand = await until(async () => { await browser.flushFormRecords(); const record = userRecord(); return Boolean(record?.steps?.flatMap(step => step.actions).some(item => item.did === 'gave a file') && record.steps.length >= 2); }, 25000);
       await browser.flushFormRecords();
       const made = recordsNow().filter(item => !before.has(item.name));
       const shared = made.find(item => ['claude', 'assistant', 'autofill'].every(hand => item.source.includes(hand)));
@@ -2057,8 +2073,13 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         && actions.some(item => item.by === 'claude' && item.did === 'chose a row' && item.ok === false && item.refusal === 'no option')
         && actions.some(item => item.by === 'assistant' && item.did === 'typed' && item.ok === true) && actions.some(item => item.by === 'autofill' && item.ok === true)
         && elements.some(item => item.kind === 'secret') && elements.some(item => item.kind === 'list' && item.choices?.count === 4) && shared.steps[0].path === '/record-form'
-        && seenByHand && byHand.steps[0].elements.some(item => item.kind === 'secret') && byHand.steps[0].actions.every(item => item.by === 'user')
-        || JSON.stringify({ shared: Boolean(shared), refused: refused.status, noPassword, filled: filled.filled.length, seenByHand, made: made.map(item => [item.host, item.source]) });
+        && seenByHand && byHand.steps[0].elements.some(item => item.kind === 'secret') && byHand.steps.every(step => step.actions.every(item => item.by === 'user'))
+        && /Velvet Harbour/.test(shownName) && handGave === true
+        && shared.steps.some(step => step.elements.some(item => item.kind === 'drop zone' && item.label === '«file-1»'))
+        && byHand.steps.some(step => step.elements.some(item => item.kind === 'drop zone' && /^«file-\d+»$/.test(item.label)))
+        || JSON.stringify({ shared: Boolean(shared), refused: refused.status, noPassword, filled: filled.filled.length, resume: filled.resume, shownName, handGave, seenByHand, made: made.map(item => [item.host, item.source, item.steps.map(step => step.elements.filter(e => e.kind === 'drop zone').map(e => e.label))]) });
+      await send(`/api/resumes/${planResume.id}`, 'DELETE');
+      fs.rmSync(path.dirname(handFile), { recursive: true, force: true });
       steps.formRecordsPrivate = leaked.length === 0 && bytes.length > 0 || `leaked: ${leaked.join(', ')}`;
       steps.formRecordsGoogle = !made.some(item => /google/.test(item.host)) && !folders().some(name => /google/.test(name));
       // Switched off: a form read and filled in writes nothing.

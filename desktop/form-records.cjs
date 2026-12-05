@@ -47,7 +47,7 @@ const FILE_KINDS = ['resume', 'letter', 'transcript', 'other'];
 const REACHED = ['navigation', 'change in place', 'new tab'];
 const ENDED = ['sent', 'left', 'closed', 'idle', 'switched off'];
 // A refusal is kept as one of these, never in its words (they quote the answer asked for and the rows offered).
-const REFUSALS = ['covered', 'missing', 'no option', 'did not open', 'ambiguous', 'disabled', 'human check', 'declined', 'stopped', 'other'];
+const REFUSALS = ['covered', 'missing', 'no option', 'did not open', 'ambiguous', 'disabled', 'human check', 'trap', 'declined', 'stopped', 'other'];
 // 自动填写's own reasons for a file it did not give: a fixed list of words of Dayjob's.
 const FILE_REASONS = ['no-field', 'other-field', 'already', 'no-resume', 'no-file', 'type', 'failed', 'by-hand', 'prefill-only', 'no-transcript', 'unknown', 'one-only'];
 // Labels are matched the way a person would read them: case, a closing star or colon left aside.
@@ -92,7 +92,8 @@ const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SHAPES = [
   ['email', /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu],
   ['link', /\bhttps?:\/\/[^\s"'<>]+|\b(?:www\.)?(?:linkedin\.com|github\.com)\/[^\s"'<>]+/gi],
-  ['file', /[^\s/\\"'<>]{1,120}\.(?:pdf|docx?|rtf|txt|odt|pages|png|jpe?g|gif|heic|webp|zip)\b/giu],
+  // (A letter or digit before the dot: "(.doc / .docx / .pdf)" in an upload's hint is no file's name.)
+  ['file', /[^\s/\\"'<>]{0,119}[\p{L}\p{N}]\.(?:pdf|docx?|rtf|txt|odt|pages|png|jpe?g|gif|heic|webp|zip)\b/giu],
   ['phone', /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?)?\d{3,4}[\s.-]\d{3,4}(?:[\s.-]\d{2,4})?\b/g],
   ['digits', /\d{5,}/g],
 ];
@@ -152,6 +153,10 @@ function makeScrub(profile = {}, files = []) {
     if (!pattern) build();
     text = text.replace(pattern, match => placeholder(terms.get(match.toLowerCase())?.category || 'name', match));
     for (const [category, shape] of SHAPES) text = text.replace(shape, match => (/«[a-z]+-\d+»/.test(match) ? match : placeholder(category, match)));
+    // A text that shows a file's name is kept as the placeholder alone: a name with spaces may run on before what
+    // its shape or the list caught ("Offer from Thistle Bank signed.pdf" shown as it was chosen).
+    const file = /«file-\d+»/.exec(text);
+    if (file) return file[0];
     return text.slice(0, max);
   }
   return { scrub, add };
@@ -178,13 +183,15 @@ function cleanPath(address, scrub = text => text) {
 const REFUSAL_WORDS = [
   ['declined', /declined|did not allow|said no|not allowed by the user|the user (pressed|chose) (no|cancel)/i],
   ['stopped', /stopped the reply|was stopped|wrote to you|have not read it yet/i],
-  ['human check', /captcha|human check|turnstile|a person|robot/i],
-  ['covered', /covered|lies over|in the way|behind (a|another|the)|out of reach|could not be reached/i],
+  // A box put there to catch robots, left empty on purpose.
+  ['trap', /to catch robots|leave it empty|label says to leave/i],
+  ['human check', /captcha|human check|turnstile|a person\b|not a robot/i],
+  ['covered', /covered|lies over|in the way|\bbehind (a|another|the)\b(?! .{0,12}button)|out of reach|could not be reached/i],
   ['no option', /no (option|row|choice) (like|for|that)|not (one of|among) the (options|rows)|options:/i],
   ['did not open', /did not open|no list (opened|showed)|list .*not open|nothing opened/i],
   ['ambiguous', /more than one|ambiguous|which one|several (rows|options|fields) (match|fit)/i],
   ['disabled', /disabled|read-?only|cannot be (changed|typed)/i],
-  ['missing', /not found|no (such )?(field|element|ref)|is gone|no longer (there|on the page)|read the page again|missing/i],
+  ['missing', /not found|no (such )?(field|element|ref)|no form|nowhere to attach|no place for|is gone|no longer (there|on the page)|read the page again|missing/i],
 ];
 const refusalCode = (message = '') => REFUSAL_WORDS.find(([, words]) => words.test(String(message)))?.[0] || 'other';
 
@@ -245,7 +252,8 @@ function elementOf(item, fact = {}, { scrub, handshake = false } = {}) {
   } else if (kind === 'list that opens' && Array.isArray(item.options)) element.suggestions = item.options.length;
   if (Number.isInteger(fact.shadow) && fact.shadow > 0) element.shadow = Math.min(fact.shadow, 20);
   if (fact.frame === 'same site') element.frame = 'same site';
-  if (fact.under) element.under = scrub(fact.under, 60);
+  // The part of the form it is in, by that part's caption.
+  if (fact.section) element.section = scrub(fact.section, 60);
   if (kind === 'file field' && fact.file) element.file = { accept: scrub(fact.file.accept || '', 120), multiple: fact.file.multiple === true, hidden: fact.file.hidden === true };
   if (fieldRole(item) && kind !== 'secret') {
     const key = keyOf(label);
@@ -280,6 +288,10 @@ const stepPrint = elements => crypto.createHash('sha1').update(elements.filter(i
 
 // ---------- the recorder ----------
 
+// Single sign-on: the school's or the company's own sign-in, never recorded (R6).
+const SSO_HOST = /(^|\.)(okta|oktapreview|onelogin|auth0|duosecurity|pingidentity|pingone)\.(com|net|io)$|^login\.microsoftonline\.com$|^login\.live\.com$|^(sso|idp|adfs|login\.sso)\./i;
+const SSO_PATH = /\/(adfs|saml2?|idp|shibboleth|oauth2?\/authorize)(\/|$)|\/cas\/login/i;
+
 const dayOf = at => { const date = new Date(at); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; };
 const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
 const safeHost = host => host.replace(/[^a-z0-9.-]+/g, '-').slice(0, 80) || 'page';
@@ -294,24 +306,42 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   let warnedTime = false;
   // Visits with something not yet written, ended ones too (they have left `visits`).
   const dirty = new Set();
+  // Names of files given in a tab before a visit there began: they join its scrub when it does.
+  const pendingNames = new Map();
 
   function open(tabId, address, at) {
     let visit = visits.get(tabId);
     const host = hostOf(address);
     if (visit && !visit.ended) return visit;
-    const { scrub, add } = makeScrub(profile() || {}, storedFiles() || []);
+    const { scrub, add } = makeScrub(profile() || {}, [...(storedFiles() || []), ...(pendingNames.get(tabId) || [])]);
+    pendingNames.delete(tabId);
     visit = { tabId, id: crypto.randomUUID().slice(0, 8), host, started: at, last: at, steps: [], scrub, addName: add, prints: new Set(), away: 0,
       cut: [], ended: null, sources: new Set(), timer: null, written: false, actions: 0 };
     visit.folder = path.join(dir, `${dayOf(at)}_${safeHost(host)}_${visit.id}`);
     visits.set(tabId, visit);
     return visit;
   }
-  const currentStep = visit => visit?.steps.at(-1) || null;
+  // The step whose page was read last: a step seen again (Back to an earlier page of the form) is the current one.
+  const currentStep = visit => visit?.current || visit?.steps.at(-1) || null;
+  // Names of files the user gave in a tab: into its scrub before any step there is built again (browser.cjs hands
+  // them over before it reads the page).
+  function given(tabId, names = []) {
+    const list = (Array.isArray(names) ? names : []).map(name => String(name || '')).filter(Boolean).slice(0, 20);
+    if (!list.length) return;
+    const visit = visits.get(tabId);
+    if (visit && !visit.ended) {
+      for (const name of list) { visit.addName('file', name); visit.addName('file', name.replace(/\.[a-z0-9]{1,5}$/i, '')); }
+    } else pendingNames.set(tabId, [...(pendingNames.get(tabId) || []), ...list].slice(-20));
+  }
 
   // R6: pages never recorded at all (Google, single sign-on, payment).
   const PAYMENT = /\/(checkout|payment|billing|pay)(\/|$)/i;
-  const neverRecorded = (address, facts) => google(hostOf(address)) || PAYMENT.test((() => { try { return new URL(address).pathname; } catch { return ''; } })())
-    || (facts || []).some(fact => fact?.card);
+  const neverRecorded = (address, facts) => {
+    const host = hostOf(address);
+    let where = '';
+    try { where = new URL(address).pathname; } catch { /* none */ }
+    return google(host) || SSO_HOST.test(host) || SSO_PATH.test(where) || PAYMENT.test(where) || (facts || []).some(fact => fact?.card);
+  };
 
   // A page read (by the assistant, Claude over MCP, or for the user's hand): a new step when its elements are a
   // structure not seen in this visit. reading: { url, title, headings, items, facts: { ref: fact }, zones, watched,
@@ -336,6 +366,8 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
         if (visit && !visit.ended && host !== visit.host && (visit.away += 1) >= caps.awayLooks) end(tabId, 'left');
         return null;
       }
+      // One visit, one application: the way in to another after a form was filled in starts a visit of its own.
+      if (entrance && visit && !visit.ended && visit.steps.some(step => !step.wayInOnly && !step.skipped)) end(tabId, 'left');
       const at = now();
       const live = open(tabId, address, at);
       live.away = 0;
@@ -376,7 +408,10 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
       const print = stepPrint(elements);
       let cut = false;
       if (elements.length > caps.elements) { elements = elements.slice(0, caps.elements); cut = true; }
-      if (live.prints.has(print)) return null;
+      if (live.prints.has(print)) {
+        live.current = live.steps.find(step => step.fingerprint === print) || live.current;
+        return null;
+      }
       // The upload places the page has: what 自动填写 would give each (from its own picker), by its words.
       for (const spot of Array.isArray(reading.spots) ? reading.spots : []) {
         const takenFor = takenForOf([spot]);
@@ -385,23 +420,25 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
       }
       const previous = currentStep(live);
       const step = {
-        n: live.steps.length + 1, ms: at - live.started, path: cleanPath(address, scrub), frame: 'top',
+        n: live.steps.length + 1, ms: at - live.started, path: cleanPath(address, scrub), frame: 'top', ...(host !== live.host ? { host } : {}),
         reached: REACHED.includes(reading.reached) ? reading.reached : previous && previous.path === cleanPath(address, scrub) ? 'change in place' : 'navigation',
         ...(previous?.lastPressed ? { via: previous.lastPressed } : {}),
         ...(onHandshake ? {} : { title: scrub(reading.title || '', 120), headings: (Array.isArray(reading.headings) ? reading.headings : []).slice(0, caps.headings).map(text => scrub(text, 120)).filter(Boolean) }),
         ...(factList.some(fact => fact?.password) ? { signIn: true } : {}),
         ...(entrance ? { wayInOnly: true } : {}),
-        ...(cut ? { cut: 'elements' } : {}),
+        ...(cut ? { cut: 'elements' } : reading.cut === 'time' ? { cut: 'time' } : {}),
         fingerprint: print, elements, actions: [],
       };
       if (Date.now() - began > caps.stepMs) {
         if (!warnedTime) { warnedTime = true; log('[dayjob] form record: a step took too long to build and was skipped'); }
         live.steps.push({ n: live.steps.length + 1, ms: at - live.started, skipped: 'time' });
+        live.current = null;
         schedule(live);
         return null;
       }
       live.prints.add(print);
       live.steps.push(step);
+      live.current = step;
       live.last = at;
       if (HANDS.includes(by)) live.sources.add(by);
       schedule(live);
@@ -412,6 +449,7 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   // What 自动填写 read of the page (autofill.cjs scan): its fields join the step's elements, matched by kind and label,
   // with the key it gives each; a field the reading did not list is added with a ref of its own (a3.12: frame 3,
   // field 12). files: its file fields (accept, multiple, which one it takes for the resume).
+  const BOXES = new Set(['text', 'email', 'tel', 'number', 'date', 'long text', 'list', 'list that opens']);
   const SCAN_KIND = { text: 'text', select: 'list', checkbox: 'checkbox', file: 'file field', combo: 'list that opens', radio: 'radio group' };
   function scanned(tabId, { url, fields = [], files = [], resumeField = null, title = '', headings = [] }) {
     if (!enabled()) return null;
@@ -429,14 +467,17 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
           ...(handshake(hostOf(url)) ? {} : { title: scrub(title, 120), headings: headings.slice(0, caps.headings).map(text => scrub(text, 120)).filter(Boolean) }),
           fingerprint: '', elements: [], actions: [] };
         visit.steps.push(step);
+        visit.current = step;
       }
       const refs = [];
       for (const field of [...fields, ...files.map(file => ({ ...file, kind: 'file' }))].slice(0, caps.elements)) {
         const kind = field.kind === 'text' && ['email', 'tel', 'number', 'date'].includes(field.type) ? field.type : field.kind === 'text' && field.type === 'textarea' ? 'long text' : SCAN_KIND[field.kind];
         if (!kind) { refs.push(null); continue; }
         const label = scrub(field.label || field.name || field.placeholder || '');
+        // The same box may be read as another kind by each reader (a Workday prompt is a text box to 自动填写 and a
+        // list that opens to the page reader): one element, by its label.
         let element = step.elements.find(item => item.kind === kind && same(item.label, label) && !item.matched)
-          || (kind === 'list that opens' || kind === 'list' ? step.elements.find(item => ['list', 'list that opens'].includes(item.kind) && same(item.label, label) && !item.matched) : null);
+          || (BOXES.has(kind) ? step.elements.find(item => BOXES.has(item.kind) && same(item.label, label) && !item.matched) : null);
         if (!element && step.elements.length < caps.elements) {
           element = { ref: `a${Number(field.frame) || 0}.${Number(field.index) || 0}`, kind, label, labelFrom: 'none' };
           if (field.required === true) element.required = true;
@@ -512,7 +553,7 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
     const visit = visits.get(tabId);
     if (!visit || visit.ended) return;
     for (const event of events.slice(0, 50)) {
-      for (const name of Array.isArray(event?.files) ? event.files.slice(0, 10) : []) visit.addName('file', name);
+      given(tabId, Array.isArray(event?.files) ? event.files.slice(0, 10) : []);
       const at = Number(event?.at) || 0;
       if (spans.some(([from, to]) => at >= from - 100 && at <= to + caps.ownMarginMs)) continue;
       const step = currentStep(visit);
@@ -531,6 +572,7 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
     if (!visit || visit.ended) return;
     visit.ended = ENDED.includes(how) ? how : 'left';
     visits.delete(tabId);
+    if (how === 'closed') pendingNames.delete(tabId);
     schedule(visit, true);
   }
   // A visit with no new step for 45 minutes is over.
@@ -589,6 +631,7 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
     const live = new Set([...visits.values()].map(visit => visit.folder));
     while (records.length > caps.records || total > caps.totalBytes) {
       const oldest = records.shift();
+      if (!oldest) break;
       if (live.has(oldest.folder)) continue;
       total -= oldest.bytes;
       await fs.promises.rm(oldest.folder, { recursive: true, force: true });
@@ -606,9 +649,9 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
     await writing;
   }
   // Switched off: what is open ends, and nothing more is read or written.
-  function stop() { for (const tabId of [...visits.keys()]) end(tabId, 'switched off'); }
+  function stop() { for (const tabId of [...visits.keys()]) end(tabId, 'switched off'); pendingNames.clear(); }
 
-  return { saw, scanned, did, heard, end, sweep, count, flush, stop, open: tabId => visits.get(tabId) || null };
+  return { saw, scanned, did, heard, given, end, sweep, count, flush, stop, open: tabId => visits.get(tabId) || null };
 }
 
 module.exports = { createRecorder, makeScrub, cleanPath, refusalCode, elementOf, groupRadios, isForm, wayIn, stepPrint, CAPS, KINDS, REFUSALS, DONE, HANDS, LABEL_FROM };
