@@ -325,16 +325,32 @@ const SKELETON_ATTRIBUTES = new Set(['type', 'role', 'id', 'name', 'for', 'class
   'data-cy', 'data-automation', 'data-field', 'data-name', 'data-type', 'data-kind', 'data-uxi-widget-type', 'data-uxi-multiselect-id', 'data-associated-widget', 'href', 'onclick']);
 const STATE_ATTRIBUTES = ['aria-checked', 'aria-selected', 'aria-pressed', 'aria-current', 'aria-valuenow', 'aria-valuetext', 'aria-activedescendant', 'aria-invalid', 'aria-expanded'];
 const SKELETON_KEYS = ['t', 'a', 'e', 'o', 'over', 'box', 'hide', 'pos', 'hand', 'frame', 'x', 'n', 'w', 'cut', 'sr', 'k', 'doc'];
+// The class words the reader itself goes by (browser-page.cjs, autofill.cjs and page-overlays.cjs: [class*="…" i] and
+// the classes of the known cookie and chat boxes). A class token is kept only when it holds one of them; every other
+// token (a generated hash, a CSS module's "_active_y2cw4_58") is left out. tests/form-records.test.mjs reads those
+// files and fails on a class test that is neither here nor in CLASS_STATE.
+const CLASS_WORDS = ['placeholder', 'error', 'helper', 'hint', 'loading-indicator', 'spinner', 'header', 'heading', 'section-title', 'label', 'paradox-chat'];
+const CLASS_NAMES = ['truste_overlay', 'truste_box_overlay', 'osano-cm-window', 'osano-cm-dialog', 'qc-cmp2-container', 'cc-window', 'intercom-lightweight-app',
+  'intercom-launcher', 'olark-launch-button', 'tawk-min-container'];
+// Class words the reader tests that say how a control stands (the row a list marks as the one under the keys): never kept.
+const CLASS_STATE = ['active', 'highlight', 'focused'];
+const classKept = token => {
+  const lower = token.toLowerCase();
+  return !CLASS_STATE.some(word => lower.includes(word)) && (CLASS_NAMES.includes(token) || CLASS_WORDS.some(word => lower.includes(word)));
+};
 // The refs a record shows: a step's elements numbered in their order (e1, e2 …), whatever the page called them, so
 // that two visits of one form write the same list and the same skeleton. (Elements are only ever added at the end.)
 const stableRefs = step => new Map((step.elements || []).map((element, at) => [element.ref, `e${at + 1}`]));
 // The step's own strings, as record.json has them: what a skeleton may keep as words.
-function stepStrings(step) {
+// row: the words of a choice or a button, which say what a row or a button is only inside it ("Yes" beside a
+// summary of the answers is an answer); the others (labels, captions, headings, places for a file) anywhere.
+const PRESS_KINDS = new Set(['button', 'next', 'send', 'way in', 'sign in', 'apply elsewhere', 'upload button']);
+function stepStrings(step, { row = true } = {}) {
   const list = [...(step.headings || [])];
   for (const element of step.elements || []) {
-    if (element.label) list.push(element.label);
+    if (element.label && (row || !PRESS_KINDS.has(element.kind))) list.push(element.label);
     if (element.section) list.push(element.section);
-    for (const choice of element.choices?.first || []) list.push(choice);
+    if (row) for (const choice of element.choices?.first || []) list.push(choice);
     if (element.about) list.push(element.about);
   }
   // Each also without its closing marks ("Country*" is also "Country").
@@ -376,13 +392,17 @@ function inList(text, strings) {
 // only when the step's list holds it (or it is a button's words on a box over the form); every other word as the
 // step of its length. Each key is named (a key the page adds does not reach the file). -> { skeleton, over } where
 // over: ref -> 'none' | kind | 'out of view', for the step's elements.
+const holds = item => Boolean(item && (item.e || item.box || item.o || typeof item.x === 'string' || [...(item.k || []), ...(item.sr || [])].some(holds) || holds(item.doc)));
 function skeletonOf(raw, step, scrub) {
-  const strings = stepStrings(step);
+  const everywhere = stepStrings(step, { row: false });
+  const inRows = stepStrings(step);
   const refs = stableRefs(step);
   const over = {};
   // Words the list holds are kept; words that begin with one of its strings keep that string, and the rest as a
   // length ("Country Canada Required": a Workday dropdown says its choice after its label); others, a length.
-  const words = (text, max = 120) => {
+  // row: inside a row or a button, where its choice's or its own words are kept too.
+  const words = (text, max = 120, row = false) => {
+    const strings = row ? inRows : everywhere;
     const scrubbed = scrub(text, 100000);
     if (inList(scrubbed, strings)) return { x: scrubbed.slice(0, max) };
     const lower = scrubbed.toLowerCase();
@@ -391,15 +411,16 @@ function skeletonOf(raw, step, scrub) {
     return { n: lengthStep(scrubbed.length) };
   };
   const ids = value => String(value).split(/\s+/).filter(Boolean).slice(0, 20).map(id => scrub(id, 80).replace(/\s+/g, '_')).join(' ');
-  function attributes(given) {
+  function attributes(given, row = false) {
     const kept = {};
     for (const [key, value] of Object.entries(given || {}).slice(0, 40)) {
       if (!/^[a-z][a-z0-9-]{0,40}$/.test(key) || STATE_ATTRIBUTES.includes(key) || !(SKELETON_ATTRIBUTES.has(key) || key.startsWith('aria-'))) continue;
       if (value === true) { if (key === 'href' || key === 'onclick') kept[key] = true; continue; }
       if (typeof value !== 'string') continue;
-      if (WORD_ATTRIBUTES.has(key)) { const said = words(value); kept[key] = 'n' in said ? said : said.x; continue; }
+      // Words in an attribute: the list's strings only, never a length ("Degree" of "Degree Doctorate Required").
+      if (WORD_ATTRIBUTES.has(key)) { kept[key] = words(value, 120, row).x || ''; continue; }
       if (key === 'id' || ID_LISTS.has(key)) { kept[key] = ids(value); continue; }
-      if (key === 'class') { kept[key] = value.split(/\s+/).filter(Boolean).slice(0, 12).map(token => scrub(token, 40).replace(/\s+/g, '_')).join(' '); continue; }
+      if (key === 'class') { const tokens = value.split(/\s+/).filter(token => token && classKept(token)).slice(0, 12).map(token => scrub(token, 40).replace(/\s+/g, '_')); if (tokens.length) kept[key] = tokens.join(' '); continue; }
       kept[key] = scrub(value, 120);
     }
     return kept;
@@ -410,12 +431,12 @@ function skeletonOf(raw, step, scrub) {
     // w: the space around words (1 before, 2 after, 3 both; alone, a space between two elements).
     const space = [1, 2, 3].includes(given.w) ? { w: given.w } : {};
     if (given.w && !given.t && typeof given.x !== 'string') return space.w ? space : null;
-    if (typeof given.x === 'string' && !given.t) return { ...(given.b === 1 ? { x: scrub(given.x, 60) } : words(given.x)), ...space };
+    if (typeof given.x === 'string' && !given.t) return { ...(given.b === 1 ? { x: scrub(given.x, 60) } : words(given.x, 120, given.r === 1)), ...space };
     if (typeof given.t !== 'string') return null;
     const out = { t: given.t.replace(/[^a-z0-9-]/gi, '').slice(0, 40).toLowerCase() || 'div' };
     // What runs, styles or loads (the page leaves these out already).
     if (['script', 'style', 'noscript', 'template', 'link', 'meta', 'base', 'head', 'object', 'embed'].includes(out.t)) return null;
-    const kept = attributes(given.a);
+    const kept = attributes(given.a, given.r === 1);
     if (Object.keys(kept).length) out.a = kept;
     if (typeof given.e === 'string' && refs.has(given.e)) {
       out.e = refs.get(given.e);
@@ -423,15 +444,20 @@ function skeletonOf(raw, step, scrub) {
       if (said) { over[given.e] = ['none', 'out of view', 'cookie', 'chat', 'list', 'notice', 'other'].includes(said) ? said : 'other'; out.over = given.over === said ? said : { kind: over[given.e], ...(/^o\d$/.test(given.over.box || '') ? { box: given.over.box } : {}) }; }
     }
     if (/^o\d$/.test(given.o || '')) out.o = given.o;
+    // box: [width, height] (width null where the element shows its answer), or [x, y, width, height] in the window for
+    // a box kept over the page.
     if (Array.isArray(given.box) && given.box.length === 4 && given.box.every(Number.isFinite)) out.box = given.box.map(Math.round);
+    else if (Array.isArray(given.box) && given.box.length === 2 && Number.isFinite(given.box[1]) && (given.box[0] === null || Number.isFinite(given.box[0]))) out.box = given.box.map(item => (item === null ? null : Math.round(item)));
     if (typeof given.hide === 'string' && given.hide.split(' ').every(way => ['none', 'hidden', 'opacity', 'zero'].includes(way))) out.hide = given.hide;
     if (['fixed', 'sticky', 'absolute'].includes(given.pos)) out.pos = given.pos;
     if (given.hand === true) out.hand = true;
     if (given.frame === 'same site') out.frame = 'same site';
     else if (typeof given.frame === 'string') out.frame = given.frame.toLowerCase().replace(/[^a-z0-9.-]/g, '').slice(0, 120);
-    if (typeof given.x === 'string') Object.assign(out, words(given.x, 60));
+    if (typeof given.x === 'string') Object.assign(out, words(given.x, 60, given.r === 1));
     for (const key of ['sr', 'k']) if (Array.isArray(given[key])) { const list = given[key].slice(0, 5000).map(child => node(child, depth + 1)).filter(Boolean); if (list.length) out[key] = list; }
     if (given.doc) { const inner = node(given.doc, depth + 1); if (inner) out.doc = inner; }
+    // Inside a control that is chosen or not (s): kept only when it holds a recorded element, a label or kept words.
+    if (given.s === 1 && !holds(out)) return null;
     // In the same order whatever order the page gave them.
     return Object.fromEntries(SKELETON_KEYS.filter(key => key in out).map(key => [key, out[key]]));
   }
@@ -873,4 +899,4 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   return { saw, scanned, skeleton, wantsSkeleton: (tabId, step) => { const visit = visits.get(tabId); return Boolean(enabled() && visit && !visit.ended && visit.steps.includes(step) && !step.skeleton && wantsSkeleton(visit, step)); }, did, heard, given, end, sweep, count, flush, stop, open: tabId => visits.get(tabId) || null };
 }
 
-module.exports = { createRecorder, makeScrub, cleanPath, skeletonOf, stepStrings, inList, lengthStep, LENGTH_STEPS, refusalCode, elementOf, groupRadios, isForm, wayIn, stepPrint, CAPS, KINDS, REFUSALS, DONE, HANDS, LABEL_FROM };
+module.exports = { createRecorder, makeScrub, cleanPath, skeletonOf, stepStrings, inList, lengthStep, LENGTH_STEPS, refusalCode, elementOf, groupRadios, isForm, wayIn, stepPrint, CAPS, KINDS, REFUSALS, DONE, HANDS, LABEL_FROM, CLASS_WORDS, CLASS_NAMES, CLASS_STATE };

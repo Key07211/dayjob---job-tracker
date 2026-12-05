@@ -653,6 +653,50 @@ const RECORD_FORM_PAGE = answers => `<!doctype html><html lang="en"><head><meta 
 // The rows drawn from divs mark the chosen one by aria-checked, a class (one plain, one hashed) and the roving
 // tabindex; the dropdown draws its choice beside its input as React-Select does; the page also carries planted words
 // in places a skeleton must not take them from (a value, a data attribute, an href, a style, a comment, a script).
+// The widgets that show an answer in their structure (the main thread's probe for PR #94), each as real sites draw
+// them, with two sets of answers. Each widget alone (/record-gate?c=name) and all of them on the gate page.
+const GATE_LONG = 'United Kingdom of Great Britain and Northern Ireland';
+const GATE_ANSWERS = {
+  1: { shift: 1, visa: 'yes', agree: true, country: 'Peru', gender: 'Male', skills: ['Python'], years: 0, level: 'Bachelor', roving: 0 },
+  2: { shift: 2, visa: 'no', agree: false, country: GATE_LONG, gender: 'I do not wish to answer this question at all', skills: ['Tableau', 'Looker dashboards'], years: 2, level: 'Doctorate or other terminal degree', roving: 2 },
+};
+const GATE_WIDGETS = {
+  // Rows that draw a tick only in the chosen one (the indicator is rendered only when checked).
+  tick: a => `<p id="w-shift">Preferred start</p><div role="radiogroup" aria-labelledby="w-shift">${['Mornings', 'Evenings'].map((words, at) =>
+    `<button type="button" role="radio" aria-checked="${a.shift === at + 1}" data-state="${a.shift === at + 1 ? 'checked' : 'unchecked'}" id="w-shift-${at}" class="rb">${a.shift === at + 1 ? '<span class="ind" data-state="checked"></span>' : ''}</button><label for="w-shift-${at}">${words}</label>`).join('')}</div>`,
+  // Native radios in a wrapper in a label; the chosen label has another generated class.
+  hashed: a => `<fieldset><legend>Will you need a visa?</legend>${['yes', 'no'].map(v =>
+    `<label class="opt sc-a1 ${a.visa === v ? 'kLmNoP' : 'qRsTuV'}"><span class="wrap"><input type="radio" name="w-visa" value="${v}"${a.visa === v ? ' checked' : ''}></span> ${v === 'yes' ? 'Yes' : 'No'}</label>`).join('')}</fieldset>`,
+  // One checkbox: a generated class on its label and a tick drawn when it is on.
+  lone: a => `<p><label class="cb ${a.agree ? 'cb_on__x7Yq2' : 'cb_base__m3Kp9'}"><input type="checkbox" name="w-terms" class="sr"${a.agree ? ' checked' : ''}><span class="box">${a.agree ? '<svg viewBox="0 0 8 8"><path d="M1 4l2 2 4-4"/></svg>' : ''}</span> I accept the privacy notice</label></p>`,
+  // Yes / No as two plain buttons, the chosen one with a CSS-module class.
+  buttons: a => `<div class="_field_y2cw4_1"><label class="_label_y2cw4_9" for="w-yn">Are you authorised to work here?</label><div class="_yesno_y2cw4_143" id="w-yn">${['yes', 'no'].map(v =>
+    `<button type="button" class="_container_pjyt6_1 _option_y2cw4_33${a.visa === v ? ' _active_y2cw4_58' : ''}">${v === 'yes' ? 'Yes' : 'No'}</button>`).join('')}</div></div>`,
+  // A button that opens a list and shows the choice, with the choice also in its title.
+  title: a => `<p id="w-country">Country of residence</p><button type="button" aria-haspopup="listbox" aria-labelledby="w-country" title="${a.country}" class="dd"><span class="dd-value">${a.country}</span></button>`,
+  // Workday's prompt: the choice inside the button's aria-label, between the label and "Required".
+  prompt: a => `<label id="w-degree-label" for="w-degree">Degree</label><button type="button" id="w-degree" aria-haspopup="listbox" aria-label="Degree ${a.level} Required" class="css-1x">${a.level}</button>`,
+  // React-Select: the choice beside the input, a live region that says it.
+  live: a => `<p><span id="w-pronoun-label">Pronouns</span></p><div class="select__control"><div class="select__value-container"><div class="select__single-value">${a.gender}</div><div class="select__input-container" data-value=""><input id="w-pronoun" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="w-pronoun-label" autocomplete="off"></div></div></div><span id="w-aria-selection" aria-live="polite" class="a11y">option ${a.gender}, selected.</span>`,
+  // Chips beside the input, each with a button named after it.
+  chips: a => `<p><label id="w-skills-label" for="w-skills">Tools</label></p><div class="select__control"><div class="select__value-container select__value-container--is-multi">${a.skills.map(skill => `<div class="select__multi-value"><div class="select__multi-value__label">${skill}</div><div role="button" class="select__multi-value__remove" aria-label="Remove ${skill}"><svg viewBox="0 0 8 8"><path d="M1 1l6 6"/></svg></div></div>`).join('')}<div class="select__input-container"><input id="w-skills" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off"></div></div></div>`,
+  // A segmented control: plain buttons with aria-pressed, the pressed one with a generated class.
+  pressed: a => `<p id="w-years">Years of experience</p><div role="group" aria-labelledby="w-years">${['0 to 1', '2 to 4', '5 or more'].map((words, at) =>
+    `<button type="button" aria-pressed="${a.years === at}" class="seg ${a.years === at ? 'seg-a8f3e' : 'seg-01bc2'}">${words}</button>`).join('')}</div>`,
+  // Select2: the page's own list out of sight, and a box after it that shows the choice, also in its title.
+  select2: a => `<div class="form-group"><label for="w-nation">Nationality</label><select id="w-nation" name="w-nation" class="select2-hidden-accessible" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)">${['', 'Peru', GATE_LONG, 'Canada'].map(c => `<option${c === a.country ? ' selected' : ''}>${c || 'Choose…'}</option>`).join('')}</select><span class="select2 select2-container"><span class="selection"><span class="select2-selection select2-selection--single" role="combobox" aria-haspopup="true" aria-expanded="false" tabindex="0" aria-labelledby="select2-w-nation-container"><span class="select2-selection__rendered" id="select2-w-nation-container" title="${a.country}">${a.country}</span><span class="select2-selection__arrow" role="presentation"><b role="presentation"></b></span></span></span></span></div>`,
+  // The answers so far, shown again as plain words further down (a summary beside the form).
+  summary: a => `<fieldset><legend>Are you over 18?</legend><label><input type="radio" name="w-adult" value="yes"${a.visa === 'yes' ? ' checked' : ''}> Yes</label> <label><input type="radio" name="w-adult" value="no"${a.visa === 'no' ? ' checked' : ''}> No</label></fieldset><section class="summary"><div><div><div><dl><dt>Over 18</dt><dd>${a.visa === 'yes' ? 'Yes' : 'No'}</dd></dl></div></div></div></section>`,
+  // Plain buttons with a roving tabindex: the chosen one 0, the others -1.
+  roving: a => `<p id="w-size">Team size</p><div role="toolbar" aria-labelledby="w-size">${['Small', 'Medium', 'Large'].map((words, at) =>
+    `<button type="button" class="size" tabindex="${a.roving === at ? 0 : -1}">${words}</button>`).join('')}</div>`,
+};
+const GATE_STYLE = '.sr{position:absolute;opacity:0}.rb{width:18px;height:18px}.box{display:inline-block;width:14px;height:14px;border:1px solid #888}';
+// One widget alone (or all), in a form of its own.
+const RECORD_WIDGET_PAGE = (names, answers) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Gate Co</title><style>${GATE_STYLE}</style></head><body><h1>Your application</h1>
+<form action="/applied" method="get"><p><label for="w-first">First name</label> <input id="w-first" name="first"></p><p><label for="w-mail">Email</label> <input id="w-mail" name="email" type="email"></p>
+${names.map(name => GATE_WIDGETS[name](GATE_ANSWERS[answers])).join('\n')}
+<p><label for="w-cv">Resume</label> <input id="w-cv" name="resume" type="file"></p><button type="submit">Submit application</button></form></body></html>`;
 const RECORD_GATE_PAGE = answers => {
   const a = answers === 2
     ? { city: 'Elsewhere', sponsor: 'no', shift: 2, shown: 'Prefer not to say', agree: false, note: 'A different and much longer note about the role', token: 'tok-222-planted', given: 'Other Words Here' }
@@ -661,7 +705,7 @@ const RECORD_GATE_PAGE = answers => {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Gate Co</title><style>
 .sel{display:flex;width:320px;height:36px;border:1px solid #888}.sel-value{position:absolute;padding:8px}.sel input{width:300px;height:30px;border:0;opacity:1}
 #g-note{display:block;width:420px;height:60px;overflow:auto;border:1px solid #888}.chat{position:fixed;right:8px;bottom:8px;width:200px;height:60px;background:#eef}
-.shift-row{display:inline-block;padding:6px 10px;border:1px solid #888}</style></head><body>
+.shift-row{display:inline-block;padding:6px 10px;border:1px solid #888}${GATE_STYLE}</style></head><body>
 <!-- planted: zephyrine.planted@example.net -->
 <script type="application/json" id="g-profile">{"firstName":"Zephyrine","email":"zephyrine.planted@example.net","city":"Quillhaven"}</script>
 <p>Signed in as zephyrine.planted@example.net · <a href="mailto:zephyrine.planted@example.net">Email us</a></p>
@@ -677,6 +721,7 @@ const RECORD_GATE_PAGE = answers => {
 <div class="sel"><div class="sel-value">${a.shown}</div><input id="g-gender" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="g-gender-label" autocomplete="off"></div>
 <p><label><input type="checkbox" name="agree"${a.agree ? ' checked' : ''}> I agree to be contacted</label></p>
 <p><span id="g-note-label">A note for the team</span></p><div id="g-note" contenteditable="true" role="textbox" aria-labelledby="g-note-label">${a.note}</div>
+${Object.values(GATE_WIDGETS).map(widget => widget(GATE_ANSWERS[answers])).join('\n')}
 <p><label for="g-file">Resume</label> <input id="g-file" name="resume" type="file"></p>
 <button type="submit">Submit application</button>
 </form>
@@ -1561,7 +1606,11 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     if (url.pathname === '/choices') return response.end(CHOICE_PAGE);
     if (url.pathname === '/record-form') return response.end(RECORD_FORM_PAGE(RECORD_ANSWERS[url.searchParams.get('by') === 'hand' ? 'hand' : 'claude']));
     if (url.pathname === '/record-frames') return response.end(RECORD_FRAME_PAGE(site.address().port));
-    if (url.pathname === '/record-gate') return response.end(RECORD_GATE_PAGE(Number(url.searchParams.get('v')) === 2 ? 2 : 1));
+    if (url.pathname === '/record-gate') {
+      const answers = Number(url.searchParams.get('v')) === 2 ? 2 : 1;
+      const names = String(url.searchParams.get('c') || '').split(',').filter(name => GATE_WIDGETS[name]);
+      return response.end(names.length ? RECORD_WIDGET_PAGE(names, answers) : RECORD_GATE_PAGE(answers));
+    }
     // 申请页面记录, PR B: a step of a fixture built again (desktop/form-replay.cjs).
     if (url.pathname.startsWith('/replay/')) return response.end(replayPages.get(url.pathname.slice('/replay/'.length)) || 'none');
     if (url.pathname === '/blank') return response.end('<!doctype html><title>Other site</title><p>Another site</p>');
@@ -3639,13 +3688,34 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         }
       }
       steps.recordsGate = gateMiss.length === 0 || gateMiss.join(' || ');
+      // Each widget alone, read by Claude with one answer and then the other: the same list and the same skeleton.
+      const widgetMiss = [];
+      for (const name of Object.keys(GATE_WIDGETS)) {
+        const made = [];
+        for (const v of [1, 2]) {
+          const before = new Set(folders());
+          await call('open', { url: `${base}/record-gate?c=${name}&v=${v}` });
+          await call('read');
+          made.push(await madeSince(before));
+          browser.command('closeAll');
+        }
+        const [one, two] = made;
+        if (!one || !two) { widgetMiss.push(`${name}: no record`); continue; }
+        gateFolders.push(one.name, two.name);
+        const list = record => JSON.stringify(record.steps.map(({ ms, actions, ...step }) => step));
+        const [a, b] = [skeletonsIn(one.name).join('\n'), skeletonsIn(two.name).join('\n')];
+        if (!a || a !== b) { let at = 0; while (at < a.length && a[at] === b[at]) at += 1; widgetMiss.push(`${name}: skeletons differ at ${at}: …${a.slice(Math.max(0, at - 80), at + 60)} | …${b.slice(Math.max(0, at - 80), at + 60)}`); }
+        if (list(one) !== list(two)) widgetMiss.push(`${name}: lists differ`);
+      }
+      steps.recordsGateWidgets = widgetMiss.length === 0 || widgetMiss.join(' || ');
       // And nothing planted on the page or given by a hand is in any file of those records.
       const words = ['Zephyrine', 'Okonkwo', 'zephyrine.planted', 'Quillhaven', 'tok-111', 'tok-222', 'planted', 'Male', 'Prefer not to say', 'longer note', 'short note',
-        'Somebody Else', 'Nobody', 'Third Person', 'A Fourth', 'Typed by hand', 'typed by a hand', 'Other Words Here', 'Smoke Resume', 'mailto'];
+        'Somebody Else', 'Nobody', 'Third Person', 'A Fourth', 'Typed by hand', 'typed by a hand', 'Other Words Here', 'Smoke Resume', 'mailto',
+        'Peru', 'United Kingdom', 'do not wish', 'Python', 'Tableau', 'Looker', 'Bachelor', 'Doctorate', 'kLmNoP', 'qRsTuV', 'cb_on', 'cb_base', '_active_', 'seg-a8f3e', 'seg-01bc2'];
       let bytes = '';
       for (const name of gateFolders) for (const file of fs.readdirSync(path.join(root, name))) bytes += fs.readFileSync(path.join(root, name, file), 'utf8');
       const leaked = words.filter(word => new RegExp(`(?<![\\p{L}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'iu').test(bytes));
-      steps.recordsGatePrivate = gateFolders.length === 8 && leaked.length === 0 || `leaked: ${leaked.join(', ')} (${gateFolders.length} records)`;
+      steps.recordsGatePrivate = gateFolders.length === 8 + 2 * Object.keys(GATE_WIDGETS).length && leaked.length === 0 || `leaked: ${leaked.join(', ')} (${gateFolders.length} records)`;
     } finally {
       await send(`/api/resumes/${resume.id}`, 'DELETE');
       browser.command('closeAll');
@@ -3729,7 +3799,7 @@ const SMOKE_REQUIRED = {
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
   ],
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant'],
-  records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGatePrivate'],
+  records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
 };
 
 // The installed app finds a "9.9.9" release on a local feed (the installer

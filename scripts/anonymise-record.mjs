@@ -93,23 +93,16 @@ export function anonymise(folder, { also = [], name = '' } = {}) {
   return { fixture, words, texts: textsOf(fixture) };
 }
 
-// Every distinct text the fixture holds, with how often: what a person reads before it is kept.
+// Every distinct string the fixture holds, wherever it is (every value; the keys aside), with how often: what a
+// person reads before it is kept.
 export function textsOf(fixture) {
   const counts = new Map();
-  const add = text => { if (typeof text === 'string' && text.trim() && !/^[a-z0-9-]+$/.test(text)) counts.set(text, (counts.get(text) || 0) + 1); };
-  for (const step of fixture.record.steps) {
-    add(step.title);
-    for (const heading of step.headings || []) add(heading);
-    for (const element of step.elements || []) { add(element.label); add(element.section); for (const choice of element.choices?.first || []) add(choice); }
-  }
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    if (typeof node.x === 'string') add(node.x);
-    for (const value of Object.values(node.a || {})) add(value);
-    for (const key of ['k', 'sr']) for (const child of node[key] || []) walk(child);
-    walk(node.doc);
+  const walk = value => {
+    if (typeof value === 'string') counts.set(value, (counts.get(value) || 0) + 1);
+    else if (Array.isArray(value)) for (const item of value) walk(item);
+    else if (value && typeof value === 'object') for (const item of Object.values(value)) walk(item);
   };
-  for (const skeleton of Object.values(fixture.skeletons)) { walk(skeleton.tree); for (const item of skeleton.overlays || []) walk(item.tree); }
+  walk(fixture);
   return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 }
 

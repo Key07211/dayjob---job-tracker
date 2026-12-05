@@ -41,8 +41,10 @@ const RAW = {
     { t: 'p', k: [{ x: 'Signed in as mara.q@example.org', w: 2 }, { t: 'a', a: { href: true } }] },
     { t: 'label', a: { for: 'Mara-name' }, k: [{ x: 'Full name' }] },
     { t: 'input', a: { id: 'Mara-name', class: 'Mara-box', 'aria-checked': 'true', value: 'Mara Quillfeather', 'aria-label': 'Full name Mara' }, e: 'r7', over: 'none', box: [1, 2, 3, 4], secret: 'x' },
-    { t: 'select', e: 'r9', over: { kind: 'cookie', box: 'o1' }, k: [{ t: 'option', k: [{ x: 'Choose…' }] }, { t: 'option', k: [{ x: 'Fernhollow North' }] }] },
-    { t: 'div', a: { role: 'radiogroup', 'aria-activedescendant': 'row-2' }, e: 'r12', k: [{ t: 'div', a: { role: 'radio' }, k: [{ x: 'Days' }] }, { t: 'div', a: { role: 'radio' }, k: [{ x: 'Nights' }] }] },
+    { t: 'select', e: 'r9', over: { kind: 'cookie', box: 'o1' }, k: [{ t: 'option', r: 1, k: [{ x: 'Choose…', r: 1 }] }, { t: 'option', r: 1, k: [{ x: 'Fernhollow North', r: 1 }] }] },
+    // (A choice's words outside a row: an answer shown again, a length.)
+    { t: 'dl', k: [{ t: 'dt', k: [{ x: 'Home city' }] }, { t: 'dd', k: [{ x: 'Fernhollow North' }] }] },
+    { t: 'div', a: { role: 'radiogroup', 'aria-activedescendant': 'row-2' }, e: 'r12', k: [{ t: 'div', a: { role: 'radio' }, r: 1, k: [{ x: 'Days', r: 1 }] }, { t: 'div', a: { role: 'radio' }, r: 1, k: [{ x: 'Nights', r: 1 }] }] },
     { t: 'div', k: [{ x: 'secret-note about Bramblecote and a lot more words here' }] },
     { t: 'script', k: [{ x: 'tok-9183' }] },
   ] },
@@ -66,10 +68,11 @@ test('a skeleton keeps only words its step lists, the rest as a length in steps,
   // refs, numbered when the record is written) as a kind only.
   assert.deepEqual(over, { r7: 'none', r9: 'cookie' });
   assert.deepEqual(form.k.find(node => node.e === 'e2').over, { kind: 'cookie', box: 'o1' });
-  // Words the list has are kept; a label that goes on with an answer keeps the label and a length.
+  // Words the list has are kept; an attribute that goes on with an answer keeps the label alone, with no length.
   assert.equal(form.k[0].k[0].x, 'Your application');
-  assert.deepEqual(field.a['aria-label'], { x: 'Full name', n: 20 });
+  assert.equal(field.a['aria-label'], 'Full name');
   assert.deepEqual(form.k.find(node => node.e === 'e2').k[1].k[0], { x: '«city-1» North' });
+  assert.deepEqual(form.k.find(node => node.t === 'dl').k.map(item => item.k[0]), [{ n: 20 }, { n: 20 }]);
   assert.deepEqual(form.k[1].k[0], { n: 40, w: 2 });
   assert.deepEqual(form.k.at(-1).k[0], { n: 60 });
   // A box over the form keeps its buttons' words, not its own.
@@ -175,6 +178,8 @@ test('the anonymiser: hosts and the company go, a Handshake or sign-in record is
   assert.match(text, /Example Co 1/);
   assert.match(text, /site-2\.example/);
   assert.ok(careers.texts.some(([said]) => said === 'Why Example Co 1?'));
+  // Every string, not only the words: refs, tags, paths and ids too.
+  assert.ok(['e1', 'form', 'site-1.example'].every(word => careers.texts.some(([said]) => said === word)), 'every string the fixture holds is printed');
   // On the boards that put the company in the path, the first segment is the company.
   const board = anonymise(write('board', { host: 'boards.greenhouse.io', steps: [step({ path: '/globex/jobs/«id»', title: 'Globex', headings: [], elements: [] })] }));
   assert.deepEqual(board.words, ['globex']);
@@ -195,4 +200,29 @@ test('the anonymiser: hosts and the company go, a Handshake or sign-in record is
   assert.match(run.stdout, /Why Example Co 1\?/);
   assert.equal(spawnSync(process.execPath, [script, path.join(dir, 'handshake'), out]).status, 2);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// The class words a skeleton keeps are those the reader tests for: a class test added to the reader that is neither
+// kept nor named as a state word fails here, so a replay never lacks a class the reader goes by.
+test('a skeleton keeps the class words the reader tests for, and no other class word', () => {
+  const { CLASS_WORDS, CLASS_NAMES, CLASS_STATE } = records;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const tested = new Set();
+  for (const file of ['browser-page.cjs', 'autofill.cjs', 'page-overlays.cjs']) {
+    const text = fs.readFileSync(path.join(here, '..', 'desktop', file), 'utf8');
+    for (const [, word] of text.matchAll(/\[class[*^$~|]?=\s*["']([^"']+)["']/g)) tested.add(word.toLowerCase());
+    for (const [, word] of text.matchAll(/["'`]\.([A-Za-z_][\w-]*)["'`]/g)) tested.add(word);
+    for (const [, word] of text.matchAll(/classList\.(?:contains|has)\(\s*["']([^"']+)["']/g)) tested.add(word);
+    // (A class read some other way, a token of it tested in code, would escape the list above.)
+    assert.ok(!/className\??\.(?:includes|startsWith|endsWith|match|split)\(|classList\.(?:contains|has)\(\s*[^"'\s]/.test(text), `${file} tests a class some other way`);
+  }
+  assert.ok(tested.size >= 20, `the reader's class tests are found (${tested.size})`);
+  for (const word of tested) assert.ok(CLASS_WORDS.includes(word) || CLASS_NAMES.includes(word) || CLASS_STATE.includes(word), `the reader tests the class “${word}”: keep it or name it as a state`);
+  // What the recorder keeps of a class: those words only, never a state word or a generated one.
+  const { skeleton } = skeletonOf({ path: 'body', tree: { t: 'div', k: [
+    { t: 'label', a: { class: 'sc-a1 kLmNoP field-label' } },
+    { t: 'button', a: { class: '_container_pjyt6_1 _option_y2cw4_33 _active_y2cw4_58' } },
+    { t: 'div', a: { class: 'select__option select__option--is-focused highlight-row cc-window' } },
+  ] } }, { elements: [] }, text => text);
+  assert.deepEqual(skeleton.tree.k.map(node => node.a?.class ?? null), ['field-label', null, 'cc-window']);
 });

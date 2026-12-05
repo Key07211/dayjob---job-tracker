@@ -28,10 +28,14 @@ function styleOf(node) {
   if (ways.includes('zero')) style.push('width:0', 'height:0', 'overflow:hidden', 'padding:0', 'border:0', 'margin:0');
   if (node.pos) style.push(`position:${node.pos}`);
   // A box kept over the page goes back where it was in the window, as large as it was.
-  if (node.pos === 'fixed' && Array.isArray(node.box)) style.push(`left:${node.box[0]}px`, `top:${node.box[1]}px`, `width:${node.box[2]}px`, `height:${node.box[3]}px`, 'box-sizing:border-box');
+  // (box: [x, y, width, height] in the window for such a box; [width, height] for any other, width null where the
+  // element showed its answer.)
+  if (node.pos === 'fixed' && Array.isArray(node.box) && node.box.length === 4) style.push(`left:${node.box[0]}px`, `top:${node.box[1]}px`, `width:${node.box[2]}px`, `height:${node.box[3]}px`, 'box-sizing:border-box');
   if (node.hand) style.push('cursor:pointer');
-  if (node.e && !ways.some(way => ['none', 'zero'].includes(way)) && Array.isArray(node.box) && node.box[2] > 0 && node.box[3] > 0 && !['input', 'select', 'textarea'].includes(node.t)) {
-    style.push(`min-width:${node.box[2]}px`, `min-height:${node.box[3]}px`);
+  const [width, height] = Array.isArray(node.box) ? node.box.slice(-2) : [null, null];
+  if (node.e && !ways.some(way => ['none', 'zero'].includes(way)) && height > 0 && !['input', 'select', 'textarea'].includes(node.t)) {
+    if (width > 0) style.push(`min-width:${width}px`);
+    style.push(`min-height:${height}px`);
   }
   return style.join(';');
 }

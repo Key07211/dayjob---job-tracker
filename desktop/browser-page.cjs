@@ -959,6 +959,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       const items = [];
       let fresh = 0;
       const take = new Set(Array.isArray(wanted) ? wanted : []);
+      // The ref each element was read under (a page read by no one's hand has none of the reader's): the upload
+      // places below name their buttons by it.
+      const readAs = new Map();
       lastRead = new Map();
       let done = 0;
       for (const element of all) {
@@ -969,6 +972,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         if (!wanted && drawn.has(element)) continue;
         const item = describe(element, known || `r${(fresh += 1)}`, { mark: false });
         remember(item.ref, element);
+        readAs.set(element, item.ref);
         const fact = factsOf(element, item);
         if (drawn.has(element)) fact.ofValue = true;
         facts[item.ref] = fact;
@@ -987,7 +991,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         const group = uploadGroup(button, buttons);
         const zone = zones.find(item => !used.has(item) && (within(group, item) || within(item, button))) || null;
         if (zone) used.add(zone);
-        spots.push({ ref: ids.get(button) || null, name: name(button), about: clean(wholeText(zone && !within(group, zone) ? zone : group), 300) });
+        spots.push({ ref: readAs.get(button) || ids.get(button) || null, name: name(button), about: clean(wholeText(zone && !within(group, zone) ? zone : group), 300) });
       }
       const drops = [];
       for (const zone of zones) {
@@ -1062,18 +1066,41 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       for (const element of [...recorded.keys(), ...named]) for (const box of chainOf(element)) { if (keep.has(box)) break; keep.add(box); if (box === root) break; }
       // What a field shows as its answer (value(): the choice drawn in or beside a dropdown, an editable box's own
       // words): such words near it are left out altogether, not even as a length.
+      // A name that is the control's own choice (select2's box) is an answer too. A field that shows what it holds
+      // draws each value in its own box (a chip and its "Remove …" button): such a box is left out whole and not
+      // counted. A recorded element that shows its answer and is no input, list or text box gets no width: its words
+      // set it.
       const answers = [];
+      const ownBoxes = [];
+      const showing = new Set();
+      const labelBoxes = new Set();
       for (const element of recorded.keys()) {
         let shows = '';
         try { shows = value(element) || ''; } catch { /* none */ }
-        if (shows && shows !== '(filled)' && !element.isContentEditable) answers.push({ near: upOf(upOf(element)) || element, words: shows.toLowerCase() });
+        if (shows === '(filled)' || element.isContentEditable) shows = '';
+        if (shows) answers.push({ near: upOf(upOf(element)) || element, words: shows.toLowerCase() });
+        const byValue = namedByValue(element);
+        if (byValue) answers.push({ near: element, words: name(element).toLowerCase() });
+        if ((shows || byValue) && !element.matches('input, select, textarea')) showing.add(element);
+        if (showsValue(element)) ownBoxes.push([ownBox(element), element]);
+        for (const label of element.labels || []) labelBoxes.add(label);
       }
+      const drawnChild = child => !keep.has(child) && ownBoxes.some(([own, field]) => child !== own && within(own, child) && !within(child, field) && !within(field, child));
       const editable = node => { for (let box = node.parentElement; box; box = box.parentElement) if (box.isContentEditable) return true; return false; };
+      // Words in a recorded element's label, a legend or a heading are never an answer ("Degree" of "Doctorate or other
+      // terminal degree"); a box inside the recorded element itself is no label of this kind.
+      const labelText = node => {
+        for (let box = node.parentElement; box; box = box.parentElement) {
+          if (recorded.has(box)) return false;
+          if (labelBoxes.has(box) || box.tagName === 'LABEL' || box.matches('legend, h1, h2, h3, h4, h5, h6, [role="heading"]')) return true;
+        }
+        return false;
+      };
       // (Not the rows of a list or a group of choices: those are its choices, which the list keeps.)
       // A text is the answer, or a piece of it in whole words ("Prefer not" of "Prefer not to say"), never a word that
       // only begins the same ("No" of "Note").
       const part = (whole, text) => { for (let at = whole.indexOf(text); at >= 0; at = whole.indexOf(text, at + 1)) if (!/[\p{L}\p{N}]/u.test(whole[at - 1] || '') && !/[\p{L}\p{N}]/u.test(whole[at + text.length] || '')) return true; return false; };
-      const answer = (text, node) => editable(node) || (!node.parentElement?.closest(ROWISH) && answers.some(item => part(item.words, text.toLowerCase()) && within(item.near, node)));
+      const answer = (text, node) => editable(node) || (!labelText(node) && !node.parentElement?.closest(ROWISH) && answers.some(item => part(item.words, text.toLowerCase()) && within(item.near, node)));
       // What lies over each recorded element in view, at the reader's own point (target's: 40 px in, the middle).
       // Out of view: not looked at (the page is never scrolled for this).
       const over = new Map();
@@ -1102,7 +1129,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         const kept = {};
         for (const { name: key, value: said } of element.attributes) {
           if (STATE_ATTRIBUTES.has(key) || !(KEEP_ATTRIBUTES.has(key) || key.startsWith('aria-'))) continue;
-          if (key === 'class') { const tokens = said.split(/\s+/).filter(token => token && !STATE_CLASS.test(token)).slice(0, 12).map(token => token.slice(0, 40)); if (tokens.length) kept.class = tokens.join(' '); continue; }
+          if (key === 'class') { const tokens = said.split(/\s+/).filter(token => token && !STATE_CLASS.test(token)).slice(0, 24).map(token => token.slice(0, 60)); if (tokens.length) kept.class = tokens.join(' '); continue; }
           kept[key] = said.slice(0, 2000);
         }
         if (element.hasAttribute('href')) kept.href = true;
@@ -1126,20 +1153,18 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         if (/^(fixed|sticky|absolute)$/.test(style.position)) node.pos = style.position;
         if (style.cursor === 'pointer') { const up = element.parentElement; if (!up || view.getComputedStyle(up).cursor !== 'pointer') node.hand = true; }
       }
-      // A row of a group of choices: its own facts stay; inside it nothing tells how it stands (no class, no facts).
-      const plain = node => { delete node.hide; delete node.pos; delete node.hand; if (node.a) { delete node.a.class; delete node.a.tabindex; if (!Object.keys(node.a).length) delete node.a; } for (const child of [...(node.k || []), ...(node.sr || [])]) if (child.t) plain(child); };
+      // A row of a group of choices: its own facts stay; inside it nothing tells how it stands (no facts, no tabindex).
+      const plain = node => { delete node.hide; delete node.pos; delete node.hand; if (node.a) { delete node.a.tabindex; if (!Object.keys(node.a).length) delete node.a; } for (const child of [...(node.k || []), ...(node.sr || [])]) if (child.t) plain(child); };
+      // Rows and buttons side by side (a roving tabindex: the chosen one 0, the others -1): one tabindex for all.
       function rows(list) {
         const groups = new Map();
         for (const node of list) if (node.t && node.row) { const key = `${node.t}|${node.a?.role || ''}`; groups.set(key, [...(groups.get(key) || []), node]); }
         for (const group of groups.values()) {
           if (group.length < 2) continue;
-          const tokens = group.map(node => String(node.a?.class || '').split(' ').filter(Boolean));
-          const common = tokens[0].filter(token => tokens.every(list => list.includes(token)));
           const tabs = group.map(node => node.a?.tabindex).filter(item => item !== undefined);
           const tab = tabs.length ? String(Math.max(...tabs.map(Number).filter(Number.isFinite), -1)) : undefined;
           for (const node of group) {
             node.a = node.a || {};
-            if (common.length) node.a.class = common.join(' '); else delete node.a.class;
             if (tab !== undefined) node.a.tabindex = tab; else delete node.a.tabindex;
             if (!Object.keys(node.a).length) delete node.a;
             for (const child of [...(node.k || []), ...(node.sr || [])]) if (child.t) plain(child);
@@ -1148,22 +1173,51 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         for (const node of list) delete node.row;
         return list;
       }
-      function walk(element, limit, { overlay = false, pressing = false } = {}) {
+      // How large an element is (where it is in the flow follows from what comes before it, answers too): width and
+      // height. One that shows its answer: its height only.
+      const sized = element => { const [, , width, height] = boxOf(element); return [showing.has(element) || [...showing].some(box => within(box, element)) ? null : round(width), round(height)]; };
+      const LIVE = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]';
+      const PRESSABLE = 'button, [role="button"], a[href], [role="link"], [role="tab"], [role="menuitem"], input[type="submit"], input[type="button"]';
+      const CHOICE_INPUT = 'input[type="radio"], input[type="checkbox"]';
+      const CHOICE_CHILD = ':scope > input[type="radio"], :scope > input[type="checkbox"]';
+      // A control that is chosen or not: a row, a button, a native radio's or checkbox's label or the box around it.
+      const choosable = element => element.matches(`${ROWISH}, button, [role="button"], [aria-pressed]`) || Boolean(element.querySelector(CHOICE_CHILD))
+        || (element.tagName === 'LABEL' && Boolean(element.control?.matches(`${CHOICE_INPUT}, ${ROWISH}`) || element.querySelector(CHOICE_INPUT)));
+      // Where a choice's or a button's words say what it is (r: kept as words only there).
+      // (Content a slot puts inside a button or a row speaks for it too.)
+      const slottedIn = element => { const slot = element.assignedSlot; return Boolean(slot && (slot.closest(`${ROWISH}, ${PRESSABLE}`) || [...recorded.keys()].some(item => within(item, slot)))); };
+      const rowWords = element => recorded.has(element) || slottedIn(element) || element.matches(`${ROWISH}, ${PRESSABLE}, ${CHOICE_INPUT}`) || Boolean(element.querySelector(CHOICE_CHILD)) || (element.tagName === 'LABEL' && Boolean(element.control?.matches(`${CHOICE_INPUT}, ${ROWISH}, ${PRESSABLE}`) || element.querySelector(CHOICE_INPUT)));
+      // (A control or a label of its own, recorded or not, is never such a thing: the other rows of a group stay.)
+      const SOME_CONTROL = 'input, select, textarea, button, a[href], label, slot, [role], [tabindex], [contenteditable]';
+      const hasControl = element => element.matches(SOME_CONTROL) || Boolean(element.querySelector(SOME_CONTROL));
+      const textIn = element => /\S/.test(element.textContent || '') || Boolean(element.shadowRoot && /\S/.test(deepText(element, 40) || ''));
+      function walk(element, limit, { overlay = false, pressing = false, quiet = false, row = false, control = false } = {}) {
         count += 1;
         const node = { t: element.tagName.toLowerCase().slice(0, 40) };
         const kept = attributes(element);
         if (Object.keys(kept).length) node.a = kept;
         facts(element, node);
         const ref = recorded.get(element);
-        if (ref) { node.e = ref; node.box = boxOf(element).map(round); if (over.has(ref)) node.over = over.get(ref); }
-        else if (named.has(element)) node.box = boxOf(element).map(round);
+        const fixed = node.pos === 'fixed';
+        const windowBox = () => { const rect = element.getBoundingClientRect(); const offset = frameOffset(element); return [rect.left + offset.x, rect.top + offset.y, rect.width, rect.height].map(round); };
+        if (ref) {
+          node.e = ref;
+          node.box = fixed ? windowBox() : sized(element);
+          if (over.has(ref)) node.over = over.get(ref);
+          // (A roving tabindex says which one is chosen: one value on a recorded element.)
+          if (node.a?.tabindex !== undefined) node.a.tabindex = '0';
+        } else if (named.has(element)) node.box = fixed ? windowBox() : sized(element);
         if (!overlay && coverOf.has(element)) node.o = coverOf.get(element);
         // A box kept over the page: where it is in the window (what it lies over depends on it).
-        if (node.pos === 'fixed' && !node.box) { const rect = element.getBoundingClientRect(); const offset = frameOffset(element); node.box = [rect.left + offset.x, rect.top + offset.y, rect.width, rect.height].map(round); }
-        if (element.matches(ROWISH) || element.querySelector(':scope > input[type="radio"], :scope > input[type="checkbox"]')) node.row = true;
+        if (fixed && !node.box) node.box = windowBox();
+        if (element.matches(`${ROWISH}, button, [role="button"]`) || element.querySelector(CHOICE_CHILD)) node.row = true;
         const press = pressing || (overlay && element.matches('button, [role="button"], a[href], input[type="submit"], input[type="button"]'));
+        const hush = quiet || element.matches(LIVE);
+        const rowed = row || rowWords(element);
+        if (rowed) node.r = 1;
+        const inControl = control || choosable(element);
         // A button drawn by an input says its words in its value: those are its label.
-        if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type) && element.value) node.x = clean(element.value, 2000);
+        if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type) && element.value) { node.x = clean(element.value, 2000); node.r = 1; }
         if (element.tagName === 'IFRAME' || element.tagName === 'FRAME') {
           let inner = null;
           try { inner = element.contentDocument; } catch { /* another site */ }
@@ -1185,17 +1239,26 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
               // reader joins words with.
               const w = (/^\s/.test(raw) ? 1 : 0) + (/\s$/.test(raw) ? 2 : 0);
               if (!text) { if (raw && out.length && !out.at(-1).w) out.push({ w: 3 }); continue; }
-              if (!answer(text, child)) out.push({ x: text, ...(press ? { b: 1 } : {}), ...(w ? { w } : {}) });
+              // (Words a live region says, "option Male, selected.", are left out altogether.)
+              if (!hush && !answer(text, child)) out.push({ x: text, ...(press ? { b: 1 } : {}), ...(rowed ? { r: 1 } : {}), ...(w ? { w } : {}) });
               continue;
             }
             if (child.nodeType !== 1 || LEFT_OUT.has(child.tagName)) continue;
+            // What a field draws for a value it holds, and inside a control that is chosen or not, what holds nothing
+            // recorded, no label and no words (a tick drawn in the chosen row): left out, not counted.
+            if (drawnChild(child)) continue;
+            const decoration = inControl && !keep.has(child) && !hasControl(child);
+            if (decoration && !textIn(child)) continue;
             // A native list: its first 10 rows, the rest counted, as in the list.
             if (element.tagName === 'SELECT' && child.tagName === 'OPTION' && (options += 1) > 10) { const last = out.at(-1); if (last?.cut) last.cut += 1; else out.push({ cut: 1 }); continue; }
             // The caps: past them, only the way to what is recorded goes on; the rest is counted.
             if (count >= limit || cut === 'time' || (count % 25 === 0 && late() && (cut = 'time'))) {
               if (!keep.has(child) || cut === 'time') { if (count >= limit && !cut) cut = 'elements'; out.push({ cut: sizeOf(child) }); continue; }
             }
-            out.push(walk(child, limit, { overlay, pressing: press }));
+            const inner = walk(child, limit, { overlay, pressing: press, quiet: hush, row: rowed, control: inControl });
+            // (Inside such a control, what has words is kept only when the record keeps one of them: s.)
+            if (decoration) inner.s = 1;
+            out.push(inner);
           }
           return rows(out);
         };
