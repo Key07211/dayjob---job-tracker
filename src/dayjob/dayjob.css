@@ -1136,6 +1136,9 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .schedule-list .schedule-times { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .schedule-list .last-result.failed, .schedule-list .last-result.missed { color: var(--red); }
 .schedule-list .chips em.costs { background: var(--amber-soft); }
+.schedule-list .schedule-task { font-style: italic; overflow-wrap: anywhere; }
+.schedule-form .schedule-task-field { grid-column: 1 / -1; }
+.schedule-list .last-result.needs-you, .schedule-list .last-result.limit { color: var(--orange); }
 .schedule-form .day-picks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; grid-column: 1 / -1; }
 .schedule-form .day-pick { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; cursor: pointer; }
 .schedule-form .day-pick input { position: absolute; opacity: 0; pointer-events: none; }

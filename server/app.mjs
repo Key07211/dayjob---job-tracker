@@ -20,6 +20,7 @@ import { scoringChoice } from './jobs/scoring/models.mjs';
 import { createTracker } from './jobs/tracker.mjs';
 import { createScheduler, localDay } from './jobs/scheduler.mjs';
 import { createSchedules } from './jobs/schedules.mjs';
+import { digestCounts } from './jobs/digest.mjs';
 import { MAX_SCHEDULES } from './jobs/schedule-rules.mjs';
 import { recommend } from './jobs/recommend.mjs';
 import { createGoals } from './jobs/goals.mjs';
@@ -593,7 +594,8 @@ export async function createApp(options = {}) {
     throw new HttpError(404, 'API endpoint not found.');
   }
 
-  const assistant = createAssistant({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
+  // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
+  const assistant = createAssistant({ schedules: () => schedules, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
     companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },
@@ -633,6 +635,20 @@ export async function createApp(options = {}) {
           const last = assistant.checks.last();
           if (begun.started === false) return { state: 'done', changes: 0, nothing: true };
           return { state: ['failed', 'stopped'].includes(last?.state) ? last.state : 'done', changes: last?.changes?.length || 0, ...(last?.error ? { error: String(last.error).slice(0, 300) } : {}) };
+        },
+      },
+      // 定时任务: a line for the assistant to do, in a conversation of its own; it ends by itself at its limits
+      // (index.mjs), so the queue waits for it.
+      assistant_task: { run: ({ schedule, trigger, signal }) => assistant.startTask({ schedule, trigger, signal }) },
+      // 每日摘要: three numbers in a notification, with no model.
+      digest: {
+        run({ schedule }) {
+          const at = now();
+          // From where the last digest's count ended (kept in its result), so nothing is counted twice.
+          const since = schedule.lastResult?.until || schedule.lastRunAt || new Date(at.getTime() - 24 * 3600e3).toISOString();
+          const counts = digestCounts(db, { since, now: at });
+          notify({ kind: 'digest', ...message(repo.getSettings().language, 'digest', counts) });
+          return { state: 'done', ...counts, until: at.toISOString() };
         },
       },
     },

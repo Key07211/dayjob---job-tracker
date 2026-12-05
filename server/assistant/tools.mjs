@@ -6,6 +6,7 @@ import { SITE_IDS } from '../jobs/scrapers/index.mjs';
 import { APPLICANT_FIELDS } from '../jobs/applicant.mjs';
 import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSER_OPTIONS_MAX, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
+import { SCHEDULE_TOOLS, scheduleTools } from './schedule-tools.mjs';
 import { checkResult, closest, compare, exactOption, planProblem, planShape } from './fill-plan.mjs';
 import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
@@ -87,7 +88,7 @@ const applicationCard = item => ({ id: item.id, company: item.company, title: it
 
 // planner: 跑腿 (index.mjs, helper.mjs): { enabled() (whether the user has a helper model on), fill(plan, context) }.
 // Without it, or with the helper off, browser_fill_plan and browser_check_plan are not offered.
-export function createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved = () => {}, scoreAdded = () => false, now = () => new Date(), browser = null, companies = null, letters = null, transcripts = null, applyMode = () => 'confirm', onSettings = () => {}, memory = null, applications = null, mailCodes = null, planner = null }) {
+export function createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved = () => {}, scoreAdded = () => false, now = () => new Date(), browser = null, companies = null, letters = null, transcripts = null, applyMode = () => 'confirm', onSettings = () => {}, memory = null, applications = null, mailCodes = null, planner = null, schedules = null }) {
   const q = sql => db.prepare(sql);
   const followUpDays = () => repo.getSettings().tracking.followUpDays;
 
@@ -100,8 +101,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // A status check only looks (context.check): a click that would send something is refused, never asked about.
       // 跑腿: the helper model fills in only (helper: it never sends, signs in or follows a link, and chooses an
       // option only when it is the answer as written); Dayjob's own click on a plan's "next" never sends (noSend).
-      const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && applyMode() === 'takeover', signal: context?.signal,
-        ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
+      // 定时任务 (context.scheduled): asked about as in manual confirm whatever the switch says, and what would send
+      // something is refused; a card waits waitMs, and one nobody answered ends the task (unanswered).
+      const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && applyMode() === 'takeover', signal: context?.signal,
+        ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
+        ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
         ...(context?.heed ? { heed: context.heed, unread: context.unread } : {}) });
       if (outcome?.page) delete outcome.page.favicon;
@@ -1474,7 +1478,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
   ];
   // Handshake is read in the Dayjob browser: without one there is no such tool.
-  tools.push(...jobTools.filter(tool => browser || tool.name !== 'handshake_jobs'), ...companyTools, ...profileTools, ...letterTools, ...formulaTools, ...memoryTools, ...browserTools, ...applyingTools);
+  tools.push(...jobTools.filter(tool => browser || tool.name !== 'handshake_jobs'), ...companyTools, ...profileTools, ...letterTools, ...formulaTools, ...memoryTools, ...browserTools, ...applyingTools,
+    // 助手设定时: only where there is a schedules center (schedule-tools.mjs).
+    ...(schedules ? scheduleTools({ schedules }) : []));
 
   const byName = new Map(tools.map(tool => [tool.name, { ...tool, schema: z.strictObject(tool.shape) }]));
   // A tool with `when` is offered only while it says so (跑腿: the helper model is switched on).
@@ -1488,6 +1494,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       has: tool => tool.tier === 'browser' || ['update_profile', 'report_application', 'list_application_runs', 'add_postings', 'handshake_jobs', 'list_transcripts'].includes(tool.name) },
     searches: { about: 'what Dayjob fetches every day (list_searches, save_search and run_search for saved searches; find_company_board and follow_company for a company\'s own job board)',
       has: tool => ['list_searches', 'save_search', 'run_search', 'find_company_board', 'follow_company'].includes(tool.name) },
+    schedules: { about: 'what Dayjob runs by itself at set times, the 定时 page (list_schedules, get_schedule; propose_schedule, change_schedule and remove_schedule, which the user '
+      + 'confirms on a card; run_schedule_now): the daily search, the posting check, a one-line task for you to do at a time, a daily digest',
+      has: tool => SCHEDULE_TOOLS.includes(tool.name) },
   };
   return {
     get list() { return offered(); },

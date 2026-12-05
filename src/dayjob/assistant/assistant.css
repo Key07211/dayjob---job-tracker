@@ -333,3 +333,14 @@
 @media (prefers-reduced-motion: reduce) {
   .posting-item > .row-apply, .detail-apply, .asst-runs-head svg, .asst-usage > button svg { transition: none; }
 }
+/* 助手设定时: the card before a schedule is saved. What, when, name, switch; a change shows was → becomes. */
+.asst-schedule-card strong { display: flex; align-items: center; gap: 6px; }
+.asst-schedule-card dl { display: grid; gap: 3px; margin: 2px 0 0; }
+.asst-schedule-card dl > div { display: grid; grid-template-columns: 5.5em 1fr; gap: 8px; }
+.asst-schedule-card dt { color: var(--muted); font-size: 12.5px; }
+.asst-schedule-card dd { margin: 0; overflow-wrap: anywhere; }
+.asst-schedule-card .changed dd b { font-weight: 650; }
+.asst-schedule-card s { color: var(--muted); }
+.asst-schedule-cost { font-size: 12.5px; color: var(--muted); }
+.asst-schedule-cost.costs { color: var(--orange, #b8630b); font-weight: 600; }
+.asst-schedule-limits { font-size: 12px; color: var(--muted); margin-top: -2px; }

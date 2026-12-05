@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http.mjs';
 import { transaction } from './db.mjs';
-import { MAX_SCHEDULES, nextRun, validateRule } from './schedule-rules.mjs';
+import { MAX_SCHEDULES, TASK_LIMITS, nextRun, validateRule } from './schedule-rules.mjs';
 import { localDay } from './scheduler.mjs';
 import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
 
@@ -11,6 +11,9 @@ import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
 //   search         the search run: search, score, update the applications (scheduler.daily)
 //   status_check   the assistant's 申请状态检查 (it spends the user's allowance)
 //   posting_check  whether postings are still open (tracker.checkPostings; no model)
+//   assistant_task one line for the assistant to do, as a conversation of its own in the background (it spends the
+//                  user's allowance; index.mjs has its rules: it asks first, never sends, and stops at its limits)
+//   digest         a notification with what is new: postings found, postings closed, follow-ups due (no model)
 // The first three schedules come from the settings Dayjob had before (builtin: 'search', 'status_check',
 // 'posting_check'): they are read once, and from then on the table is what counts. The settings they came from
 // are kept in step with them, so the old switches still say the same (mirror()).
@@ -24,9 +27,13 @@ import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
 // - A schedule never runs beside itself, and two that are due together run one after the other: one queue.
 // - options.atStart (the status check): runs once a day a little after Dayjob starts, whatever the hour, as it
 //   did before it had a schedule; a Dayjob left open runs the next day's at the rule's time.
-export const KINDS = ['search', 'status_check', 'posting_check'];
-// The kinds a person can add on the 定时 page; the status check is the one that came with Dayjob.
-export const ADDABLE = ['search', 'posting_check'];
+export const KINDS = ['search', 'status_check', 'posting_check', 'assistant_task', 'digest'];
+// The kinds a person (or the assistant, on a card they answer) can add; the status check is the one that came with Dayjob.
+export const ADDABLE = ['search', 'posting_check', 'assistant_task', 'digest'];
+// How often a schedule of a kind may run in one day, whoever starts it (the assistant's task: 4).
+export const RUNS_A_DAY = { assistant_task: TASK_LIMITS.perDay };
+// What an assistant task says it is to do: one line.
+export const TASK_MAX = 300;
 const KEEP_RUNS = 50;
 const LATE = 5 * 60e3;
 const ONCE_EXPIRES = 24 * 3600e3;
@@ -48,6 +55,12 @@ export function validateOptions(kind, input = {}) {
     return { scope: CHECK_SCOPES.filter(item => scope.includes(item)), limit };
   }
   if (kind === 'status_check') return input.atStart === true ? { atStart: true } : {};
+  if (kind === 'assistant_task') {
+    const task = typeof input.task === 'string' ? input.task.replace(/\s+/g, ' ').trim() : '';
+    if (!task) throw new HttpError(400, 'Say in the task what the assistant is to do.');
+    if (task.length > TASK_MAX) throw new HttpError(400, `The task can be up to ${TASK_MAX} characters: one line.`);
+    return { task };
+  }
   return {};
 }
 
@@ -65,12 +78,13 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
 
   const view = row => row && ({
     id: row.id, kind: row.kind, name: row.name, rule: json(row.rule, null), options: json(row.options, {}), enabled: Boolean(row.enabled),
-    createdBy: row.created_by, builtin: row.builtin || null, lastRunAt: row.last_run_at, lastResult: json(row.last_result, null),
+    createdBy: row.created_by, changedBy: row.changed_by || null, builtin: row.builtin || null, lastRunAt: row.last_run_at, lastResult: json(row.last_result, null),
     nextRunAt: row.enabled ? row.next_run_at : null, createdAt: row.created_at, updatedAt: row.updated_at,
     running: current?.id === row.id, queued: queue.some(item => item.id === row.id),
-    // The status check is the assistant; a search scores what it finds with the AI unless scoring waits to be asked.
-    usesAllowance: row.kind === 'status_check' || (row.kind === 'search' && scoresBySelf()),
+    usesAllowance: usesAllowance(row.kind),
   });
+  // The status check and a task are the assistant; a search scores what it finds with the AI unless scoring waits to be asked.
+  const usesAllowance = kind => kind === 'status_check' || kind === 'assistant_task' || (kind === 'search' && scoresBySelf());
   const scoresBySelf = () => { try { return repo.getSettings().ai?.scoreMode !== 'manual'; } catch { return true; } };
   const rowOf = id => q('SELECT * FROM schedules WHERE id = ?').get(id);
   const rows = () => q("SELECT * FROM schedules ORDER BY builtin IS NULL, CASE builtin WHEN 'search' THEN 0 WHEN 'posting_check' THEN 1 ELSE 2 END, created_at, rowid").all();
@@ -146,8 +160,18 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     return clean;
   };
 
+  // What create() would save, or the 400 or 409 it would give: the assistant's card shows this before anything is saved.
+  function check({ kind, name, rule, options, enabled = true } = {}) {
+    if (!ADDABLE.includes(kind)) throw new HttpError(400, `kind must be one of ${ADDABLE.join(', ')}.`);
+    const clean = ahead(validateRule(rule));
+    const opts = validateOptions(kind, options ?? {});
+    if (typeof enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
+    if (q('SELECT COUNT(*) AS n FROM schedules').get().n >= MAX_SCHEDULES) throw new HttpError(409, `There can be at most ${MAX_SCHEDULES} schedules. Remove one first.`);
+    return { kind, name: cleanName(name), rule: clean, options: opts, enabled, usesAllowance: usesAllowance(kind) };
+  }
+
   function create({ kind, name, rule, options, enabled = true, createdBy = 'user' } = {}) {
-    if (!ADDABLE.includes(kind)) throw new HttpError(400, `A schedule can search or check postings: kind must be one of ${ADDABLE.join(', ')}.`);
+    if (!ADDABLE.includes(kind)) throw new HttpError(400, `kind must be one of ${ADDABLE.join(', ')}.`);
     if (!['user', 'assistant'].includes(createdBy)) throw new HttpError(400, 'createdBy must be user or assistant.');
     const clean = ahead(validateRule(rule));
     const opts = validateOptions(kind, options ?? {});
@@ -164,7 +188,8 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
 
   // patch: { name, rule, options, enabled }. Pausing (enabled: false) takes a queued run off the queue; one that
   // is running goes on (stop() stops it). Resuming counts from now: what was missed while paused is not caught up.
-  function update(id, patch = {}) {
+  // by: who changes it ('user' or 'assistant'), for the 定时 page.
+  function update(id, patch = {}, { by = 'user', dry = false } = {}) {
     const row = found(id);
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new HttpError(400, 'The request body must be an object.');
     const rule = patch.rule === undefined ? json(row.rule, null) : validateRule(patch.rule);
@@ -182,20 +207,62 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     if (!enabled) next = null;
     else if (resumed && rule.kind === 'every') next = nextFor(rule, null);
     else if (resumed || ruleChanged || !next) next = nextFor(rule, row.last_due_at);
-    q('UPDATE schedules SET name = ?, rule = ?, options = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?')
-      .run(name, JSON.stringify(rule), JSON.stringify(options), enabled ? 1 : 0, next, iso(), id);
+    // What it would come to (the assistant's card shows it before anything is saved).
+    if (dry) return { ...view(row), name, rule, options, enabled, nextRunAt: enabled ? next : null };
+    q('UPDATE schedules SET name = ?, rule = ?, options = ?, enabled = ?, next_run_at = ?, changed_by = ?, updated_at = ? WHERE id = ?')
+      .run(name, JSON.stringify(rule), JSON.stringify(options), enabled ? 1 : 0, next, by, iso(), id);
     if (!enabled) drop(id);
     const saved = rowOf(id);
     mirrorOut(saved);
     return view(saved);
   }
 
-  function remove(id) {
+  function remove(id, { dry = false } = {}) {
     const row = found(id);
     if (row.builtin) throw new HttpError(409, 'This schedule came with Dayjob: it can be paused, not removed.');
+    if (dry) return view(row);
     stop(id);
     q('DELETE FROM schedules WHERE id = ?').run(id);
     return { ok: true };
+  }
+
+  // ---------- taking back what the assistant did (its undo in the chat) ----------
+  // A change is taken back only while the schedule is as the assistant left it: once someone has changed it since
+  // (updated_at moved on), or removed it, it cannot be.
+  const CHANGED = 'This schedule was changed after that, so this can no longer be undone.';
+  // The row as it is in the table, to put back later. null when there is none.
+  const raw = id => { const row = rowOf(id); return row ? { ...row } : null; };
+  // Takes back a schedule the assistant made, while it is as it was made (`at`: its updated_at then).
+  function unmake(id, at) {
+    const row = rowOf(id);
+    if (!row || row.updated_at !== at) throw new HttpError(409, CHANGED);
+    stop(id);
+    q('DELETE FROM schedules WHERE id = ?').run(id);
+  }
+  // Puts a schedule back as `before` had it: one the assistant changed (still as it left it: `at`), or one it removed
+  // (not there again since).
+  function restore(before, at = null) {
+    const row = rowOf(before.id);
+    if (at === null ? row : !row || row.updated_at !== at) throw new HttpError(409, CHANGED);
+    // It is as it was in every way, its updated_at too: a change the assistant made before this one can then be
+    // taken back in turn.
+    const stamp = before.updated_at;
+    const rule = json(before.rule, null);
+    // The next run is worked out again: the one it had may have passed meanwhile.
+    const next = before.enabled ? nextFor(rule, row?.last_due_at ?? before.last_due_at) : null;
+    if (row) {
+      q('UPDATE schedules SET name = ?, rule = ?, options = ?, enabled = ?, next_run_at = ?, changed_by = ?, updated_at = ? WHERE id = ?')
+        .run(before.name, before.rule, before.options, before.enabled, next, before.changed_by ?? null, stamp, before.id);
+      if (!before.enabled) drop(before.id);
+    } else {
+      if (q('SELECT COUNT(*) AS n FROM schedules').get().n >= MAX_SCHEDULES) throw new HttpError(409, `There can be at most ${MAX_SCHEDULES} schedules. Remove one first.`);
+      q(`INSERT INTO schedules (id, kind, name, rule, options, enabled, created_by, changed_by, builtin, last_run_at, last_result, last_due_at, next_run_at, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(before.id, before.kind, before.name, before.rule, before.options, before.enabled, before.created_by,
+        before.changed_by ?? null, before.builtin ?? null, before.last_run_at ?? null, before.last_result ?? null, before.last_due_at ?? null, next, before.created_at, stamp);
+    }
+    const saved = rowOf(before.id);
+    mirrorOut(saved);
+    return view(saved);
   }
 
   // The old switches, changed where they still are (Settings, the status check's card): the builtin schedule
@@ -216,6 +283,13 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   }
 
   // ---------- running ----------
+  // How many times it has run today (local day), whoever started it; a run put down as missed or skipped is not one.
+  function runsToday(id) {
+    const midnight = new Date(now());
+    midnight.setHours(0, 0, 0, 0);
+    return q("SELECT COUNT(*) AS n FROM schedule_runs WHERE schedule_id = ? AND started_at >= ? AND state NOT IN ('missed', 'skipped')").get(id, midnight.toISOString()).n;
+  }
+  const overDay = row => RUNS_A_DAY[row.kind] !== undefined && runsToday(row.id) >= RUNS_A_DAY[row.kind];
   function enqueue(id, trigger) {
     if (current?.id === id || queue.some(item => item.id === id)) return false;
     queue.push({ id, trigger });
@@ -324,13 +398,16 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       }
       // The status check counts one run a day, whoever started it.
       if (kind.doneToday && kind.doneToday()) { pass(row, 'skipped', { reason: 'already-today' }); continue; }
+      // An assistant task runs at most RUNS_A_DAY times a day.
+      if (overDay(row)) { pass(row, 'skipped', { reason: 'day-limit' }); continue; }
       enqueue(row.id, late > LATE ? 'catch-up' : 'schedule');
     }
   }
 
   // "Run now": once more, now (after the one running, if another is). -> the schedule
   function runNow(id) {
-    found(id);
+    const row = found(id);
+    if (overDay(row)) throw new HttpError(409, `This schedule has run ${RUNS_A_DAY[row.kind]} times today, the most it may in a day.`);
     enqueue(id, 'manual');
     return view(rowOf(id));
   }
@@ -369,7 +446,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   }
 
   return {
-    list, get, create, update, remove, adopt, runNow, stop, tick, start, close,
+    list, get, check, create, update, remove, adopt, runNow, stop, tick, start, close, raw, unmake, restore, usesAllowance, runsToday,
     builtin: name => view(q('SELECT * FROM schedules WHERE builtin = ?').get(name)),
     // Lets the start's atStart runs happen now (tests).
     markStarted() { started = true; },

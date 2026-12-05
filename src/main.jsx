@@ -328,7 +328,7 @@ function App() {
   // What the assistant does shows in the window: a note flies from the gramophone's horn to the page's key, which sounds;
   // lists catch up with a change; and "show me" brings the page forward.
   useEffect(() => onAssistantEffect(({ tool, changed, applied, ui }) => {
-    const key = tool?.ok ? VIEWS.find(item => item.id === tool.view) : null;
+    const key = tool?.ok ? VIEWS.find(item => item.id === (UNDER[tool.view] || tool.view)) : null;
     if (key) {
       flyTo(document.querySelector('.assistant-pane .asst-head .gram-mouth') || document.querySelector('.assistant-card .gramophone'), key.id);
       playKey(key.note, theme);

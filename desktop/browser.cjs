@@ -1304,15 +1304,18 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   async function approve(tab, action, name, context = {}, way = '') {
     // 申请状态检查: it runs with nobody there and only looks, whatever auto-submit and takeover say.
     if (context.unattended) fail(409, 'Nothing happened: this is the status check, which only looks. It never sends or submits anything.');
+    // 定时任务: a task a schedule started never sends, submits, signs up or resets a sign-in; it may only ask before
+    // reading a code from the mail (and with nobody there, that question ends the task when nobody answers it).
+    if (context.scheduled && action !== 'mailcode') fail(409, 'Nothing happened: this is a scheduled task, which never sends, submits or creates anything on a site. Tell the user what is ready for them instead.');
     // 跑腿: the helper model only fills in, and Dayjob's own click on a fill plan's "next" only goes on: neither
     // sends, signs up or fetches a code, whatever auto-submit and takeover say, and the user is not asked.
     if (context.helper || context.noSend) fail(403, `Nothing happened: “${String(name || action).slice(0, 80)}” would send or submit something, and this step only fills in. Sending is the assistant's, not the helper's.`);
     // 追加消息: nothing is sent while a message the user wrote has not been read, with full takeover too.
     if (context.unread?.()) fail(409, 'Nothing happened: the user has written to you and you have not read it yet. Read their message first, then decide whether to send.');
-    if (autoSubmit || context.takeover) return true;
+    if (!context.scheduled && (autoSubmit || context.takeover)) return true;
     const id = randomUUID();
     const byAssistant = context.by === 'assistant';
-    const wait = context.run?.own ? RUN_APPROVAL_MS : byAssistant ? ASSISTANT_APPROVAL_MS : APPROVAL_MS;
+    const wait = context.waitMs || (context.run?.own ? RUN_APPROVAL_MS : byAssistant ? ASSISTANT_APPROVAL_MS : APPROVAL_MS);
     const minutes = Math.round(wait / 60000);
     let resolve;
     const answered = new Promise(done => { resolve = done; });
@@ -1344,7 +1347,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       broadcast();
     }
     if (allowed === 'wrote') fail(409, 'Not done yet: the user wrote to you while this waited for their answer. Read their message; ask again only if it still fits.');
-    if (allowed === null) fail(408, `The user did not answer in Dayjob within ${minutes} minutes, so nothing happened. Ask them in the chat before trying again.`);
+    if (allowed === null) {
+      context.unanswered?.();
+      fail(408, `The user did not answer in Dayjob within ${minutes} minutes, so nothing happened. Ask them in the chat before trying again.`);
+    }
     if (!allowed) fail(409, 'The user declined this in Dayjob, so nothing happened.');
     return false;
   }

@@ -212,30 +212,32 @@ test('the tools are grouped by what they are for, and a conversation starts with
   const { app, chat, engine } = await start(browser);
   t.after(() => app.close());
   const groups = app.assistant.tools.groups();
-  assert.deepEqual(Object.keys(groups), ['apply', 'searches']);
+  assert.deepEqual(Object.keys(groups), ['apply', 'searches', 'schedules']);
+  assert.deepEqual(groups.schedules.tools, ['list_schedules', 'get_schedule', 'propose_schedule', 'change_schedule', 'remove_schedule', 'run_schedule_now']);
   assert.deepEqual(groups.searches.tools, ['list_searches', 'save_search', 'run_search', 'find_company_board', 'follow_company']);
   assert.ok(groups.apply.tools.includes('open_application') && groups.apply.tools.includes('browser_sign_up') && groups.apply.tools.includes('browser_reset_sign_in') && groups.apply.tools.includes('update_profile'));
   assert.equal(groups.apply.tools.filter(name => name.startsWith('browser_')).length, 23);
   const all = app.assistant.tools.definitions().map(tool => tool.name);
-  const always = all.filter(name => !groups.apply.tools.includes(name) && !groups.searches.tools.includes(name));
+  const always = all.filter(name => !Object.values(groups).some(group => group.tools.includes(name)));
   for (const name of ['get_status', 'list_postings', 'get_posting', 'list_applications', 'mark_applied', 'get_profile', 'remember']) assert.ok(always.includes(name), name);
   for (const group of Object.values(groups)) assert.ok(group.about.length > 40 && group.tools.every(name => all.includes(name)));
 
   // A plain question starts with neither group; the engine is told which tools can wait.
-  const plain = await chat('how many jobs came in today?');
+  await chat('how many jobs came in today?');
   assert.deepEqual(engine.seen[0].preload, []);
   assert.deepEqual(engine.seen[0].groups, groups);
   assert.equal(engine.seen[0].tools.length, all.length, 'every definition is still handed to the engine');
   // What the message is about decides, in either language,
   for (const [text, wanted] of [['帮我投 Northwind 的 Data Analyst', ['apply']], ['apply to the analyst job at Northwind for me', ['apply']], ['open https://jobs.example.com/7', ['apply']],
     ['把搜索关键词改成 data scientist', ['searches']], ['follow the company Northwind Labs', ['searches']], ['找几家招数据分析的公司，合适的帮我申请', ['apply', 'searches']],
-    ['thanks, that is all', []]]) {
+    ['每天早上 8 点给我发一份摘要', ['schedules']], ['pause the daily search schedule', ['searches', 'schedules']], ['thanks, that is all', []]]) {
     await chat(text);
     assert.deepEqual(engine.seen.at(-1).preload, wanted, text);
   }
-  // and so does what the conversation already used.
-  await chat('call:browser_read {}', plain.id);
-  await chat('thanks', plain.id);
+  // and so does what the conversation already used (a new one: only eight stay in memory, and plain was the oldest).
+  const used = await chat('hello');
+  await chat('call:browser_read {}', used.id);
+  await chat('thanks', used.id);
   assert.deepEqual(engine.seen.at(-1).preload, ['apply']);
 
   // Without the Dayjob browser there is no group of two tools or fewer to ask for.

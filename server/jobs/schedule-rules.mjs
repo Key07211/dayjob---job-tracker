@@ -8,6 +8,9 @@ import { HttpError } from '../http.mjs';
 //   { kind: 'once',     at: 'YYYY-MM-DDTHH:MM' }
 export const RULE_KINDS = ['daily', 'weekdays', 'every', 'once'];
 export const MAX_SCHEDULES = 20;
+// 定时任务: what one run of an assistant task may use (steps, minutes, dollars) and how many runs a day it may have,
+// whoever starts them. Here, with no Node in it, so that the 定时 page and the card can say them.
+export const TASK_LIMITS = { steps: 30, minutes: 60, cost: 1, perDay: 4 };
 const HOUR = 3600e3;
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const LOCAL_AT = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)$/;

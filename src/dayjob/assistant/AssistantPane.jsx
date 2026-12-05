@@ -10,6 +10,7 @@ import { APPLY_STEPS, applyRun, stepStates } from './apply.js';
 import { Gramophone } from './Gramophone.jsx';
 import { guide } from '../guide/store.js';
 import { RunsStrip, StepUsage } from './Runs.jsx';
+import { ScheduleCard } from './ScheduleCard.jsx';
 import { assistant, useAssistant } from './store.js';
 
 const desktopBrowser = typeof window !== 'undefined' ? window.dayjobDesktop?.browser : undefined;
@@ -398,7 +399,8 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
   }
   const pick = id => { setShowHistory(false); pinned.current = true; void assistant.openKept(id); };
   const fresh = () => { setShowHistory(false); void assistant.reset(); };
-  const status = approval ? t('等你确认', 'Waiting for you') : phase === 'thinking' ? t('在想…', 'Thinking…') : phase === 'speaking' ? t('在回答…', 'Answering…') : phase === 'tool' ? t('在操作…', 'Working…')
+  const asks = conversation?.asks || [];
+  const status = approval || asks.length ? t('等你确认', 'Waiting for you') : phase === 'thinking' ? t('在想…', 'Thinking…') : phase === 'speaking' ? t('在回答…', 'Answering…') : phase === 'tool' ? t('在操作…', 'Working…')
     : phase === 'compacting' ? t('在压缩上文…', 'Compacting…') : '';
   // How full the conversation is, against the size at which it is compacted by itself.
   const context = conversation?.context;
@@ -483,6 +485,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
           ))}
           {phase === 'compacting' ? <p className="asst-note asst-compacting" role="status"><i className="asst-dots" aria-hidden="true"><b /><b /><b /></i>{t('正在把上文压缩成摘要…', 'Compacting the conversation into a summary…')}</p> : null}
           {approval ? <ConfirmCard key={approval.id} approval={approval} run={showRun ? run : null} onShow={showPage} /> : null}
+          {asks.map(ask => <ScheduleCard key={ask.id} ask={ask} />)}
         </div>
         {failure ? <p className="notice error asst-failure" role="alert">{failureText}<button type="button" className="icon-button" aria-label={t('关闭', 'Dismiss')} onClick={() => assistant.clearFailure()}><X size={14} /></button></p> : null}
         {engineState && !engineState.available ? (
