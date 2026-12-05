@@ -263,7 +263,34 @@ function BrowserData() {
       </div>
       {state === 'done' ? <p className="notice">{t('已清除。', 'Cleared.')}</p> : null}
       {state === 'error' ? <p className="notice error">{t('没能清除，请重试。', 'Could not clear it. Try again.')}</p> : null}
+      <FormRecords />
     </section>
+  );
+}
+
+// 申请页面记录: the Dayjob browser keeps what application pages are made of (never what is in them), as test data.
+function FormRecords() {
+  const { t } = useI18n();
+  const [records, setRecords] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!desktop?.browser?.setFormRecords) return undefined;
+    desktop.browser.getState().then(state => setRecords(state.formRecords || null)).catch(() => {});
+    return desktop.browser.onState(state => setRecords(state.formRecords || null));
+  }, []);
+  if (!records) return null;
+  const toggle = event => desktop.browser.setFormRecords(event.target.checked).then(state => setRecords(state.formRecords || null)).catch(() => {});
+  return (
+    <div className="form-records" data-guide="form-records">
+      <label className="check-line"><input type="checkbox" checked={records.on} onChange={toggle} />{t('记录申请页面的结构', 'Record how application pages are built')}</label>
+      <Tip>{t('打开时，Dayjob 浏览器把见过的申请页面记成结构：有几步、每步有哪些框、下拉、上传和按钮，以及谁做了什么、成没成。用来以后做测试。不记你填的内容、选的答案、文件名或密码，资料里的姓名、邮箱、学校这类字会换成占位符。只存在这台电脑上，不发给助手、Claude 或任何网站。',
+        'When on, the Dayjob browser keeps the application pages it sees as structure: how many steps, which boxes, dropdowns, uploads and buttons each has, and who did what and whether it worked. It is for tests later. What you type, the answers chosen, file names and passwords are never kept, and words from your profile such as your name, email and school become placeholders. It stays on this computer and goes to no assistant, Claude or website.')}</Tip>
+      <div className="form-actions">
+        <span className="muted">{t(`已记录 ${records.count} 个`, `${records.count} recorded`)}</span>
+        <button type="button" className="button" data-fx="folder" onClick={() => desktop.openDataFolder('form-records').catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开记录文件夹', 'Open the records folder')}</button>
+      </div>
+      {error ? <p className="notice error">{error}</p> : null}
+    </div>
   );
 }
 

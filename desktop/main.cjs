@@ -148,10 +148,10 @@ function setupIpc() {
     return { version: app.getVersion(), dataPath: dataDir, isPackaged: app.isPackaged, portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR) };
   });
   // what: 'feedback' for the folder of the assistant's feedback file, 'usage' for its token bills, 'cover-letters' for the folder of the cover
-  // letters, 'transcripts' for the folder of the transcripts; anything else is the data folder itself.
+  // letters, 'transcripts' for the folder of the transcripts, 'form-records' for 申请页面记录; anything else is the data folder itself.
   ipcMain.handle('dayjob:open-data-folder', async (event, what) => {
     verifiedSender(event);
-    const folder = ['feedback', 'usage', 'cover-letters', 'transcripts'].includes(what) ? path.join(dataDir, what) : dataDir;
+    const folder = ['feedback', 'usage', 'cover-letters', 'transcripts', 'form-records'].includes(what) ? path.join(dataDir, what) : dataDir;
     if (folder !== dataDir) fs.mkdirSync(folder, { recursive: true });
     const error = await shell.openPath(folder);
     if (error) throw new Error(error);
@@ -207,6 +207,7 @@ function setupIpc() {
   handle('dayjob:browser-login-dismiss', () => browser.dismissLogin());
   handle('dayjob:browser-auto-login', value => browser.setAutoLogin(value === true));
   handle('dayjob:browser-auto-track', value => browser.setAutoTrack(value === true));
+  handle('dayjob:browser-form-records', value => browser.setFormRecords(value === true));
   handle('dayjob:browser-google-way', value => browser.setGoogleWay(String(value)));
   handle('dayjob:browser-applied-answer', answer => browser.answerApplied(answer && typeof answer === 'object'
     ? { title: String(answer.title ?? ''), company: String(answer.company ?? '') } : null));
@@ -375,6 +376,11 @@ async function createWindow() {
     track: { applied: input => service.trackApplied(input), posting: url => service.postingAt(url) },
     // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
     recordsDir,
+    // 申请页面记录: what application pages are made of (form-records/<date>_<site>_<id>/record.json), with the names
+    // of the files Dayjob keeps, which a record never holds.
+    formRecordsDir: path.join(dataDir, 'form-records'),
+    storedFiles: () => [...service.repo.listResumes().map(item => item.name), ...service.transcripts.list().map(item => item.name),
+      ...(() => { try { return fs.readdirSync(path.join(dataDir, 'cover-letters')); } catch { return []; } })()],
     // The check waits for a page that is still sending a form for a few seconds, not for a minute.
     // And a stand-in for Handshake, whose job pages are read in a way of their own.
     // 用 Google 注册: the smoke's stand-in for Google's sign-in pages counts as Google there alone, and its
@@ -619,6 +625,22 @@ if (kind === 'zone') { document.getElementById('browse').remove(); document.getE
 // over its own label; shrunk to a dot beside a label that stands in for it; lying under a picture of itself; and a
 // checkbox under its label. Then two ordinary fields that carry a hint meant for passwords and codes (sites put it
 // there to keep the browser's own autofill away), and a real box for a code.
+// 申请页面记录: a form whose page says who is signed in, with planted words in its rows, a password and a code box.
+const RECORD_FORM_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Record Co</title></head><body>
+<h1>Signed in as zephyrine.planted@example.net</h1><h2>Your application</h2>
+<form action="/applied" method="get">
+<p><label for="r-first">First name</label> <input id="r-first" name="first" required></p>
+<p><label for="r-last">Last name</label> <input id="r-last" name="last"></p>
+<p><label for="r-email">Email</label> <input id="r-email" name="email" type="email"></p>
+<p><label for="r-phone">Phone</label> <input id="r-phone" name="phone" type="tel"></p>
+<p><label for="r-city">Current city</label> <select id="r-city" name="city"><option value="">Choose…</option><option>Quillhaven North</option><option>Brackenridge Polytechnic campus</option><option>Elsewhere</option></select></p>
+<p><label for="r-notes">Notes for the recruiter</label> <textarea id="r-notes" name="notes"></textarea></p>
+<p><label for="r-pw">Account password</label> <input id="r-pw" name="pw" type="password"></p>
+<p><label for="r-otp">One-time code</label> <input id="r-otp" name="otp" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></p>
+<p><label for="r-file">Resume</label> <input id="r-file" name="resume" type="file"></p>
+<button type="submit">Submit application</button>
+</form></body></html>`;
+
 const CHOICE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Questions · Smoke Co</title><style>
 fieldset{border:0;margin:14px 0;padding:0}.opt{position:relative;display:block;width:260px;padding:10px 14px;margin:6px 0;border:1px solid #888;border-radius:8px}
 .opt input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0}.dot{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
@@ -1479,6 +1501,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     if (url.pathname === '/login-step2') return response.end(STEP_TWO_PAGE(escape(url.searchParams.get('email'))));
     if (url.pathname === '/apply') return response.end(APPLY_PAGE(embed.address().port));
     if (url.pathname === '/choices') return response.end(CHOICE_PAGE);
+    if (url.pathname === '/record-form') return response.end(RECORD_FORM_PAGE);
     if (url.pathname === '/marked-hidden') return response.end(MARKED_HIDDEN_PAGE);
     if (url.pathname === '/widgets') return response.end(WIDGET_PAGE);
     if (url.pathname === '/workday') return response.end(WORKDAY_PAGE);
@@ -1974,6 +1997,96 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     for (const item of transcriptList) await send(`/api/transcripts/${item.id}`, 'DELETE');
     steps.transcriptsGone = !fs.existsSync(path.join(dataDir, 'transcripts', 'Smoke Transcript.pdf')) && !fs.existsSync(path.join(dataDir, 'transcripts', 'Put By Hand.pdf'));
     await send(`/api/resumes/${kept.id}`, 'DELETE');
+
+    // 申请页面记录: a form is filled in by Claude, the assistant, 自动填写 and the user's own hand, from a profile of
+    // planted words, on a page that says who is signed in and has a password and a code box. The records hold the
+    // form's structure and who did what, and not one planted word. Switched off, nothing new is written; Google's
+    // pages are never recorded. And a record of the Workday stand-in is kept beside the smoke's output.
+    {
+      const root = path.join(dataDir, 'form-records');
+      const folders = () => (fs.existsSync(root) ? fs.readdirSync(root) : []);
+      const recordsNow = () => folders().map(name => { try { return { name, ...JSON.parse(fs.readFileSync(path.join(root, name, 'record.json'), 'utf8')) }; } catch { return null; } }).filter(Boolean);
+      const planted = { firstName: 'Zephyrine', lastName: 'Okonkwo-Marsh', email: 'zephyrine.planted@example.net', phone: '+1 628 555 0177', city: 'Quillhaven',
+        education: [{ school: 'Brackenridge Polytechnic', degree: 'Master of Science', major: 'Lichenology', start: '2024-08', end: '2026-05', gpa: '' }],
+        experience: [{ company: 'Thistledown Freight', title: 'Route Planner', location: 'Quillhaven', start: '2022-01', end: '', current: true, summary: '' }] };
+      const words = ['Zephyrine', 'Okonkwo', 'zephyrine.planted', '628 555 0177', '6285550177', 'Quillhaven', 'Brackenridge', 'Lichenology', 'Thistledown', 'Route Planner',
+        'Pl4nted-Secret', '482913', 'Planted Row', 'Wildfern', 'planted@'];
+      service.repo.updateSettings({ applicant: { ...smokeApplicant, ...planted } });
+      browser.setFormRecords(true);
+      const before = new Set(folders());
+      // Claude types a planted word and asks for a row the list does not have (the refusal names the rows).
+      await call('open', { url: `${base}/record-form` });
+      const read = await call('read');
+      const refOf = name => read.elements.find(item => item.name === name)?.ref;
+      await call('type', { ref: refOf('First name'), text: 'Zephyrine' });
+      const refused = await post('select', { ref: refOf('Current city'), option: 'Wildfern Planted Row' });
+      // The assistant types planted words, and is refused the password box.
+      await browser.agent('type', { ref: refOf('Notes for the recruiter'), text: 'Zephyrine Okonkwo-Marsh, 628 555 0177, Thistledown Freight' }, byAssistant);
+      const noPassword = await browser.agent('type', { ref: refOf('Account password'), text: 'Pl4nted-Secret!' }, byAssistant).then(() => false, () => true);
+      // 自动填写 fills the rest from the planted profile.
+      const filled = await browser.autofill({});
+      // The user's own hand, in another tab Claude never read: a password, a code and a note.
+      const own = browser.show(`${base}/record-form?by=hand`);
+      const hand = await (async () => { await until(() => Boolean(pageAt(`${base}/record-form?by=hand`)) && !pageAt(`${base}/record-form?by=hand`).isLoading(), 8000); return pageAt(`${base}/record-form?by=hand`); })();
+      const typeByHand = async (id, text) => {
+        await hand.executeJavaScript(`document.getElementById(${JSON.stringify(id)}).focus(); true`);
+        hand.focus();
+        await hand.insertText(text);
+      };
+      // The page's listeners are put in at the first look (every 5 s): the hand waits for it.
+      await new Promise(resolve => setTimeout(resolve, 5600));
+      await typeByHand('r-pw', 'Pl4nted-Secret!');
+      await typeByHand('r-otp', '482913');
+      await typeByHand('r-notes', 'Zephyrine from Quillhaven');
+      // Google's pages are never recorded, whoever's hand is on them.
+      const googlePort = site.address().port;
+      browser.show(`http://accounts-google.localhost:${googlePort}/record-form`);
+      await until(() => Boolean(pageAt(`http://accounts-google.localhost:${googlePort}/record-form`)), 8000);
+      const userRecord = () => recordsNow().find(item => !before.has(item.name) && item.source.length === 1 && item.source[0] === 'user');
+      const seenByHand = await until(async () => { await browser.flushFormRecords(); return Boolean(userRecord()?.steps?.[0]?.actions?.length >= 2); }, 20000);
+      await browser.flushFormRecords();
+      const made = recordsNow().filter(item => !before.has(item.name));
+      const shared = made.find(item => ['claude', 'assistant', 'autofill'].every(hand => item.source.includes(hand)));
+      let bytes = '';
+      for (const name of folders()) for (const file of fs.readdirSync(path.join(root, name))) bytes += `${name}\n${fs.readFileSync(path.join(root, name, file), 'utf8')}\n`;
+      const leaked = words.filter(word => bytes.toLowerCase().includes(word.toLowerCase()));
+      const actions = shared?.steps.flatMap(step => step.actions) || [];
+      const elements = shared?.steps.flatMap(step => step.elements) || [];
+      const byHand = userRecord();
+      steps.formRecordsKept = Boolean(shared) && refused.status === 409 && noPassword && filled.filled.length >= 3 && Boolean(own)
+        && actions.some(item => item.by === 'claude' && item.did === 'chose a row' && item.ok === false && item.refusal === 'no option')
+        && actions.some(item => item.by === 'assistant' && item.did === 'typed' && item.ok === true) && actions.some(item => item.by === 'autofill' && item.ok === true)
+        && elements.some(item => item.kind === 'secret') && elements.some(item => item.kind === 'list' && item.choices?.count === 4) && shared.steps[0].path === '/record-form'
+        && seenByHand && byHand.steps[0].elements.some(item => item.kind === 'secret') && byHand.steps[0].actions.every(item => item.by === 'user')
+        || JSON.stringify({ shared: Boolean(shared), refused: refused.status, noPassword, filled: filled.filled.length, seenByHand, made: made.map(item => [item.host, item.source]) });
+      steps.formRecordsPrivate = leaked.length === 0 && bytes.length > 0 || `leaked: ${leaked.join(', ')}`;
+      steps.formRecordsGoogle = !made.some(item => /google/.test(item.host)) && !folders().some(name => /google/.test(name));
+      // Switched off: a form read and filled in writes nothing.
+      browser.command('closeAll');
+      const off = browser.setFormRecords(false);
+      const quiet = new Set(folders());
+      await call('open', { url: `${base}/record-form?off=1` });
+      await call('read');
+      await browser.autofill({});
+      await browser.flushFormRecords();
+      steps.formRecordsOff = off.formRecords?.on === false && JSON.parse(fs.readFileSync(path.join(profileDir, 'browser.json'), 'utf8')).formRecords === false
+        && folders().every(name => quiet.has(name)) && folders().length === quiet.size;
+      browser.setFormRecords(true);
+      // The Workday stand-in, read by Claude and filled in by 自动填写: its record goes beside the smoke's output.
+      service.repo.updateSettings({ applicant: smokeApplicant });
+      const beforeWorkday = new Set(folders());
+      await call('open', { url: `${base}/workday` });
+      await call('read');
+      await browser.autofill({}).catch(() => null);
+      await browser.flushFormRecords();
+      const workday = recordsNow().find(item => !beforeWorkday.has(item.name));
+      if (workday) fs.writeFileSync(smokeOutput.replace(/\.json$/i, '') + '-form-record-workday.json', fs.readFileSync(path.join(root, workday.name, 'record.json')));
+      steps.formRecordWorkday = Boolean(workday) && workday.steps[0].elements.some(item => item.kind === 'list that opens') || String(workday && JSON.stringify(workday.steps[0]?.elements?.map(item => item.kind)));
+      const times = browser.formRecordTimes();
+      const median = list => { const sorted = [...list].sort((a, b) => a - b); return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null; };
+      steps.formRecordTimes = { readings: times.main.length, pageMedianMs: median(times.page), pageWorstMs: Math.max(0, ...times.page), mainMedianMs: median(times.main), mainWorstMs: Math.max(0, ...times.main) };
+      browser.command('closeAll');
+    }
   }
 
   // ── family: accounts ── the vault, sign-in, sign-up, shared portals, password reset, Google and mailed codes.
@@ -3318,7 +3431,7 @@ const SMOKE_REQUIRED = {
     'transcriptUploaded', 'trapLeftEmpty', 'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick',
     'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop', 'uploadByChooser',
     'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared',
-    'transcriptsGone',
+    'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
   ],
   accounts: [
     'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered', 'vaultNoSecrets', 'vaultKept',

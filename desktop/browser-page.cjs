@@ -386,10 +386,11 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   const TRAP = /robots? only|if you.?(a)?re (a )?human|leave (this|the) (field|box|one|input) (blank|empty)|do not fill (in |out )?this (field|box)|(此栏|此处|这里|本栏|此项|请)留空|请勿填写|不要填写/i;
   const trap = (element, said) => element.matches('input, textarea') && TRAP.test(said || '');
 
-  function describe(element, ref) {
+  // mark: false for 申请页面记录's reading, which leaves the refs and what they stood for as they are.
+  function describe(element, ref, { mark = true } = {}) {
     const item = { ref, role: role(element), name: name(element) };
     if (trap(element, item.name)) item.trap = true;
-    marks.set(ref, { tag: element.tagName, type: element.type || '', role: item.role, name: item.name, only: false });
+    if (mark) marks.set(ref, { tag: element.tagName, type: element.type || '', role: item.role, name: item.name, only: false });
     if (item.role === 'radio' || item.role === 'checkbox') {
       const group = question(element);
       if (group && group !== item.name) item.group = group;
@@ -749,6 +750,50 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     }
     return group;
   }
+  // ---------- 申请页面记录 (form-records.cjs) ----------
+  // Where a name came from, in the order name() takes them.
+  function labelFrom(element) {
+    if (element.getAttribute('aria-label')?.trim()) return element.labels?.length && HAS_POPUP.test(element.getAttribute('aria-haspopup') || '') ? 'label element' : 'aria-label';
+    if (element.getAttribute('aria-labelledby') && name(element)) {
+      const joined = element.getAttribute('aria-labelledby').split(/\s+/).map(id => textOf(byId(element, id))).filter(Boolean).join(' ');
+      if (joined) return 'aria-labelledby';
+    }
+    if (element.labels?.length && [...element.labels].map(textOf).some(Boolean)) return 'label element';
+    if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type)) return 'value';
+    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) && textOf(element)) return 'text';
+    if (element.getAttribute('placeholder')) return 'placeholder';
+    if (element.getAttribute('title')) return 'title';
+    if (element.querySelector?.('img[alt]')?.alt) return 'text';
+    if (element.getAttribute('name')) return 'name attribute';
+    return 'none';
+  }
+  const shadowDepth = element => { let depth = 0; for (let root = element.getRootNode(); root instanceof ShadowRoot && depth < 20; root = root.host.getRootNode()) depth += 1; return depth; };
+  // The part of the form a control is in, by its caption: a fieldset's legend, a group's name.
+  function under(element) {
+    const box = around(element, 'fieldset, [role="group"], [role="region"], section[aria-label], section[aria-labelledby]');
+    if (!box) return '';
+    if (box.tagName === 'FIELDSET') return clean(textOf(box.querySelector(':scope > legend')), 80);
+    const aria = box.getAttribute('aria-label');
+    if (aria?.trim()) return clean(aria, 80);
+    const by = box.getAttribute('aria-labelledby');
+    return by ? clean(by.split(/\s+/).map(id => textOf(byId(box, id))).filter(Boolean).join(' '), 80) : '';
+  }
+  const CARD = /\b(card ?number|credit card|debit card|cvv|cvc|security code|expir(y|ation))\b|卡号|信用卡/i;
+  // What 申请页面记录 keeps of an element besides what describe says: how it is built, never what it holds.
+  function factsOf(element, item) {
+    const given = hints(element);
+    const fact = { tag: element.tagName, shadow: shadowDepth(element), labelFrom: item?.group && item.role === 'radio' ? 'question' : labelFrom(element) };
+    if (secret(element)) fact.secret = true;
+    if (element.type === 'password') fact.password = true;
+    if (given.some(hint => hint.startsWith('cc-')) || (element.matches('input') && CARD.test(said(element)))) fact.card = true;
+    if (uploadButton(element)) fact.upload = true;
+    if (element.ownerDocument !== document) fact.frame = 'same site';
+    const part = under(element);
+    if (part && part !== item?.name) fact.under = part;
+    // A box that shows its choice as its own words (a dropdown with no label) is named by that choice: no label then.
+    if (fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox')) fact.noLabel = true;
+    return fact;
+  }
   function bytesOf(data) {
     const binary = atob(data);
     const bytes = new Uint8Array(binary.length);
@@ -774,6 +819,69 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       for (const mark of alike.values()) if (mark) mark.only = true;
       const text = pageText(found);
       return { title: document.title, text: text.slice(0, maxChars), textTruncated: text.length > maxChars, elements, elementCount: count, otherSiteFrames: frames, jobPosting: jobPosting() };
+    },
+
+    // 申请页面记录: what a page is made of, read without giving or changing a ref (refFor) or what a ref stood for
+    // (marks): a ref is given only to what already has one. refs: those of a reading just made (snapshot), whose
+    // facts alone are wanted; without them the whole page is read, for the user's own hand.
+    // Values are not sent back: only whether a field holds one.
+    recordRead({ refs: wanted = null, max = 250 } = {}) {
+      const began = performance.now();
+      const { found } = roots();
+      const all = controls(found);
+      const facts = {};
+      const items = [];
+      let fresh = 0;
+      const take = new Set(Array.isArray(wanted) ? wanted : []);
+      for (const element of all) {
+        const known = ids.get(element);
+        if (wanted && !take.has(known)) continue;
+        const item = describe(element, known || `r${(fresh += 1)}`, { mark: false });
+        const fact = factsOf(element, item);
+        facts[item.ref] = fact;
+        if (!wanted && items.length < max) {
+          const { value, href, ...rest } = item;
+          items.push({ ...rest, ...(value ? { value: true } : {}), ...(fact.noLabel ? { name: '' } : {}) });
+        }
+      }
+      // Places for a file that are no control: the drop zones, and the file fields a page keeps out of sight.
+      const buttons = all.filter(uploadButton).slice(0, 12);
+      const zones = dropZones(found).slice(0, 12);
+      const spots = [];
+      const used = new Set();
+      for (const button of buttons) {
+        const group = uploadGroup(button, buttons);
+        const zone = zones.find(item => !used.has(item) && (within(group, item) || within(item, button))) || null;
+        if (zone) used.add(zone);
+        spots.push({ ref: ids.get(button) || null, name: name(button), about: clean(wholeText(zone && !within(group, zone) ? zone : group), 300) });
+      }
+      const drops = [];
+      for (const zone of zones) {
+        if (used.has(zone)) continue;
+        const spot = { ref: null, name: clean(wholeText(zone), 120), about: clean(wholeText(uploadGroup(zone, [...buttons, ...zones])), 300) };
+        spots.push(spot);
+        drops.push({ label: spot.name, about: spot.about, shadow: shadowDepth(zone) });
+      }
+      const files = [];
+      for (const root of found) {
+        for (const field of root.querySelectorAll('input[type="file"]')) {
+          if (files.length >= 12) break;
+          files.push({ ref: ids.get(field) || null, label: name(field), accept: clean(field.getAttribute('accept') || '', 120), multiple: field.multiple === true,
+            hidden: !shown(field), shadow: shadowDepth(field), ...(field.ownerDocument !== document ? { frame: 'same site' } : {}) });
+        }
+      }
+      const checks = [['Cloudflare Turnstile', '[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]'], ['reCAPTCHA', '[name="g-recaptcha-response"], iframe[src*="recaptcha"]'],
+        ['hCaptcha', '[name="h-captcha-response"], iframe[src*="hcaptcha"]']];
+      const humans = checks.filter(([, box]) => found.some(root => root.querySelector(box))).map(([vendor]) => vendor);
+      const headings = [];
+      for (const root of found) {
+        for (const heading of root.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+          if (headings.length >= 6) break;
+          const text = visible(heading) ? clean(textOf(heading), 120) : '';
+          if (text && !headings.includes(text)) headings.push(text);
+        }
+      }
+      return { url: location.href, title: document.title, facts, ...(wanted ? {} : { items }), spots, drops, files, humans, headings, ms: Math.round((performance.now() - began) * 10) / 10 };
     },
 
     // Where to click. An element the mouse already reaches is left where it is (a list that dropped down may close
