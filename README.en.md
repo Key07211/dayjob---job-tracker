@@ -93,7 +93,7 @@ A resume is stored as two things: its extracted text (for scoring and matching) 
 
 The first time Dayjob opens, the assistant shows you around every page (see “[User guide](#user-guide)”). After that, start with these steps:
 
-1. **Resume & AI**: upload your resume (up to 3), then click **Read from my resume** under **Application profile** below and fill in what it missed; autofill uses it. To score with Claude Code, install it, run `claude` in a terminal and type `/login`. If it is not signed in, the Resume & AI page says so; click "Check again" after signing in.
+1. **Resume & AI**: upload your resume (up to 3), then click **Read from my resume** under **Application profile** below and fill in what it missed; autofill uses it. The cover letters, transcripts and application profile cards start folded, with only counts beside their titles; press a title to open one. A card with changes not saved does not fold. To score with Claude Code, install it, run `claude` in a terminal and type `/login`. If it is not signed in, the Resume & AI page says so; click "Check again" after signing in.
 2. **Searches**: click **Ask the AI** and add the searches and companies you like from its suggestions, or add a search yourself, for example keywords `data scientist, machine learning engineer`, location `San Francisco Bay Area`, sources LinkedIn and Indeed, posted in the past 3 days. To follow a company, paste its careers link (`boards.greenhouse.io/…`, `jobs.lever.co/…`, `jobs.ashbyhq.com/…`); every open job there that matches a search's keywords and location is kept, however long ago it was posted. Without a link, tell the [assistant](#finding-a-companys-job-board) the company's name and it finds the board.
 3. Click **Search now** at the bottom left. By default jobs are scored when the search finishes; to save Claude allowance, switch Resume & AI to score only the jobs you save, or only when you ask.
 4. Browse **Today**, save jobs or mark them not interested. To have the assistant apply, open the job and click **Apply for me** at the top right of its details, beside the title (see [Several applications at once](#several-applications-at-once)). To apply yourself, click "Company apply page" in a job's details; it opens in Dayjob's browser, where **Autofill** fills in the application form. After applying, click **I applied** (or **Mark applied** in the browser's assistant panel); everything after that happens in **Applications**.
@@ -509,6 +509,8 @@ Each request the assistant makes to the model is a step. Under every reply a sma
 - A reply you stopped, or one that broke off, used to be left out of the usage under Resume & AI. It is now counted by the steps it had finished.
 
 ### What the assistant keeps in mind
+
+In **Settings** this group is usually folded, with the number of notes beside its title; press the title to open it. Coming from "All notes" in a chat opens it by itself.
 
 Some answers are the same every time and have no field in the application profile: protected veteran status, disability, gender and ethnicity, where you heard about the job, whether you agree to a background check. Write them under **Settings → Assistant → What the assistant keeps in mind**, one to a line, for example:
 

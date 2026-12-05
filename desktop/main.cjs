@@ -3439,6 +3439,8 @@ function smokeAssistantEngines() {
       const stopped = () => { if (signal?.aborted) throw signal.reason || new Error('Stopped.'); };
       // 停止: "smoke-wait" goes on until it is stopped; "smoke-slow <url>" opens a page that takes its time.
       if (/smoke-wait\s*$/.test(text)) { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
+      // 收起框: "smoke-remember" keeps a note, so that the pane shows the way to all notes.
+      if (/smoke-remember\s*$/.test(text)) { await callTool('remember', { text: 'Smoke note: answer gender questions with decline' }); stopped(); onText('Noted.'); return { usage: used(10, 0), model: 'claude-opus-5-5', rounds: 1 }; }
       const slow = /smoke-slow (\S+)\s*$/.exec(text);
       if (slow) { await callTool('browser_open', { url: slow[1] }); stopped(); onText('Opened.'); return { usage: used(10, 0), model: 'claude-opus-5-5', rounds: 1 }; }
       // 追加消息: "smoke-listen" looks for the user's messages now and then, the way a reply comes to a step, and
@@ -3516,6 +3518,88 @@ async function smokeGuide(seenBefore) {
   return steps;
 }
 
+// 收起框: 求职信, 成绩单 and 申请资料 (简历与 AI) and 助手的记忆 (设置) are folded when their page opens (their bodies not
+// in the page); a press on a head opens it; a change not saved keeps 申请资料 open, and the head says why; the page
+// opened again is folded; arriving by 编辑申请资料 (the browser's panel) and by 全部记忆 (the chat) finds the box open
+// and in view; the Settings guide opens 助手的记忆 while it is up. The window is in English here.
+async function smokeFolds() {
+  const run = code => window.webContents.executeJavaScript(code);
+  const steps = {};
+  const go = view => run(`document.querySelector('.pkey[data-view="${view}"]').click(); true`);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const inView = (head, body) => `(() => { const box = document.querySelector(${JSON.stringify(head)})?.getBoundingClientRect(); return Boolean(document.querySelector(${JSON.stringify(body)})) && Boolean(box) && box.top >= -2 && box.top < window.innerHeight - 40; })()`;
+  const typeInto = value => `(() => { const box = document.querySelector('#applicant input[name="phone"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(box, ${JSON.stringify(value)}); box.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
+  const button = (scope, words) => `[...document.querySelectorAll(${JSON.stringify(scope)})].find(item => item.textContent.trim() === ${JSON.stringify(words)})`;
+  try {
+    await go('resume');
+    await until(() => run("Boolean(document.querySelector('#applicant .fold-toggle'))"), 5000);
+    steps.foldedAtOpen = await run("document.querySelectorAll('.settings-page .fold-head').length === 3 && !document.querySelector('.fold-body') && document.querySelectorAll('.fold-head .fold-summary').length === 3");
+    await run("document.querySelector('#applicant .fold-toggle').click(); true");
+    steps.headOpens = await until(() => run("Boolean(document.querySelector('#applicant .fold-body input[name=\"phone\"]')) && document.querySelector('#applicant .fold-toggle').getAttribute('aria-expanded') === 'true'"), 3000);
+    const phone = await run("document.querySelector('#applicant input[name=\"phone\"]').value");
+    await run(typeInto('555-0142'));
+    await run("document.querySelector('#applicant .fold-toggle').click(); true");
+    await wait(450);
+    steps.heldOpen = await run("Boolean(document.querySelector('#applicant .fold-body')) && /Unsaved changes/.test(document.querySelector('#applicant .fold-summary')?.textContent || '')");
+    await run(typeInto(phone));
+    await run("document.querySelector('#applicant .fold-toggle').click(); true");
+    steps.foldsAgain = await until(() => run("!document.querySelector('#applicant .fold-body')"), 3000);
+    await run("document.querySelector('.transcripts .fold-toggle').click(); true");
+    await until(() => run("Boolean(document.querySelector('.transcripts .fold-body'))"), 3000);
+    // A window that draws no frames (covered, minimised) never ends an animation: with every animation held still
+    // the moment it is told to fold, the box folds all the same, a little after the animation's length.
+    await run("document.querySelector('.transcripts .fold-toggle').click(); document.getAnimations().forEach(animation => animation.pause()); true");
+    steps.foldsFrozen = await until(() => run("!document.querySelector('.transcripts .fold-body')"), 2000);
+    await go('home');
+    await until(() => run("!document.querySelector('#applicant')"), 3000);
+    await go('resume');
+    await until(() => run("Boolean(document.querySelector('#applicant .fold-toggle'))"), 5000);
+    steps.reopenedFolded = await run("!document.querySelector('.fold-body')");
+    // 编辑申请资料, in the browser's panel.
+    await go('browser');
+    const edit = button('button.link', 'Edit the application profile');
+    if (await until(() => run(`Boolean(${edit})`), 5000)) {
+      await run(`${edit}.click(); true`);
+      steps.byApplicant = await until(() => run(inView('#applicant h2', '#applicant .fold-body')), 5000);
+    } else steps.byApplicant = 'no link';
+    // 全部记忆, under a note the assistant kept in the chat.
+    await run(`${button('.assistant-card button', 'Side chat')}.click(); true`);
+    await until(() => run("Boolean(document.querySelector('.asst-compose textarea'))"), 5000);
+    await run("document.querySelector('.asst-compose textarea').focus(); true");
+    await window.webContents.insertText('smoke-remember');
+    for (const type of ['keyDown', 'char', 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: type === 'char' ? '\r' : 'Enter' });
+    const allNotes = button('.assistant-pane button', 'All notes');
+    if (await until(() => run(`Boolean(${allNotes})`), 8000)) {
+      await run(`${allNotes}.click(); true`);
+      steps.byMemory = await until(() => run(inView('#assistant-memory', '#assistant-memory + .fold-body .memory-list')), 5000);
+      // Folded by hand, then pointed into again from the same link: it opens again (the page stays as it was).
+      await run("document.querySelector('#assistant-memory .fold-toggle').click(); true");
+      await until(() => run("!document.querySelector('#assistant-memory + .fold-body')"), 3000);
+      await run("document.querySelector('.settings-page').dataset.smokeStays = 'yes'; true");
+      await run(`${allNotes}.click(); true`);
+      steps.byMemoryAgain = await until(() => run(`${inView('#assistant-memory', '#assistant-memory + .fold-body .memory-list')} && document.querySelector('.settings-page').dataset.smokeStays === 'yes'`), 5000);
+    } else steps.byMemory = 'no link';
+    await run(`(${button('.assistant-card button', 'Side chat')})?.click(); true`);
+    // The note goes again, by its own button; then the box is folded and the guide's ? opens it while the guide is up.
+    await run("document.querySelector('#assistant-memory + .fold-body .memory-list button[aria-label=\"Remove\"]')?.click(); true");
+    await until(() => run("!document.querySelector('#assistant-memory + .fold-body .memory-list')"), 5000);
+    await run("document.querySelector('#assistant-memory .fold-toggle').click(); true");
+    steps.memoryFolds = await until(() => run("!document.querySelector('#assistant-memory + .fold-body')"), 3000);
+    await run("document.querySelector('#assistant-memory .guide-help').click(); true");
+    steps.guideOpens = await until(() => run("Boolean(document.querySelector('.guide')) && document.querySelector('#assistant-memory .fold-toggle').getAttribute('aria-expanded') === 'true' && Boolean(document.querySelector('.memory-add'))"), 5000);
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until(() => run("!document.querySelector('.guide')"), 5000);
+    steps.guideLeaves = await until(() => run("!document.querySelector('#assistant-memory + .fold-body')"), 3000);
+    await go('home');
+  } catch (error) {
+    steps.error = error.message;
+  }
+  steps.ok = !steps.error && FOLD_STEPS.every(step => steps[step] === true);
+  return steps;
+}
+const FOLD_STEPS = ['foldedAtOpen', 'headOpens', 'heldOpen', 'foldsAgain', 'foldsFrozen', 'reopenedFolded', 'byApplicant', 'byMemory', 'byMemoryAgain', 'memoryFolds', 'guideOpens', 'guideLeaves'];
+
 // The app part's steps before the browser's: the language the window opens in and the switch, the guide, the frame
 // and the screenshot.
 async function smokeOpening(startedIn, shows, started, timings) {
@@ -3557,11 +3641,13 @@ async function smokeOpening(startedIn, shows, started, timings) {
   timings.guide = Date.now() - started;
   const frameCheck = await smokeFrame();
   timings.frame = Date.now() - started;
+  const foldCheck = await smokeFolds();
+  timings.folds = Date.now() - started;
   await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100))))');
   const screenshotPath = smokeOutput.replace(/\.json$/i, '') + '.png';
   fs.writeFileSync(screenshotPath, (await window.webContents.capturePage()).toPNG());
   timings.english = Date.now() - started;
-  return { languageAtStart, english, englishTitle, languageSaved, languageSavedAs, openingClosed, frame: frameCheck, guide: guideCheck, screenshotPath };
+  return { languageAtStart, english, englishTitle, languageSaved, languageSavedAs, openingClosed, frame: frameCheck, guide: guideCheck, folds: foldCheck, screenshotPath };
 }
 
 // A part of the browser's alone: the window brought to where the app part leaves it (English, the opening over, the
@@ -3638,7 +3724,7 @@ async function runSmoke() {
   const closing = appSteps ? await smokeClosing(started, timings) : {};
   const ok = response.ok && Boolean(state.csrfToken) && rendererLoaded && renderer.nodeUnavailable && Boolean(renderer.info.dataPath)
     && (!appSteps || (opening.languageAtStart.ok && opening.english && opening.languageSaved && opening.openingClosed && opening.frame.ok && opening.guide.ok
-      && closing.update.ok && closing.music.ok && closing.jobspy.ok && closing.closeKeepsRunning))
+      && opening.folds.ok && closing.update.ok && closing.music.ok && closing.jobspy.ok && closing.closeKeepsRunning))
     && (!browserCheck || browserCheck.ok);
   fs.writeFileSync(smokeOutput, JSON.stringify({ ok, part: smokePart || 'all', origin, rendererLoaded, ...opening, browser: browserCheck || undefined, ...closing, ...renderer, trayAvailable: Boolean(tray),
     windowSecurity: window.webContents.getLastWebPreferences(), version: app.getVersion(), executable: process.execPath, timings, log: smokeLog }, null, 2));

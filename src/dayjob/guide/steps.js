@@ -130,6 +130,7 @@ export function guideSteps({ browser = true } = {}) {
         browser
           ? { text: ['“申请资料”也在这页：姓名、联系方式、教育和工作经历，浏览器填表时用的就是它。', 'The “Application profile” is on this page too: your name, contact details, education and work history, which is what the browser fills forms with.'] }
           : { text: ['“申请资料”也在这页：姓名、联系方式、教育和工作经历。', 'The “Application profile” is on this page too: your name, contact details, education and work history.'] },
+        { text: ['求职信、成绩单和申请资料一开始是收起的，点它们的标题就展开。', 'Cover letters, transcripts and the application profile start folded; press a title to open one.'] },
       ],
       where: [
         { what: ['用哪个 AI 和模型、什么时候打分、用了多少', 'Which AI and model, when to score, and how much was used'], at: ['本页的“AI 打分”', '“AI scoring” on this page'], in: 'resume' },
@@ -320,6 +321,7 @@ export function settingsSteps({ browser = true } = {}) {
       say: [
         { text: ['把每次都一样的答案写在这里，比如需不需要签证担保。助手填申请表时照着答，不再每次问你。', 'Write down the answers that never change, such as whether you need visa sponsorship. The assistant uses them when it fills in forms and stops asking each time.'] },
         { text: ['这些内容会随对话发给模型，所以不要写密码。', 'These notes go to the model with a conversation, so do not write passwords here.'] },
+        { text: ['平时这一组是收起的，标题旁写着有几条，点标题就展开。', 'Most of the time this group is folded, with the number of notes beside its title; press the title to open it.'] },
       ],
       terms: [
         { name: ['记住', 'Remember'], means: ['把输入框里那一行存成一条记忆。在对话里让助手记住什么，它也会自己记到这里。', 'Saves the line in the box as a note. Tell the assistant to remember something in a chat and it adds a note here itself.'] },
