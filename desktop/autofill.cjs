@@ -264,6 +264,108 @@ function installAutofill(name, makeHidden, makeShadow) {
   let sentFrom = '';
   let saidBefore = false;
   const place = () => `${location.origin}${location.pathname}`;
+  // 申请页面记录 (form-records.cjs): what the user's own hand does on the page. Only trusted events count (what a
+  // script fills in, the page's or Dayjob's, is none); Dayjob's own presses are trusted too, and browser.cjs drops
+  // what was heard while it was acting. Kept here until watch({ take: true }) hands it over: what was done and to
+  // which control, by its name; never a value, and a file's name only so that it can be put out of sight.
+  const hands = [];
+  const handled = new WeakSet();
+  // Put in only once the recorder asks (its switch is on), and quiet again when it is turned off.
+  const handRoots = new WeakSet();
+  let handsOn = false;
+  let lastTyped = null;
+  let handAt = 0;
+  // A control's name, in the order the page reader (browser-page.cjs name) takes them.
+  function handName(element) {
+    if (!element?.getAttribute) return '';
+    const aria = element.getAttribute('aria-label');
+    if (aria?.trim()) return clean(aria);
+    const labelledBy = element.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const joined = labelledBy.split(/\s+/).map(id => textOf(byId(element, id))).filter(Boolean).join(' ');
+      if (joined) return clean(joined);
+    }
+    if (element.labels?.length) {
+      const joined = [...element.labels].map(textOf).filter(Boolean).join(' ');
+      if (joined) return clean(joined);
+    }
+    if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type)) return clean(element.value || element.type);
+    // (Never the words of something typed in: what a box holds is what was typed.)
+    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) && !element.isContentEditable && element.getAttribute('role') !== 'textbox') { const own = textOf(element); if (own) return own; }
+    return clean(element.getAttribute('placeholder') || element.getAttribute('title') || element.getAttribute('name') || '');
+  }
+  // The question a radio button answers, as the page reader groups them.
+  function handGroup(element) {
+    const box = around(element, 'fieldset, [role="radiogroup"], [role="group"]');
+    if (!box) return '';
+    if (box.getAttribute('aria-label')?.trim()) return clean(box.getAttribute('aria-label'), 160);
+    const by = box.getAttribute('aria-labelledby');
+    if (by) { const joined = by.split(/\s+/).map(id => textOf(byId(box, id))).filter(Boolean).join(' '); if (joined) return clean(joined, 160); }
+    return box.tagName === 'FIELDSET' ? clean(textOf(box.querySelector(':scope > legend')), 160) : '';
+  }
+  function heardHand(what, kind, label, files = []) {
+    if (!handsOn) return;
+    handAt = Date.now();
+    if (hands.length >= 50) return;
+    hands.push({ at: handAt, what, kind, label: clean(label, 200), ...(files.length ? { files: files.slice(0, 10).map(file => clean(file, 200)) } : {}) });
+  }
+  // The control a row of a list the page draws belongs to: the one that names the list, that says the row is its
+  // active one, or the one being typed in. None when the page does not say.
+  function ownerOf(row) {
+    const list = row.closest('[role="listbox"], [role="menu"], [role="tree"], [role="grid"]');
+    const root = row.getRootNode();
+    const by = (attribute, id) => { if (!id) return null; try { return root.querySelector(`[${attribute}~="${CSS.escape(id)}"]`) || document.querySelector(`[${attribute}~="${CSS.escape(id)}"]`); } catch { return null; } };
+    const named = by('aria-controls', list?.id) || by('aria-owns', list?.id) || by('aria-activedescendant', row.id);
+    if (named) return named;
+    let focused = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    return focused && focused !== document.body && focused.matches?.('input, [role="combobox"], [aria-haspopup]') ? focused : null;
+  }
+  const TEXT_TYPES = ['text', 'email', 'tel', 'number', 'url', 'search', 'date', 'password', ''];
+  function heardOnce(event) {
+    if (!event.isTrusted || handled.has(event)) return null;
+    handled.add(event);
+    return event.composedPath?.()[0] || event.target;
+  }
+  function listenHand(root) {
+    if (handRoots.has(root)) return;
+    handRoots.add(root);
+    const passive = { capture: true, passive: true };
+    root.addEventListener('input', event => {
+      const target = heardOnce(event);
+      if (!target) return;
+      const typed = target.isContentEditable || target.tagName === 'TEXTAREA' || (target.tagName === 'INPUT' && TEXT_TYPES.includes(target.type));
+      // One word for a field typed in, however many keys.
+      if (!typed || target === lastTyped) return;
+      lastTyped = target;
+      heardHand('typed', 'text', handName(target));
+    }, passive);
+    root.addEventListener('change', event => {
+      const target = heardOnce(event);
+      if (!target) return;
+      lastTyped = null;
+      if (target.tagName === 'SELECT') heardHand('chose', 'select', handName(target));
+      else if (target.type === 'checkbox') heardHand('ticked', 'checkbox', handName(target));
+      else if (target.type === 'radio') heardHand('chose', 'radio', handGroup(target) || handName(target));
+      else if (target.type === 'file') heardHand('file', 'file', handName(target), [...(target.files || [])].map(file => file.name));
+    }, passive);
+    root.addEventListener('click', event => {
+      const target = heardOnce(event);
+      if (!target?.closest) return;
+      lastTyped = null;
+      const path = event.composedPath?.() || [target];
+      const row = path.find(node => node.matches?.('[role="option"], [role="menuitem"], [role="menuitemradio"], [role="treeitem"]'));
+      if (row) { const owner = ownerOf(row); heardHand('chose', 'list', owner ? handName(owner) : ''); return; }
+      // A click on a field, a label or a box is told by the change it makes.
+      const button = path.find(node => node.matches?.('button, input[type="submit"], input[type="button"], input[type="image"], [role="button"], [role="link"], a[href]'));
+      if (button) heardHand('pressed', 'button', handName(button));
+    }, passive);
+    root.addEventListener('drop', event => {
+      const target = heardOnce(event);
+      if (!target) return;
+      heardHand('file', 'file', '', [...(event.dataTransfer?.files || [])].map(file => file.name));
+    }, passive);
+  }
   const says = () => { let text = ''; for (const root of roots()) text += `${(root.body || root).innerText || ''}\n`; return APPLIED.test(text.slice(0, 30000)); };
   function listen(root) {
     if (heard.has(root)) return;
@@ -282,9 +384,16 @@ function installAutofill(name, makeHidden, makeShadow) {
       if ((button.type === 'submit' && button.form) || SENDS.test(clean(button.innerText || button.value || button.getAttribute('aria-label') || '', 80))) sent();
     }, true);
   }
-  // say: give the page's words whatever it looks like; forget: what was sent has been dealt with.
-  function watch({ say = false, forget = false } = {}) {
+  // say: give the page's words whatever it looks like; forget: what was sent has been dealt with; take: hand over
+  // what the user's hand did (申请页面记录), with how long the page has been still.
+  function watch({ say = false, forget = false, take = false, handsOff = false } = {}) {
     if (forget) { sentAt = 0; sentFrom = ''; saidBefore = false; }
+    if (handsOff) { handsOn = false; hands.splice(0); lastTyped = null; return { hands: [] }; }
+    if (take) {
+      handsOn = true;
+      for (const root of roots()) { listen(root); listenHand(root); }
+      return { hands: hands.splice(0), still: handAt ? Date.now() - handAt : null, url: location.href };
+    }
     for (const root of roots()) listen(root);
     let fields = 0;
     let file = false;
