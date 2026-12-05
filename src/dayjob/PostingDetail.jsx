@@ -29,7 +29,11 @@ function FactsLine({ posting }) {
     { key: 'site', text: also ? t(`${label('site', posting.site)}（也在 ${also}）`, `${label('site', posting.site)} (also on ${also})`) : label('site', posting.site) },
     posting.firstSeenAt ? { key: 'found', text: t(`${relativeDay(posting.firstSeenAt)}抓到`, `Found ${relativeDay(posting.firstSeenAt)}`), title: formatDay(posting.firstSeenAt) } : null,
     posting.lastSeenAt && !posting.closedAt ? { key: 'seen', text: seenToday ? t('仍在搜索结果里', 'Still in search results') : t(`${relativeDay(posting.lastSeenAt)}最后出现在搜索里`, `Last in a search ${relativeDay(posting.lastSeenAt)}`), title: formatDay(posting.lastSeenAt) } : null,
-    posting.lastCheckedAt && !posting.closedAt ? { key: 'checked', text: t(`${relativeDay(posting.lastCheckedAt)}确认仍开放`, `Checked open ${relativeDay(posting.lastCheckedAt)}`), title: formatDay(posting.lastCheckedAt) } : null,
+    // 上次确认还在: only when the site itself said open (a check that learned nothing confirms nothing). A site behind
+    // a sign-in cannot be asked at all.
+    posting.closedAt ? null : posting.closeCheck === 'none'
+      ? { key: 'checked', text: t('无法自动确认', 'Cannot be checked automatically'), title: t('这个网站要登录才能看岗位，Dayjob 没法自己确认它还在不在。', 'This site shows its jobs only after a sign-in, so Dayjob cannot check them by itself.') }
+      : posting.openConfirmedAt ? { key: 'checked', text: t(`上次确认还在：${relativeDay(posting.openConfirmedAt)}`, `Last confirmed open ${relativeDay(posting.openConfirmedAt)}`), title: formatDay(posting.openConfirmedAt) } : null,
     posting.searches?.length ? { key: 'searches', text: t(`搜索：${posting.searches.map(search => search.name).join('、')}`, `Search: ${posting.searches.map(search => search.name).join(', ')}`) } : null,
   ].filter(Boolean);
   return <p className="facts-line">{facts.map(fact => <span key={fact.key} title={fact.title}>{fact.text}</span>)}</p>;

@@ -302,6 +302,40 @@ const migrations = [
   `
   ALTER TABLE scores ADD COLUMN parts TEXT;
   `,
+  // 定时: the schedules (schedule-rules.mjs has the rules) and their last runs (50 kept per schedule). builtin: one
+  // of the three that came from the old settings (the daily search, the status check, the posting check); such a
+  // schedule can be paused but not removed. last_run_at: the last run of any kind; last_due_at: the last one the
+  // rule asked for, which the next run is counted from ("run now" does not move it).
+  // open_confirmed_at: when a check last found the posting still open.
+  `
+  CREATE TABLE schedules (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    options TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT 'user' CHECK (created_by IN ('user', 'assistant')),
+    builtin TEXT UNIQUE,
+    last_run_at TEXT,
+    last_result TEXT,
+    last_due_at TEXT,
+    next_run_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE schedule_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id TEXT NOT NULL REFERENCES schedules (id) ON DELETE CASCADE,
+    trigger TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    state TEXT NOT NULL DEFAULT 'running',
+    result TEXT
+  );
+  CREATE INDEX schedule_runs_schedule ON schedule_runs (schedule_id, id);
+  ALTER TABLE postings ADD COLUMN open_confirmed_at TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

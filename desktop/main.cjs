@@ -25,7 +25,7 @@ const smoke = Boolean(smokeOutput);
 // The smoke in parts (scripts/verify-windows-build.ps1): --smoke-part <name> runs one part alone, in the profile
 // beside its own report; without it every part runs in one process, in this order. The families are the built-in
 // browser's (smokeBrowser); app is the rest: language, frame, guide, update, music, JobSpy and closing the window.
-const SMOKE_FAMILIES = ['forms', 'accounts', 'lists', 'assistant'];
+const SMOKE_FAMILIES = ['forms', 'accounts', 'lists', 'assistant', 'schedules'];
 const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
 if (smokePartArg >= 0 && !['app', ...SMOKE_FAMILIES].includes(smokePart)) {
@@ -1436,6 +1436,11 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   let resetSecret = 'Site-Has-Another-1!';
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
+    // 定时: a job the site has taken down.
+    if (url.pathname === '/posting/gone') {
+      response.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+      return void response.end('<!doctype html><title>Not found</title><h1>This job is no longer available</h1>');
+    }
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     if (request.method === 'POST') {
       let body = '';
@@ -1502,6 +1507,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     if (url.pathname === '/cover-list') return response.end(COVER_LIST_PAGE);
     if (url.pathname === '/cover-scroll') return response.end(COVER_SCROLL_PAGE);
     if (url.pathname === '/wide') return response.end(WIDE_PAGE);
+    if (url.pathname === '/posting/open') return response.end('<!doctype html><title>Smoke analyst · Smoke Co</title><h1>Smoke analyst</h1><p>Apply below.</p>');
     // 停止: a page that takes its time to come, for a tool that is still at work when the user stops.
     if (url.pathname === '/slow-page') return void setTimeout(() => response.end('<!doctype html><title>Slow page</title><p>slow</p>'), 6000).unref();
     if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
@@ -3194,7 +3200,58 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     steps.unreadNotSent = /have not read it yet/.test(cardUnread) && cardStill || JSON.stringify({ cardUnread, cardStill });
   }
 
-  const parts = { forms: formsSteps, accounts: accountsSteps, lists: listsSteps, assistant: assistantSteps };
+  // ── family: schedules ── the 定时 page, reached from the 搜索与公司 key: a posting check made with the picker and
+  // run at once from its row. The stand-in site's job that was taken down shows closed; the one it still lists stays.
+  async function schedulesSteps() {
+    const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+    const ui = code => window.webContents.executeJavaScript(code);
+    const made = ['open', 'gone'].map(name => service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-${name}`, title: `Smoke ${name} analyst`,
+      company: 'Smoke Co', jobUrl: `${base}/posting/${name}` })).id);
+    for (const id of made) service.repo.setPostingStatus(id, 'saved');
+    // Listed by a search two hours ago: due for a check (a job seen within the hour is not asked about).
+    service.db.prepare('UPDATE postings SET last_seen_at = ? WHERE id IN (?, ?)').run(new Date(Date.now() - 2 * 3600e3).toISOString(), ...made);
+    const name = 'Smoke saved jobs';
+    const named = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(name)})`;
+    try {
+      await ui("document.querySelector('.pkey[data-view=searches]').click(); true");
+      await until(() => ui("Boolean(document.querySelector('.searches-page .page-switch'))"), 5000);
+      await ui("document.querySelector('.page-switch button:nth-child(2)').click(); true");
+      steps.schedulesPage = await until(() => ui("document.querySelectorAll('.schedules-page .schedule-list li').length >= 3 && Boolean(document.querySelector('.pkey[data-view=searches].on'))"), 5000);
+      // A new one, with the picker: some days of the week (the five working days it starts with); saved jobs only.
+      await ui("document.querySelector('.schedules-page .header-actions .button.primary').click(); true");
+      await until(() => ui("Boolean(document.querySelector('.schedule-form [data-pick=rule]'))"), 3000);
+      await ui(`(() => {
+        const input = document.querySelector('.schedule-form input[name=name]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(name)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.schedule-form [data-pick=rule]').click();
+        return true; })()`);
+      await until(() => ui("document.querySelectorAll('.picker-list [role=option]').length === 4"), 3000);
+      await ui("document.querySelectorAll('.picker-list [role=option]')[1].click(); true");
+      await until(() => ui("Boolean(document.querySelector('.schedule-form .day-picks'))"), 3000);
+      await ui("document.querySelector('.schedule-form .scope-picks input[type=checkbox]').click(); true");
+      await ui("document.querySelector('.schedule-form .form-actions .button.primary').click(); true");
+      await until(() => service.schedules.list().some(item => item.name === name), 5000);
+      const created = service.schedules.list().find(item => item.name === name);
+      steps.schedulesPicked = Boolean(created) && created.kind === 'posting_check' && created.rule.kind === 'weekdays' && created.rule.days.join() === '1,2,3,4,5'
+        && created.options.scope.join() === 'saved' && created.createdBy === 'user' || JSON.stringify(created || null);
+      // Run now, from its row: no model, only the site is asked.
+      await until(() => ui(`Boolean(${named})`), 5000);
+      await ui(`${named}.querySelector('.search-actions .icon-button').click(); true`);
+      const ran = created && await until(() => service.schedules.get(created.id)?.lastResult?.state === 'done', 20000);
+      const result = created && service.schedules.get(created.id)?.lastResult;
+      steps.schedulesRanNow = Boolean(ran) && result.trigger === 'manual' && result.checked === 2 && result.closed === 1 && result.unknown === 1 || JSON.stringify(result || null);
+      const [open, gone] = made.map(id => service.repo.getPosting(id));
+      steps.schedulesClosed = Boolean(gone?.closedAt) && !open?.closedAt || JSON.stringify({ open: open?.closedAt, gone: gone?.closedAt });
+      steps.schedulesShown = await until(() => ui(`Boolean(${named}) && /1 closed|关闭 1 个/.test(${named}.textContent)`), 5000);
+    } finally {
+      const created = service.schedules.list().find(item => item.name === name);
+      if (created) service.schedules.remove(created.id);
+      for (const id of made) service.repo.removePosting(id);
+    }
+  }
+
+  const parts = { forms: formsSteps, accounts: accountsSteps, lists: listsSteps, assistant: assistantSteps, schedules: schedulesSteps };
   try {
     for (const name of families) {
       const begun = Date.now();
@@ -3267,6 +3324,7 @@ const SMOKE_REQUIRED = {
     'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
   ],
+  schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown'],
 };
 
 // The installed app finds a "9.9.9" release on a local feed (the installer

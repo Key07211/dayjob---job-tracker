@@ -1,0 +1,379 @@
+import { randomUUID } from 'node:crypto';
+import { HttpError } from '../http.mjs';
+import { transaction } from './db.mjs';
+import { MAX_SCHEDULES, nextRun, validateRule } from './schedule-rules.mjs';
+import { localDay } from './scheduler.mjs';
+import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
+
+// 定时: every job Dayjob runs by itself, one row each in the schedules table, run one at a time.
+//
+// Kinds (what a schedule does), given by the app as { run({ schedule, trigger, signal }) -> result, skip?() }:
+//   search         the search run: search, score, update the applications (scheduler.daily)
+//   status_check   the assistant's 申请状态检查 (it spends the user's allowance)
+//   posting_check  whether postings are still open (tracker.checkPostings; no model)
+// The first three schedules come from the settings Dayjob had before (builtin: 'search', 'status_check',
+// 'posting_check'): they are read once, and from then on the table is what counts. The settings they came from
+// are kept in step with them, so the old switches still say the same (mirror()).
+//
+// When a schedule runs (schedule-rules.mjs has the rules), in this computer's local time:
+// - next_run_at is worked out from the rule and the last run the rule asked for (last_due_at). "Run now" runs it
+//   once more without moving that.
+// - A run missed while Dayjob was closed runs once when it is open again ('catch-up'), never more than once. A
+//   daily or weekday rule whose next time is later today waits for that instead. A one-time rule more than 24
+//   hours past is put down as missed and does not run.
+// - A schedule never runs beside itself, and two that are due together run one after the other: one queue.
+// - options.atStart (the status check): runs once a day a little after Dayjob starts, whatever the hour, as it
+//   did before it had a schedule; a Dayjob left open runs the next day's at the rule's time.
+export const KINDS = ['search', 'status_check', 'posting_check'];
+// The kinds a person can add on the 定时 page; the status check is the one that came with Dayjob.
+export const ADDABLE = ['search', 'posting_check'];
+const KEEP_RUNS = 50;
+const LATE = 5 * 60e3;
+const ONCE_EXPIRES = 24 * 3600e3;
+
+const json = (text, fallback) => { try { return text ? JSON.parse(text) : fallback; } catch { return fallback; } };
+
+// A kind's options as Dayjob keeps them, or a 400.
+export function validateOptions(kind, input = {}) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'The schedule options must be an object.');
+  if (kind === 'posting_check') {
+    const scope = input.scope === undefined ? ['applied', 'saved'] : input.scope;
+    if (!Array.isArray(scope) || !scope.length || scope.some(item => !CHECK_SCOPES.includes(item))) {
+      throw new HttpError(400, `The scope must be a list of: ${CHECK_SCOPES.join(', ')}.`);
+    }
+    const limit = input.limit === undefined ? CHECK_LIMIT.usual : input.limit;
+    if (!Number.isInteger(limit) || limit < CHECK_LIMIT.least || limit > CHECK_LIMIT.most) {
+      throw new HttpError(400, `The limit must be a whole number from ${CHECK_LIMIT.least} to ${CHECK_LIMIT.most}.`);
+    }
+    return { scope: CHECK_SCOPES.filter(item => scope.includes(item)), limit };
+  }
+  if (kind === 'status_check') return input.atStart === true ? { atStart: true } : {};
+  return {};
+}
+
+export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () => new Date(), log = console.warn }) {
+  const q = sql => db.prepare(sql);
+  const iso = () => now().toISOString();
+  const queue = [];
+  let current = null;
+  let draining = null;
+  let timers = [];
+  // Set a while after Dayjob starts: from then on the atStart schedules owed today run.
+  let started = false;
+  let closed = false;
+  const startHandled = new Set();
+
+  const view = row => row && ({
+    id: row.id, kind: row.kind, name: row.name, rule: json(row.rule, null), options: json(row.options, {}), enabled: Boolean(row.enabled),
+    createdBy: row.created_by, builtin: row.builtin || null, lastRunAt: row.last_run_at, lastResult: json(row.last_result, null),
+    nextRunAt: row.enabled ? row.next_run_at : null, createdAt: row.created_at, updatedAt: row.updated_at,
+    running: current?.id === row.id, queued: queue.some(item => item.id === row.id),
+    // The status check is the assistant; a search scores what it finds with the AI unless scoring waits to be asked.
+    usesAllowance: row.kind === 'status_check' || (row.kind === 'search' && scoresBySelf()),
+  });
+  const scoresBySelf = () => { try { return repo.getSettings().ai?.scoreMode !== 'manual'; } catch { return true; } };
+  const rowOf = id => q('SELECT * FROM schedules WHERE id = ?').get(id);
+  const rows = () => q("SELECT * FROM schedules ORDER BY builtin IS NULL, CASE builtin WHEN 'search' THEN 0 WHEN 'posting_check' THEN 1 ELSE 2 END, created_at, rowid").all();
+  const nextFor = (rule, lastDueAt) => nextRun(rule, { after: now(), lastRunAt: lastDueAt || null });
+
+  // ---------- the three that came from the old settings ----------
+  function seed() {
+    const settings = repo.getSettings();
+    const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(settings.schedule?.time || '') ? settings.schedule.time : '08:30';
+    const rule = { kind: 'daily', time };
+    const lastSearch = repo.getMeta('lastDailyRun')?.startedAt || null;
+    const lastCheck = repo.getMeta('lastStatusCheck');
+    const lastTracking = repo.getMeta('lastTracking')?.at || null;
+    const statusOn = repo.getMeta('statusCheck')?.enabled === true;
+    const seeds = [
+      { builtin: 'search', enabled: settings.schedule?.enabled !== false, options: {}, last: lastSearch },
+      { builtin: 'posting_check', enabled: settings.tracking?.checkClosed !== false, options: validateOptions('posting_check', {}), last: lastTracking },
+      { builtin: 'status_check', enabled: statusOn, options: { atStart: true }, last: lastCheck?.at || null },
+    ];
+    // The next run counts from the last one the old setting made, so a run the old Dayjob still owed (yesterday's
+    // done, today's time passed while it was closed) is made up by the ordinary catch-up on the day of the upgrade.
+    // The status check runs once a day after the start as before; a new installation counts from now.
+    const seedNext = item => (item.last && !item.options.atStart
+      ? nextRun(rule, { after: new Date(item.last), lastRunAt: item.last })
+      : nextFor(rule, item.last));
+    const at = iso();
+    for (const item of seeds) {
+      if (q('SELECT 1 FROM schedules WHERE builtin = ?').get(item.builtin)) continue;
+      q(`INSERT INTO schedules (id, kind, name, rule, options, enabled, created_by, builtin, last_run_at, last_due_at, next_run_at, created_at, updated_at)
+        VALUES (?, ?, '', ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?)`).run(randomUUID(), item.builtin, JSON.stringify(rule), JSON.stringify(item.options), item.enabled ? 1 : 0,
+        item.builtin, item.last, item.last, seedNext(item), at, at);
+    }
+  }
+  seed();
+  // A run Dayjob was closed during: it did not finish. Its schedule runs it again (once) when it is due.
+  q("UPDATE schedule_runs SET state = 'stopped', finished_at = started_at WHERE state = 'running'").run();
+
+  // The old settings follow the builtin schedules: the search's switch and time, "check whether postings closed",
+  // and the status check's switch.
+  function mirrorOut(row) {
+    if (!row?.builtin) return;
+    const rule = json(row.rule, {});
+    try {
+      if (row.builtin === 'search') repo.updateSettings({ schedule: { enabled: Boolean(row.enabled), ...(rule.time ? { time: rule.time } : {}) } });
+      if (row.builtin === 'posting_check') repo.updateSettings({ tracking: { checkClosed: Boolean(row.enabled) } });
+      if (row.builtin === 'status_check') mirror.statusCheck?.(Boolean(row.enabled));
+    } catch (error) { log(`[dayjob] schedules: ${error.message}`); }
+  }
+
+  // ---------- reading and changing ----------
+  function list() { return rows().map(view); }
+  function get(id) {
+    const row = rowOf(id);
+    if (!row) return null;
+    const runs = q('SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT ?').all(id, KEEP_RUNS)
+      .map(run => ({ id: run.id, trigger: run.trigger, startedAt: run.started_at, finishedAt: run.finished_at, state: run.state, result: json(run.result, null) }));
+    return { ...view(row), runs };
+  }
+  const found = id => {
+    const row = rowOf(id);
+    if (!row) throw new HttpError(404, 'Schedule not found.');
+    return row;
+  };
+  const cleanName = name => {
+    if (name === undefined || name === null) return '';
+    if (typeof name !== 'string') throw new HttpError(400, 'The name must be text.');
+    return name.trim().slice(0, 80);
+  };
+
+  // A one-time rule is set for a time still to come; one that came due while Dayjob was closed is caught up in tick().
+  const ahead = clean => {
+    if (clean.kind === 'once' && Date.parse(nextRun(clean, {})) <= now().getTime()) throw new HttpError(400, 'The time to run once has already passed.');
+    return clean;
+  };
+
+  function create({ kind, name, rule, options, enabled = true, createdBy = 'user' } = {}) {
+    if (!ADDABLE.includes(kind)) throw new HttpError(400, `A schedule can search or check postings: kind must be one of ${ADDABLE.join(', ')}.`);
+    if (!['user', 'assistant'].includes(createdBy)) throw new HttpError(400, 'createdBy must be user or assistant.');
+    const clean = ahead(validateRule(rule));
+    const opts = validateOptions(kind, options ?? {});
+    if (typeof enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
+    const id = randomUUID();
+    const at = iso();
+    transaction(db, () => {
+      if (q('SELECT COUNT(*) AS n FROM schedules').get().n >= MAX_SCHEDULES) throw new HttpError(409, `There can be at most ${MAX_SCHEDULES} schedules. Remove one first.`);
+      q(`INSERT INTO schedules (id, kind, name, rule, options, enabled, created_by, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, kind, cleanName(name), JSON.stringify(clean), JSON.stringify(opts), enabled ? 1 : 0, createdBy, nextFor(clean, null), at, at);
+    });
+    return view(rowOf(id));
+  }
+
+  // patch: { name, rule, options, enabled }. Pausing (enabled: false) takes a queued run off the queue; one that
+  // is running goes on (stop() stops it). Resuming counts from now: what was missed while paused is not caught up.
+  function update(id, patch = {}) {
+    const row = found(id);
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new HttpError(400, 'The request body must be an object.');
+    const rule = patch.rule === undefined ? json(row.rule, null) : validateRule(patch.rule);
+    if (patch.rule !== undefined && JSON.stringify(rule) !== row.rule) ahead(rule);
+    let options = json(row.options, {});
+    if (patch.options !== undefined) options = validateOptions(row.kind, { ...options, ...patch.options });
+    // A status check given a time of its own no longer runs when Dayjob starts.
+    if (row.builtin === 'status_check' && patch.rule !== undefined && patch.options?.atStart === undefined) options = {};
+    if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
+    const enabled = patch.enabled === undefined ? Boolean(row.enabled) : patch.enabled;
+    const name = patch.name === undefined ? row.name : cleanName(patch.name);
+    const resumed = enabled && !row.enabled;
+    const ruleChanged = patch.rule !== undefined && JSON.stringify(rule) !== row.rule;
+    let next = row.next_run_at;
+    if (!enabled) next = null;
+    else if (resumed && rule.kind === 'every') next = nextFor(rule, null);
+    else if (resumed || ruleChanged || !next) next = nextFor(rule, row.last_due_at);
+    q('UPDATE schedules SET name = ?, rule = ?, options = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?')
+      .run(name, JSON.stringify(rule), JSON.stringify(options), enabled ? 1 : 0, next, iso(), id);
+    if (!enabled) drop(id);
+    const saved = rowOf(id);
+    mirrorOut(saved);
+    return view(saved);
+  }
+
+  function remove(id) {
+    const row = found(id);
+    if (row.builtin) throw new HttpError(409, 'This schedule came with Dayjob: it can be paused, not removed.');
+    stop(id);
+    q('DELETE FROM schedules WHERE id = ?').run(id);
+    return { ok: true };
+  }
+
+  // The old switches, changed where they still are (Settings, the status check's card): the builtin schedule
+  // follows. schedule: { enabled, time } from settings; checkClosed; statusCheck: the status check's switch.
+  function adopt({ schedule, checkClosed, statusCheck } = {}) {
+    const set = (builtin, change) => {
+      const row = q('SELECT * FROM schedules WHERE builtin = ?').get(builtin);
+      if (!row) return;
+      const rule = json(row.rule, {});
+      const patch = {};
+      if (change.enabled !== undefined && change.enabled !== Boolean(row.enabled)) patch.enabled = change.enabled;
+      if (change.time && rule.time && change.time !== rule.time) patch.rule = { ...rule, time: change.time };
+      if (Object.keys(patch).length) update(row.id, patch);
+    };
+    if (schedule) set('search', { enabled: typeof schedule.enabled === 'boolean' ? schedule.enabled : undefined, time: schedule.time });
+    if (typeof checkClosed === 'boolean') set('posting_check', { enabled: checkClosed });
+    if (typeof statusCheck === 'boolean') set('status_check', { enabled: statusCheck });
+  }
+
+  // ---------- running ----------
+  function enqueue(id, trigger) {
+    if (current?.id === id || queue.some(item => item.id === id)) return false;
+    queue.push({ id, trigger });
+    if (!draining) draining = drain().finally(() => { draining = null; });
+    return true;
+  }
+  function drop(id) {
+    const index = queue.findIndex(item => item.id === id);
+    if (index >= 0) queue.splice(index, 1);
+  }
+
+  async function drain() {
+    while (queue.length) {
+      const { id, trigger } = queue.shift();
+      const row = rowOf(id);
+      if (closed) return;
+      if (!row || (!row.enabled && trigger !== 'manual')) continue;
+      await runOne(row, trigger);
+    }
+  }
+
+  async function runOne(row, trigger) {
+    const controller = new AbortController();
+    current = { id: row.id, controller };
+    const startedAt = iso();
+    const runId = q("INSERT INTO schedule_runs (schedule_id, trigger, started_at) VALUES (?, ?, ?)").run(row.id, trigger, startedAt).lastInsertRowid;
+    const schedule = view(row);
+    let state = 'done';
+    let result = null;
+    try {
+      const kind = kinds[row.kind];
+      if (!kind) throw new Error(`Nothing runs schedules of kind ${row.kind}.`);
+      result = await kind.run({ schedule, trigger, signal: controller.signal });
+      if (result?.state) ({ state } = result);
+      if (controller.signal.aborted) state = 'stopped';
+    } catch (error) {
+      state = controller.signal.aborted ? 'stopped' : 'failed';
+      result = { error: String(error?.message || error).slice(0, 300) };
+      if (state === 'failed') log(`[dayjob] schedule ${row.kind}: ${error?.stack || error?.message}`);
+    } finally {
+      current = null;
+    }
+    if (closed) return null;
+    const finishedAt = iso();
+    const { state: _ignored, ...summary } = result || {};
+    const last = { state, trigger, at: startedAt, finishedAt, ...summary };
+    try {
+      transaction(db, () => record(row, { runId, trigger, startedAt, finishedAt, state, summary, last }));
+    } catch (error) { log(`[dayjob] schedule ${row.kind}: ${error.message}`); }
+    return last;
+  }
+
+  function record(row, { runId, trigger, startedAt, finishedAt, state, summary, last }) {
+    q('UPDATE schedule_runs SET finished_at = ?, state = ?, result = ? WHERE id = ?').run(finishedAt, state, JSON.stringify(summary), runId);
+    q(`DELETE FROM schedule_runs WHERE schedule_id = ? AND id NOT IN (SELECT id FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT ${KEEP_RUNS})`).run(row.id, row.id);
+    const fresh = rowOf(row.id);
+    if (!fresh) return;
+    if (trigger === 'manual') {
+      q('UPDATE schedules SET last_run_at = ?, last_result = ? WHERE id = ?').run(startedAt, JSON.stringify(last), row.id);
+      return;
+    }
+    const rule = json(fresh.rule, null);
+    // The next one the rule asks for after this one began: one that came round while this ran runs straight after.
+    const next = fresh.enabled ? nextRun(rule, { after: new Date(startedAt), lastRunAt: startedAt }) : null;
+    q('UPDATE schedules SET last_run_at = ?, last_result = ?, last_due_at = ?, next_run_at = ? WHERE id = ?').run(startedAt, JSON.stringify(last), startedAt, next, row.id);
+  }
+
+  // Puts down a run that is not made: a one-time rule more than a day past, or one a kind says is done already.
+  function pass(row, state, extra = {}) {
+    const at = iso();
+    const rule = json(row.rule, null);
+    const last = { state, trigger: 'schedule', at, finishedAt: at, ...extra };
+    q('INSERT INTO schedule_runs (schedule_id, trigger, started_at, finished_at, state, result) VALUES (?, ?, ?, ?, ?, ?)').run(row.id, 'schedule', at, at, state, JSON.stringify(extra));
+    const next = state === 'missed' ? null : nextRun(rule, { after: now(), lastRunAt: at });
+    q('UPDATE schedules SET last_result = ?, last_due_at = ?, next_run_at = ? WHERE id = ?').run(JSON.stringify(last), at, next, row.id);
+  }
+
+  // Puts every schedule that is due on the queue. Runs every minute, and a little after Dayjob starts.
+  function tick() {
+    const at = now();
+    const time = at.getTime();
+    for (const row of rows()) {
+      if (!row.enabled || current?.id === row.id || queue.some(item => item.id === row.id)) continue;
+      const rule = json(row.rule, null);
+      const options = json(row.options, {});
+      const kind = kinds[row.kind];
+      if (!rule || !kind) continue;
+      const doneToday = () => (kind.doneToday ? kind.doneToday() : row.last_due_at && localDay(new Date(row.last_due_at)) === localDay(at));
+      if (options.atStart && !startHandled.has(row.id)) {
+        // Not before the start is over; then the one owed today, once. After that the rule's time counts.
+        if (!started) continue;
+        startHandled.add(row.id);
+        if (!doneToday()) { enqueue(row.id, 'start'); continue; }
+      }
+      if (!row.next_run_at) continue;
+      const due = Date.parse(row.next_run_at);
+      if (due > time) continue;
+      const late = time - due;
+      if (rule.kind === 'once' && late > ONCE_EXPIRES) { pass(row, 'missed'); continue; }
+      if ((rule.kind === 'daily' || rule.kind === 'weekdays') && late > LATE && localDay(new Date(due)) !== localDay(at)) {
+        const upcoming = nextRun(rule, { after: at, lastRunAt: row.last_due_at });
+        if (upcoming && localDay(new Date(upcoming)) === localDay(at)) {
+          q('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(upcoming, row.id);
+          continue;
+        }
+      }
+      // The status check counts one run a day, whoever started it.
+      if (kind.doneToday && kind.doneToday()) { pass(row, 'skipped', { reason: 'already-today' }); continue; }
+      enqueue(row.id, late > LATE ? 'catch-up' : 'schedule');
+    }
+  }
+
+  // "Run now": once more, now (after the one running, if another is). -> the schedule
+  function runNow(id) {
+    found(id);
+    enqueue(id, 'manual');
+    return view(rowOf(id));
+  }
+  // Stops it if it is running, and takes it off the queue. -> whether there was anything to stop
+  function stop(id) {
+    const queued = queue.some(item => item.id === id);
+    drop(id);
+    if (current?.id === id) {
+      current.controller.abort(Object.assign(new Error('The schedule was stopped.'), { cancelled: true }));
+      return true;
+    }
+    return queued;
+  }
+
+  // firstMs: the first look after Dayjob starts; startMs: when the atStart schedules owed today run; everyMs: how
+  // often it looks after that.
+  function start({ firstMs = 3000, startMs = 90000, everyMs = 60000 } = {}) {
+    stopTimers();
+    const later = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); timers.push(timer); };
+    later(() => safeTick(), firstMs);
+    later(() => { started = true; safeTick(); }, startMs);
+    const every = setInterval(() => safeTick(), everyMs);
+    every.unref?.();
+    timers.push(every);
+  }
+  function safeTick() { try { tick(); } catch (error) { log(`[dayjob] schedules: ${error.stack || error.message}`); } }
+  function stopTimers() {
+    for (const timer of timers) { clearTimeout(timer); clearInterval(timer); }
+    timers = [];
+  }
+  function close() {
+    closed = true;
+    stopTimers();
+    queue.length = 0;
+    if (current) current.controller.abort(Object.assign(new Error('Dayjob is closing.'), { cancelled: true }));
+  }
+
+  return {
+    list, get, create, update, remove, adopt, runNow, stop, tick, start, close,
+    builtin: name => view(q('SELECT * FROM schedules WHERE builtin = ?').get(name)),
+    // Lets the start's atStart runs happen now (tests).
+    markStarted() { started = true; },
+    wait: () => draining || Promise.resolve(),
+    get running() { return current ? current.id : null; },
+  };
+}

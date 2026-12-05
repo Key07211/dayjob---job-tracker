@@ -113,9 +113,11 @@ export function guideSteps({ browser = true } = {}) {
       say: [
         { text: ['每天抓什么，在这里定：“保存的搜索”里是关键词、地点和要看的招聘网站，“关注的公司”里是公司自己的招聘页。', 'What the daily search looks for is decided here: “Saved searches” hold the keywords, the place and the job sites, and “Followed companies” are companies\' own job boards.'] },
         { text: ['每次抓到多少、哪里没成功，看本页的“最近的抓取”。', 'How much each run found, and what failed, is under “Recent searches” on this page.'] },
+        { text: ['页面上方切到“定时”：每日抓取、“岗位还在吗”和“申请状态检查”什么时候自己运行，都在那里定，也可以立即运行一次。', 'Switch to “Schedules” at the top of the page: when the daily search, “Are the jobs still open” and the “Status check” run by themselves is set there, and each can be run at once.'] },
       ],
       where: [
         { what: ['搜索和关注的公司', 'Searches and followed companies'], at: ['就在本页添加、修改和停用', 'add, edit and switch them off on this page'] },
+        { what: ['什么时候自己运行', 'When things run by themselves'], at: ['搜索与公司 → 定时', 'Searches → Schedules'], in: 'schedules' },
         { what: ['每个来源抓多少', 'Results per source'], at: ['设置 → 每日抓取 → 每个来源抓多少', 'Settings → Daily search → Results per source'], in: 'settings' },
       ],
     },
@@ -239,7 +241,7 @@ export function settingsSteps({ browser = true } = {}) {
       terms: [
         { name: ['跟进提醒（天）', 'Follow-up reminder (days)'], means: ['投递或状态变化后过这么多天，通知你去问一声。填 0 就不提醒。', 'This many days after you apply or a status changes, a notification suggests you follow up. 0 turns it off.'] },
         { name: ['无回音提示（天）', 'No-reply flag (days)'], means: ['一份投递停在“已投递”超过这么多天，就标成没有回音。', 'An application still at “Applied” after this many days is flagged as having no reply.'] },
-        { name: ['每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed'], means: ['每天去看一眼原帖，岗位下架了就告诉你。', 'Each day Dayjob looks at the original posting and tells you when it has been taken down.'] },
+        { name: ['每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed'], means: ['去招聘网站看一眼原帖，岗位下架了就告诉你。它就是“定时”里的“岗位还在吗”，查哪些、多少、什么时候查在那里改。', 'Dayjob looks at the original postings and tells you when one has been taken down. It is “Are the jobs still open” under “Schedules”, where what it checks, how many and when are set.'] },
       ],
     },
     {

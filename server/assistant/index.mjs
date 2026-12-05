@@ -16,7 +16,7 @@ import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, m
 import { createMailCodes } from './mail-code.mjs';
 import { FALLBACK_MODEL, HELPER_TOOLS, fillWithHelper } from './helper.mjs';
 import { allMatch } from './fill-plan.mjs';
-import { localDay, scheduledAt } from '../jobs/scheduler.mjs';
+import { localDay } from '../jobs/scheduler.mjs';
 import { message } from '../messages.mjs';
 
 export const ENGINES = ['claude-cli', 'anthropic-api'];
@@ -90,7 +90,7 @@ const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return 
 // usageDir: the folder of the token bills (bill.mjs; none: no bills are written). tokenCounter: { ready(), count({ model,
 // text, signal }) } that counts tool results for a bill on the Claude API engine (by default the API's own, see
 // engine-api.mjs, except when the engines are stand-ins); countTimeoutMs: how long counting may take.
-export function createAssistant({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, now = () => new Date(), log = console.warn }) {
+export function createAssistant({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, now = () => new Date(), log = console.warn }) {
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
@@ -822,8 +822,6 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
   const checks = createCheckStore({ repo, now });
   // The conversation of the check that is running, if one is.
   let checking = null;
-  let checkFirst = null;
-  let checkTimer = null;
   const checkTools = conversation => new Set([...CHECK_TOOLS, ...(conversation.check.pages.length ? PAGE_TOOLS : [])]);
   // Why a check may not make this call, or null when it may.
   function checkRefuses(conversation, name, input) {
@@ -936,22 +934,11 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     });
     return { started: true, conversationId: conversation.id };
   }
-  // The check that runs by itself: once a day. When Dayjob starts it runs a little later (firstMs), whatever the
-  // hour: that is "when the computer starts". A Dayjob that stays open over midnight runs the next day's at the
-  // time of the daily search, not in the middle of the night.
-  function watchChecks({ firstMs = 90000, everyMs = 10 * 60000 } = {}) {
-    const tick = fresh => {
-      if (checking || !checks.due()) return;
-      const current = now();
-      if (!fresh && current < scheduledAt(repo.getSettings().schedule.time, current)) return;
-      try { startCheck({ trigger: 'start' }); } catch (error) { log(`[dayjob] status check: ${error.stack || error.message}`); }
-    };
-    clearTimeout(checkFirst);
-    clearInterval(checkTimer);
-    checkFirst = setTimeout(() => tick(true), firstMs);
-    checkFirst.unref?.();
-    checkTimer = setInterval(() => tick(false), everyMs);
-    checkTimer.unref?.();
+  // Stops the check that is running, if one is (the 定时 page's stop). -> whether one was
+  function stopCheck() {
+    if (!checking) return false;
+    stop(checking);
+    return true;
   }
 
   // ---------- HTTP ----------
@@ -1049,7 +1036,7 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
     if (pathname === '/api/assistant/chat' && method === 'POST') return stream(response, await begin(input));
     if (pathname === '/api/assistant/settings' && method === 'PATCH') return respond(response, 200, saveSettings(input));
     // 申请状态检查: its switches, starting one now, and stopping the one that runs.
-    if (pathname === '/api/assistant/check' && method === 'PATCH') { checks.save(input); return respond(response, 200, checkView()); }
+    if (pathname === '/api/assistant/check' && method === 'PATCH') { onCheckSettings(checks.save(input)); return respond(response, 200, checkView()); }
     if (pathname === '/api/assistant/check/run' && method === 'POST') { startCheck({ trigger: 'manual' }); return respond(response, 202, checkView()); }
     if (pathname === '/api/assistant/check/stop' && method === 'POST') { if (checking) stop(checking); return respond(response, 200, checkView()); }
     // 同时申请: an application of its own for a posting; and taking one off the list (one at work is stopped first).
@@ -1126,14 +1113,12 @@ export function createAssistant({ db, repo, scheduler, goals, dashboard, status,
 
   return {
     http, tools, store, settings, memory, feedback, startApplication,
-    // 申请状态检查: startCheck starts one now; watchChecks starts the one that is owed when Dayjob starts, and
-    // from then on once a day (see watchChecks).
-    checks, startCheck, checkView, watchChecks,
+    // 申请状态检查: startCheck starts one now, stopCheck stops it. When it runs by itself is up to its schedule on
+    // the 定时 page (jobs/schedules.mjs).
+    checks, startCheck, stopCheck, checkView,
     // For tests and the desktop shell.
     conversations,
     close() {
-      clearTimeout(checkFirst);
-      clearInterval(checkTimer);
       for (const conversation of [...conversations.values()]) release(conversation);
       for (const engine of Object.values(available)) engine.closeAll?.();
     },

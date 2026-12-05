@@ -10,26 +10,13 @@ export function scheduledAt(time, date) {
   return at;
 }
 
-// Once a day (or on demand): search, score what is new, then update every
-// tracked application. A run missed while the computer was off happens at the
-// next start instead.
-export function createScheduler({ repo, runner, scorer, tracker, notify, now = () => new Date(), intervalMs = 60000, log = console.warn }) {
-  let timer = null;
+// The search run: search, score what is new, then update every tracked application. When it runs by itself is
+// up to its schedule on the 定时 page (schedules.mjs, which calls daily()); whether postings are still open is
+// the posting check's job there, not this run's.
+export function createScheduler({ repo, runner, scorer, tracker, notify, now = () => new Date(), log = console.warn }) {
   let phase = null;
   let flight = null;
   let stopper = null;
-
-  function nextRunAt() {
-    const { schedule } = repo.getSettings();
-    if (!schedule.enabled) return null;
-    const current = now();
-    const today = scheduledAt(schedule.time, current);
-    const doneToday = repo.getMeta('lastDailyRun')?.day === localDay(current);
-    if (!doneToday) return (today > current ? today : current).toISOString();
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    return tomorrow.toISOString();
-  }
 
   function summarize(run, scoring, minScore) {
     const strong = (scoring.results || []).filter(item => item.score >= minScore).sort((a, b) => b.score - a.score);
@@ -74,7 +61,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     let tracking = null;
     if (track) {
       phase = 'track';
-      try { tracking = await tracker.run({ signal }); } catch (error) { log(`[dayjob] tracking: ${error.message}`); }
+      try { tracking = await tracker.run({ signal, postings: false }); } catch (error) { log(`[dayjob] tracking: ${error.message}`); }
       repo.purgeOldPostings(settings.retentionDays);
     }
     summarize(run, scoring, settings.notifications.minScore);
@@ -88,14 +75,20 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     return flight;
   }
 
-  async function tick() {
-    const { schedule } = repo.getSettings();
-    if (!schedule.enabled || flight) return;
+  // The run its schedule asks for: after a search the user started has ended, with the applications updated.
+  // signal: stops it (the 定时 page's stop). -> { newCount, scored, state: 'done' | 'stopped' }
+  async function daily({ signal } = {}) {
+    if (flight) await flight.catch(() => {});
+    if (signal?.aborted) return { state: 'stopped', newCount: 0, scored: 0 };
     const current = now();
-    if (current < scheduledAt(schedule.time, current) || repo.getMeta('lastDailyRun')?.day === localDay(current)) return;
     repo.setMeta('lastDailyRun', { day: localDay(current), startedAt: current.toISOString() });
-    try { await start({ trigger: 'schedule', track: true }); }
-    catch (error) { log(`[dayjob] daily run: ${error.message}`); }
+    const run = start({ trigger: 'schedule', track: true });
+    const onStop = () => { if (stopper && !stopper.signal.aborted) stopper.abort(Object.assign(new Error('The search was stopped.'), { cancelled: true })); };
+    signal?.addEventListener('abort', onStop, { once: true });
+    try {
+      const result = await run;
+      return { state: result.cancelled ? 'stopped' : 'done', newCount: result.run?.newCount || 0, scored: result.scoring?.scored || 0 };
+    } finally { signal?.removeEventListener('abort', onStop); }
   }
 
   return {
@@ -108,8 +101,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
       stopper.abort(Object.assign(new Error('The search was stopped.'), { cancelled: true }));
       return true;
     },
-    nextRunAt,
-    tick,
+    daily,
     // Manual runs search and score; the daily run also updates applications.
     // searchIds, companyIds: only those searches and followed companies; such a part run leaves the applications alone.
     runNow: ({ searchIds, companyIds, track = !searchIds?.length && !companyIds?.length } = {}) => start({ trigger: 'manual', searchIds, companyIds, track }),
@@ -118,13 +110,6 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
       phase = 'track';
       try { return await tracker.run(); } finally { phase = null; }
     },
-    start() {
-      if (timer) return;
-      timer = setInterval(() => { void tick(); }, intervalMs);
-      timer.unref?.();
-      setTimeout(() => { void tick(); }, 3000).unref?.();
-    },
-    stop() { clearInterval(timer); timer = null; },
     wait: () => flight?.catch(() => {}) ?? Promise.resolve(),
   };
 }

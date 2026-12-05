@@ -8,7 +8,7 @@ const NOTE_PATH = 'M9 17V4l10-2v12';
 // and the stylus tracks from the outer groove inward as the run goes on. Clicking it again stops the search: the
 // arm lifts back to its rest and the record coasts down. While a music app plays it shows the song
 // and turns with it. Every score that lands floats a small note out of the record.
-export function Turntable({ busy, progress, playing, label, title, sub, dim, onStart, disabled = busy }) {
+export function Turntable({ busy, progress, playing, label, title, sub, dim, onStart, onSub = null, subTitle, disabled = busy }) {
   const vinyl = useRef(null);
   const mini = useRef(null);
   const spin = useRef({ animations: [], rest: 0 });
@@ -91,7 +91,7 @@ export function Turntable({ busy, progress, playing, label, title, sub, dim, onS
       </button>
       <div className={`deck-text${dim ? ' dim' : ''}`}>
         <strong>{title}</strong>
-        <span>{sub}</span>
+        {onSub ? <button type="button" className="deck-sub" onClick={onSub} title={subTitle}>{sub}</button> : <span>{sub}</span>}
       </div>
     </div>
   );

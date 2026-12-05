@@ -121,6 +121,18 @@ const EXACT = {
   'Search not found.': '找不到这个搜索。',
   'Resume not found.': '找不到这份简历。',
   'Dayjob could not do that.': 'Dayjob 没能完成这一步。',
+  // 定时: the schedules.
+  'The schedule options must be an object.': '定时的选项格式不对。',
+  'The scope must be a list of: applied, saved, new_today, open.': '请至少选一个检查范围。',
+  'The limit must be a whole number from 10 to 200.': '每次检查的数量要在 10 到 200 之间。',
+  'A schedule can search or check postings: kind must be one of search, posting_check.': '定时只能用来抓取岗位，或检查岗位还在不在。',
+  'createdBy must be user or assistant.': '定时的创建者只能是你或助手。',
+  'enabled must be true or false.': '开关只能是开或关。',
+  'There can be at most 20 schedules. Remove one first.': '最多 20 个定时。请先移除一个。',
+  'This schedule came with Dayjob: it can be paused, not removed.': '这个定时是 Dayjob 自带的，只能暂停，不能移除。',
+  'The time to run once has already passed.': '这个一次性定时的时间已经过了。',
+  'The name must be text.': '名称只能是文字。',
+  'The request body must be an object.': '请求的格式不对，请更新 Dayjob。',
   // What the Dayjob browser answers the assistant with; the commoner ones.
   'The user declined this in Dayjob, so nothing happened.': '你没有允许，所以什么都没发出去。',
   'The user did not answer in Dayjob within 10 minutes, so nothing happened. Ask them in the chat before trying again.': '10 分钟里没有回答，所以什么都没发出去。',
@@ -145,7 +157,16 @@ const EXACT = {
   'Give at least one field to save.': '没有要保存的内容。',
 };
 
-const FOUND = { Suggestion: '推荐', Posting: '岗位', Application: '投递记录', Search: '搜索', Company: '公司', Resume: '简历', Run: '抓取记录', Notification: '通知', Note: '记忆' };
+const FOUND = { Suggestion: '推荐', Posting: '岗位', Application: '投递记录', Search: '搜索', Company: '公司', Resume: '简历', Run: '抓取记录', Notification: '通知', Note: '记忆', Schedule: '定时' };
+// The schedule rule refused, without the list of the four kinds that follows it (schedule-rules.mjs).
+const RULE_TEXT = {
+  'A schedule rule is not a cron string.': '定时规则不接受 cron 写法。',
+  'The schedule rule must be an object.': '定时规则的格式不对。',
+  'The time must be HH:MM, from 00:00 to 23:59.': '时间要写成 时:分，从 00:00 到 23:59。',
+  'The days must be a list of 1 to 7 (1 = Monday).': '请至少选一天（周一到周日）。',
+  'A schedule runs at most once an hour: hours must be a whole number from 1 to 24.': '定时最多每小时运行一次：间隔要是 1 到 24 的整数小时。',
+  'The time to run once must be YYYY-MM-DDTHH:MM, a real date.': '运行一次的时间要是一个真实的日期和时刻。',
+};
 
 const PATTERNS = [
   [/^Dayjob does not let Claude type passwords, card numbers or one-time codes, and e\d+ \(“(.*)”\) is such a field\. Ask the user to fill it in the Dayjob window\.$/s,
@@ -158,6 +179,7 @@ const PATTERNS = [
   [/^No (\w+) job board named "(.+)" was found\.$/, (all, ats, slug) => `没有找到 ${ats} 上名为“${slug}”的招聘页，请检查链接。`],
   [/^Could not read this (\w+) file: (.*)$/s, (all, type, detail) => `无法读取这个 ${type} 文件：${detail}`],
   [/^(\w+) not found\.$/, (all, what) => `找不到这个${FOUND[what] || what}。`],
+  [/^(.*?) ?A rule is one of: .*$/s, (all, reason) => `${RULE_TEXT[reason] || (/is not a kind of schedule rule/.test(reason) ? '没有这种定时规则。' : reason)}规则只有四种：每天某时、每周某几天某时、每隔几小时、某天某时一次（按这台电脑的时间）。`],
   [/^Claude Code exited with (-?\d+): (.*)$/s, (all, code, detail) => `Claude Code 运行失败（退出码 ${code}）：${detail}`],
   [/^Claude API error (\d+): (.*)$/s, (all, status, detail) => `Claude API 出错（${status}）：${detail}`],
   [/^Codex exited with (-?\d+): (.*)$/s, (all, code, detail) => `Codex 运行失败（退出码 ${code}）：${detail}`],

@@ -1130,6 +1130,21 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .part-adjust span { min-width: 0; }
 @media (prefers-reduced-motion: reduce) { .formula-bar i, .part-bar i { transition: none; } }
 
+/* 定时: the switch between 搜索与公司 and 定时 keeps to one line, and the schedules are rows like the searches. */
+.page-switch { flex: none; white-space: nowrap; }
+.page-switch button { white-space: nowrap; }
+.schedule-list .schedule-times { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.schedule-list .last-result.failed, .schedule-list .last-result.missed { color: var(--red); }
+.schedule-list .chips em.costs { background: var(--amber-soft); }
+.schedule-form .day-picks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; grid-column: 1 / -1; }
+.schedule-form .day-pick { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; cursor: pointer; }
+.schedule-form .day-pick input { position: absolute; opacity: 0; pointer-events: none; }
+.schedule-form .day-pick.on { background: var(--green-soft); color: var(--green); border-color: transparent; font-weight: 600; }
+.schedule-form .scope-picks { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; grid-column: 1 / -1; }
+.schedule-form .scope-picks .field-label { width: 100%; font-size: 13px; color: var(--muted); }
+.schedule-form .rule-preview { margin: 8px 0 0; }
+.schedule-form .scope-picks .check-line { margin-top: 0; }
+
 /* Folding boxes of the long sections (Fold.jsx): the heading is one button across the row; folded, the card is that
    row alone. The summary gives way first in a narrow column, never the chevron. */
 .fold-head { gap: 4px; }

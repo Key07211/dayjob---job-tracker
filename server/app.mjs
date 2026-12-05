@@ -18,7 +18,9 @@ import { createSearchRunner } from './jobs/search-runner.mjs';
 import { createScorer } from './jobs/scoring/index.mjs';
 import { scoringChoice } from './jobs/scoring/models.mjs';
 import { createTracker } from './jobs/tracker.mjs';
-import { createScheduler } from './jobs/scheduler.mjs';
+import { createScheduler, localDay } from './jobs/scheduler.mjs';
+import { createSchedules } from './jobs/schedules.mjs';
+import { MAX_SCHEDULES } from './jobs/schedule-rules.mjs';
 import { recommend } from './jobs/recommend.mjs';
 import { createGoals } from './jobs/goals.mjs';
 import { createDashboard, DASHBOARD_WEEKS } from './jobs/dashboard.mjs';
@@ -40,6 +42,9 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+// How long the 定时 queue waits for a status check before going on without it (see kinds.status_check).
+const STATUS_CHECK_HOLD_MS = 30 * 60 * 1000;
+
 export const DEFAULT_PORT = 4318;
 
 const flag = value => value === '1' || value === 'true';
@@ -98,7 +103,9 @@ export async function createApp(options = {}) {
   const runner = createSearchRunner({ repo, http: httpClient, bridge, now, log });
   const scorer = options.scorer || createScorer({ repo, providers: options.providers, log });
   const tracker = createTracker({ repo, http: httpClient, now, notify, log });
-  const scheduler = createScheduler({ repo, runner, scorer, tracker, notify, now, log, intervalMs: options.intervalMs });
+  const scheduler = createScheduler({ repo, runner, scorer, tracker, notify, now, log });
+  // 定时 (jobs/schedules.mjs): made once the assistant is, since the status check is one of its jobs.
+  let schedules = null;
   const configuredOrigins = options.allowedOrigins || (process.env.DAYJOB_ALLOWED_ORIGINS || 'http://localhost:5174,http://127.0.0.1:5174').split(',').filter(Boolean);
   let scoringBatch = null;
   let recommending = null;
@@ -115,7 +122,7 @@ export async function createApp(options = {}) {
         ...(!bridgeState.available && bridgeState.reason ? { reason: bridgeState.reason, command: bridgeState.command } : {}) } : {}) }));
   }
   function schedulerState() {
-    return { running: scheduler.running, stopping: scheduler.stopping, phase: scheduler.phase, nextRunAt: scheduler.nextRunAt(), lastDailyRun: repo.getMeta('lastDailyRun'),
+    return { running: scheduler.running, stopping: scheduler.stopping, phase: scheduler.phase, nextRunAt: schedules?.builtin('search')?.nextRunAt ?? null, lastDailyRun: repo.getMeta('lastDailyRun'),
       lastTracking: repo.getMeta('lastTracking'), scoringBatch: Boolean(scoringBatch), scoringPending: scorer.pending, searchProgress: runner.progress };
   }
   async function status() {
@@ -267,6 +274,9 @@ export async function createApp(options = {}) {
     if (match) return need(letters.get(match[1]), 'Cover letter');
     if (pathname === '/api/transcripts') return { folder: transcripts.folder, max: MAX_TRANSCRIPTS, maxBytes: MAX_TRANSCRIPT_BYTES, transcripts: transcripts.list() };
     if (pathname === '/api/searches') return repo.listSearches();
+    if (pathname === '/api/schedules') return scheduleList();
+    match = pathname.match(/^\/api\/schedules\/([^/]+)$/);
+    if (match) return need(schedules.get(match[1]), 'Schedule');
     if (pathname === '/api/companies') return repo.listCompanies();
     if (pathname === '/api/resumes') return repo.listResumes();
     match = pathname.match(/^\/api\/resumes\/([^/]+)$/);
@@ -294,7 +304,9 @@ export async function createApp(options = {}) {
     const input = await readJson(request, /^\/api\/(resumes(\/[^/]+\/file)?|cover-letters\/samples)$/.test(pathname) ? Math.ceil(MAX_RESUME_BYTES * 1.4) + 4096
       : pathname === '/api/transcripts' ? Math.ceil(MAX_TRANSCRIPT_BYTES * 1.4) + 4096 : undefined);
     if (pathname === '/api/settings' && method === 'PATCH') {
-      const settings = repo.updateSettings(settingsPatch(input));
+      let settings = repo.updateSettings(settingsPatch(input));
+      // The daily search's switch and time, and "check whether postings closed", are their schedules' now.
+      if (input.schedule || input.tracking?.checkClosed !== undefined) { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); settings = repo.getSettings(); }
       options.onSettings?.(settings);
       return publicSettings(settings);
     }
@@ -343,6 +355,16 @@ export async function createApp(options = {}) {
       const current = need(repo.getSearch(match[1]), 'Search');
       if (method === 'PATCH') return repo.saveSearch(searchInput(input, current), current.id);
       if (method === 'DELETE') return { ok: repo.deleteSearch(current.id) };
+    }
+    // 定时: add, change (pause and resume are enabled: false and true), remove, run now, stop.
+    if (pathname === '/api/schedules' && method === 'POST') return [201, schedules.create({ ...input, createdBy: 'user' })];
+    match = pathname.match(/^\/api\/schedules\/([^/]+)(?:\/(run|stop))?$/);
+    if (match) {
+      need(schedules.get(match[1]), 'Schedule');
+      if (match[2] === 'run' && method === 'POST') { schedules.runNow(match[1]); return [202, scheduleList()]; }
+      if (match[2] === 'stop' && method === 'POST') { schedules.stop(match[1]); await Promise.race([schedules.wait(), new Promise(resolve => setTimeout(resolve, 3000))]); return scheduleList(); }
+      if (!match[2] && method === 'PATCH') { schedules.update(match[1], input); return scheduleList(); }
+      if (!match[2] && method === 'DELETE') { schedules.remove(match[1]); return scheduleList(); }
     }
     if (pathname === '/api/companies/find' && method === 'POST') return findCompany(companySearch(input));
     if (pathname === '/api/companies' && method === 'POST') return [201, await followCompany(input)];
@@ -573,12 +595,50 @@ export async function createApp(options = {}) {
 
   const assistant = createAssistant({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
     companies: { find: findCompany, follow: followCompany }, letters, transcripts,
-    browser: options.browser || null, onSettings: settings => options.onSettings?.(settings), notify,
+    browser: options.browser || null, notify,
+    onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },
+    onCheckSettings: saved => schedules?.adopt({ statusCheck: saved.enabled }),
     // 问题反馈文件: beside the database; a database in memory has no folder, and keeps its entries in memory too.
     feedbackDir: dataDir === ':memory:' ? null : path.join(dataDir, 'feedback'),
     // 申请账单: the token bills beside it, the same way. tokenCounter / countTimeoutMs: stand-ins for tests.
     usageDir: dataDir === ':memory:' ? null : path.join(dataDir, 'usage'), tokenCounter: options.tokenCounter, countTimeoutMs: options.countTimeoutMs,
     baseUrl: () => `http://127.0.0.1:${server.address().port}` });
+
+  schedules = createSchedules({ db, repo, now, log,
+    kinds: {
+      search: { run: ({ signal }) => scheduler.daily({ signal }) },
+      // No model: the sites are asked, and only their own answer changes a posting.
+      posting_check: {
+        async run({ schedule, signal }) {
+          const found = await tracker.checkPostings({ scope: schedule.options.scope, limit: schedule.options.limit, signal });
+          return { checked: found.tried, closed: found.closed.length, reopened: found.reopened.length, unknown: found.unknown, cannot: found.cannot,
+            ...(found.warnings.length ? { warnings: found.warnings.slice(0, 3) } : {}) };
+        },
+      },
+      // The assistant's check, once a day whoever started it: it runs in the background until it ends. Nothing else
+      // bounds how long that is (Claude Code's quiet watch only ends one that says nothing for 4 minutes, and it
+      // stands still while a tool of Dayjob's runs), so the queue waits for it at most statusCheckHoldMs: after that
+      // the run is put down as still going and the queue goes on; the check itself goes on and its card can stop it.
+      status_check: {
+        doneToday: () => assistant.checks.last()?.day === localDay(now()),
+        async run({ trigger, signal }) {
+          const begun = assistant.startCheck({ trigger: trigger === 'manual' ? 'manual' : 'start' });
+          const stopIt = () => assistant.stopCheck();
+          signal.addEventListener('abort', stopIt, { once: true });
+          const until = Date.now() + (options.statusCheckHoldMs ?? STATUS_CHECK_HOLD_MS);
+          try {
+            while (assistant.checkView().running && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 100));
+          } finally { signal.removeEventListener('abort', stopIt); }
+          if (assistant.checkView().running && !signal.aborted) return { state: 'done', stillRunning: true };
+          const last = assistant.checks.last();
+          if (begun.started === false) return { state: 'done', changes: 0, nothing: true };
+          return { state: ['failed', 'stopped'].includes(last?.state) ? last.state : 'done', changes: last?.changes?.length || 0, ...(last?.error ? { error: String(last.error).slice(0, 300) } : {}) };
+        },
+      },
+    },
+    mirror: { statusCheck: enabled => assistant.checks.save({ enabled }) } });
+  // What the 定时 page shows: the schedules, and what may be added.
+  const scheduleList = () => ({ schedules: schedules.list(), max: MAX_SCHEDULES, running: schedules.running });
 
   // 自动收录: an application the Dayjob browser saw go through (something was sent from an application form and the
   // page then said so). urls: the pages that tab went through, newest first; draft: what a job page there said
@@ -700,21 +760,18 @@ export async function createApp(options = {}) {
   server.headersTimeout = 15000;
   let listening = false;
   return {
-    server, repo, scheduler, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts,
+    server, db, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts,
     // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
     jobspy: (refresh = false) => jobspyStatus(refresh),
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
       listening = true;
-      if (options.startScheduler !== false) {
-        scheduler.start();
-        // 申请状态检查: the one owed today runs a little after Dayjob has started.
-        assistant.watchChecks(options.checkTimes);
-      }
+      // 定时: the schedules that are due run from now on; the status check owed today a little after the start.
+      if (options.startScheduler !== false) schedules.start(options.scheduleTimes);
       return `http://127.0.0.1:${server.address().port}`;
     },
     async close() {
-      scheduler.stop();
+      schedules.close();
       // A search still going is stopped, as "click again to stop" does: what it found stays, and the Python that
       // JobSpy runs in ends now instead of minutes later (it would keep an update from replacing Dayjob's files).
       scheduler.cancel();
@@ -730,7 +787,7 @@ export async function createApp(options = {}) {
       }
       listening = false;
       // Let an in-flight run record its result, but never hold shutdown long.
-      await Promise.race([scheduler.wait(), new Promise(resolve => setTimeout(resolve, 3000))]);
+      await Promise.race([Promise.all([scheduler.wait(), schedules.wait()]), new Promise(resolve => setTimeout(resolve, 3000))]);
       try { db.close(); } catch { /* Already closed. */ }
     },
   };

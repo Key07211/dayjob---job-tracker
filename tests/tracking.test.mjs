@@ -4,6 +4,7 @@ import { clock, fakeHttp, fixture, memoryRepo } from './helpers.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { createTracker } from '../server/jobs/tracker.mjs';
 import { createScheduler, localDay, scheduledAt } from '../server/jobs/scheduler.mjs';
+import { createSchedules } from '../server/jobs/schedules.mjs';
 import { createSearchRunner } from '../server/jobs/search-runner.mjs';
 import { settingsPatch } from '../server/validation.mjs';
 
@@ -102,30 +103,36 @@ test('followed company boards are left to the daily search', async () => {
   assert.equal(calls.length, 0);
 });
 
+// Since 0.64.0 the daily search runs from its schedule (jobs/schedules.mjs); the asserts are those of the
+// scheduler's own timer before it.
 test('daily runs happen once a day, after the set time, and catch up', async () => {
   const now = clock(new Date(2026, 9, 21, 7, 0));
-  const { repo } = memoryRepo(now);
+  const { db, repo } = memoryRepo(now);
   repo.updateSettings({ schedule: { enabled: true, time: '08:30' } });
   const triggers = [];
   const runner = { run: async ({ trigger }) => { triggers.push(trigger); return { run: { id: 'r', newCount: 0, detail: [] }, newIds: [] }; } };
   const scorer = { scoreBatch: async () => ({ scored: 0 }), pending: 0 };
   const tracker = { run: async () => ({}) };
   const scheduler = createScheduler({ repo, runner, scorer, tracker, notify: () => {}, now, log: () => {} });
+  const schedules = createSchedules({ db, repo, now, log: () => {}, kinds: { search: { run: ({ signal }) => scheduler.daily({ signal }) }, posting_check: { run: async () => ({}) }, status_check: { run: async () => ({}) } } });
+  const tick = async () => { schedules.tick(); await schedules.wait(); };
+  const nextRunAt = () => schedules.builtin('search').nextRunAt;
 
-  assert.equal(new Date(scheduler.nextRunAt()).getHours(), 8);
-  await scheduler.tick();
+  assert.equal(new Date(nextRunAt()).getHours(), 8);
+  await tick();
   assert.deepEqual(triggers, [], 'not before 08:30');
   now.set(new Date(2026, 9, 21, 11, 15));
-  await scheduler.tick();
-  await scheduler.tick();
+  await tick();
+  await tick();
   assert.deepEqual(triggers, ['schedule'], 'a late start catches up exactly once');
   assert.equal(repo.getMeta('lastDailyRun').day, localDay(now()));
-  assert.equal(new Date(scheduler.nextRunAt()).getDate(), 22);
+  assert.equal(new Date(nextRunAt()).getDate(), 22);
   now.set(new Date(2026, 9, 22, 8, 31));
-  await scheduler.tick();
+  await tick();
   assert.equal(triggers.length, 2);
   repo.updateSettings({ schedule: { enabled: false } });
-  assert.equal(scheduler.nextRunAt(), null);
+  schedules.adopt({ schedule: repo.getSettings().schedule });
+  assert.equal(nextRunAt(), null);
   assert.equal(scheduledAt('bad', new Date(2026, 0, 1)).getHours(), 8);
 });
 
