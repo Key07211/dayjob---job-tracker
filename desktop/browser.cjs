@@ -216,7 +216,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     }
   }
   // How long the readings for records took (ms): in the page, and in this process. The last 200 of each.
-  const recordTimes = { page: [], main: [] };
+  const recordTimes = { page: [], main: [], skeletonPage: [], skeletonMain: [] };
   const timed = (kind, ms) => { recordTimes[kind].push(ms); if (recordTimes[kind].length > 200) recordTimes[kind].shift(); };
   // A tab opened again from the last run is asleep until it is first shown or used: it has its address and title,
   // and loads then. So a dozen kept pages do not all load when Dayjob starts.
@@ -2016,14 +2016,30 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!read || !tabs.includes(tab) || tab.view.webContents.getURL() !== url) return null;
     if (Number.isFinite(read.ms)) timed('page', read.ms);
     const began = performance.now();
-    const step = recorder.saw(tab.id, { ...read, items: items || read.items, watched: Boolean(tab.form && tab.form.url === url) }, by);
+    const step = recorder.saw(tab.id, { ...read, items: items || read.items, watched: Boolean(tab.form && tab.form.url === url), posting: postingOf(tab) }, by);
     timed('main', Math.round((performance.now() - began) * 10) / 10);
+    // PR B: a step of a structure new to the visit gets its skeleton, from the same reading's elements.
+    if (step && recorder.wantsSkeleton(tab.id, step)) {
+      let raw = null;
+      try {
+        raw = await page(tab, 'recordSkeleton', { refs: step.elements.filter(item => item.kind !== 'human check').map(item => item.ref),
+          max: RECORD_CAPS.skeletonElements, budget: RECORD_CAPS.skeletonMs, overlayMax: RECORD_CAPS.overlayElements });
+      } catch { raw = null; }
+      if (Number.isFinite(raw?.ms)) timed('skeletonPage', raw.ms);
+      if (recordable(tab) && tab.view.webContents.getURL() === url) {
+        const at = performance.now();
+        recorder.skeleton(tab.id, step, raw || {});
+        timed('skeletonMain', Math.round((performance.now() - at) * 10) / 10);
+      }
+    }
     return step;
   }
+  // The job a tab belongs to, for the record's scrub: its company and title (never written).
+  const postingOf = tab => (tab.job ? { company: tab.job.company || '', title: tab.job.title || '' } : null);
   // 自动填写's own reading of the form: its fields join the record, each with its ref there.
   function recordScan(tab, fields) {
     if (!recordable(tab)) return null;
-    const refs = recorder.scanned(tab.id, { url: tab.view.webContents.getURL(), fields, title: tab.view.webContents.getTitle() });
+    const refs = recorder.scanned(tab.id, { url: tab.view.webContents.getURL(), fields, title: tab.view.webContents.getTitle(), posting: postingOf(tab) });
     if (!Array.isArray(refs)) return null;
     return new Map(fields.map((field, at) => [`${field.frame}:${field.index}`, refs[at] || null]));
   }
@@ -2111,7 +2127,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const roots = formRoots(tab);
     let fields = await scanFilled(tab, roots, name);
     if (!fields.length) fail(409, 'There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).');
-    // 申请页面记录: the form as 自动填写 reads it, and each field's ref in the record (frame:index -> ref).
+    // 申请页面记录: the page read for the record first (a step and its skeleton, when the structure is new to the
+    // visit), then the form as 自动填写 reads it, and each field's ref in the record (frame:index -> ref).
+    if (recorder && formRecords) await recordSaw(tab, 'autofill').catch(() => null);
     const recorded = recordScan(tab, fields);
     // The resume goes in first, when the form has a place for it and its file is kept: a form that reads the
     // resume writes over its boxes when it has (see taken), and what is filled in after that stays.
@@ -3792,7 +3810,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack, setFormRecords,
     // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.
-    formRecordTimes: () => ({ page: recordTimes.page.slice(), main: recordTimes.main.slice() }), flushFormRecords: () => recorder?.flush(),
+    formRecordTimes: () => Object.fromEntries(Object.entries(recordTimes).map(([kind, list]) => [kind, list.slice()])), flushFormRecords: () => recorder?.flush(),
     refreshLogin: () => broadcast(),
     autofill: options => autofill(current(), { submit: Boolean(options?.submit) && autoSubmit, resume: typeof options?.resume === 'string' ? options.resume : 'auto' }),
     // The side panel's own: which resume would go with the open page, and attaching it.

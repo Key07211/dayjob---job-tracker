@@ -1,6 +1,6 @@
 {
   "name": "dayjob",
-  "version": "0.66.0",
+  "version": "0.67.0",
   "private": true,
   "type": "module",
   "description": "Dayjob · 本地岗位抓取、AI 简历匹配与投递追踪",
@@ -52,6 +52,7 @@
     "files": [
       "dist/**/*",
       "desktop/**/*.cjs",
+      "desktop/form-record-fixtures/*.json",
       "desktop/assets/**/*",
       "server/**/*.mjs",
       "server/**/*.ps1",

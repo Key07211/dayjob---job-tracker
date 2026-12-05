@@ -32,6 +32,9 @@ const CAPS = {
   ownMarginMs: 1500,
   // A visit ends this long after its last step, or after three looks at pages of another site that are no form.
   idleMs: 45 * 60 * 1000, awayLooks: 3,
+  // PR B, the skeletons: elements in one, the page's time for one (ms), one file, how many a record keeps, and the
+  // boxes over the form (how many a step, elements in each).
+  skeletonElements: 3000, skeletonMs: 80, skeletonBytes: 512 * 1024, skeletons: 10, overlays: 4, overlayElements: 200,
 };
 
 // The kinds an element is recorded as.
@@ -162,6 +165,22 @@ function makeScrub(profile = {}, files = []) {
   return { scrub, add };
 }
 
+// The company and the title of the job a tab belongs to, as words the scrub puts out of sight (company-n, job-n). A
+// company's first word counts by itself too ("Acme" of "Acme Robotics Inc."), unless it is a plain one.
+const PLAIN_COMPANY_WORDS = /^(the|a|an|inc|llc|ltd|co|corp|corporation|company|group|global|international|technologies|technology|labs?|systems|solutions|services|holdings|partners|bank|university|college|school|health|careers?|jobs?)$/i;
+function addPosting(add, posting) {
+  if (!posting || typeof posting !== 'object') return;
+  const company = String(posting.company || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const title = String(posting.title || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (company) {
+    add('company', company);
+    add('company', company.replace(/[,.]?\s+(inc|llc|ltd|co|corp|corporation|company|plc|gmbh)\.?$/i, ''));
+    const first = company.split(/[\s,.]+/)[0] || '';
+    if (first.length >= 3 && !PLAIN_COMPANY_WORDS.test(first)) add('company', first);
+  }
+  if (title) add('job', title);
+}
+
 // A path, without its query and hash, its ids and tokens put out of sight: a segment that is a UUID, has 5 or more
 // digits, or is over 20 characters of letters and digits mixed. Each segment goes through the scrub as well.
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
@@ -286,6 +305,143 @@ function groupRadios(items) {
 const stepPrint = elements => crypto.createHash('sha1').update(elements.filter(item => !['button', 'way in'].includes(item.kind))
   .map(item => `${item.kind}|${item.label || ''}`).sort().join('\n')).digest('hex').slice(0, 8);
 
+// ---------- the skeleton (PR B) ----------
+
+// A length that is not kept as words: the upper bound of its step. The steps are the reader's own (browser-page.cjs:
+// 60 for a button's words, 80, 120 and 200 where it cuts a name, 160 for a loose control, 300 and 400 for the words
+// around an upload place), and none is finer than 20.
+const LENGTH_STEPS = [20, 40, 60, 80, 120, 160, 200, 300, 400, 600, 1000, 2000, 5000];
+const lengthStep = length => LENGTH_STEPS.find(step => length <= step) || LENGTH_STEPS.at(-1);
+// Attributes that are words (kept only as the list has them, else a length), and those that are names of the page's
+// own (ids, classes, test ids: through the scrub, so that `for` and the aria references still point at the same id).
+const WORD_ATTRIBUTES = new Set(['aria-label', 'aria-description', 'aria-placeholder', 'aria-roledescription', 'placeholder', 'alt', 'title']);
+const ID_LISTS = new Set(['for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-errormessage', 'aria-details', 'aria-flowto', 'data-uxi-multiselect-id', 'data-associated-widget']);
+// The attributes a skeleton may keep at all (the page's list, browser-page.cjs KEEP_ATTRIBUTES, named again here: a key
+// the page sends that is not named is dropped), and any aria-* that is not a state.
+const SKELETON_ATTRIBUTES = new Set(['type', 'role', 'id', 'name', 'for', 'class', 'required', 'disabled', 'multiple', 'accept', 'hidden', 'tabindex', 'autocomplete',
+  'placeholder', 'alt', 'title', 'contenteditable', 'readonly', 'inputmode', 'maxlength', 'data-testid', 'data-test', 'data-qa', 'data-automation-id', 'data-test-id',
+  'data-cy', 'data-automation', 'data-field', 'data-name', 'data-type', 'data-kind', 'data-uxi-widget-type', 'data-uxi-multiselect-id', 'data-associated-widget', 'href', 'onclick']);
+const STATE_ATTRIBUTES = ['aria-checked', 'aria-selected', 'aria-pressed', 'aria-current', 'aria-valuenow', 'aria-valuetext', 'aria-activedescendant', 'aria-invalid', 'aria-expanded'];
+const SKELETON_KEYS = ['t', 'a', 'e', 'o', 'over', 'box', 'hide', 'pos', 'hand', 'frame', 'x', 'n', 'w', 'cut', 'sr', 'k', 'doc'];
+// The refs a record shows: a step's elements numbered in their order (e1, e2 …), whatever the page called them, so
+// that two visits of one form write the same list and the same skeleton. (Elements are only ever added at the end.)
+const stableRefs = step => new Map((step.elements || []).map((element, at) => [element.ref, `e${at + 1}`]));
+// The step's own strings, as record.json has them: what a skeleton may keep as words.
+function stepStrings(step) {
+  const list = [...(step.headings || [])];
+  for (const element of step.elements || []) {
+    if (element.label) list.push(element.label);
+    if (element.section) list.push(element.section);
+    for (const choice of element.choices?.first || []) list.push(choice);
+    if (element.about) list.push(element.about);
+  }
+  // Each also without its closing marks ("Country*" is also "Country").
+  return [...new Set(list.flatMap(text => [String(text).toLowerCase(), String(text).toLowerCase().replace(/[\s*:]+$/, '')]).filter(Boolean))];
+}
+// Words of the reader's own, which say what a control is and never what it holds: how a dropdown asks to be opened
+// ("Select One", "Choose…"), that a field is required, where a file goes. A text made of these and of the list's
+// strings only is kept ("Country Select One Required", which a Workday dropdown says of itself).
+const PLAIN_WORDS = new Set(['select', 'choose', 'pick', 'one', 'an', 'a', 'option', 'options', 'please', 'required', 'optional', 'search', 'from', 'list', 'type',
+  'to', 'here', 'start', 'typing', 'the', 'or', 'and', 'upload', 'file', 'files', 'drop', 'drag', 'browse', 'attach', 'your', 'this', 'field', 'is',
+  '请选择', '选择', '請選擇', '必填', '上传', '上傳']);
+const plainOnly = text => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean).every(word => PLAIN_WORDS.has(word));
+// Words the list holds: the whole of one of its strings, or a run of whole words in one (a label the page writes in
+// two pieces, "Email" and "*"), or the list's strings with the reader's own words beside them. Marks alone ("*",
+// ":") are no words.
+function inList(text, strings) {
+  const said = text.toLowerCase();
+  if (!/[\p{L}\p{N}]/u.test(said)) return said.length <= 3;
+  if (plainOnly(said)) return true;
+  // The list's strings taken out (longest first, as whole words): what is left is the reader's own words only.
+  let rest = said;
+  for (const whole of [...strings].sort((a, b) => b.length - a.length)) {
+    if (whole.length < 2) continue;
+    const at = rest.indexOf(whole);
+    if (at >= 0 && !/[\p{L}\p{N}]/u.test(rest[at - 1] || '') && !/[\p{L}\p{N}]/u.test(rest[at + whole.length] || '')) rest = `${rest.slice(0, at)} ${rest.slice(at + whole.length)}`;
+  }
+  if (rest !== said && plainOnly(rest)) return true;
+  for (const whole of strings) {
+    for (let at = whole.indexOf(said); at >= 0; at = whole.indexOf(said, at + 1)) {
+      const before = whole[at - 1];
+      const after = whole[at + said.length];
+      const edge = (char, inside) => !char || !/[\p{L}\p{N}]/u.test(char) || !/[\p{L}\p{N}]/u.test(inside);
+      if (edge(before, said[0]) && edge(after, said.at(-1))) return true;
+    }
+  }
+  return false;
+}
+// The page's skeleton (browser-page.cjs recordSkeleton) as a record keeps it: every word through the scrub, and kept
+// only when the step's list holds it (or it is a button's words on a box over the form); every other word as the
+// step of its length. Each key is named (a key the page adds does not reach the file). -> { skeleton, over } where
+// over: ref -> 'none' | kind | 'out of view', for the step's elements.
+function skeletonOf(raw, step, scrub) {
+  const strings = stepStrings(step);
+  const refs = stableRefs(step);
+  const over = {};
+  // Words the list holds are kept; words that begin with one of its strings keep that string, and the rest as a
+  // length ("Country Canada Required": a Workday dropdown says its choice after its label); others, a length.
+  const words = (text, max = 120) => {
+    const scrubbed = scrub(text, 100000);
+    if (inList(scrubbed, strings)) return { x: scrubbed.slice(0, max) };
+    const lower = scrubbed.toLowerCase();
+    const head = strings.filter(whole => whole.length >= 2 && lower.startsWith(whole) && !/[\p{L}\p{N}]/u.test(lower[whole.length] || '')).sort((a, b) => b.length - a.length)[0];
+    if (head) return { x: scrubbed.slice(0, head.length), n: lengthStep(scrubbed.length - head.length) };
+    return { n: lengthStep(scrubbed.length) };
+  };
+  const ids = value => String(value).split(/\s+/).filter(Boolean).slice(0, 20).map(id => scrub(id, 80).replace(/\s+/g, '_')).join(' ');
+  function attributes(given) {
+    const kept = {};
+    for (const [key, value] of Object.entries(given || {}).slice(0, 40)) {
+      if (!/^[a-z][a-z0-9-]{0,40}$/.test(key) || STATE_ATTRIBUTES.includes(key) || !(SKELETON_ATTRIBUTES.has(key) || key.startsWith('aria-'))) continue;
+      if (value === true) { if (key === 'href' || key === 'onclick') kept[key] = true; continue; }
+      if (typeof value !== 'string') continue;
+      if (WORD_ATTRIBUTES.has(key)) { const said = words(value); kept[key] = 'n' in said ? said : said.x; continue; }
+      if (key === 'id' || ID_LISTS.has(key)) { kept[key] = ids(value); continue; }
+      if (key === 'class') { kept[key] = value.split(/\s+/).filter(Boolean).slice(0, 12).map(token => scrub(token, 40).replace(/\s+/g, '_')).join(' '); continue; }
+      kept[key] = scrub(value, 120);
+    }
+    return kept;
+  }
+  function node(given, depth = 0) {
+    if (!given || typeof given !== 'object' || depth > 400) return null;
+    if (Number.isInteger(given.cut)) return { cut: Math.max(0, given.cut) };
+    // w: the space around words (1 before, 2 after, 3 both; alone, a space between two elements).
+    const space = [1, 2, 3].includes(given.w) ? { w: given.w } : {};
+    if (given.w && !given.t && typeof given.x !== 'string') return space.w ? space : null;
+    if (typeof given.x === 'string' && !given.t) return { ...(given.b === 1 ? { x: scrub(given.x, 60) } : words(given.x)), ...space };
+    if (typeof given.t !== 'string') return null;
+    const out = { t: given.t.replace(/[^a-z0-9-]/gi, '').slice(0, 40).toLowerCase() || 'div' };
+    // What runs, styles or loads (the page leaves these out already).
+    if (['script', 'style', 'noscript', 'template', 'link', 'meta', 'base', 'head', 'object', 'embed'].includes(out.t)) return null;
+    const kept = attributes(given.a);
+    if (Object.keys(kept).length) out.a = kept;
+    if (typeof given.e === 'string' && refs.has(given.e)) {
+      out.e = refs.get(given.e);
+      const said = given.over === 'none' || given.over === 'out of view' ? given.over : given.over && typeof given.over === 'object' ? String(given.over.kind || 'other') : null;
+      if (said) { over[given.e] = ['none', 'out of view', 'cookie', 'chat', 'list', 'notice', 'other'].includes(said) ? said : 'other'; out.over = given.over === said ? said : { kind: over[given.e], ...(/^o\d$/.test(given.over.box || '') ? { box: given.over.box } : {}) }; }
+    }
+    if (/^o\d$/.test(given.o || '')) out.o = given.o;
+    if (Array.isArray(given.box) && given.box.length === 4 && given.box.every(Number.isFinite)) out.box = given.box.map(Math.round);
+    if (typeof given.hide === 'string' && given.hide.split(' ').every(way => ['none', 'hidden', 'opacity', 'zero'].includes(way))) out.hide = given.hide;
+    if (['fixed', 'sticky', 'absolute'].includes(given.pos)) out.pos = given.pos;
+    if (given.hand === true) out.hand = true;
+    if (given.frame === 'same site') out.frame = 'same site';
+    else if (typeof given.frame === 'string') out.frame = given.frame.toLowerCase().replace(/[^a-z0-9.-]/g, '').slice(0, 120);
+    if (typeof given.x === 'string') Object.assign(out, words(given.x, 60));
+    for (const key of ['sr', 'k']) if (Array.isArray(given[key])) { const list = given[key].slice(0, 5000).map(child => node(child, depth + 1)).filter(Boolean); if (list.length) out[key] = list; }
+    if (given.doc) { const inner = node(given.doc, depth + 1); if (inner) out.doc = inner; }
+    // In the same order whatever order the page gave them.
+    return Object.fromEntries(SKELETON_KEYS.filter(key => key in out).map(key => [key, out[key]]));
+  }
+  const tree = node(raw?.tree);
+  if (!tree) return null;
+  const overlays = (Array.isArray(raw.overlays) ? raw.overlays.slice(0, 4) : []).map(item => (item?.inTree ? { id: String(item.id).slice(0, 4), inTree: true }
+    : { id: String(item?.id || '').slice(0, 4), box: Array.isArray(item?.box) ? item.box.map(Math.round) : null, tree: node(item?.tree) })).filter(item => /^o\d$/.test(item.id));
+  const skeleton = { version: 1, path: String(raw.path || '').replace(/[^a-z0-9>#-]/g, '').slice(0, 300), tree, ...(overlays.length ? { overlays } : {}),
+    ...(['elements', 'time'].includes(raw.cut) ? { cut: raw.cut } : {}) };
+  return { skeleton, over };
+}
+
 // ---------- the recorder ----------
 
 // Single sign-on: the school's or the company's own sign-in, never recorded (R6).
@@ -309,14 +465,17 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   // Names of files given in a tab before a visit there began: they join its scrub when it does.
   const pendingNames = new Map();
 
-  function open(tabId, address, at) {
+  // posting: the job the tab belongs to (browser.cjs tab.job), whose company and title go into the scrub, in memory
+  // only: a record never names them (the host and the folder still may: the anonymiser's work).
+  function open(tabId, address, at, posting = null) {
     let visit = visits.get(tabId);
     const host = hostOf(address);
     if (visit && !visit.ended) return visit;
     const { scrub, add } = makeScrub(profile() || {}, [...(storedFiles() || []), ...(pendingNames.get(tabId) || [])]);
     pendingNames.delete(tabId);
+    addPosting(add, posting);
     visit = { tabId, id: crypto.randomUUID().slice(0, 8), host, started: at, last: at, steps: [], scrub, addName: add, prints: new Set(), away: 0,
-      cut: [], ended: null, sources: new Set(), timer: null, written: false, actions: 0 };
+      cut: [], ended: null, sources: new Set(), timer: null, written: false, actions: 0, skeletons: new Map(), skeletonFiles: new Map(), skeletonsWritten: new Set() };
     visit.folder = path.join(dir, `${dayOf(at)}_${safeHost(host)}_${visit.id}`);
     visits.set(tabId, visit);
     return visit;
@@ -369,7 +528,7 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
       // One visit, one application: the way in to another after a form was filled in starts a visit of its own.
       if (entrance && visit && !visit.ended && visit.steps.some(step => !step.wayInOnly && !step.skipped)) end(tabId, 'left');
       const at = now();
-      const live = open(tabId, address, at);
+      const live = open(tabId, address, at, reading.posting);
       live.away = 0;
       if (live.steps.length >= caps.steps) { if (!live.cut.includes('steps')) live.cut.push('steps'); return null; }
       const { scrub } = live;
@@ -383,7 +542,10 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
         // Drop zones, file fields the page keeps out of sight, and checks that the visitor is a person.
         for (const [index, zone] of (Array.isArray(reading.drops) ? reading.drops.slice(0, 12) : []).entries()) {
           const takenFor = takenForOf([{ ref: null, name: zone.label || '', about: zone.about || '' }]);
-          elements.push({ ref: `z${index + 1}`, kind: 'drop zone', label: scrub(zone.label || ''), labelFrom: 'text beside it', ...(zone.shadow > 0 ? { shadow: Math.min(zone.shadow, 20) } : {}),
+          const label = scrub(zone.label || '');
+          const about = zone.about ? scrub(zone.about, 400) : '';
+          elements.push({ ref: `z${index + 1}`, kind: 'drop zone', label, labelFrom: 'text beside it', ...(zone.shadow > 0 ? { shadow: Math.min(zone.shadow, 20) } : {}),
+            ...(about && about.length <= 120 && !/«file-\d+»/.test(about) && about.toLowerCase() !== label.toLowerCase() ? { about } : {}),
             ...(takenFor ? { file: { takenFor } } : {}) });
         }
         for (const [index, field] of (Array.isArray(reading.files) ? reading.files.slice(0, 12) : []).entries()) {
@@ -393,7 +555,9 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
             if (element.kind === 'file field') element.file = { accept: scrub(field.accept || '', 120), multiple: field.multiple === true, hidden: field.hidden === true };
             continue;
           }
-          if (elements.some(item => item.kind === 'file field' && item.label === label && label)) continue;
+          // (The same field read under a ref of its own: its facts all the same, so a step reads the same whoever read it.)
+          const named = label ? elements.find(item => item.kind === 'file field' && item.label === label) : null;
+          if (named) { if (!named.file?.accept && named.file?.accept !== '' || !('multiple' in (named.file || {}))) named.file = { ...(named.file || {}), accept: scrub(field.accept || '', 120), multiple: field.multiple === true, hidden: field.hidden === true }; continue; }
           elements.push({ ref: field.ref || `f${index + 1}`, kind: 'file field', label, labelFrom: 'none', file: { accept: scrub(field.accept || '', 120), multiple: field.multiple === true, hidden: field.hidden === true },
             ...(field.shadow > 0 ? { shadow: Math.min(field.shadow, 20) } : {}), ...(field.frame === 'same site' ? { frame: 'same site' } : {}) });
         }
@@ -417,6 +581,10 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
         const takenFor = takenForOf([spot]);
         const element = spot.ref ? elements.find(item => item.ref === spot.ref) : null;
         if (element && takenFor) element.file = { ...(element.file || {}), takenFor };
+        // The words around an upload button (the part of the form it is in: "Resume*" over "选择文件"), which the
+        // file chooser goes by, when they are short.
+        const about = element && spot.about ? scrub(spot.about, 400) : '';
+        if (about && about.length <= 120 && !/«file-\d+»/.test(about) && about.toLowerCase() !== String(element.label || '').toLowerCase()) element.about = about;
       }
       const previous = currentStep(live);
       const step = {
@@ -451,13 +619,13 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   // field 12). files: its file fields (accept, multiple, which one it takes for the resume).
   const BOXES = new Set(['text', 'email', 'tel', 'number', 'date', 'long text', 'list', 'list that opens']);
   const SCAN_KIND = { text: 'text', select: 'list', checkbox: 'checkbox', file: 'file field', combo: 'list that opens', radio: 'radio group' };
-  function scanned(tabId, { url, fields = [], files = [], resumeField = null, title = '', headings = [] }) {
+  function scanned(tabId, { url, fields = [], files = [], resumeField = null, title = '', headings = [], posting = null }) {
     if (!enabled()) return null;
     try {
       if (!/^https?:/i.test(String(url || '')) || neverRecorded(url, [])) return null;
       if (!isForm({ keyed: fields.filter(field => keyOf(field.label || '', field)).length, fileField: files.length > 0 })) return null;
       const at = now();
-      const visit = open(tabId, url, at);
+      const visit = open(tabId, url, at, posting);
       visit.sources.add('autofill');
       let step = currentStep(visit);
       const { scrub } = visit;
@@ -479,7 +647,9 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
         let element = step.elements.find(item => item.kind === kind && same(item.label, label) && !item.matched)
           || (BOXES.has(kind) ? step.elements.find(item => BOXES.has(item.kind) && same(item.label, label) && !item.matched) : null);
         if (!element && step.elements.length < caps.elements) {
-          element = { ref: `a${Number(field.frame) || 0}.${Number(field.index) || 0}`, kind, label, labelFrom: 'none' };
+          // (Only 自动填写's reading found it: a field in another site's frame, a file field it names its own way. A
+          // page built again from the skeleton is read without it.)
+          element = { ref: `a${Number(field.frame) || 0}.${Number(field.index) || 0}`, kind, label, labelFrom: 'none', autofillOnly: true };
           if (field.required === true) element.required = true;
           if (kind === 'list' && Array.isArray(field.options)) element.choices = choicesOf(field.options, scrub);
           if (Number(field.frame) > 0) element.frame = 'other site';
@@ -567,6 +737,36 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
     }
   }
 
+  // PR B: the skeleton of a step saw() just made (raw: browser-page.cjs recordSkeleton). None for a way in, a sign-in
+  // page, Handshake, or a step that was skipped. The same skeleton twice in a visit is one file.
+  const wantsSkeleton = (visit, step) => Boolean(step) && !step.skipped && !step.wayInOnly && !step.signIn && !handshake(visit.host) && step.elements?.length > 0;
+  function skeleton(tabId, step, raw) {
+    if (!enabled()) return null;
+    const visit = visits.get(tabId);
+    if (!visit || visit.ended || !visit.steps.includes(step) || !wantsSkeleton(visit, step) || step.skeleton) return null;
+    const began = Date.now();
+    try {
+      if (Array.isArray(raw?.lost) && raw.lost.length) step.skeletonLost = Math.min(raw.lost.length, 400);
+      const made = raw?.tree ? skeletonOf(raw, step, visit.scrub) : null;
+      if (!made) { step.skeleton = 'lost'; schedule(visit); return null; }
+      for (const element of step.elements) if (made.over[element.ref]) element.over = made.over[element.ref];
+      const text = JSON.stringify(made.skeleton);
+      const digest = crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
+      if (Date.now() - began > caps.stepMs) step.skeleton = 'skipped';
+      else if (Buffer.byteLength(text) > caps.skeletonBytes) step.skeleton = 'size';
+      else if (visit.skeletons.has(digest)) step.skeleton = visit.skeletons.get(digest);
+      else if (visit.skeletons.size >= caps.skeletons) step.skeleton = 'cap';
+      else {
+        const id = `s${visit.skeletons.size + 1}`;
+        visit.skeletons.set(digest, id);
+        visit.skeletonFiles.set(id, text);
+        step.skeleton = id;
+      }
+      schedule(visit);
+      return step.skeleton;
+    } catch (error) { log(`[dayjob] form record: ${error.message}`); return null; }
+  }
+
   function end(tabId, how) {
     const visit = visits.get(tabId);
     if (!visit || visit.ended) return;
@@ -583,9 +783,16 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   // ---------- writing ----------
 
   function recordOf(visit) {
+    const maps = visit.steps.map(stableRefs);
     return { version: 1, started: dayOf(visit.started), host: visit.host, ...(visit.ended ? { ended: visit.ended } : {}),
       source: HANDS.filter(hand => visit.sources.has(hand)), ...(visit.cut.length ? { cut: visit.cut } : {}),
-      steps: visit.steps.map(({ lastPressed, ...step }) => step) };
+      steps: visit.steps.map(({ lastPressed, via, ...step }, at) => {
+        if (!Array.isArray(step.elements)) return step;
+        const map = maps[at];
+        const before = via ? maps.slice(0, at).reverse().find(item => item.has(via))?.get(via) : null;
+        return { ...step, ...(before ? { via: before } : {}), elements: step.elements.map(element => ({ ...element, ref: map.get(element.ref) })),
+          actions: (step.actions || []).map(action => (action.ref ? { ...action, ref: map.get(action.ref) || null } : action)) };
+      }) };
   }
   function schedule(visit, soon = false) {
     dirty.add(visit);
@@ -611,6 +818,11 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
     }
     if (Buffer.byteLength(text) > caps.fileBytes) return;
     await fs.promises.mkdir(visit.folder, { recursive: true });
+    for (const [id, body] of visit.skeletonFiles) {
+      if (visit.skeletonsWritten.has(id)) continue;
+      await fs.promises.writeFile(path.join(visit.folder, `skeleton-${id.slice(1)}.json`), body);
+      visit.skeletonsWritten.add(id);
+    }
     const file = path.join(visit.folder, 'record.json');
     await fs.promises.writeFile(`${file}.tmp`, text);
     await fs.promises.rename(`${file}.tmp`, file);
@@ -624,7 +836,12 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
     for (const item of folders) {
       if (!item.isDirectory()) continue;
       const file = path.join(dir, item.name, 'record.json');
-      try { const stat = await fs.promises.stat(file); records.push({ folder: path.join(dir, item.name), at: stat.mtimeMs, bytes: stat.size }); } catch { /* not a record */ }
+      try {
+        const stat = await fs.promises.stat(file);
+        let bytes = 0;
+        for (const name of await fs.promises.readdir(path.join(dir, item.name))) bytes += (await fs.promises.stat(path.join(dir, item.name, name))).size;
+        records.push({ folder: path.join(dir, item.name), at: stat.mtimeMs, bytes });
+      } catch { /* not a record */ }
     }
     records.sort((a, b) => a.at - b.at);
     let total = records.reduce((sum, item) => sum + item.bytes, 0);
@@ -651,7 +868,7 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   // Switched off: what is open ends, and nothing more is read or written.
   function stop() { for (const tabId of [...visits.keys()]) end(tabId, 'switched off'); pendingNames.clear(); }
 
-  return { saw, scanned, did, heard, given, end, sweep, count, flush, stop, open: tabId => visits.get(tabId) || null };
+  return { saw, scanned, skeleton, wantsSkeleton: (tabId, step) => { const visit = visits.get(tabId); return Boolean(enabled() && visit && !visit.ended && visit.steps.includes(step) && !step.skeleton && wantsSkeleton(visit, step)); }, did, heard, given, end, sweep, count, flush, stop, open: tabId => visits.get(tabId) || null };
 }
 
-module.exports = { createRecorder, makeScrub, cleanPath, refusalCode, elementOf, groupRadios, isForm, wayIn, stepPrint, CAPS, KINDS, REFUSALS, DONE, HANDS, LABEL_FROM };
+module.exports = { createRecorder, makeScrub, cleanPath, skeletonOf, stepStrings, inList, lengthStep, LENGTH_STEPS, refusalCode, elementOf, groupRadios, isForm, wayIn, stepPrint, CAPS, KINDS, REFUSALS, DONE, HANDS, LABEL_FROM };

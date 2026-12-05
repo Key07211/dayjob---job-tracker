@@ -800,6 +800,45 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     if (fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox')) fact.noLabel = true;
     return fact;
   }
+  // The elements of the last recordRead, by the refs it gave them (an item's ref, z1 for a drop zone, f1 for a file
+  // field with no ref): the skeleton finds them again by these, without a ref of the reader's own (refFor, marks).
+  let lastRead = new Map();
+  const remember = (key, element) => { if (key && element) lastRead.set(key, new WeakRef(element)); };
+  // ---------- the skeleton (申请页面记录, PR B) ----------
+  // What a skeleton keeps of an element's attributes: how it is built and named, never what it holds (value,
+  // checked, selected), where it points (href, src) or what it runs (on…, style).
+  const KEEP_ATTRIBUTES = new Set(['type', 'role', 'id', 'name', 'for', 'class', 'required', 'disabled', 'multiple', 'accept', 'hidden', 'tabindex',
+    'autocomplete', 'placeholder', 'alt', 'title', 'contenteditable', 'readonly', 'inputmode', 'maxlength', 'data-testid', 'data-test', 'data-qa', 'data-automation-id',
+    // (and those the reader itself goes by: browser-page.cjs)
+    'data-test-id', 'data-cy', 'data-automation', 'data-field', 'data-name', 'data-type', 'data-kind', 'data-uxi-widget-type', 'data-uxi-multiselect-id', 'data-associated-widget']);
+  // How a control stands is an answer (which row is chosen, which box ticked): never kept.
+  const STATE_ATTRIBUTES = new Set(['aria-checked', 'aria-selected', 'aria-pressed', 'aria-current', 'aria-valuenow', 'aria-valuetext', 'aria-activedescendant', 'aria-invalid', 'aria-expanded']);
+  // The words of a class that say how a control stands (a page marks the chosen row with one).
+  const STATE_CLASS = /^(?:is|has)-|(?:^|[-_])(?:un)?(?:checked|selected|active|chosen|current|pressed|focus|focused|focus-visible|hover|filled|empty|valid|invalid|dirty|touched|pristine|on|off|open|opened|closed|expanded|collapsed|value|error|success)$/i;
+  // The rows of a group of choices: whatever tells one row from another only by how it stands is made the same.
+  const ROWISH = '[role="radio"], [role="option"], [role="checkbox"], [role="switch"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="treeitem"], option';
+  const LEFT_OUT = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META', 'BASE', 'HEAD', 'OBJECT', 'EMBED', 'CANVAS', 'VIDEO', 'AUDIO', 'SOURCE', 'TRACK']);
+  // A list of suggestions (what was typed, repeated): a field one types into opens it. Its rows are never kept.
+  function suggestionList(list) {
+    if (!list?.id) return false;
+    const doc = list.getRootNode();
+    return [...(doc.querySelectorAll?.('[aria-controls], [aria-owns]') || [])].some(item => ['aria-controls', 'aria-owns'].some(attribute => String(item.getAttribute(attribute) || '').split(/\s+/).includes(list.id))
+      && (item.tagName === 'INPUT' || /^(list|both)$/.test(item.getAttribute('aria-autocomplete') || '')));
+  }
+  // The box around a node, through shadow hosts and the frame a same-site document is in.
+  const outOf = node => node.parentElement || (node.getRootNode?.() instanceof ShadowRoot ? node.getRootNode().host : null) || node.ownerDocument?.defaultView?.frameElement || null;
+  function chainOf(element) {
+    const chain = [];
+    for (let box = element, depth = 0; box && depth < 400; box = outOf(box), depth += 1) chain.push(box);
+    return chain;
+  }
+  const boxOf = element => {
+    const rect = element.getBoundingClientRect();
+    const offset = frameOffset(element);
+    const view = element.ownerDocument.defaultView;
+    return [rect.left + offset.x + (view?.scrollX || 0), rect.top + offset.y + (view?.scrollY || 0), rect.width, rect.height].map(Math.round);
+  };
+
   function bytesOf(data) {
     const binary = atob(data);
     const bytes = new Uint8Array(binary.length);
@@ -874,12 +913,14 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       const items = [];
       let fresh = 0;
       const take = new Set(Array.isArray(wanted) ? wanted : []);
+      lastRead = new Map();
       let done = 0;
       for (const element of all) {
         if ((done += 1) % 10 === 0 && late()) { cut = 'time'; break; }
         const known = ids.get(element);
         if (wanted && !take.has(known)) continue;
         const item = describe(element, known || `r${(fresh += 1)}`, { mark: false });
+        remember(item.ref, element);
         const fact = factsOf(element, item);
         facts[item.ref] = fact;
         if (!wanted && items.length < max) {
@@ -904,12 +945,14 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         if (used.has(zone)) continue;
         const spot = { ref: null, name: clean(wholeText(zone), 120), about: clean(wholeText(uploadGroup(zone, [...buttons, ...zones])), 300) };
         spots.push(spot);
+        remember(`z${drops.length + 1}`, zone);
         drops.push({ label: spot.name, about: spot.about, shadow: shadowDepth(zone) });
       }
       const files = [];
       for (const root of found) {
         for (const field of root.querySelectorAll('input[type="file"]')) {
           if (files.length >= 12) break;
+          remember(ids.get(field) || `f${files.length + 1}`, field);
           files.push({ ref: ids.get(field) || null, label: name(field), accept: clean(field.getAttribute('accept') || '', 120), multiple: field.multiple === true,
             hidden: !shown(field), shadow: shadowDepth(field), ...(field.ownerDocument !== document ? { frame: 'same site' } : {}) });
         }
@@ -927,6 +970,207 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       }
       if (late()) cut = 'time';
       return { url: location.href, title: document.title, facts, ...(wanted ? {} : { items }), spots, drops, files, humans, headings, ...(cut ? { cut } : {}), ms: ms() };
+    },
+
+    // 申请页面记录, PR B: the skeleton of a step, the smallest part of the page that holds every recorded element
+    // (refs: those of the last recordRead). A tree of { t: tag, a: attributes, k: children, sr: an open shadow root's
+    // children, doc: a same-site frame's body, frame: another site's host, x: words, cut: how many elements were left
+    // out, e: the recorded element's ref } with the layout facts the reader decides on (hide, pos, hand, box) and, on
+    // each recorded element in view, what lies over it (over). Words go to the main process as the page has them;
+    // there the record keeps only those its list already holds (form-records.cjs skeletonOf). Never sent: what a
+    // field holds or shows as its answer, and how a control stands. Nothing on the page is moved, pressed or hidden,
+    // and no ref of the reader's is given.
+    recordSkeleton({ refs = [], max = 3000, budget = 80, overlayMax = 200 } = {}) {
+      const began = performance.now();
+      const ms = () => Math.round((performance.now() - began) * 10) / 10;
+      const recorded = new Map();
+      const lost = [];
+      for (const ref of Array.isArray(refs) ? refs.slice(0, 400) : []) {
+        const element = lastRead.get(ref)?.deref();
+        if (element?.isConnected) recorded.set(element, ref);
+        else lost.push(ref);
+      }
+      if (!recorded.size) return { lost, ms: ms() };
+      // The root: the lowest box that holds them all (never above <body>).
+      const chains = [...recorded.keys()].map(chainOf);
+      const others = chains.slice(1).map(chain => new Set(chain));
+      let root = chains[0].find(box => others.every(chain => chain.has(box))) || document.body;
+      if (root.tagName === 'HTML' || root.nodeType !== 1) root = root.ownerDocument?.body || document.body;
+      // Its path from <body>, as tags, with #shadow where a shadow root is entered and #frame where a frame is.
+      const way = chainOf(root).reverse();
+      const path = way.flatMap((box, at) => {
+        const parent = way[at - 1];
+        const mark = !parent ? [] : box.getRootNode() instanceof ShadowRoot && box.getRootNode().host === parent ? ['#shadow'] : box.ownerDocument !== parent.ownerDocument ? ['#frame'] : [];
+        return [...mark, box.tagName.toLowerCase()];
+      }).filter(tag => tag !== 'html').slice(-16).join('>');
+      // What must stay whatever the caps: the way from the root to each recorded element and to its labels.
+      const named = new Set();
+      const keep = new Set();
+      for (const element of recorded.keys()) {
+        for (const label of element.labels || []) named.add(label);
+        for (const id of String(element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) { const box = byId(element, id); if (box) named.add(box); }
+      }
+      for (const element of [...recorded.keys(), ...named]) for (const box of chainOf(element)) { if (keep.has(box)) break; keep.add(box); if (box === root) break; }
+      // What a field shows as its answer (value(): the choice drawn in or beside a dropdown, an editable box's own
+      // words): such words near it are left out altogether, not even as a length.
+      const answers = [];
+      for (const element of recorded.keys()) {
+        let shows = '';
+        try { shows = value(element) || ''; } catch { /* none */ }
+        if (shows && shows !== '(filled)' && !element.isContentEditable) answers.push({ near: upOf(upOf(element)) || element, words: shows.toLowerCase() });
+      }
+      const editable = node => { for (let box = node.parentElement; box; box = box.parentElement) if (box.isContentEditable) return true; return false; };
+      // (Not the rows of a list or a group of choices: those are its choices, which the list keeps.)
+      // A text is the answer, or a piece of it in whole words ("Prefer not" of "Prefer not to say"), never a word that
+      // only begins the same ("No" of "Note").
+      const part = (whole, text) => { for (let at = whole.indexOf(text); at >= 0; at = whole.indexOf(text, at + 1)) if (!/[\p{L}\p{N}]/u.test(whole[at - 1] || '') && !/[\p{L}\p{N}]/u.test(whole[at + text.length] || '')) return true; return false; };
+      const answer = (text, node) => editable(node) || (!node.parentElement?.closest(ROWISH) && answers.some(item => part(item.words, text.toLowerCase()) && within(item.near, node)));
+      // What lies over each recorded element in view, at the reader's own point (target's: 40 px in, the middle).
+      // Out of view: not looked at (the page is never scrolled for this).
+      const over = new Map();
+      const covers = [];
+      for (const [element, ref] of recorded) {
+        if (!shown(element)) continue;
+        const point = clickable(element);
+        if (!inViewport(point)) { over.set(ref, 'out of view'); continue; }
+        const rect = point.getBoundingClientRect();
+        const x = rect.left + Math.min(rect.width / 2, 40);
+        const y = rect.top + rect.height / 2;
+        const hit = point.getRootNode().elementFromPoint?.(x, y) || point.ownerDocument.elementFromPoint(x, y);
+        if (!hit || reaches(element, point, hit)) { over.set(ref, 'none'); continue; }
+        const found = overlays.kindOver(element, hit, textOf) || { kind: 'other', box: hit };
+        let at = covers.indexOf(found.box);
+        if (at < 0 && covers.length < 4) { covers.push(found.box); at = covers.length - 1; }
+        over.set(ref, at < 0 ? { kind: found.kind } : { kind: found.kind, box: `o${at + 1}` });
+      }
+      const coverOf = new Map(covers.map((box, at) => [box, `o${at + 1}`]));
+      let count = 0;
+      let cut = '';
+      const late = () => performance.now() - began > budget;
+      const sizeOf = node => 1 + (node.querySelectorAll?.('*').length || 0);
+      const round = number => Math.round(number / 20) * 20;
+      function attributes(element) {
+        const kept = {};
+        for (const { name: key, value: said } of element.attributes) {
+          if (STATE_ATTRIBUTES.has(key) || !(KEEP_ATTRIBUTES.has(key) || key.startsWith('aria-'))) continue;
+          if (key === 'class') { const tokens = said.split(/\s+/).filter(token => token && !STATE_CLASS.test(token)).slice(0, 12).map(token => token.slice(0, 40)); if (tokens.length) kept.class = tokens.join(' '); continue; }
+          kept[key] = said.slice(0, 2000);
+        }
+        if (element.hasAttribute('href')) kept.href = true;
+        if (element.hasAttribute('onclick')) kept.onclick = true;
+        return kept;
+      }
+      function facts(element, node) {
+        // (The rows of a native list are drawn by the list, not laid out on the page.)
+        if (element.tagName === 'OPTION' || element.tagName === 'OPTGROUP') return;
+        const view = element.ownerDocument.defaultView;
+        const style = view.getComputedStyle(element);
+        // hide: none (not drawn), or any of hidden, opacity, zero (no size), as the page has them.
+        if (style.display === 'none') node.hide = 'none';
+        else {
+          const ways = [];
+          if (style.visibility === 'hidden') ways.push('hidden');
+          if (style.opacity === '0') ways.push('opacity');
+          if (style.display !== 'contents') { const rect = element.getBoundingClientRect(); if (rect.width < 1 || rect.height < 1) ways.push('zero'); }
+          if (ways.length) node.hide = ways.join(' ');
+        }
+        if (/^(fixed|sticky|absolute)$/.test(style.position)) node.pos = style.position;
+        if (style.cursor === 'pointer') { const up = element.parentElement; if (!up || view.getComputedStyle(up).cursor !== 'pointer') node.hand = true; }
+      }
+      // A row of a group of choices: its own facts stay; inside it nothing tells how it stands (no class, no facts).
+      const plain = node => { delete node.hide; delete node.pos; delete node.hand; if (node.a) { delete node.a.class; delete node.a.tabindex; if (!Object.keys(node.a).length) delete node.a; } for (const child of [...(node.k || []), ...(node.sr || [])]) if (child.t) plain(child); };
+      function rows(list) {
+        const groups = new Map();
+        for (const node of list) if (node.t && node.row) { const key = `${node.t}|${node.a?.role || ''}`; groups.set(key, [...(groups.get(key) || []), node]); }
+        for (const group of groups.values()) {
+          if (group.length < 2) continue;
+          const tokens = group.map(node => String(node.a?.class || '').split(' ').filter(Boolean));
+          const common = tokens[0].filter(token => tokens.every(list => list.includes(token)));
+          const tabs = group.map(node => node.a?.tabindex).filter(item => item !== undefined);
+          const tab = tabs.length ? String(Math.max(...tabs.map(Number).filter(Number.isFinite), -1)) : undefined;
+          for (const node of group) {
+            node.a = node.a || {};
+            if (common.length) node.a.class = common.join(' '); else delete node.a.class;
+            if (tab !== undefined) node.a.tabindex = tab; else delete node.a.tabindex;
+            if (!Object.keys(node.a).length) delete node.a;
+            for (const child of [...(node.k || []), ...(node.sr || [])]) if (child.t) plain(child);
+          }
+        }
+        for (const node of list) delete node.row;
+        return list;
+      }
+      function walk(element, limit, { overlay = false, pressing = false } = {}) {
+        count += 1;
+        const node = { t: element.tagName.toLowerCase().slice(0, 40) };
+        const kept = attributes(element);
+        if (Object.keys(kept).length) node.a = kept;
+        facts(element, node);
+        const ref = recorded.get(element);
+        if (ref) { node.e = ref; node.box = boxOf(element).map(round); if (over.has(ref)) node.over = over.get(ref); }
+        else if (named.has(element)) node.box = boxOf(element).map(round);
+        if (!overlay && coverOf.has(element)) node.o = coverOf.get(element);
+        // A box kept over the page: where it is in the window (what it lies over depends on it).
+        if (node.pos === 'fixed' && !node.box) { const rect = element.getBoundingClientRect(); const offset = frameOffset(element); node.box = [rect.left + offset.x, rect.top + offset.y, rect.width, rect.height].map(round); }
+        if (element.matches(ROWISH) || element.querySelector(':scope > input[type="radio"], :scope > input[type="checkbox"]')) node.row = true;
+        const press = pressing || (overlay && element.matches('button, [role="button"], a[href], input[type="submit"], input[type="button"]'));
+        // A button drawn by an input says its words in its value: those are its label.
+        if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type) && element.value) node.x = clean(element.value, 2000);
+        if (element.tagName === 'IFRAME' || element.tagName === 'FRAME') {
+          let inner = null;
+          try { inner = element.contentDocument; } catch { /* another site */ }
+          if (inner?.body) { node.frame = 'same site'; node.doc = walk(inner.body, limit, { overlay }); }
+          else { try { node.frame = new URL(element.src, location.href).hostname || ''; } catch { node.frame = ''; } }
+          return node;
+        }
+        if (element.namespaceURI === 'http://www.w3.org/2000/svg' || element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') return node;
+        // The rows of a list of suggestions repeat what was typed: none is kept.
+        if (element.matches('[role="listbox"]') && suggestionList(element)) { const inside = sizeOf(element) - 1; if (inside) node.k = [{ cut: inside }]; return node; }
+        const children = holder => {
+          const out = [];
+          let options = 0;
+          for (const child of holder.childNodes) {
+            if (child.nodeType === 3) {
+              const raw = child.textContent;
+              const text = clean(raw, 2000);
+              // The space around words (w: 1 before, 2 after), and a space alone between two elements: what the
+              // reader joins words with.
+              const w = (/^\s/.test(raw) ? 1 : 0) + (/\s$/.test(raw) ? 2 : 0);
+              if (!text) { if (raw && out.length && !out.at(-1).w) out.push({ w: 3 }); continue; }
+              if (!answer(text, child)) out.push({ x: text, ...(press ? { b: 1 } : {}), ...(w ? { w } : {}) });
+              continue;
+            }
+            if (child.nodeType !== 1 || LEFT_OUT.has(child.tagName)) continue;
+            // A native list: its first 10 rows, the rest counted, as in the list.
+            if (element.tagName === 'SELECT' && child.tagName === 'OPTION' && (options += 1) > 10) { const last = out.at(-1); if (last?.cut) last.cut += 1; else out.push({ cut: 1 }); continue; }
+            // The caps: past them, only the way to what is recorded goes on; the rest is counted.
+            if (count >= limit || cut === 'time' || (count % 25 === 0 && late() && (cut = 'time'))) {
+              if (!keep.has(child) || cut === 'time') { if (count >= limit && !cut) cut = 'elements'; out.push({ cut: sizeOf(child) }); continue; }
+            }
+            out.push(walk(child, limit, { overlay, pressing: press }));
+          }
+          return rows(out);
+        };
+        if (element.shadowRoot) { const inner = children(element.shadowRoot); if (inner.length) node.sr = inner; }
+        const light = children(element);
+        if (light.length) node.k = light;
+        return node;
+      }
+      const tree = walk(root, max);
+      delete tree.row;
+      // The boxes over recorded elements that are not inside the root, each with a cap of its own.
+      const kept = [];
+      for (const [box, id] of coverOf) {
+        if (chainOf(box).includes(root)) { kept.push({ id, inTree: true }); continue; }
+        const before = count;
+        count = 0;
+        const own = walk(box, overlayMax, { overlay: true });
+        delete own.row;
+        count = before;
+        const rect = box.getBoundingClientRect();
+        const offset = frameOffset(box);
+        kept.push({ id, box: [rect.left + offset.x, rect.top + offset.y, rect.width, rect.height].map(round), tree: own });
+      }
+      return { path, tree, overlays: kept, lost, ...(cut ? { cut } : {}), elements: count, ms: ms() };
     },
 
     // Where to click. An element the mouse already reaches is left where it is (a list that dropped down may close

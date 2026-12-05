@@ -180,6 +180,22 @@ function installOverlays() {
     return null;
   }
 
+  // 申请页面记录: what kind of thing lies over the element at the point, read only (nothing is pressed or hidden),
+  // and the box that does: the one the page keeps over the rest (fixed or sticky), else the hit itself.
+  function kindOver(element, hit, textOf) {
+    if (!hit) return null;
+    const box = floating(hit) || hit;
+    const cookie = consentBox(hit, textOf) || (backdropOf(hit, textOf) ? anyConsent(element.ownerDocument, textOf) : null);
+    if (cookie && !cookie.contains(element)) return { kind: 'cookie', box };
+    const chat = chatBox(hit);
+    if (chat && !chat.contains(element)) return { kind: 'chat', box: chat };
+    const list = hit.closest?.(LISTS);
+    if (list && !list.contains(element) && !element.contains(list)) return { kind: 'list', box: list };
+    const modal = hit.closest?.(MODAL);
+    if (modal && !modal.contains(element)) return { kind: 'notice', box: modal };
+    return { kind: 'other', box };
+  }
+
   // ---------- out of sight for one click ----------
   const ASIDE = 'data-dayjob-aside';
   function hide(box) {
@@ -254,7 +270,7 @@ function installOverlays() {
     return point.x < 0 || point.y < 0 || point.x > view.innerWidth || point.y > view.innerHeight ? 'window' : null;
   }
 
-  return { consentButton, exitButton, chatCloses, aboutConsent, asksDecision, look, hide, restore, bring, outOfView, scrollers, floating, KNOWN_CONSENT, KNOWN_CHAT };
+  return { consentButton, exitButton, chatCloses, aboutConsent, asksDecision, look, kindOver, hide, restore, bring, outOfView, scrollers, floating, KNOWN_CONSENT, KNOWN_CHAT };
 }
 
 module.exports = { installOverlays, OVERLAYS_SOURCE: installOverlays.toString() };

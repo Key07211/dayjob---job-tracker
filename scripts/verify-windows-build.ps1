@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 # The smoke runs in parts, each in a process and a profile of its own (desktop/main.cjs, --smoke-part): the built-in
 # browser's families, then the app's own steps (language, frame, guide, update, music, JobSpy), which end by closing
 # the window with "keep running" off, so that the app must quit by itself.
-$SmokeParts = @('forms', 'accounts', 'lists', 'assistant', 'schedules', 'app')
+$SmokeParts = @('forms', 'accounts', 'lists', 'assistant', 'schedules', 'records', 'app')
 
 # The build machine's TCP connections by state, on one line: a part that cannot open a local page (ERR_NO_BUFFER_SPACE,
 # seen once on 12-05 in the last part of 18) shows whether the runs before it left the machine short of sockets.

@@ -25,7 +25,7 @@ const smoke = Boolean(smokeOutput);
 // The smoke in parts (scripts/verify-windows-build.ps1): --smoke-part <name> runs one part alone, in the profile
 // beside its own report; without it every part runs in one process, in this order. The families are the built-in
 // browser's (smokeBrowser); app is the rest: language, frame, guide, update, music, JobSpy and closing the window.
-const SMOKE_FAMILIES = ['forms', 'accounts', 'lists', 'assistant', 'schedules'];
+const SMOKE_FAMILIES = ['forms', 'accounts', 'lists', 'assistant', 'schedules', 'records'];
 const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
 if (smokePartArg >= 0 && !['app', ...SMOKE_FAMILIES].includes(smokePart)) {
@@ -642,6 +642,55 @@ const RECORD_FORM_PAGE = `<!doctype html><html lang="en"><head><meta charset="ut
 <script>document.getElementById('r-file').addEventListener('change', event => { const file = event.target.files[0]; if (file) document.getElementById('r-chosen').textContent = file.name + ' Remove'; });</script>
 <button type="submit">Submit application</button>
 </form></body></html>`;
+
+// 申请页面记录, PR B, the gate: one form, served with two sets of answers already in it (v=1, v=2) and filled in with two
+// more by each hand. The skeletons of the two visits must be the same byte for byte: no answer, no state, no value.
+// The rows drawn from divs mark the chosen one by aria-checked, a class (one plain, one hashed) and the roving
+// tabindex; the dropdown draws its choice beside its input as React-Select does; the page also carries planted words
+// in places a skeleton must not take them from (a value, a data attribute, an href, a style, a comment, a script).
+const RECORD_GATE_PAGE = answers => {
+  const a = answers === 2
+    ? { city: 'Elsewhere', sponsor: 'no', shift: 2, shown: 'Prefer not to say', agree: false, note: 'A different and much longer note about the role', token: 'tok-222-planted', given: 'Other Words Here' }
+    : { city: 'Quillhaven North', sponsor: 'yes', shift: 1, shown: 'Male', agree: true, note: 'Zephyrine short note', token: 'tok-111-planted', given: 'Zephyrine Okonkwo-Marsh' };
+  const row = (n, words) => `<div role="radio" class="shift-row${a.shift === n ? ' is-on x9qa' : ''}" aria-checked="${a.shift === n}" tabindex="${a.shift === n ? 0 : -1}">${words}</div>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Gate Co</title><style>
+.sel{display:flex;width:320px;height:36px;border:1px solid #888}.sel-value{position:absolute;padding:8px}.sel input{width:300px;height:30px;border:0;opacity:1}
+#g-note{display:block;width:420px;height:60px;overflow:auto;border:1px solid #888}.chat{position:fixed;right:8px;bottom:8px;width:200px;height:60px;background:#eef}
+.shift-row{display:inline-block;padding:6px 10px;border:1px solid #888}</style></head><body>
+<!-- planted: zephyrine.planted@example.net -->
+<script type="application/json" id="g-profile">{"firstName":"Zephyrine","email":"zephyrine.planted@example.net","city":"Quillhaven"}</script>
+<p>Signed in as zephyrine.planted@example.net · <a href="mailto:zephyrine.planted@example.net">Email us</a></p>
+<h1>Your application</h1>
+<form action="/applied" method="get" data-email="zephyrine.planted@example.net" style="background:url(&quot;Quillhaven&quot;)">
+<input type="hidden" name="token" value="${a.token}">
+<p><label for="zephyrine-name">Full name</label> <input id="zephyrine-name" class="zephyrine-box" name="fullname" value="${a.given}"></p>
+<p><label for="g-city">Current city</label> <select id="g-city" name="city"><option value="">Choose…</option>${['Quillhaven North', 'Elsewhere', 'Somewhere Else'].map(city => `<option${a.city === city ? ' selected' : ''}>${city}</option>`).join('')}</select></p>
+<fieldset><legend>Will you need sponsorship?</legend>
+<label><input type="radio" name="sponsor" value="yes"${a.sponsor === 'yes' ? ' checked' : ''}> Yes</label> <label><input type="radio" name="sponsor" value="no"${a.sponsor === 'no' ? ' checked' : ''}> No</label></fieldset>
+<p id="g-shift-label">Preferred shift</p><div role="radiogroup" aria-labelledby="g-shift-label">${row(1, 'Days')} ${row(2, 'Nights')}</div>
+<p><span id="g-gender-label">Gender</span></p>
+<div class="sel"><div class="sel-value">${a.shown}</div><input id="g-gender" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="g-gender-label" autocomplete="off"></div>
+<p><label><input type="checkbox" name="agree"${a.agree ? ' checked' : ''}> I agree to be contacted</label></p>
+<p><span id="g-note-label">A note for the team</span></p><div id="g-note" contenteditable="true" role="textbox" aria-labelledby="g-note-label">${a.note}</div>
+<p><label for="g-file">Resume</label> <input id="g-file" name="resume" type="file"></p>
+<button type="submit">Submit application</button>
+</form>
+<div class="chat" role="complementary">Hi Zephyrine, need help?</div>
+</body></html>`;
+};
+
+// 申请页面记录, PR B: a form with a cookie banner over its first field (OneTrust's own box), a frame of the same site
+// with fields in it, and another site's frame: the fixture that shows what lies over a field, and frames kept.
+const RECORD_FRAME_PAGE = port => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Frame Co</title><style>
+body{margin:0;font:16px sans-serif}form{padding:20px}#onetrust-banner-sdk{position:fixed;left:0;right:0;top:0;height:120px;padding:12px;background:#fff;border-bottom:1px solid #ccc;z-index:11}</style></head><body>
+<form action="/applied" method="get"><h1>Contact details</h1>
+<p><label for="c-first">First name</label> <input id="c-first" name="first" required></p>
+<p style="margin-top:80px"><label for="c-email">Email</label> <input id="c-email" name="email" type="email"></p>
+<iframe title="More questions" style="width:520px;height:110px;border:0" srcdoc="&lt;p&gt;&lt;label for=years&gt;Years of experience&lt;/label&gt; &lt;input id=years name=years type=number&gt;&lt;/p&gt;&lt;p&gt;&lt;label for=phone&gt;Phone&lt;/label&gt; &lt;input id=phone name=phone type=tel&gt;&lt;/p&gt;"></iframe>
+<iframe title="Scheduler" src="http://other-site.localhost:${port}/blank" width="300" height="80"></iframe>
+<p><button type="submit">Next</button></p></form>
+<div id="onetrust-banner-sdk" role="region" aria-label="Cookie consent"><p>We use cookies to make this site work.</p><button type="button">Accept all</button> <button type="button">Reject all</button></div>
+</body></html>`;
 
 const CHOICE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Questions · Smoke Co</title><style>
 fieldset{border:0;margin:14px 0;padding:0}.opt{position:relative;display:block;width:260px;padding:10px 14px;margin:6px 0;border:1px solid #888;border-radius:8px}
@@ -1450,6 +1499,8 @@ async function until(check, ms) {
 }
 
 async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
+  // 申请页面记录, PR B: the pages built again from fixtures, by their address under /replay/.
+  const replayPages = new Map();
   const escape = value => String(value ?? '').replace(/[<>&"]/g, character => `&#${character.charCodeAt(0)};`);
   const embed = http.createServer((request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -1504,6 +1555,11 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     if (url.pathname === '/apply') return response.end(APPLY_PAGE(embed.address().port));
     if (url.pathname === '/choices') return response.end(CHOICE_PAGE);
     if (url.pathname === '/record-form') return response.end(RECORD_FORM_PAGE);
+    if (url.pathname === '/record-frames') return response.end(RECORD_FRAME_PAGE(site.address().port));
+    if (url.pathname === '/record-gate') return response.end(RECORD_GATE_PAGE(Number(url.searchParams.get('v')) === 2 ? 2 : 1));
+    // 申请页面记录, PR B: a step of a fixture built again (desktop/form-replay.cjs).
+    if (url.pathname.startsWith('/replay/')) return response.end(replayPages.get(url.pathname.slice('/replay/'.length)) || 'none');
+    if (url.pathname === '/blank') return response.end('<!doctype html><title>Other site</title><p>Another site</p>');
     if (url.pathname === '/marked-hidden') return response.end(MARKED_HIDDEN_PAGE);
     if (url.pathname === '/widgets') return response.end(WIDGET_PAGE);
     if (url.pathname === '/workday') return response.end(WORKDAY_PAGE);
@@ -1548,7 +1604,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   const call = async (action, body) => {
     const response = await post(action, body);
     const value = await response.json();
-    if (!response.ok) throw new Error(`${action}: ${value.error}`);
+    // (An address that would not open is named: which page, by its path, the stand-ins' own.)
+    if (!response.ok) throw new Error(`${action}${body?.url ? ` ${new URL(body.url).pathname}` : ''}: ${value.error}`);
     return value;
   };
   const steps = {};
@@ -2105,7 +2162,9 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       steps.formRecordWorkday = Boolean(workday) && workday.steps[0].elements.some(item => item.kind === 'list that opens') || String(workday && JSON.stringify(workday.steps[0]?.elements?.map(item => item.kind)));
       const times = browser.formRecordTimes();
       const median = list => { const sorted = [...list].sort((a, b) => a - b); return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null; };
-      steps.formRecordTimes = { readings: times.main.length, pageMedianMs: median(times.page), pageWorstMs: Math.max(0, ...times.page), mainMedianMs: median(times.main), mainWorstMs: Math.max(0, ...times.main) };
+      steps.formRecordTimes = { readings: times.main.length, pageMedianMs: median(times.page), pageWorstMs: Math.max(0, ...times.page), mainMedianMs: median(times.main), mainWorstMs: Math.max(0, ...times.main),
+        skeletons: times.skeletonPage.length, skeletonPageMedianMs: median(times.skeletonPage), skeletonPageWorstMs: Math.max(0, ...times.skeletonPage),
+        skeletonMainMedianMs: median(times.skeletonMain), skeletonMainWorstMs: Math.max(0, ...times.skeletonMain) };
       browser.command('closeAll');
     }
   }
@@ -3410,7 +3469,178 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     }
   }
 
-  const parts = { forms: formsSteps, accounts: accountsSteps, lists: listsSteps, assistant: assistantSteps, schedules: schedulesSteps };
+  // ── family: records ── 申请页面记录, PR B: pages built again from the skeletons of fixtures are read as they were
+  // recorded (the elements, the upload place, what lies over a field), and one form filled in twice by each hand with
+  // other answers gives the same skeleton byte for byte, and the same list.
+  async function recordsSteps() {
+    const { pageOf } = require('./form-replay.cjs');
+    const send = (route, method, body) => fetch(`${origin}${route}`, { method, body: JSON.stringify(body || {}), headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } });
+    const root = path.join(dataDir, 'form-records');
+    const folders = () => (fs.existsSync(root) ? fs.readdirSync(root) : []);
+    const recordIn = name => { try { return { name, ...JSON.parse(fs.readFileSync(path.join(root, name, 'record.json'), 'utf8')) }; } catch { return null; } };
+    const skeletonsIn = name => fs.readdirSync(path.join(root, name)).filter(file => file.startsWith('skeleton-')).sort().map(file => fs.readFileSync(path.join(root, name, file), 'utf8'));
+    // The record a visit made, once its first step has its skeleton (or says why it has none).
+    const madeSince = async (before, ms = 12000) => {
+      let made = null;
+      await until(async () => {
+        await browser.flushFormRecords();
+        made = folders().filter(name => !before.has(name)).map(recordIn).filter(Boolean).find(item => item.steps.some(step => step.skeleton)) || null;
+        return Boolean(made);
+      }, ms);
+      return made;
+    };
+    const planted = { ...smokeApplicant, firstName: 'Zephyrine', lastName: 'Okonkwo-Marsh', email: 'zephyrine.planted@example.net', city: 'Quillhaven' };
+    service.repo.updateSettings({ applicant: planted });
+    browser.setFormRecords(true);
+    browser.command('closeAll');
+    const resumeWords = `Smoke Tester\nData analyst: SQL, Python, dashboards and experiments.\n${'Built weekly reporting for the growth team and kept it running. '.repeat(4)}`;
+    const resume = await (await send('/api/resumes', 'POST', { name: 'Smoke Resume.txt', mime: 'text/plain', data: Buffer.from(resumeWords).toString('base64') })).json();
+    try {
+      // The page the frames and the cookie banner fixture was made from, read once (its record is in this run's
+      // output, for scripts/anonymise-record.mjs).
+      {
+        const before = new Set(folders());
+        await call('open', { url: `${base}/record-frames` });
+        await call('read');
+        await madeSince(before, 8000);
+        browser.command('closeAll');
+      }
+      // The fixtures (desktop/form-record-fixtures, in every build): each step with a skeleton is built again, opened
+      // and read; its new record must list what the fixture lists (kind, label, required), place a resume where the
+      // fixture's says it goes, and see the same thing over a field.
+      const fixtureDir = path.join(__dirname, 'form-record-fixtures');
+      const fixtures = (fs.existsSync(fixtureDir) ? fs.readdirSync(fixtureDir) : []).filter(name => name.endsWith('.json')).sort()
+        .map(name => ({ name: name.replace(/\.json$/, ''), ...JSON.parse(fs.readFileSync(path.join(fixtureDir, name), 'utf8')) }));
+      const port = site.address().port;
+      // (A control whose words a skeleton keeps only as a length is built again with words of that length, which may
+      // make the reader list one it left out: a toggle button named "Toggle flyout". Those are not counted.)
+      const shape = list => list.filter(item => !item.autofillOnly && !/^lorem ipsum/.test(item.label || '')).map(item => `${item.kind}|${item.label || ''}|${item.required ? 'required' : ''}`).sort().join('\n');
+      const misses = [];
+      const times = [];
+      let replayed = 0;
+      let uploads = 0;
+      let overs = 0;
+      for (const fixture of fixtures) {
+        for (let step of fixture.record.steps) {
+          const skeleton = fixture.skeletons?.[step.skeleton];
+          if (!skeleton) continue;
+          // (Only the elements the skeleton holds: one the page had redrawn by the time it was built is not in it.)
+          const held = new Set();
+          const hold = node => { if (!node || typeof node !== 'object') return; if (node.e) held.add(node.e); for (const child of [...(node.k || []), ...(node.sr || [])]) hold(child); hold(node.doc); };
+          hold(skeleton.tree);
+          for (const item of skeleton.overlays || []) hold(item.tree);
+          step = { ...step, elements: step.elements.filter(item => held.has(item.ref) || item.autofillOnly || ['drop zone', 'human check'].includes(item.kind)) };
+          const key = `${fixture.name}-${step.n}`;
+          replayPages.set(key, pageOf(skeleton, { title: step.title || 'Replay', otherSite: host => `http://other-site.localhost:${port}/blank#${encodeURIComponent(host)}` }));
+          const before = new Set(folders());
+          const began = Date.now();
+          await call('open', { url: `${base}/replay/${key}` });
+          await call('read');
+          const made = await madeSince(before);
+          times.push(Date.now() - began);
+          replayed += 1;
+          const got = made?.steps.find(item => !item.wayInOnly && item.elements?.length);
+          if (!got || shape(got.elements) !== shape(step.elements)) {
+            const want = shape(step.elements).split('\n');
+            const have = got ? shape(got.elements).split('\n') : [];
+            misses.push(`${key} read: ${got ? `missing ${JSON.stringify(want.filter(line => !have.includes(line)))} extra ${JSON.stringify(have.filter(line => !want.includes(line)))}` : 'no record'}`);
+            browser.command('closeAll');
+            continue;
+          }
+          // (Where nothing lay over a field depends on the whole layout, which a skeleton does not keep: only what did
+          // lie over one is looked for again.)
+          for (const element of step.elements.filter(item => item.over && !['none', 'out of view'].includes(item.over))) {
+            const same = got.elements.find(item => item.kind === element.kind && item.label === element.label);
+            overs += 1;
+            if (same?.over !== element.over) misses.push(`${key} over ${element.label}: ${same?.over} not ${element.over}`);
+          }
+          // The place 自动填写's file chooser takes for each kind of file, on the page built again: the element the
+          // record names (by its place in the list).
+          for (const element of step.elements.filter(item => item.file?.takenFor)) {
+            uploads += 1;
+            const at = step.elements.indexOf(element);
+            const same = got.elements[at];
+            if (same?.file?.takenFor !== element.file.takenFor || same.kind !== element.kind) misses.push(`${key} upload: ${element.file.takenFor} at ${element.kind} “${element.label}”, built again: ${JSON.stringify(got.elements.filter(item => item.file?.takenFor).map(item => [item.kind, item.label, item.file.takenFor]))}`);
+          }
+          browser.command('closeAll');
+        }
+      }
+      steps.recordsReplayRead = replayed >= 4 && !misses.some(miss => / read: /.test(miss)) || misses.join(' | ') || `replayed ${replayed}`;
+      steps.recordsReplayUpload = uploads >= 1 && !misses.some(miss => / upload: /.test(miss)) || misses.filter(miss => / upload: /.test(miss)).join(' | ') || `uploads ${uploads}`;
+      steps.recordsReplayOver = overs >= 1 && !misses.some(miss => / over /.test(miss)) || misses.filter(miss => / over /.test(miss)).join(' | ') || `overs ${overs}`;
+      const sorted = [...times].sort((a, b) => a - b);
+      steps.recordsReplayTimes = { pages: times.length, medianMs: sorted[Math.floor(sorted.length / 2)] ?? null, worstMs: sorted.at(-1) ?? null };
+
+      // The gate: the same form, served with other answers in it and given other ones by each hand.
+      const gate = v => `${base}/record-gate?v=${v}`;
+      const visit = async (hand, v) => {
+        const before = new Set(folders());
+        if (hand === 'claude') {
+          await call('open', { url: gate(v) });
+          const read = await call('read');
+          const ref = label => read.elements.find(item => item.name === label)?.ref;
+          await call('type', { ref: ref('Full name'), text: v === 1 ? 'Somebody Else Entirely' : 'Nobody' }).catch(() => null);
+          await post('select', { ref: ref('Current city'), option: v === 1 ? 'Somewhere Else' : 'Quillhaven North' });
+        } else if (hand === 'assistant') {
+          await browser.agent('open', { url: gate(v) }, byAssistant);
+          const read = await browser.agent('read', {}, byAssistant);
+          const ref = label => read.elements.find(item => item.name === label)?.ref;
+          await browser.agent('type', { ref: ref('Full name'), text: v === 1 ? 'Third Person' : 'A Fourth' }, byAssistant).catch(() => null);
+          await browser.agent('click', { ref: read.elements.find(item => item.name === (v === 1 ? 'Nights' : 'Days'))?.ref }, byAssistant).catch(() => null);
+        } else if (hand === 'autofill') {
+          await call('open', { url: gate(v) });
+          await browser.autofill({ resume: v === 1 ? 'none' : 'auto' }).catch(() => null);
+        } else {
+          browser.show(gate(v));
+          await until(() => Boolean(pageAt(gate(v))) && !pageAt(gate(v)).isLoading(), 8000);
+          const page = pageAt(gate(v));
+          await page.executeJavaScript("document.getElementById('zephyrine-name').focus(); document.getElementById('zephyrine-name').select(); true");
+          page.focus();
+          await page.insertText(v === 1 ? 'Typed by hand' : 'Something else typed by a hand');
+        }
+        const made = await madeSince(before, hand === 'user' ? 20000 : 12000);
+        browser.command('closeAll');
+        return made;
+      };
+      const gateMiss = [];
+      const gateFolders = [];
+      for (const hand of ['claude', 'assistant', 'autofill', 'user']) {
+        const one = await visit(hand, 1);
+        const two = await visit(hand, 2);
+        if (!one || !two) { gateMiss.push(`${hand}: ${one ? '' : 'no first record'} ${two ? '' : 'no second record'}`); continue; }
+        gateFolders.push(one.name, two.name);
+        const list = record => JSON.stringify(record.steps.map(({ ms, actions, ...step }) => step));
+        const skeletonsOne = skeletonsIn(one.name);
+        const skeletonsTwo = skeletonsIn(two.name);
+        if (!skeletonsOne.length) gateMiss.push(`${hand}: no skeleton (${one.steps.map(step => step.skeleton).join(',')})`);
+        else if (skeletonsOne.join('\n') !== skeletonsTwo.join('\n')) {
+          const [a, b] = [skeletonsOne.join('\n'), skeletonsTwo.join('\n')];
+          let at = 0;
+          while (at < a.length && a[at] === b[at]) at += 1;
+          gateMiss.push(`${hand}: skeletons differ at ${at}: …${a.slice(Math.max(0, at - 80), at + 60)} | …${b.slice(Math.max(0, at - 80), at + 60)}`);
+        }
+        if (list(one) !== list(two)) {
+          const [a, b] = [list(one), list(two)];
+          let at = 0;
+          while (at < a.length && a[at] === b[at]) at += 1;
+          gateMiss.push(`${hand}: lists differ at ${at}: …${a.slice(Math.max(0, at - 120), at + 80)} | …${b.slice(Math.max(0, at - 120), at + 80)}`);
+        }
+      }
+      steps.recordsGate = gateMiss.length === 0 || gateMiss.join(' || ');
+      // And nothing planted on the page or given by a hand is in any file of those records.
+      const words = ['Zephyrine', 'Okonkwo', 'zephyrine.planted', 'Quillhaven', 'tok-111', 'tok-222', 'planted', 'Male', 'Prefer not to say', 'longer note', 'short note',
+        'Somebody Else', 'Nobody', 'Third Person', 'A Fourth', 'Typed by hand', 'typed by a hand', 'Other Words Here', 'Smoke Resume', 'mailto'];
+      let bytes = '';
+      for (const name of gateFolders) for (const file of fs.readdirSync(path.join(root, name))) bytes += fs.readFileSync(path.join(root, name, file), 'utf8');
+      const leaked = words.filter(word => new RegExp(`(?<![\\p{L}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'iu').test(bytes));
+      steps.recordsGatePrivate = gateFolders.length === 8 && leaked.length === 0 || `leaked: ${leaked.join(', ')} (${gateFolders.length} records)`;
+    } finally {
+      await send(`/api/resumes/${resume.id}`, 'DELETE');
+      browser.command('closeAll');
+    }
+  }
+
+  const parts = { forms: formsSteps, accounts: accountsSteps, lists: listsSteps, assistant: assistantSteps, schedules: schedulesSteps, records: recordsSteps };
   try {
     for (const name of families) {
       const begun = Date.now();
@@ -3430,6 +3660,9 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   } finally {
     site.close();
     embed.close();
+    // 申请页面记录: the records the run made of the stand-in pages, beside its report (scripts/anonymise-record.mjs
+    // makes the fixtures of desktop/form-record-fixtures from them).
+    try { fs.cpSync(path.join(dataDir, 'form-records'), `${smokeOutput.replace(/\.json$/i, '')}-form-records`, { recursive: true }); } catch { /* none */ }
   }
   steps.ok = !steps.error && families.every(name => SMOKE_REQUIRED[name].every(step => steps[step] === true));
   return steps;
@@ -3484,6 +3717,7 @@ const SMOKE_REQUIRED = {
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
   ],
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant'],
+  records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGatePrivate'],
 };
 
 // The installed app finds a "9.9.9" release on a local feed (the installer
