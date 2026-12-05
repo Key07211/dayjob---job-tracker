@@ -629,11 +629,14 @@ if (kind === 'zone') { document.getElementById('browse').remove(); document.getE
 // Two answers already given, one set in Claude's tab and another in the user's (?by=hand): chips with a "Remove …"
 // button each (React-Select's way), and a select2 box named by the choice it shows. The list must be the same in both.
 // Also: a switch that writes On or Off, rows where only the chosen one says "Selected" out of sight, a dropdown drawn
-// as a plain box with a dropdown class, bootstrap-select, and a file already given shown by its name.
+// as a plain box with a dropdown class, bootstrap-select, a file already given shown by its name, and Yes / No
+// buttons whose chosen one is marked by a class ("selected", "is-selected", "active").
 const RECORD_ANSWERS = {
-  claude: { skills: ['Saffron Cartography', 'Juniper Weaving'], nation: 'Peru', on: true, place: 0, notice: 1, file: 'Saffron_letter_v3.pdf' },
-  hand: { skills: ['Moss Telemetry'], nation: 'Canada', on: false, place: 1, notice: 2, file: 'Juniper motivation draft.docx' },
+  claude: { skills: ['Saffron Cartography', 'Juniper Weaving'], nation: 'Peru', on: true, place: 0, notice: 1, file: 'Saffron_letter_v3.pdf', picks: [0, 1, 0] },
+  hand: { skills: ['Moss Telemetry'], nation: 'Canada', on: false, place: 1, notice: 2, file: 'Juniper motivation draft.docx', picks: [1, 0, 1] },
 };
+// Yes / No questions drawn as two buttons, the chosen one marked by its class only (a class that holds "select").
+const CHOSEN_BUTTONS = [['Willing to relocate?', 'selected'], ['Open to travel?', 'is-selected'], ['Available to start now?', 'active']];
 const NOTICES = ['', 'Two weeks', 'One calendar month or longer than that', 'None'];
 const RECORD_FORM_PAGE = answers => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Record Co</title></head><body>
 <h1>Signed in as zephyrine.planted@example.net</h1><h2>Your application</h2>
@@ -654,6 +657,7 @@ const RECORD_FORM_PAGE = answers => `<!doctype html><html lang="en"><head><meta 
 <p id="r-place-label">Where do you want to work?</p><div role="radiogroup" aria-labelledby="r-place-label">${['Remote', 'Office'].map((words, at) => `<div role="radio" aria-checked="${answers.place === at}" tabindex="${answers.place === at ? 0 : -1}" class="place"><span>${words}</span>${answers.place === at ? '<span style="position:absolute;opacity:0">Selected</span>' : ''}</div>`).join('')}</div>
 <p id="r-state-label">Country of residence</p><div class="dropdown"><div role="button" tabindex="0" class="dropdown-toggle" style="cursor:pointer">${answers.nation}</div></div>
 <div class="form-group"><label for="r-notice">Notice period</label><div class="dropdown bootstrap-select"><select id="r-notice" class="selectpicker" tabindex="-98" style="position:absolute;opacity:0;width:1px;height:1px">${NOTICES.map((c, at) => `<option${at === answers.notice ? ' selected' : ''}>${c || 'Choose…'}</option>`).join('')}</select><button type="button" class="btn dropdown-toggle btn-light" data-toggle="dropdown" role="combobox" aria-owns="bs-select-1" aria-haspopup="listbox" aria-expanded="false" title="${NOTICES[answers.notice]}"><div class="filter-option"><div class="filter-option-inner"><div class="filter-option-inner-inner">${NOTICES[answers.notice]}</div></div></div></button></div></div>
+${CHOSEN_BUTTONS.map(([question, chosen], at) => `<p id="r-yn-${at}">${question}</p><div class="btn-group" role="group" aria-labelledby="r-yn-${at}">${['Yes', 'No'].map((words, pick) => `<button type="button" class="btn choice${answers.picks[at] === pick ? ` ${chosen}` : ''}">${words}</button>`).join('')}</div>`).join('')}
 <div class="upload"><p>Cover letter</p><div class="file-row"><span class="file-name">${answers.file}</span><button type="button" aria-label="Remove ${answers.file}">×</button></div></div>
 <script>document.getElementById('r-file').addEventListener('change', event => { const file = event.target.files[0]; if (file) document.getElementById('r-chosen').textContent = file.name + ' Remove'; });</script>
 <button type="submit">Submit application</button>
@@ -2234,6 +2238,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const handList = listOf(byHand);
       steps.formRecordsSameList = ownList.length > 0 && JSON.stringify(ownList) === JSON.stringify(handList)
         && ownList.some(([kind, label]) => kind === 'list that opens' && label === 'Skills') && ownList.some(([kind, label, from]) => label === 'Nationality' && from === 'text beside it')
+        && ['Yes', 'No'].every(words => ownList.filter(([kind, label]) => kind === 'button' && label === words).length === CHOSEN_BUTTONS.length)
         || JSON.stringify({ own: ownList, hand: handList });
       // Labels the rules above must not take (a button's own words, a send button beside a dropdown, a label element).
       const beforeLabels = new Set(folders());

@@ -865,7 +865,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     return words && words !== name(element) ? words : '';
   }
   // A button drawn as a dropdown with no sign of one but its class ("dropdown-toggle"): named by its choice.
-  const LIST_CLASS = /dropdown|select|combo|picker/i;
+  // "select" counts only as a word of its own or in a compound that names a dropdown, never in "selected",
+  // "is-selected", "deselect" or "selection": those mark a chosen button, which keeps its words.
+  const LIST_CLASS = /dropdown|combo|picker|(?<![a-z])select(?![a-z])|select(box|menu|trigger|toggle|control|field|button)/i;
   const listByClass = element => element.matches('button, [role="button"]') && !movesOn(element)
     && String(element.getAttribute('class') || '').split(/\s+/).some(token => LIST_CLASS.test(token));
   // A control named by its own choice (its label is dropped, form-records.cjs elementOf): it shows its answer.
