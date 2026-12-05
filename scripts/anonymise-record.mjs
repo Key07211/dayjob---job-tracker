@@ -8,6 +8,7 @@
 //   node scripts/anonymise-record.mjs <record folder> <fixture.json> [--also "Acme, ACME Corp"] [--name workday]
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const PLAIN = new Set([
   'www', 'jobs', 'job', 'careers', 'career', 'apply', 'applications', 'boards', 'job-boards', 'hire', 'hiring', 'talent', 'recruiting', 'recruit', 'work',
@@ -112,7 +113,8 @@ export function textsOf(fixture) {
   return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 }
 
-if (import.meta.url === `file://${path.resolve(process.argv[1] || '')}`) {
+// Run as a script (on Windows too, where a path is no file:// URL as it stands).
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const option = key => { const at = args.indexOf(key); if (at < 0) return null; const value = args[at + 1]; args.splice(at, 2); return value; };
   const also = (option('--also') || '').split(',').filter(Boolean);

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import records from '../desktop/form-records.cjs';
 import replay from '../desktop/form-replay.cjs';
 import autofill from '../desktop/autofill.cjs';
@@ -186,7 +187,8 @@ test('the anonymiser: hosts and the company go, a Handshake or sign-in record is
   assert.equal(anonymise(write('handshake', { host: 'app.joinhandshake.com', steps: [step()] })).refused, 2);
   assert.equal(anonymise(write('signin', { host: 'careers.acme.com', steps: [step({ signIn: true })] })).refused, 3);
   // The script itself: exit codes and the texts it prints.
-  const script = new URL('../scripts/anonymise-record.mjs', import.meta.url).pathname;
+  // (A path of this system's own: on Windows a URL's pathname is /D:/….)
+  const script = fileURLToPath(new URL('../scripts/anonymise-record.mjs', import.meta.url));
   const out = path.join(dir, 'out.json');
   const run = spawnSync(process.execPath, [script, path.join(dir, 'careers'), out], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
