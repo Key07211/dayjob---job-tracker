@@ -789,7 +789,7 @@ function SourceQuota({ value, onChange, sites, searches }) {
   );
 }
 
-export function SettingsView({ boot, reload, update, focus }) {
+export function SettingsView({ boot, reload, update, focus, focusAt = 0 }) {
   const { t } = useI18n();
   const settings = boot.settings;
   const [form, setForm] = useState({ scheduleEnabled: settings.schedule.enabled, time: settings.schedule.time,
@@ -898,7 +898,7 @@ export function SettingsView({ boot, reload, update, focus }) {
       <ApiKeys boot={boot} reload={reload} />
       <Spend boot={boot} reload={reload} focused={focus === 'api-spend'} />
       <ClaudeConnection />
-      <AssistantSettings hasKey={boot.settings.ai.hasApiKey} focus={focus} />
+      <AssistantSettings hasKey={boot.settings.ai.hasApiKey} focus={focus} focusAt={focusAt} />
       <PasswordVault />
       <BrowserData />
       <Background boot={boot} reload={reload} />

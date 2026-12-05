@@ -123,7 +123,10 @@ function App() {
   // A job or application picked on Home or in the browser, for its view to
   // open with; any other way of changing views clears it. "browser" shows the
   // browser: in the page's place, unless it is at the side.
+  // focus: what openItem pointed at ({ view, id, at }); at counts each pointing, so that pointing at the same thing
+  // again (a folded box) still opens it, without the page being made again.
   const [focus, setFocus] = useState(null);
+  const pointings = useRef(0);
   // Going to a page while the assistant has the whole one: the page comes forward and the chat docks at the side.
   const dockAssistant = () => { if (assistant.get().form === 'full') assistant.setForm('side'); };
   // The browser shares the page's place (panes.js, tight): it is a page of its own, or at the side with no room.
@@ -146,7 +149,8 @@ function App() {
   }, [showBrowser]);
   const openItem = useCallback((target, id) => {
     if (target === 'browser') { showBrowser(); return; }
-    setFocus({ view: target, id });
+    pointings.current += 1;
+    setFocus({ view: target, id, at: pointings.current });
     setView(target);
     setBrowserFolded(true);
     dockAssistant();
@@ -428,6 +432,7 @@ function App() {
   const badges = { feed: stats.newPostings, saved: stats.savedPostings, applications: openApplications, browser: browser?.approval ? '!' : folded && browserPages ? browserPages : null };
   const shared = { boot, reload, setView: goTo, dataVersion, refreshStatus: async () => setStatus(await api('/api/status')), runStarted };
   const focusFor = target => (focus?.view === target ? focus.id : null);
+  const focusAt = target => (focus?.view === target ? focus.at : 0);
   const assistantForm = assistantFull ? 'full' : assistantOpen ? 'side' : 'closed';
   // A question from the assistant waits for the user (several can, one for each application it works on).
   const asking = (browser?.approvals || (browser?.approval ? [browser.approval] : [])).some(item => item.by === 'assistant');
@@ -523,8 +528,8 @@ function App() {
               {view === 'applications' ? <ApplicationsView key={`applications-${focusFor('applications')}`} focus={focusFor('applications')} {...shared} /> : null}
               {view === 'searches' ? <SearchesView {...shared} status={status} /> : null}
               {view === 'schedules' ? <SchedulesView {...shared} /> : null}
-              {view === 'resume' ? <ResumeView key={`resume-${focusFor('resume')}`} focus={focusFor('resume')} {...shared} status={status} openItem={openItem} /> : null}
-              {view === 'settings' ? <SettingsView key={`settings-${focusFor('settings')}`} focus={focusFor('settings')} {...shared} update={update} /> : null}
+              {view === 'resume' ? <ResumeView key={`resume-${focusFor('resume')}`} focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} status={status} openItem={openItem} /> : null}
+              {view === 'settings' ? <SettingsView key={`settings-${focusFor('settings')}`} focus={focusFor('settings')} focusAt={focusAt('settings')} {...shared} update={update} /> : null}
             </>
           )}
         </div>

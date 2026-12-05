@@ -1144,3 +1144,18 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .schedule-form .scope-picks .field-label { width: 100%; font-size: 13px; color: var(--muted); }
 .schedule-form .rule-preview { margin: 8px 0 0; }
 .schedule-form .scope-picks .check-line { margin-top: 0; }
+
+/* Folding boxes of the long sections (Fold.jsx): the heading is one button across the row; folded, the card is that
+   row alone. The summary gives way first in a narrow column, never the chevron. */
+.fold-head { gap: 4px; }
+.fold-head .fold-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 2px 0; margin: 0; border: 0; background: none; color: inherit;
+  font: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+.fold-head .fold-toggle:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+.fold-head .fold-title { display: flex; align-items: center; gap: 8px; flex: none; }
+.fold-head .fold-summary { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--muted); }
+.fold-head .fold-summary.held { color: var(--orange); }
+.fold-head .fold-chev { flex: none; margin-left: auto; color: var(--muted); }
+.fold-head .fold-toggle:hover .fold-chev { color: inherit; }
+.fold-body { display: flex; flex-direction: column; gap: 12px; }
+.fold-body.unfold { animation: form-in 390ms cubic-bezier(.2, .8, .2, 1) both; transform-origin: top; }
+@media (prefers-reduced-motion: reduce) { .fold-body.unfold { animation: none; } }
