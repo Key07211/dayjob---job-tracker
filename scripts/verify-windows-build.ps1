@@ -19,7 +19,18 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 # The smoke runs in parts, each in a process and a profile of its own (desktop/main.cjs, --smoke-part): the built-in
 # browser's families, then the app's own steps (language, frame, guide, update, music, JobSpy), which end by closing
 # the window with "keep running" off, so that the app must quit by itself.
-$SmokeParts = @('forms', 'accounts', 'lists', 'assistant', 'schedules', 'app')
+$SmokeParts = @('forms', 'accounts', 'lists', 'assistant', 'schedules', 'records', 'app')
+
+# The build machine's TCP connections by state, on one line: a part that cannot open a local page (ERR_NO_BUFFER_SPACE,
+# seen once on 12-05 in the last part of 18) shows whether the runs before it left the machine short of sockets.
+function Write-TcpState([string]$Label) {
+  try {
+    $all = @(Get-NetTCPConnection -ErrorAction Stop)
+    $byState = ($all | Group-Object { [string]$_.State } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+    $loopback = @($all | Where-Object { [string]$_.State -eq 'TimeWait' -and @('127.0.0.1', '::1') -contains [string]$_.RemoteAddress }).Count
+    Write-Output "$Label tcp: total=$($all.Count) $byState (TimeWait to loopback=$loopback)"
+  } catch { Write-Output "$Label tcp: could not be read ($($_.Exception.Message))" }
+}
 
 function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
   $dir = Join-Path $work "$Name-$Part"
@@ -30,11 +41,11 @@ function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
   # Each part gets five minutes; the portable app unpacks itself first. From now on a part that takes more than
   # 240 s on the build machine is split again in the PR that brings it there. (The whole smoke in one process took
   # 352 to 355 s on 12-04 and had eight minutes; at five, a run of 4 min 45 s plus the unpacking stopped a release.)
-  if (-not $process.WaitForExit(300000)) { $process.Kill(); throw "$Name $Part smoke test did not finish in 5 minutes" }
+  if (-not $process.WaitForExit(300000)) { $process.Kill(); Write-TcpState "$Name $Part"; throw "$Name $Part smoke test did not finish in 5 minutes" }
   # The portable launcher can return before the app inside it writes the report.
   $deadline = (Get-Date).AddSeconds(120)
   while (-not (Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-  if (-not (Test-Path -LiteralPath $result)) { throw "$Name $Part smoke test wrote no report (exit code $($process.ExitCode))" }
+  if (-not (Test-Path -LiteralPath $result)) { Write-TcpState "$Name $Part"; throw "$Name $Part smoke test wrote no report (exit code $($process.ExitCode))" }
   $seconds = [Math]::Round($clock.Elapsed.TotalSeconds)
   # UTF-8 explicitly: Windows PowerShell 5.1 would read it in the system code page.
   $report = Get-Content -LiteralPath $result -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -46,6 +57,7 @@ function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
   } else {
     Write-Output ("{0} {1}: ok={2} in {3} s rendererLoaded={4} browser={5} version={6}" -f $Name, $Part, $report.ok, $seconds, $report.rendererLoaded, $report.browser.ok, $report.version)
   }
+  Write-TcpState "$Name $Part"
   if ($report.timings) { Write-Output "${Name} ${Part} timings (ms since the window loaded; a family's own length under its name): $($report.timings | ConvertTo-Json -Compress)" }
   if ($report.error) { Write-Output "${Name} ${Part} error: $($report.error)" }
   foreach ($line in @($report.log)) { if ($line) { Write-Output "${Name} ${Part} renderer: $line" } }
@@ -145,6 +157,8 @@ function Test-UpdateFiles {
 }
 
 try {
+  Write-Output "tcp dynamic ports: $((netsh int ipv4 show dynamicport tcp | Out-String) -replace '\s+', ' ')"
+  Write-TcpState 'before the smoke'
   Test-UpdateFiles
   $unpacked = Join-Path $release 'win-unpacked\Dayjob.exe'
   Test-Jobspy $unpacked

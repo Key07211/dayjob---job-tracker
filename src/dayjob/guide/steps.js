@@ -345,6 +345,8 @@ export function settingsSteps({ browser = true } = {}) {
       ],
       terms: [
         { name: ['清除登录状态和缓存', 'Clear sign-ins and cache'], means: ['让里面所有网站都退出登录，并清空缓存。某个网站打不开或登录出错时可以试试；密码保管里的密码不受影响。', 'Signs you out of every site in it and empties the cache. Worth a try when a site will not load or a sign-in goes wrong. Passwords kept in the vault are not touched.'] },
+        { name: ['记录申请页面的结构', 'Record how application pages are built'], means: ['打开时，见过的申请页面记成结构：几步、每步有哪些框和按钮、谁做了什么、成没成，留在本机做以后的测试。不记填的内容、选的答案、文件名和密码，资料里的名字换成占位符。旁边的按钮打开记录文件夹。',
+          'When on, the application pages it sees are kept as structure: how many steps, which boxes and buttons each has, who did what and whether it worked, on this computer, for tests later. What is typed, the answers chosen, file names and passwords are never kept, and names from your profile become placeholders. The button beside it opens the records folder.'] },
       ],
     }, {
       id: 'close', target: group('close'),

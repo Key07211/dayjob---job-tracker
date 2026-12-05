@@ -12,6 +12,7 @@ const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require(
 const { loginScript } = require('./login.cjs');
 const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = require('./vault.cjs');
 const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
+const { createRecorder, CAPS: RECORD_CAPS } = require('./form-records.cjs');
 const { GOOGLE_HOSTS, GOOGLE_CALLBACK, isGoogleHost, askedOf, googleStep, placeOf, refusedOnGoogle, signinWay, withoutGoogle: hideGoogle, withoutCallback } = require('./google-way.cjs');
 
 // The Dayjob browser: tabs shown inside the Dayjob window, with their own
@@ -139,7 +140,7 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false }) {
   const browserSession = session.fromPartition(PARTITION);
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
@@ -178,6 +179,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let autoTrack = true;
   // 用 Google 注册: whether the application profile's email counts as a Google account (see google-mail.cjs).
   let googleWay = 'auto';
+  // 申请页面记录: what application pages are made of is kept on this computer as test data, unless the user turned it off.
+  let formRecords = true;
   // 保留标签页: the pages that were open when Dayjob last ran (their address and title), opened again as tabs at
   // the end of this function. kept is what the file holds; once Dayjob is quitting it stays as it was then, since
   // the tabs go one by one while the window is taken down.
@@ -189,10 +192,32 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     agentControl = saved.agentControl !== false;
     autoLogin = saved.autoLogin !== false;
     autoTrack = saved.autoTrack !== false;
+    formRecords = saved.formRecords !== false;
     if (GOOGLE_WAYS.includes(saved.googleWay)) googleWay = saved.googleWay;
     if (Array.isArray(saved.tabs)) kept = { tabs: saved.tabs.filter(item => item && typeof item.url === 'string').slice(0, MAX_TABS), activeTab: Number.isInteger(saved.activeTab) ? saved.activeTab : 0 };
   } catch { /* first run */ }
-  const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify({ agentControl, autoLogin, autoTrack, googleWay, ...kept })); } catch { /* applies until Dayjob restarts */ } };
+  const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify({ agentControl, autoLogin, autoTrack, googleWay, formRecords, ...kept })); } catch { /* applies until Dayjob restarts */ } };
+  // 申请页面记录 (form-records.cjs): the structure of the application pages Dayjob sees, never what is in them. Read
+  // after Claude or the assistant reads a page, when 自动填写 scans one, and for the user's own hand (recordTick).
+  const recorder = formRecordsDir ? createRecorder({ dir: formRecordsDir, enabled: () => formRecords, profile: () => getProfile() || {},
+    storedFiles: () => { try { return storedFiles() || []; } catch { return []; } }, google: host => googleHosts.includes(host),
+    handshake: host => handshakeHosts.some(name => host === name || host.endsWith(`.${name}`)) }) : null;
+  // When Dayjob itself was acting on a page. Its presses and keys are trusted events, like a person's, so what the
+  // page heard then (and a moment after) is Dayjob's and not the user's.
+  const ownSpans = [];
+  async function own(fn) {
+    const span = [Date.now(), Infinity];
+    ownSpans.push(span);
+    try { return await fn(); } finally {
+      span[1] = Date.now();
+      const old = Date.now() - 10 * 60 * 1000;
+      const kept = ownSpans.filter(item => item[1] >= old);
+      ownSpans.splice(0, ownSpans.length, ...kept);
+    }
+  }
+  // How long the readings for records took (ms): in the page, and in this process. The last 200 of each.
+  const recordTimes = { page: [], main: [], skeletonPage: [], skeletonMain: [] };
+  const timed = (kind, ms) => { recordTimes[kind].push(ms); if (recordTimes[kind].length > 200) recordTimes[kind].shift(); };
   // A tab opened again from the last run is asleep until it is first shown or used: it has its address and title,
   // and loads then. So a dozen kept pages do not all load when Dayjob starts.
   const addressOf = tab => (tab.asleep ? tab.asleep.url : tab.view.webContents.getURL());
@@ -253,6 +278,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const waiting = [...approvals.values()];
     const approval = waiting.find(item => item.tab === active) || waiting[0] || null;
     return { tabs: tabs.map(info), activeId: active?.id || null, agentControl, autoSubmit, autoLogin, autoTrack, googleWay, agentBusy: busy,
+      formRecords: { on: formRecords, count: recorder ? recorder.count() : 0 },
       approval: approval && asked(approval), approvals: waiting.map(asked),
       runs: [...runs.values()].filter(run => tabOf(run)).map(run => ({ key: run.key, tabId: tabOf(run).id, job: run.job, busy: run.busy })), login: loginState(),
       applied: applied && { id: applied.id, state: applied.state, tabId: applied.tabId, by: applied.by, company: applied.company, title: applied.title,
@@ -888,7 +914,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const seen = await inLogin(tab, 'probe');
     if (seen?.typed?.password) typed = { site, scope: scopeIn(tab), username: userFor(site, seen.typed.username), password: seen.typed.password, url: tab.view.webContents.getURL() };
   }
-  async function fillWith(tab, entry, replace) {
+  // Dayjob's own typing and pressing, which the user's hand is told apart from (see own).
+  async function fillWith(tab, entry, replace) { return own(() => fillWithNow(tab, entry, replace)); }
+  async function sendLogin(tab, entry, step = 'password') { return own(() => sendLoginNow(tab, entry, step)); }
+  async function fillWithNow(tab, entry, replace) {
     let password;
     try { password = vault.password(entry.id); } catch { return false; }
     const done = await inLogin(tab, 'fill', { username: entry.username, password, replace });
@@ -901,7 +930,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   // Sends what was just filled in, once. Sites check the boxes as they change and some turn their button on
   // only after that, so it waits a moment first, and once more for a button that is still off.
-  async function sendLogin(tab, entry, step = 'password') {
+  async function sendLoginNow(tab, entry, step = 'password') {
     const url = tab.view.webContents.getURL();
     const site = loginSite(url);
     setAuto({ site, username: entry.username, state: 'sending' });
@@ -1073,6 +1102,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     clearTimeout(tab.rest);
     tabs.splice(index, 1);
     unhand(tab);
+    recorder?.end(tab.id, 'closed');
     // A question about a page that is gone has its answer.
     for (const item of approvals.values()) if (item.tab === tab) item.resolve(false);
     if (!window.isDestroyed()) window.contentView.removeChildView(tab.view);
@@ -1972,7 +2002,122 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // appear after an earlier answer), then reports what is still empty. With
   // auto-submit on and nothing required left, it also sends the form.
   // resume: 'auto' (the resume that fits the job), a resume's id, or 'none' to leave the resume field alone.
-  async function autofill(tab, { submit, resume = 'auto' }) {
+  // ---------- 申请页面记录 (form-records.cjs) ----------
+  const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
+  const recordable = tab => Boolean(recorder && formRecords && tabs.includes(tab) && !tab.asleep) && /^https?:/i.test(tab.view.webContents.getURL())
+    && !googleHosts.includes(hostOf(tab.view.webContents.getURL()));
+  // The page as it stands: its elements (items: what a reading just gave, else read here without giving refs), and
+  // their facts. by: whose reading it is.
+  async function recordSaw(tab, by, items = null) {
+    if (!recordable(tab)) return null;
+    const url = tab.view.webContents.getURL();
+    let read = null;
+    try { read = await page(tab, 'recordRead', items ? { refs: items.map(item => item.ref) } : {}); } catch { return null; }
+    if (!read || !tabs.includes(tab) || tab.view.webContents.getURL() !== url) return null;
+    if (Number.isFinite(read.ms)) timed('page', read.ms);
+    const began = performance.now();
+    const step = recorder.saw(tab.id, { ...read, items: items || read.items, watched: Boolean(tab.form && tab.form.url === url), posting: postingOf(tab) }, by);
+    timed('main', Math.round((performance.now() - began) * 10) / 10);
+    // PR B: a step of a structure new to the visit gets its skeleton, from the same reading's elements.
+    if (step && recorder.wantsSkeleton(tab.id, step)) {
+      let raw = null;
+      try {
+        raw = await page(tab, 'recordSkeleton', { refs: step.elements.filter(item => item.kind !== 'human check').map(item => item.ref),
+          max: RECORD_CAPS.skeletonElements, budget: RECORD_CAPS.skeletonMs, overlayMax: RECORD_CAPS.overlayElements });
+      } catch { raw = null; }
+      if (Number.isFinite(raw?.ms)) timed('skeletonPage', raw.ms);
+      if (recordable(tab) && tab.view.webContents.getURL() === url) {
+        const at = performance.now();
+        recorder.skeleton(tab.id, step, raw || {});
+        timed('skeletonMain', Math.round((performance.now() - at) * 10) / 10);
+      }
+    }
+    return step;
+  }
+  // The job a tab belongs to, for the record's scrub: its company and title (never written).
+  const postingOf = tab => (tab.job ? { company: tab.job.company || '', title: tab.job.title || '' } : null);
+  // 自动填写's own reading of the form: its fields join the record, each with its ref there.
+  function recordScan(tab, fields) {
+    if (!recordable(tab)) return null;
+    const refs = recorder.scanned(tab.id, { url: tab.view.webContents.getURL(), fields, title: tab.view.webContents.getTitle(), posting: postingOf(tab) });
+    if (!Array.isArray(refs)) return null;
+    return new Map(fields.map((field, at) => [`${field.frame}:${field.index}`, refs[at] || null]));
+  }
+  function recordDid(tab, recorded, frame, index, did, ok, code = '') {
+    if (!recorded || !recordable(tab)) return;
+    recorder.did(tab.id, { by: 'autofill', ref: recorded.get(`${frame}:${index}`) || null, did, ok, ...(code ? { code } : {}) });
+  }
+  // A file 自动填写 or the side panel gave, or could not: outcome is attachResume's or attachTranscript's.
+  function recordFile(tab, file, outcome) {
+    if (!recordable(tab) || !outcome || ['no-field', 'other-field', 'prefill-only'].includes(outcome.reason)) return;
+    recorder.did(tab.id, { by: 'autofill', ref: null, did: 'gave a file', file, ok: outcome.attached === true, ...(outcome.attached ? {} : { reason: outcome.reason }) });
+  }
+  // The user's own hand. Every 5 s what each tab's listeners heard is handed over (see listenHand in autofill.cjs),
+  // and the page is read for it: when the user did something there or the page is another one, once it has been
+  // still for 800 ms, at most once a tab every 5 s and 6 times a minute; never in a tab an application of the
+  // assistant's holds, or that Claude or the assistant acted in during the last 10 minutes.
+  // What a tab's listeners heard is handed over; the names of files given there go into its record's scrub at once,
+  // before the page is read again (the page may show them). -> how long the page has been still (ms).
+  async function takeHands(tab) {
+    let still = Infinity;
+    tab.hands = tab.hands || [];
+    for (const root of formRoots(tab)) {
+      const got = await inFrame(tab, root, watchName, 'watch', { take: true });
+      if (Array.isArray(got?.hands)) tab.hands.push(...got.hands.slice(0, 50));
+      if (Number.isFinite(got?.still)) still = Math.min(still, got.still);
+    }
+    tab.hands = tab.hands.slice(-50);
+    recorder.given(tab.id, tab.hands.flatMap(item => (Array.isArray(item.files) ? item.files : [])));
+    return still;
+  }
+  let idleReads = [];
+  let ticking = false;
+  async function recordTick() {
+    if (!recorder || !formRecords || ticking || window.isDestroyed()) return;
+    ticking = true;
+    try {
+      recorder.sweep();
+      for (const tab of [...tabs]) {
+        if (!recordable(tab) || tab.view.webContents.isLoading()) continue;
+        const url = tab.view.webContents.getURL();
+        const still = await takeHands(tab);
+        if (!tabs.includes(tab)) continue;
+        const now = Date.now();
+        const held = [...runs.values()].some(run => run.tabs.includes(tab)) || now - (tab.agentAt || 0) < RECORD_CAPS.claudeQuietMs;
+        idleReads = idleReads.filter(at => now - at < 60000);
+        // A new address is looked at; on the same page, only what the user did there, and a mere press only where a
+        // visit is open (a click on a job list asks for nothing).
+        const due = tab.recordUrl !== url || tab.hands.some(item => item.what !== 'pressed') || (tab.hands.length > 0 && Boolean(recorder.open(tab.id)));
+        if (!held && due) {
+          // Waits for the page to be still, and for its turn.
+          if (still < RECORD_CAPS.idleStillMs || now - (tab.recordAt || 0) < RECORD_CAPS.idleEveryMs || idleReads.length >= RECORD_CAPS.idlePerMinute) continue;
+          tab.recordAt = now;
+          tab.recordUrl = url;
+          idleReads.push(now);
+          await recordSaw(tab, 'user');
+        }
+        if (tab.hands.length) recorder.heard(tab.id, tab.hands.splice(0), ownSpans);
+      }
+    } finally { ticking = false; }
+  }
+  if (recorder) setInterval(() => { void recordTick().catch(() => {}); }, RECORD_CAPS.idleEveryMs);
+  function setFormRecords(value) {
+    formRecords = Boolean(value);
+    if (!formRecords) {
+      recorder?.stop();
+      // The listeners for the user's hand go quiet, and what they held is dropped.
+      for (const tab of tabs) {
+        tab.hands = [];
+        if (!tab.asleep) for (const root of formRoots(tab)) void inFrame(tab, root, watchName, 'watch', { handsOff: true });
+      }
+    }
+    saveSettings();
+    broadcast();
+    return state();
+  }
+
+  async function autofill(tab, options) { return own(() => autofillNow(tab, options)); }
+  async function autofillNow(tab, { submit, resume = 'auto' }) {
     const profile = getProfile() || {};
     if (!['firstName', 'lastName', 'email', 'phone'].some(key => String(profile[key] || '').trim())) {
       fail(409, 'The application profile (申请资料) is empty. Ask the user to fill it in under Resume & AI in Dayjob first.');
@@ -1982,11 +2127,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const roots = formRoots(tab);
     let fields = await scanFilled(tab, roots, name);
     if (!fields.length) fail(409, 'There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).');
+    // 申请页面记录: the page read for the record first (a step and its skeleton, when the structure is new to the
+    // visit), then the form as 自动填写 reads it, and each field's ref in the record (frame:index -> ref).
+    if (recorder && formRecords) await recordSaw(tab, 'autofill').catch(() => null);
+    const recorded = recordScan(tab, fields);
     // The resume goes in first, when the form has a place for it and its file is kept: a form that reads the
     // resume writes over its boxes when it has (see taken), and what is filled in after that stays.
     const attachment = resume === 'none' ? null : await attachResume(tab, resume, name, roots);
+    if (attachment) recordFile(tab, 'resume', attachment);
     // And a transcript, when the form has a field that says it is for one.
     const transcript = transcripts ? await attachTranscript(tab, null, name, roots) : null;
+    if (transcript) recordFile(tab, 'transcript', transcript);
     if (attachment?.attached || transcript?.attached) fields = await scanFilled(tab, roots, name);
     const filled = [];
     // The dropdowns already tried: one that had no row for the answer is not opened a second time.
@@ -1998,6 +2149,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       for (const [frame, root] of roots.entries()) {
         const items = plan.fills.filter(item => item.frame === frame).map(({ index, value, option, check }) => ({ index, value, option, check }));
         if (items.length) await inFrame(tab, root, name, 'fill', items);
+        for (const item of items) recordDid(tab, recorded, frame, item.index, Number.isInteger(item.option) ? 'chose a row' : item.check === true ? 'ticked' : 'typed', true);
       }
       const chosen = [];
       const worded = [];
@@ -2005,13 +2157,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       for (const pick of picks) {
         if (!tabs.includes(tab)) break;
         tried.add(pick.ref);
-        if (await pickFor(tab, pick)) chosen.push(pick);
+        if (await pickFor(tab, pick)) { chosen.push(pick); recordDid(tab, recorded, pick.frame, pick.index, 'chose a row', true); }
         // No row for it. A box that suggests but also keeps what is typed (a place, a school) gets the answer as
         // words, the way it was filled before; whether the box kept them is seen in the scan below.
         else if (pick.text && tabs.includes(tab)) {
           await inFrame(tab, roots[pick.frame], name, 'fill', [{ index: pick.index, value: pick.text }]);
           worded.push(pick);
-        }
+          recordDid(tab, recorded, pick.frame, pick.index, 'typed', true);
+        } else recordDid(tab, recorded, pick.frame, pick.index, 'chose a row', false, 'no option');
       }
       await delay(250);
       fields = await scanFilled(tab, roots, name);
@@ -2162,6 +2315,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         return null;
       }
       const by = tab.sentBy || 'user';
+      recorder?.end(tab.id, 'sent');
       // The form and the page after it must name the job: a tab passes other jobs on its way to this one.
       const words = `${open.words || ''} ${seen.words || ''}`;
       const page = open.url;
@@ -3488,6 +3642,48 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     },
   };
 
+  // 申请页面记录: what Claude and the assistant read and did, as the record keeps it. A reading of the whole page
+  // (no query) is read again for its facts; each typing, choice, press and file is noted with how it went (a
+  // refusal as one of a few codes, never its words). One action inside another (answers types; type may choose)
+  // is noted once, by the outer one; one 自动填写 makes (within) is its own.
+  if (recorder) {
+    const handOf = context => (context?.by === 'assistant' ? 'assistant' : 'claude');
+    const plainRead = actions.read;
+    actions.read = async (input, context) => {
+      const result = await plainRead(input, context);
+      const tab = tabs.find(item => item.id === result?.page?.id);
+      if (tab && !input?.query && Array.isArray(result.elements) && recordable(tab)) {
+        // What the user gave in this tab is in the scrub before the step is built.
+        void takeHands(tab).then(() => recordSaw(tab, handOf(context), result.elements)).catch(() => {});
+      }
+      return result;
+    };
+    const DID = { type: 'typed', select: 'chose a row', click: 'pressed', upload: 'gave a file', transcript: 'gave a file', letter: 'gave a file' };
+    const FILE = { upload: 'resume', transcript: 'transcript', letter: 'letter' };
+    const noting = new WeakSet();
+    for (const name of Object.keys(DID)) {
+      const plain = actions[name];
+      actions[name] = async (input, context, within) => {
+        if (within || !context || noting.has(context)) return plain(input, context, within);
+        noting.add(context);
+        const tab = standing(context);
+        let ok = false;
+        let message = '';
+        try {
+          const result = await plain(input, context, within);
+          ok = true;
+          return result;
+        } catch (error) { message = error?.message || ''; throw error; } finally {
+          noting.delete(context);
+          if (tab && recordable(tab)) {
+            recorder.did(tab.id, { by: handOf(context), ref: typeof input?.ref === 'string' ? input.ref : null, did: DID[name], ok, message,
+              ...(FILE[name] ? { file: FILE[name] } : {}), ...(context.signal?.aborted ? { code: 'stopped' } : {}) });
+          }
+        }
+      };
+    }
+  }
+
   const withoutGoogle = result => hideGoogle(result, googleHosts);
 
   // One action at a time, in order; the user can pause Claude in the toolbar.
@@ -3533,7 +3729,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
-      const result = await acting.run(call, () => actions[action](input, call));
+      const acted = standing(call);
+      if (acted) acted.agentAt = Date.now();
+      const result = await own(() => acting.run(call, () => actions[action](input, call)));
       // 重设登录: the address of the page a reset link led to goes back without the link's secret.
       const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
       return withoutGoogle(shown ? withoutLink(result, shown) : result);
@@ -3610,13 +3808,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   if (chosen) active = chosen;
 
   return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
-    answerApplied, setAutoTrack,
+    answerApplied, setAutoTrack, setFormRecords,
+    // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.
+    formRecordTimes: () => Object.fromEntries(Object.entries(recordTimes).map(([kind, list]) => [kind, list.slice()])), flushFormRecords: () => recorder?.flush(),
     refreshLogin: () => broadcast(),
     autofill: options => autofill(current(), { submit: Boolean(options?.submit) && autoSubmit, resume: typeof options?.resume === 'string' ? options.resume : 'auto' }),
     // The side panel's own: which resume would go with the open page, and attaching it.
     resumeFor: choice => (active ? resumeFor(active, typeof choice === 'string' ? choice : 'auto') : { resume: null, reason: 'no-page' }),
-    uploadResume: choice => attachResume(current(), typeof choice === 'string' ? choice : 'auto', undefined, undefined, { loose: true }),
-    uploadTranscript: id => attachTranscript(current(), typeof id === 'string' && id ? [id] : null) };
+    uploadResume: choice => own(async () => { const tab = current(); const outcome = await attachResume(tab, typeof choice === 'string' ? choice : 'auto', undefined, undefined, { loose: true }); recordFile(tab, 'resume', outcome); return outcome; }),
+    uploadTranscript: id => own(async () => { const tab = current(); const outcome = await attachTranscript(tab, typeof id === 'string' && id ? [id] : null); recordFile(tab, 'transcript', outcome); return outcome; }) };
 }
 
 module.exports = { createBrowser, letterPdf };
