@@ -432,3 +432,19 @@ test('the oldest records go even when only the open ones are left over the cap',
   await rec.flush();
   assert.equal(rec.count(), 1);
 });
+
+test('a row is named by its own words in sight: a "Selected" only the chosen row has is no part of the choice', async () => {
+  const lists = [];
+  for (const chosen of [0, 1]) {
+    const dir = temp();
+    const rec = recorder(dir);
+    const rows = ['Remote', 'Office'].map((words, at) => ({ ref: `p${at}`, role: 'radio', group: 'Where do you want to work?', name: at === chosen ? `${words} Selected` : words, checked: at === chosen }));
+    rec.saw('tab-1', { ...ANSWERED({ skills: [], degree: 'Master' }), items: [...ANSWERED({ skills: [], degree: 'Master' }).items, ...rows],
+      facts: { ...ANSWERED({ skills: [], degree: 'Master' }).facts, ...Object.fromEntries(rows.map((row, at) => [row.ref, { tag: 'DIV', labelFrom: 'text', ...(at === chosen ? { rowWords: ['Remote', 'Office'][at] } : {}) }])) } }, 'user');
+    await rec.flush();
+    const [record] = recordsIn(dir);
+    lists.push(record.steps[0].elements.find(item => item.kind === 'radio group').choices.first);
+    assert.ok(!allBytes(dir).includes('Selected'));
+  }
+  assert.deepEqual(lists, [['Remote', 'Office'], ['Remote', 'Office']]);
+});

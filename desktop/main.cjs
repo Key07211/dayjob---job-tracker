@@ -628,7 +628,13 @@ if (kind === 'zone') { document.getElementById('browse').remove(); document.getE
 // 申请页面记录: a form whose page says who is signed in, with planted words in its rows, a password and a code box.
 // Two answers already given, one set in Claude's tab and another in the user's (?by=hand): chips with a "Remove …"
 // button each (React-Select's way), and a select2 box named by the choice it shows. The list must be the same in both.
-const RECORD_ANSWERS = { claude: { skills: ['Saffron Cartography', 'Juniper Weaving'], nation: 'Peru' }, hand: { skills: ['Moss Telemetry'], nation: 'Canada' } };
+// Also: a switch that writes On or Off, rows where only the chosen one says "Selected" out of sight, a dropdown drawn
+// as a plain box with a dropdown class, bootstrap-select, and a file already given shown by its name.
+const RECORD_ANSWERS = {
+  claude: { skills: ['Saffron Cartography', 'Juniper Weaving'], nation: 'Peru', on: true, place: 0, notice: 1, file: 'Saffron_letter_v3.pdf' },
+  hand: { skills: ['Moss Telemetry'], nation: 'Canada', on: false, place: 1, notice: 2, file: 'Juniper motivation draft.docx' },
+};
+const NOTICES = ['', 'Two weeks', 'One calendar month or longer than that', 'None'];
 const RECORD_FORM_PAGE = answers => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Record Co</title></head><body>
 <h1>Signed in as zephyrine.planted@example.net</h1><h2>Your application</h2>
 <form action="/applied" method="get">
@@ -644,6 +650,11 @@ const RECORD_FORM_PAGE = answers => `<!doctype html><html lang="en"><head><meta 
 <div id="r-zone">Drag and drop your resume here <span id="r-chosen"></span></div>
 <p><label id="r-skills-label" for="r-skills">Skills</label></p><div class="select__control"><div class="select__value-container select__value-container--is-multi">${answers.skills.map(skill => `<div class="select__multi-value"><div class="select__multi-value__label">${skill}</div><div role="button" class="select__multi-value__remove" aria-label="Remove ${skill}">×</div></div>`).join('')}<div class="select__input-container"><input id="r-skills" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off"></div></div></div>
 <div class="form-group"><label for="r-nation">Nationality</label><select id="r-nation" name="nation" class="select2-hidden-accessible" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)">${['', 'Peru', 'Canada', 'Chile'].map(c => `<option${c === answers.nation ? ' selected' : ''}>${c || 'Choose…'}</option>`).join('')}</select><span class="select2 select2-container"><span class="selection"><span class="select2-selection select2-selection--single" role="combobox" aria-haspopup="true" aria-expanded="false" tabindex="0" aria-labelledby="select2-r-nation-container"><span class="select2-selection__rendered" id="select2-r-nation-container" title="${answers.nation}">${answers.nation}</span><span class="select2-selection__arrow" role="presentation"><b role="presentation"></b></span></span></span></span></div>
+<p id="r-remote-label">Open to remote work</p><button type="button" role="switch" aria-checked="${answers.on}" aria-labelledby="r-remote-label" class="sw ${answers.on ? 'sw_on_ab12' : 'sw_off_cd34'}"><span class="thumb"></span><span class="sw-text">${answers.on ? 'On' : 'Off'}</span></button>
+<p id="r-place-label">Where do you want to work?</p><div role="radiogroup" aria-labelledby="r-place-label">${['Remote', 'Office'].map((words, at) => `<div role="radio" aria-checked="${answers.place === at}" tabindex="${answers.place === at ? 0 : -1}" class="place"><span>${words}</span>${answers.place === at ? '<span style="position:absolute;opacity:0">Selected</span>' : ''}</div>`).join('')}</div>
+<p id="r-state-label">Country of residence</p><div class="dropdown"><div role="button" tabindex="0" class="dropdown-toggle" style="cursor:pointer">${answers.nation}</div></div>
+<div class="form-group"><label for="r-notice">Notice period</label><div class="dropdown bootstrap-select"><select id="r-notice" class="selectpicker" tabindex="-98" style="position:absolute;opacity:0;width:1px;height:1px">${NOTICES.map((c, at) => `<option${at === answers.notice ? ' selected' : ''}>${c || 'Choose…'}</option>`).join('')}</select><button type="button" class="btn dropdown-toggle btn-light" data-toggle="dropdown" role="combobox" aria-owns="bs-select-1" aria-haspopup="listbox" aria-expanded="false" title="${NOTICES[answers.notice]}"><div class="filter-option"><div class="filter-option-inner"><div class="filter-option-inner-inner">${NOTICES[answers.notice]}</div></div></div></button></div></div>
+<div class="upload"><p>Cover letter</p><div class="file-row"><span class="file-name">${answers.file}</span><button type="button" aria-label="Remove ${answers.file}">×</button></div></div>
 <script>document.getElementById('r-file').addEventListener('change', event => { const file = event.target.files[0]; if (file) document.getElementById('r-chosen').textContent = file.name + ' Remove'; });</script>
 <button type="submit">Submit application</button>
 </form></body></html>`;
@@ -741,6 +752,20 @@ body{margin:0;font:16px sans-serif}form{padding:20px}#onetrust-banner-sdk{positi
 <p><button type="submit">Next</button></p></form>
 <div id="onetrust-banner-sdk" role="region" aria-label="Cookie consent"><p>We use cookies to make this site work.</p><button type="button">Accept all</button> <button type="button">Reject all</button></div>
 </body></html>`;
+
+// 申请页面记录: labels the rules for chips and choices must not take: a button named by a box of its own, a send
+// button in one box with a dropdown, a label element beside an aria-labelledby that points at nothing, a field that
+// holds its own label's words, and a dropdown's clear button (which is no element).
+const RECORD_LABELS_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Labels Co</title></head><body><h1>Your application</h1><form action="/applied" method="get">
+<p><label for="l-first">First name</label> <input id="l-first" name="first"></p>
+<p><label for="l-phone">Phone</label> <input id="l-phone" name="phone" type="tel" aria-labelledby="gone-id"></p>
+<p><label for="l-city">City</label> <input id="l-city" name="city" value="City"></p>
+<div class="row"><input role="combobox" aria-autocomplete="list" aria-expanded="false" aria-label="School" autocomplete="off"><button type="button">Add another school</button></div>
+<div class="row"><p id="l-team">Team</p><div role="combobox" aria-haspopup="listbox" aria-expanded="false" tabindex="0" aria-labelledby="l-team">Select One</div><button type="button" class="clear">Clear</button></div>
+<p><label for="l-cv">Resume</label> <input id="l-cv" type="file"></p>
+<button type="button" aria-labelledby="l-up-words"><span id="l-up-words">Upload cover letter</span></button>
+<div><input role="combobox" aria-autocomplete="list" aria-expanded="false" aria-label="Referral" autocomplete="off"> <button type="submit" aria-labelledby="l-send-words"><span id="l-send-words">Submit application</span></button></div>
+</form></body></html>`;
 
 const CHOICE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Questions · Smoke Co</title><style>
 fieldset{border:0;margin:14px 0;padding:0}.opt{position:relative;display:block;width:260px;padding:10px 14px;margin:6px 0;border:1px solid #888;border-radius:8px}
@@ -1604,6 +1629,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     if (url.pathname === '/login-step2') return response.end(STEP_TWO_PAGE(escape(url.searchParams.get('email'))));
     if (url.pathname === '/apply') return response.end(APPLY_PAGE(embed.address().port));
     if (url.pathname === '/choices') return response.end(CHOICE_PAGE);
+    if (url.pathname === '/record-labels') return response.end(RECORD_LABELS_PAGE);
     if (url.pathname === '/record-form') return response.end(RECORD_FORM_PAGE(RECORD_ANSWERS[url.searchParams.get('by') === 'hand' ? 'hand' : 'claude']));
     if (url.pathname === '/record-frames') return response.end(RECORD_FRAME_PAGE(site.address().port));
     if (url.pathname === '/record-gate') {
@@ -2123,7 +2149,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         education: [{ school: 'Brackenridge Polytechnic', degree: 'Master of Science', major: 'Lichenology', start: '2024-08', end: '2026-05', gpa: '' }],
         experience: [{ company: 'Thistledown Freight', title: 'Route Planner', location: 'Quillhaven', start: '2022-01', end: '', current: true, summary: '' }] };
       const words = ['Zephyrine', 'Okonkwo', 'zephyrine.planted', '628 555 0177', '6285550177', 'Quillhaven', 'Brackenridge', 'Lichenology', 'Thistledown', 'Route Planner',
-        'Pl4nted-Secret', '482913', 'Planted Row', 'Wildfern', 'planted@', 'Velvet Harbour', 'Marigold Quarry', 'Remove', 'Saffron', 'Juniper', 'Moss Telemetry'];
+        'Pl4nted-Secret', '482913', 'Planted Row', 'Wildfern', 'planted@', 'Velvet Harbour', 'Marigold Quarry', 'Remove', 'Saffron', 'Juniper', 'Moss Telemetry', 'sw_on', 'sw_off', 'Selected'];
       service.repo.updateSettings({ applicant: { ...smokeApplicant, ...planted } });
       browser.setFormRecords(true);
       const before = new Set(folders());
@@ -2186,7 +2212,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         && elements.some(item => item.kind === 'secret') && elements.some(item => item.kind === 'list' && item.choices?.count === 4) && shared.steps[0].path === '/record-form'
         && seenByHand && byHand.steps[0].elements.some(item => item.kind === 'secret') && byHand.steps.every(step => step.actions.every(item => item.by === 'user'))
         && /Velvet Harbour/.test(shownName) && handGave === true
-        && shared.steps.some(step => step.elements.some(item => item.kind === 'drop zone' && item.label === '«file-1»'))
+        && shared.steps.some(step => step.elements.some(item => item.kind === 'drop zone' && /^«file-\d+»$/.test(item.label)))
         && byHand.steps.some(step => step.elements.some(item => item.kind === 'drop zone' && /^«file-\d+»$/.test(item.label)))
         || JSON.stringify({ shared: Boolean(shared), refused: refused.status, noPassword, filled: filled.filled.length, resume: filled.resume, shownName, handGave, seenByHand, made: made.map(item => [item.host, item.source, item.steps.map(step => step.elements.filter(e => e.kind === 'drop zone').map(e => e.label))]) });
       await send(`/api/resumes/${planResume.id}`, 'DELETE');
@@ -2198,6 +2224,19 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       steps.formRecordsSameList = ownList.length > 0 && JSON.stringify(ownList) === JSON.stringify(handList)
         && ownList.some(([kind, label]) => kind === 'list that opens' && label === 'Skills') && ownList.some(([kind, label, from]) => label === 'Nationality' && from === 'text beside it')
         || JSON.stringify({ own: ownList, hand: handList });
+      // Labels the rules above must not take (a button's own words, a send button beside a dropdown, a label element).
+      const beforeLabels = new Set(folders());
+      await call('open', { url: `${base}/record-labels` });
+      await call('read');
+      await browser.flushFormRecords();
+      const labelled = await until(async () => { await browser.flushFormRecords(); return folders().some(name => !beforeLabels.has(name)); }, 8000);
+      const labelsRecord = labelled && recordsNow().find(item => !beforeLabels.has(item.name));
+      const labelsList = labelsRecord?.steps?.[0]?.elements || [];
+      const labelOf = label => labelsList.find(item => item.label === label);
+      steps.formRecordsLabels = Boolean(labelOf('Upload cover letter')) && labelOf('Submit application')?.kind === 'send' && labelOf('Phone')?.labelFrom === 'label element'
+        && labelOf('City')?.labelFrom === 'label element' && !labelsList.some(item => item.label === 'Clear')
+        || JSON.stringify(labelsList.map(item => [item.kind, item.label, item.labelFrom]));
+      browser.command('closeAll');
       steps.formRecordsPrivate = leaked.length === 0 && bytes.length > 0 || `leaked: ${leaked.join(', ')}`;
       steps.formRecordsGoogle = !made.some(item => /google/.test(item.host)) && !folders().some(name => /google/.test(name));
       // Switched off: a form read and filled in writes nothing.
@@ -3767,7 +3806,7 @@ const SMOKE_REQUIRED = {
     'transcriptUploaded', 'trapLeftEmpty', 'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick',
     'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop', 'uploadByChooser',
     'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared',
-    'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsSameList', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
+    'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsSameList', 'formRecordsLabels', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
   ],
   accounts: [
     'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered', 'vaultNoSecrets', 'vaultKept',

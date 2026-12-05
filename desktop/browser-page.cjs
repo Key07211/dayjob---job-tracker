@@ -789,12 +789,24 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   // that holds no other field and no label, legend or heading. What the field draws there for each value it holds
   // (a chip and its "Remove …" button, the chosen value, a clear button) is the answer, never an element of its own.
   const FIELD_LIKE = 'input:not([type="hidden"]), select, textarea, [role="combobox"], [role="textbox"], [contenteditable="true"]';
+  // A control that moves the application on or takes a file (a way in, next, send, an upload button, a file field):
+  // never drawn by a field, and a field's own box stops below a box that holds one. (The words: form-records.cjs.)
+  const NEXT_SAID = /^(next|continue|save (and|&) continue|next step|proceed|下一步|继续|保存并继续)$/i;
+  const SEND_SAID = /\b(submit|send)\b(\s+(my\s+)?application)?|^apply$|^finish$|^complete( application)?$|^review and submit$|提交|投递申请|发送申请/i;
+  const MOVES = 'button, [role="button"], a[href], input[type="submit"], input[type="button"], input[type="file"]';
+  const movesOn = element => {
+    if (!element.matches?.(MOVES)) return false;
+    if (element.matches('input[type="file"], button[type="submit"], input[type="submit"]')) return true;
+    const said = clean(name(element) || '', 80);
+    return WAY_IN.test(said) || NEXT_SAID.test(said) || SEND_SAID.test(said) || Boolean(uploadButton(element));
+  };
   function ownBox(element) {
     let own = element;
     for (let box = upOf(element), depth = 0; box && depth < 4; box = upOf(box), depth += 1) {
       if (box.matches('form, fieldset, body, label, [role="group"], [role="radiogroup"]')) break;
       if (box.querySelector('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]')) break;
       if (deepAll(box, FIELD_LIKE).filter(item => item !== element && !within(element, item) && !within(item, element)).length) break;
+      if (deepAll(box, MOVES).some(movesOn)) break;
       own = box;
     }
     return own;
@@ -804,19 +816,22 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   function drawnByFields(all) {
     const boxes = all.filter(showsValue).map(field => [ownBox(field), field]);
     const drawn = new Set();
-    if (boxes.length) for (const element of all) if (boxes.some(([box, field]) => element !== field && !within(element, field) && within(box, element))) drawn.add(element);
+    if (boxes.length) for (const element of all) if (!movesOn(element) && boxes.some(([box, field]) => element !== field && !within(element, field) && within(box, element))) drawn.add(element);
     return { boxes, drawn };
   }
   // A name that is what the control shows as its value: the same words as value(), or words taken (aria-labelledby)
   // from a box inside the control. Such a name is no label; the label element beside it is, when there is one.
   function namedByValue(element) {
+    // (Only a control that shows a value: a button's own words, in a box of its own, are its label.)
+    if (!showsValue(element) && !opensList(element)) return false;
     const said = name(element);
     if (!said) return false;
     let shows = '';
     try { shows = value(element) || ''; } catch { /* none */ }
     if (shows && clean(shows).toLowerCase() === said.toLowerCase()) return true;
     const by = String(element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    return Boolean(by.length) && !element.getAttribute('aria-label')?.trim() && by.every(id => { const box = byId(element, id); return !box || within(element, box); });
+    const boxes = by.map(id => byId(element, id)).filter(Boolean);
+    return Boolean(boxes.length) && !element.getAttribute('aria-label')?.trim() && boxes.every(box => within(element, box));
   }
   function labelBeside(element) {
     for (let box = upOf(element), depth = 0; box && depth < 3; box = upOf(box), depth += 1) {
@@ -826,6 +841,30 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     }
     return '';
   }
+  // A row's own words, as a record keeps them: never words in an aria-hidden box, and words kept out of sight (a
+  // "Selected" only a screen reader gets, in the chosen row) only when the row has none in sight. '' when that is
+  // what name() says anyway.
+  const ROW_ROLES = '[role="radio"], [role="option"], [role="checkbox"], [role="switch"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="treeitem"]';
+  function rowWordsOf(element) {
+    if (!element.matches(ROW_ROLES) || element.getAttribute('aria-label')?.trim() || element.getAttribute('aria-labelledby')) return '';
+    const seen = [];
+    const unseen = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(), count = 0; node && count < 200; node = walker.nextNode(), count += 1) {
+      const text = node.textContent.trim();
+      const box = node.parentElement;
+      if (!text || !box || box.closest('[aria-hidden="true"]')) continue;
+      const rect = box.getBoundingClientRect();
+      const hidden = box.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false || rect.width <= 1 || rect.height <= 1;
+      (hidden ? unseen : seen).push(text);
+    }
+    const words = clean((seen.length ? seen : unseen).join(' '), 200);
+    return words && words !== name(element) ? words : '';
+  }
+  // A button drawn as a dropdown with no sign of one but its class ("dropdown-toggle"): named by its choice.
+  const LIST_CLASS = /dropdown|select|combo|picker/i;
+  const listByClass = element => element.matches('button, [role="button"]') && !movesOn(element)
+    && String(element.getAttribute('class') || '').split(/\s+/).some(token => LIST_CLASS.test(token));
   // What 申请页面记录 keeps of an element besides what describe says: how it is built, never what it holds.
   function factsOf(element, item) {
     const given = hints(element);
@@ -838,7 +877,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     const part = section(element);
     if (part && part !== item?.name) fact.section = part;
     // A box that shows its choice as its own words (a dropdown with no label) is named by that choice: no label then.
-    if ((fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox')) || namedByValue(element)) {
+    const rowWords = rowWordsOf(element);
+    if (rowWords) fact.rowWords = rowWords;
+    if ((fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox' || listByClass(element))) || namedByValue(element)) {
       fact.noLabel = true;
       const beside = labelBeside(element);
       if (beside) { fact.beside = beside; fact.labelFrom = 'text beside it'; } else fact.labelFrom = 'none';
