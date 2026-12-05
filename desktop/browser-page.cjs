@@ -785,6 +785,47 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   // The way in to an application (form-records.cjs WAY_IN, the same words).
   const WAY_IN = /^(?:(?:easy|quick)\s+)?apply(?:\s+now)?$|^apply\s+(?:for|to)\s+this\s+(?:job|position|role)$|^apply\s+(?:manually|externally)$|^apply\s+on\s+(?:the\s+)?company(?:'s)?\s+(?:site|website)$|^autofill\s+with\s+(?:my\s+)?r[eé]sum[eé]$|^start\s+(?:your\s+|an\s+)?application$|^continue\s+(?:your\s+)?application$|^(?:立即|一键|快速)?(?:申请|投递)(?:职位|简历)?$/i;
   const CARD = /\b(card ?number|credit card|debit card|cvv|cvc|security code|expir(y|ation))\b|卡号|信用卡/i;
+  // A field that shows what it holds (a dropdown, a box that suggests): the largest box around it, up to four levels,
+  // that holds no other field and no label, legend or heading. What the field draws there for each value it holds
+  // (a chip and its "Remove …" button, the chosen value, a clear button) is the answer, never an element of its own.
+  const FIELD_LIKE = 'input:not([type="hidden"]), select, textarea, [role="combobox"], [role="textbox"], [contenteditable="true"]';
+  function ownBox(element) {
+    let own = element;
+    for (let box = upOf(element), depth = 0; box && depth < 4; box = upOf(box), depth += 1) {
+      if (box.matches('form, fieldset, body, label, [role="group"], [role="radiogroup"]')) break;
+      if (box.querySelector('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]')) break;
+      if (deepAll(box, FIELD_LIKE).filter(item => item !== element && !within(element, item) && !within(item, element)).length) break;
+      own = box;
+    }
+    return own;
+  }
+  const showsValue = element => element.matches(FIELD_LIKE) && (opensList(element) || suggests(element) || role(element) === 'combobox');
+  // The elements a page draws inside such a field's own box: { boxes: [own box, field], drawn: Set }.
+  function drawnByFields(all) {
+    const boxes = all.filter(showsValue).map(field => [ownBox(field), field]);
+    const drawn = new Set();
+    if (boxes.length) for (const element of all) if (boxes.some(([box, field]) => element !== field && !within(element, field) && within(box, element))) drawn.add(element);
+    return { boxes, drawn };
+  }
+  // A name that is what the control shows as its value: the same words as value(), or words taken (aria-labelledby)
+  // from a box inside the control. Such a name is no label; the label element beside it is, when there is one.
+  function namedByValue(element) {
+    const said = name(element);
+    if (!said) return false;
+    let shows = '';
+    try { shows = value(element) || ''; } catch { /* none */ }
+    if (shows && clean(shows).toLowerCase() === said.toLowerCase()) return true;
+    const by = String(element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    return Boolean(by.length) && !element.getAttribute('aria-label')?.trim() && by.every(id => { const box = byId(element, id); return !box || within(element, box); });
+  }
+  function labelBeside(element) {
+    for (let box = upOf(element), depth = 0; box && depth < 3; box = upOf(box), depth += 1) {
+      if (box.matches('form, body')) break;
+      const label = [...box.querySelectorAll('label')].find(item => textOf(item) && !within(item, element) && (!item.control || item.control === element || !shown(item.control)));
+      if (label) return clean(textOf(label), 200);
+    }
+    return '';
+  }
   // What 申请页面记录 keeps of an element besides what describe says: how it is built, never what it holds.
   function factsOf(element, item) {
     const given = hints(element);
@@ -797,7 +838,11 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     const part = section(element);
     if (part && part !== item?.name) fact.section = part;
     // A box that shows its choice as its own words (a dropdown with no label) is named by that choice: no label then.
-    if (fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox')) fact.noLabel = true;
+    if ((fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox')) || namedByValue(element)) {
+      fact.noLabel = true;
+      const beside = labelBeside(element);
+      if (beside) { fact.beside = beside; fact.labelFrom = 'text beside it'; } else fact.labelFrom = 'none';
+    }
     return fact;
   }
   // The elements of the last recordRead, by the refs it gave them (an item's ref, z1 for a drop zone, f1 for a file
@@ -909,6 +954,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       }
       const all = only || controls(found, { until: began + budget, max: wanted ? Infinity : max });
       let cut = all.cut || '';
+      const { drawn } = only ? { drawn: new Set() } : drawnByFields(all);
       const facts = {};
       const items = [];
       let fresh = 0;
@@ -919,13 +965,16 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         if ((done += 1) % 10 === 0 && late()) { cut = 'time'; break; }
         const known = ids.get(element);
         if (wanted && !take.has(known)) continue;
+        // What a field draws for a value it holds is read for no one's hand: it gets no ref of its own.
+        if (!wanted && drawn.has(element)) continue;
         const item = describe(element, known || `r${(fresh += 1)}`, { mark: false });
         remember(item.ref, element);
         const fact = factsOf(element, item);
+        if (drawn.has(element)) fact.ofValue = true;
         facts[item.ref] = fact;
-        if (!wanted && items.length < max) {
+        if (!wanted && !fact.ofValue && items.length < max) {
           const { value, href, ...rest } = item;
-          items.push({ ...rest, ...(value ? { value: true } : {}), ...(fact.noLabel ? { name: '' } : {}) });
+          items.push({ ...rest, ...(value ? { value: true } : {}), ...(fact.noLabel ? { name: fact.beside || '' } : {}) });
         }
       }
       if (only) return { url: location.href, title: document.title, facts, items, wayInOnly: true, spots: [], drops: [], files: [], humans: [], headings: [], ms: ms() };

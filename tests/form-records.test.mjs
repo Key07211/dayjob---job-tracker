@@ -167,6 +167,47 @@ test('a record of a form holds its structure and none of what was planted in it'
     [['assistant', 'e3', 'chose a row', false, 'no option'], ['assistant', 'e1', 'typed', true, null], ['autofill', 'e6', 'gave a file', true, null], ['user', null, 'gave a file', null, null]]);
 });
 
+// A chip field and a select2 box, as the page reads them with one answer or another: the chips and their "Remove …"
+// buttons are drawn for the values held (ofValue), and select2's name is its choice (noLabel, the label beside it).
+const ANSWERED = answers => ({
+  url: 'https://jobs.example.test/apply/details', title: 'Apply', headings: ['Your details'],
+  items: [
+    { ref: 'e0', role: 'textbox', name: 'First name', value: 'Mara' },
+    { ref: 'e9', role: 'textbox', name: 'Email', type: 'email', value: 'mara.q@example.org' },
+    { ref: 'e1', role: 'combobox', name: 'Skills', opens: 'suggestions', value: answers.skills.join(', ') },
+    ...answers.skills.flatMap((skill, at) => [{ ref: `c${at}`, role: 'button', name: `Remove ${skill}` }, { ref: `t${at}`, role: 'button', name: skill }]),
+    { ref: 'e2', role: 'combobox', name: answers.degree, opens: 'list', value: answers.degree, options: ['Bachelor', 'Master', 'Doctorate'] },
+    { ref: 'e3', role: 'combobox', name: answers.degree, opens: 'list', value: answers.degree, options: ['Bachelor', 'Master', 'Doctorate'] },
+    { ref: 'e4', role: 'button', name: 'Next' },
+  ],
+  facts: {
+    e0: { tag: 'INPUT', labelFrom: 'label element' }, e9: { tag: 'INPUT', labelFrom: 'label element' },
+    e1: { tag: 'INPUT', labelFrom: 'label element' },
+    ...Object.fromEntries(answers.skills.flatMap((_, at) => [[`c${at}`, { tag: 'BUTTON', labelFrom: 'aria-label', ofValue: true }], [`t${at}`, { tag: 'SPAN', labelFrom: 'text', ofValue: true }]])),
+    e2: { tag: 'SPAN', labelFrom: 'text beside it', noLabel: true, beside: 'Highest degree' },
+    e3: { tag: 'SPAN', labelFrom: 'none', noLabel: true },
+    e4: { tag: 'BUTTON', labelFrom: 'text' },
+  },
+});
+
+test('chips and a box named by its choice: the same list whatever the answer, and no answer in it', async () => {
+  const lists = [];
+  for (const answers of [{ skills: ['Fernhollow Python', 'Saltmarsh SQL'], degree: 'Master' }, { skills: ['Larkspur R'], degree: 'Doctorate' }]) {
+    const dir = temp();
+    const rec = recorder(dir);
+    rec.saw('tab-1', ANSWERED(answers), 'user');
+    await rec.flush();
+    const [record] = recordsIn(dir);
+    const list = record.steps[0].elements.map(({ ref, kind, label, labelFrom }) => ({ ref, kind, label, labelFrom }));
+    lists.push(list);
+    const text = allBytes(dir);
+    for (const word of [...answers.skills, 'Remove']) assert.ok(!text.includes(word), `${word} is in the record`);
+  }
+  assert.deepEqual(lists[0], lists[1]);
+  assert.deepEqual(lists[0].map(item => [item.kind, item.label, item.labelFrom]), [['text', 'First name', 'label element'], ['email', 'Email', 'label element'],
+    ['list that opens', 'Skills', 'label element'], ['list that opens', 'Highest degree', 'text beside it'], ['list that opens', '', 'none'], ['next', 'Next', 'text']]);
+});
+
 test('the same form read twice is one step; one that changes in place is the next', () => {
   const rec = recorder(temp());
   assert.ok(rec.saw('t', FORM, 'claude'));

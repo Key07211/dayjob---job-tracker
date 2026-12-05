@@ -626,7 +626,10 @@ if (kind === 'zone') { document.getElementById('browse').remove(); document.getE
 // checkbox under its label. Then two ordinary fields that carry a hint meant for passwords and codes (sites put it
 // there to keep the browser's own autofill away), and a real box for a code.
 // 申请页面记录: a form whose page says who is signed in, with planted words in its rows, a password and a code box.
-const RECORD_FORM_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Record Co</title></head><body>
+// Two answers already given, one set in Claude's tab and another in the user's (?by=hand): chips with a "Remove …"
+// button each (React-Select's way), and a select2 box named by the choice it shows. The list must be the same in both.
+const RECORD_ANSWERS = { claude: { skills: ['Saffron Cartography', 'Juniper Weaving'], nation: 'Peru' }, hand: { skills: ['Moss Telemetry'], nation: 'Canada' } };
+const RECORD_FORM_PAGE = answers => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Record Co</title></head><body>
 <h1>Signed in as zephyrine.planted@example.net</h1><h2>Your application</h2>
 <form action="/applied" method="get">
 <p><label for="r-first">First name</label> <input id="r-first" name="first" required></p>
@@ -639,6 +642,8 @@ const RECORD_FORM_PAGE = `<!doctype html><html lang="en"><head><meta charset="ut
 <p><label for="r-otp">One-time code</label> <input id="r-otp" name="otp" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></p>
 <p><label for="r-file">Resume</label> <input id="r-file" name="resume" type="file"></p>
 <div id="r-zone">Drag and drop your resume here <span id="r-chosen"></span></div>
+<p><label id="r-skills-label" for="r-skills">Skills</label></p><div class="select__control"><div class="select__value-container select__value-container--is-multi">${answers.skills.map(skill => `<div class="select__multi-value"><div class="select__multi-value__label">${skill}</div><div role="button" class="select__multi-value__remove" aria-label="Remove ${skill}">×</div></div>`).join('')}<div class="select__input-container"><input id="r-skills" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off"></div></div></div>
+<div class="form-group"><label for="r-nation">Nationality</label><select id="r-nation" name="nation" class="select2-hidden-accessible" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)">${['', 'Peru', 'Canada', 'Chile'].map(c => `<option${c === answers.nation ? ' selected' : ''}>${c || 'Choose…'}</option>`).join('')}</select><span class="select2 select2-container"><span class="selection"><span class="select2-selection select2-selection--single" role="combobox" aria-haspopup="true" aria-expanded="false" tabindex="0" aria-labelledby="select2-r-nation-container"><span class="select2-selection__rendered" id="select2-r-nation-container" title="${answers.nation}">${answers.nation}</span><span class="select2-selection__arrow" role="presentation"><b role="presentation"></b></span></span></span></span></div>
 <script>document.getElementById('r-file').addEventListener('change', event => { const file = event.target.files[0]; if (file) document.getElementById('r-chosen').textContent = file.name + ' Remove'; });</script>
 <button type="submit">Submit application</button>
 </form></body></html>`;
@@ -1554,7 +1559,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     if (url.pathname === '/login-step2') return response.end(STEP_TWO_PAGE(escape(url.searchParams.get('email'))));
     if (url.pathname === '/apply') return response.end(APPLY_PAGE(embed.address().port));
     if (url.pathname === '/choices') return response.end(CHOICE_PAGE);
-    if (url.pathname === '/record-form') return response.end(RECORD_FORM_PAGE);
+    if (url.pathname === '/record-form') return response.end(RECORD_FORM_PAGE(RECORD_ANSWERS[url.searchParams.get('by') === 'hand' ? 'hand' : 'claude']));
     if (url.pathname === '/record-frames') return response.end(RECORD_FRAME_PAGE(site.address().port));
     if (url.pathname === '/record-gate') return response.end(RECORD_GATE_PAGE(Number(url.searchParams.get('v')) === 2 ? 2 : 1));
     // 申请页面记录, PR B: a step of a fixture built again (desktop/form-replay.cjs).
@@ -2069,7 +2074,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         education: [{ school: 'Brackenridge Polytechnic', degree: 'Master of Science', major: 'Lichenology', start: '2024-08', end: '2026-05', gpa: '' }],
         experience: [{ company: 'Thistledown Freight', title: 'Route Planner', location: 'Quillhaven', start: '2022-01', end: '', current: true, summary: '' }] };
       const words = ['Zephyrine', 'Okonkwo', 'zephyrine.planted', '628 555 0177', '6285550177', 'Quillhaven', 'Brackenridge', 'Lichenology', 'Thistledown', 'Route Planner',
-        'Pl4nted-Secret', '482913', 'Planted Row', 'Wildfern', 'planted@', 'Velvet Harbour', 'Marigold Quarry', 'Remove'];
+        'Pl4nted-Secret', '482913', 'Planted Row', 'Wildfern', 'planted@', 'Velvet Harbour', 'Marigold Quarry', 'Remove', 'Saffron', 'Juniper', 'Moss Telemetry'];
       service.repo.updateSettings({ applicant: { ...smokeApplicant, ...planted } });
       browser.setFormRecords(true);
       const before = new Set(folders());
@@ -2137,6 +2142,13 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         || JSON.stringify({ shared: Boolean(shared), refused: refused.status, noPassword, filled: filled.filled.length, resume: filled.resume, shownName, handGave, seenByHand, made: made.map(item => [item.host, item.source, item.steps.map(step => step.elements.filter(e => e.kind === 'drop zone').map(e => e.label))]) });
       await send(`/api/resumes/${planResume.id}`, 'DELETE');
       fs.rmSync(path.dirname(handFile), { recursive: true, force: true });
+      // The same form with other answers given (chips, a select2 box) is the same list: no chip, no answer for a label.
+      const listOf = record => (record?.steps?.[0]?.elements || []).map(item => [item.kind, item.label, item.labelFrom || '', item.required === true]);
+      const ownList = listOf(shared);
+      const handList = listOf(byHand);
+      steps.formRecordsSameList = ownList.length > 0 && JSON.stringify(ownList) === JSON.stringify(handList)
+        && ownList.some(([kind, label]) => kind === 'list that opens' && label === 'Skills') && ownList.some(([kind, label, from]) => label === 'Nationality' && from === 'text beside it')
+        || JSON.stringify({ own: ownList, hand: handList });
       steps.formRecordsPrivate = leaked.length === 0 && bytes.length > 0 || `leaked: ${leaked.join(', ')}`;
       steps.formRecordsGoogle = !made.some(item => /google/.test(item.host)) && !folders().some(name => /google/.test(name));
       // Switched off: a form read and filled in writes nothing.
@@ -3685,7 +3697,7 @@ const SMOKE_REQUIRED = {
     'transcriptUploaded', 'trapLeftEmpty', 'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick',
     'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop', 'uploadByChooser',
     'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared',
-    'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
+    'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsSameList', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
   ],
   accounts: [
     'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered', 'vaultNoSecrets', 'vaultKept',

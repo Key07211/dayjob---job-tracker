@@ -226,8 +226,10 @@ function choicesOf(options, scrub) {
 // One snapshot item (browser-page.cjs describe) and its facts (recordFacts) as a recorded element. Only what is
 // named here is taken.
 function elementOf(item, fact = {}, { scrub, handshake = false } = {}) {
-  // A dropdown with no label of its own is named by what it shows: its choice, so no label is kept.
-  const label = fact.noLabel ? '' : say(item);
+  // What a field draws for a value it holds (a chip, its "Remove …" button) is the answer, not an element.
+  if (fact.ofValue) return null;
+  // A dropdown named by what it shows (its choice) has no label of its own: the label beside it, or none.
+  const label = fact.noLabel ? String(fact.beside || '') : say(item);
   const role = String(item.role || '');
   let kind = null;
   let opens = null;
