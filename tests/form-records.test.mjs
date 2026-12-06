@@ -153,17 +153,18 @@ test('a record of a form holds its structure and none of what was planted in it'
   const [first] = record.steps;
   assert.equal(first.path, '/apply/«id»/step');
   assert.equal(first.signIn, true);
+  // (Refs are written as the list's own numbering, e1 to e11, whatever the page called them: e7 of the page is e6.)
   const kinds = Object.fromEntries(first.elements.map(item => [item.ref, item.kind]));
-  assert.deepEqual(kinds, { e1: 'text', e2: 'email', e3: 'list', e4: 'checkbox', e5: 'radio group', e7: 'upload button', e8: 'next', e9: 'secret', e10: 'list that opens', e11: 'button', f1: 'file field' });
+  assert.deepEqual(kinds, { e1: 'text', e2: 'email', e3: 'list', e4: 'checkbox', e5: 'radio group', e6: 'upload button', e7: 'next', e8: 'secret', e9: 'list that opens', e10: 'button', e11: 'file field' });
   const radio = first.elements.find(item => item.ref === 'e5');
   assert.deepEqual([radio.label, radio.filled, radio.choices.count], ['Are you authorized to work?', true, 2]);
-  assert.equal(first.elements.find(item => item.ref === 'e10').label, '');
-  assert.equal(first.elements.find(item => item.ref === 'e7').file.takenFor, 'resume');
-  assert.equal(first.elements.find(item => item.ref === 'f1').file.hidden, true);
+  assert.equal(first.elements.find(item => item.ref === 'e9').label, '');
+  assert.equal(first.elements.find(item => item.ref === 'e6').file.takenFor, 'resume');
+  assert.equal(first.elements.find(item => item.ref === 'e11').file.hidden, true);
   assert.equal(first.elements.find(item => item.ref === 'e3').shadow, 2);
   // The refusal is a code; the file went to the resume's place.
   assert.deepEqual(first.actions.map(item => [item.by, item.ref, item.did, item.ok ?? null, item.refusal ?? null]),
-    [['assistant', 'e3', 'chose a row', false, 'no option'], ['assistant', 'e1', 'typed', true, null], ['autofill', 'e7', 'gave a file', true, null], ['user', null, 'gave a file', null, null]]);
+    [['assistant', 'e3', 'chose a row', false, 'no option'], ['assistant', 'e1', 'typed', true, null], ['autofill', 'e6', 'gave a file', true, null], ['user', null, 'gave a file', null, null]]);
 });
 
 // A chip field and a select2 box, as the page reads them with one answer or another: the chips and their "Remove …"
@@ -328,8 +329,9 @@ test('autofill\'s own reading joins the step, and its fields get refs', async ()
   ] });
   assert.deepEqual(refs, ['e1', 'e3', 'a1.0']);
   await rec.flush();
-  const added = recordsIn(dir)[0].steps[0].elements.find(item => item.ref === 'a1.0');
-  assert.deepEqual([added.kind, added.frame, added.key], ['tel', 'other site', 'phone']);
+  // (Written as the next of the list's numbering, and marked as only 自动填写's reading had it.)
+  const added = recordsIn(dir)[0].steps[0].elements.at(-1);
+  assert.deepEqual([added.ref, added.kind, added.frame, added.key, added.autofillOnly], ['e12', 'tel', 'other site', 'phone', true]);
 });
 
 // ---------- after the first review (PR #93) ----------
