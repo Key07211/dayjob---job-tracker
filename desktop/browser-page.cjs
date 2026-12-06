@@ -168,12 +168,16 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     }
     return false;
   }
-  // Every control a person could use on the page just now, in page order.
-  function controls(found) {
+  // Every control a person could use on the page just now, in page order. until, max: 申请页面记录's reading stops
+  // at a time (performance.now()) or a count, and says so (list.cut).
+  function controls(found, { until = Infinity, max = Infinity } = {}) {
     const list = [];
     let looked = 0;
+    let seen = 0;
     for (const root of found) {
       for (const element of root.querySelectorAll('*')) {
+        if ((seen += 1) % 200 === 0 && performance.now() > until) { list.cut = 'time'; return list; }
+        if (list.length >= max) { list.cut = 'elements'; return list; }
         let take = element.matches(FIELDS);
         if (!take && looked < 8000) {
           looked += 1;
@@ -386,10 +390,11 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   const TRAP = /robots? only|if you.?(a)?re (a )?human|leave (this|the) (field|box|one|input) (blank|empty)|do not fill (in |out )?this (field|box)|(此栏|此处|这里|本栏|此项|请)留空|请勿填写|不要填写/i;
   const trap = (element, said) => element.matches('input, textarea') && TRAP.test(said || '');
 
-  function describe(element, ref) {
+  // mark: false for 申请页面记录's reading, which leaves the refs and what they stood for as they are.
+  function describe(element, ref, { mark = true } = {}) {
     const item = { ref, role: role(element), name: name(element) };
     if (trap(element, item.name)) item.trap = true;
-    marks.set(ref, { tag: element.tagName, type: element.type || '', role: item.role, name: item.name, only: false });
+    if (mark) marks.set(ref, { tag: element.tagName, type: element.type || '', role: item.role, name: item.name, only: false });
     if (item.role === 'radio' || item.role === 'checkbox') {
       const group = question(element);
       if (group && group !== item.name) item.group = group;
@@ -749,6 +754,140 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     }
     return group;
   }
+  // ---------- 申请页面记录 (form-records.cjs) ----------
+  // Where a name came from, in the order name() takes them.
+  function labelFrom(element) {
+    if (element.getAttribute('aria-label')?.trim()) return element.labels?.length && HAS_POPUP.test(element.getAttribute('aria-haspopup') || '') ? 'label element' : 'aria-label';
+    if (element.getAttribute('aria-labelledby') && name(element)) {
+      const joined = element.getAttribute('aria-labelledby').split(/\s+/).map(id => textOf(byId(element, id))).filter(Boolean).join(' ');
+      if (joined) return 'aria-labelledby';
+    }
+    if (element.labels?.length && [...element.labels].map(textOf).some(Boolean)) return 'label element';
+    if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type)) return 'value';
+    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) && textOf(element)) return 'text';
+    if (element.getAttribute('placeholder')) return 'placeholder';
+    if (element.getAttribute('title')) return 'title';
+    if (element.querySelector?.('img[alt]')?.alt) return 'text';
+    if (element.getAttribute('name')) return 'name attribute';
+    return 'none';
+  }
+  const shadowDepth = element => { let depth = 0; for (let root = element.getRootNode(); root instanceof ShadowRoot && depth < 20; root = root.host.getRootNode()) depth += 1; return depth; };
+  // The part of the form a control is in, by its caption: a fieldset's legend, a group's name.
+  function section(element) {
+    const box = around(element, 'fieldset, [role="group"], [role="region"], section[aria-label], section[aria-labelledby]');
+    if (!box) return '';
+    if (box.tagName === 'FIELDSET') return clean(textOf(box.querySelector(':scope > legend')), 80);
+    const aria = box.getAttribute('aria-label');
+    if (aria?.trim()) return clean(aria, 80);
+    const by = box.getAttribute('aria-labelledby');
+    return by ? clean(by.split(/\s+/).map(id => textOf(byId(box, id))).filter(Boolean).join(' '), 80) : '';
+  }
+  // The way in to an application (form-records.cjs WAY_IN, the same words).
+  const WAY_IN = /^(?:(?:easy|quick)\s+)?apply(?:\s+now)?$|^apply\s+(?:for|to)\s+this\s+(?:job|position|role)$|^apply\s+(?:manually|externally)$|^apply\s+on\s+(?:the\s+)?company(?:'s)?\s+(?:site|website)$|^autofill\s+with\s+(?:my\s+)?r[eé]sum[eé]$|^start\s+(?:your\s+|an\s+)?application$|^continue\s+(?:your\s+)?application$|^(?:立即|一键|快速)?(?:申请|投递)(?:职位|简历)?$/i;
+  const CARD = /\b(card ?number|credit card|debit card|cvv|cvc|security code|expir(y|ation))\b|卡号|信用卡/i;
+  // A field that shows what it holds (a dropdown, a box that suggests): the largest box around it, up to four levels,
+  // that holds no other field and no label, legend or heading. What the field draws there for each value it holds
+  // (a chip and its "Remove …" button, the chosen value, a clear button) is the answer, never an element of its own.
+  const FIELD_LIKE = 'input:not([type="hidden"]), select, textarea, [role="combobox"], [role="textbox"], [contenteditable="true"]';
+  // A control that moves the application on or takes a file (a way in, next, send, an upload button, a file field):
+  // never drawn by a field, and a field's own box stops below a box that holds one. (The words: form-records.cjs.)
+  const NEXT_SAID = /^(next|continue|save (and|&) continue|next step|proceed|下一步|继续|保存并继续)$/i;
+  const SEND_SAID = /\b(submit|send)\b(\s+(my\s+)?application)?|^apply$|^finish$|^complete( application)?$|^review and submit$|提交|投递申请|发送申请/i;
+  const MOVES = 'button, [role="button"], a[href], input[type="submit"], input[type="button"], input[type="file"]';
+  const movesOn = element => {
+    if (!element.matches?.(MOVES)) return false;
+    if (element.matches('input[type="file"], button[type="submit"], input[type="submit"]')) return true;
+    const said = clean(name(element) || '', 80);
+    return WAY_IN.test(said) || NEXT_SAID.test(said) || SEND_SAID.test(said) || Boolean(uploadButton(element));
+  };
+  function ownBox(element) {
+    let own = element;
+    for (let box = upOf(element), depth = 0; box && depth < 4; box = upOf(box), depth += 1) {
+      if (box.matches('form, fieldset, body, label, [role="group"], [role="radiogroup"]')) break;
+      if (box.querySelector('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]')) break;
+      if (deepAll(box, FIELD_LIKE).filter(item => item !== element && !within(element, item) && !within(item, element)).length) break;
+      if (deepAll(box, MOVES).some(movesOn)) break;
+      own = box;
+    }
+    return own;
+  }
+  const showsValue = element => element.matches(FIELD_LIKE) && (opensList(element) || suggests(element) || role(element) === 'combobox');
+  // The elements a page draws inside such a field's own box: { boxes: [own box, field], drawn: Set }.
+  function drawnByFields(all) {
+    const boxes = all.filter(showsValue).map(field => [ownBox(field), field]);
+    const drawn = new Set();
+    if (boxes.length) for (const element of all) if (!movesOn(element) && boxes.some(([box, field]) => element !== field && !within(element, field) && within(box, element))) drawn.add(element);
+    return { boxes, drawn };
+  }
+  // A name that is what the control shows as its value: the same words as value(), or words taken (aria-labelledby)
+  // from a box inside the control. Such a name is no label; the label element beside it is, when there is one.
+  function namedByValue(element) {
+    // (Only a control that shows a value: a button's own words, in a box of its own, are its label.)
+    if (!showsValue(element) && !opensList(element)) return false;
+    const said = name(element);
+    if (!said) return false;
+    let shows = '';
+    try { shows = value(element) || ''; } catch { /* none */ }
+    if (shows && clean(shows).toLowerCase() === said.toLowerCase()) return true;
+    const by = String(element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    const boxes = by.map(id => byId(element, id)).filter(Boolean);
+    return Boolean(boxes.length) && !element.getAttribute('aria-label')?.trim() && boxes.every(box => within(element, box));
+  }
+  function labelBeside(element) {
+    for (let box = upOf(element), depth = 0; box && depth < 3; box = upOf(box), depth += 1) {
+      if (box.matches('form, body')) break;
+      const label = [...box.querySelectorAll('label')].find(item => textOf(item) && !within(item, element) && (!item.control || item.control === element || !shown(item.control)));
+      if (label) return clean(textOf(label), 200);
+    }
+    return '';
+  }
+  // A row's own words, as a record keeps them: never words in an aria-hidden box, and words kept out of sight (a
+  // "Selected" only a screen reader gets, in the chosen row) only when the row has none in sight. '' when that is
+  // what name() says anyway.
+  const ROW_ROLES = '[role="radio"], [role="option"], [role="checkbox"], [role="switch"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="treeitem"]';
+  function rowWordsOf(element) {
+    if (!element.matches(ROW_ROLES) || element.getAttribute('aria-label')?.trim() || element.getAttribute('aria-labelledby')) return '';
+    const seen = [];
+    const unseen = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(), count = 0; node && count < 200; node = walker.nextNode(), count += 1) {
+      const text = node.textContent.trim();
+      const box = node.parentElement;
+      if (!text || !box || box.closest('[aria-hidden="true"]')) continue;
+      const rect = box.getBoundingClientRect();
+      const hidden = box.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false || rect.width <= 1 || rect.height <= 1;
+      (hidden ? unseen : seen).push(text);
+    }
+    const words = clean((seen.length ? seen : unseen).join(' '), 200);
+    return words && words !== name(element) ? words : '';
+  }
+  // A button drawn as a dropdown with no sign of one but its class ("dropdown-toggle"): named by its choice.
+  // "select" counts only as a word of its own or in a compound that names a dropdown, never in "selected",
+  // "is-selected", "deselect" or "selection": those mark a chosen button, which keeps its words.
+  const LIST_CLASS = /dropdown|combo|picker|(?<![a-z])select(?![a-z])|select(box|menu|trigger|toggle|control|field|button)/i;
+  const listByClass = element => element.matches('button, [role="button"]') && !movesOn(element)
+    && String(element.getAttribute('class') || '').split(/\s+/).some(token => LIST_CLASS.test(token));
+  // What 申请页面记录 keeps of an element besides what describe says: how it is built, never what it holds.
+  function factsOf(element, item) {
+    const given = hints(element);
+    const fact = { tag: element.tagName, shadow: shadowDepth(element), labelFrom: item?.group && item.role === 'radio' ? 'question' : labelFrom(element) };
+    if (secret(element)) fact.secret = true;
+    if (element.type === 'password') fact.password = true;
+    if (given.some(hint => hint.startsWith('cc-')) || (element.matches('input') && CARD.test(said(element)))) fact.card = true;
+    if (uploadButton(element)) fact.upload = true;
+    if (element.ownerDocument !== document) fact.frame = 'same site';
+    const part = section(element);
+    if (part && part !== item?.name) fact.section = part;
+    // A box that shows its choice as its own words (a dropdown with no label) is named by that choice: no label then.
+    const rowWords = rowWordsOf(element);
+    if (rowWords) fact.rowWords = rowWords;
+    if ((fact.labelFrom === 'text' && (opensList(element) || role(element) === 'combobox' || listByClass(element))) || namedByValue(element)) {
+      fact.noLabel = true;
+      const beside = labelBeside(element);
+      if (beside) { fact.beside = beside; fact.labelFrom = 'text beside it'; } else fact.labelFrom = 'none';
+    }
+    return fact;
+  }
   function bytesOf(data) {
     const binary = atob(data);
     const bytes = new Uint8Array(binary.length);
@@ -774,6 +913,112 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       for (const mark of alike.values()) if (mark) mark.only = true;
       const text = pageText(found);
       return { title: document.title, text: text.slice(0, maxChars), textTruncated: text.length > maxChars, elements, elementCount: count, otherSiteFrames: frames, jobPosting: jobPosting() };
+    },
+
+    // 申请页面记录: what a page is made of, read without giving or changing a ref (refFor) or what a ref stood for
+    // (marks): a ref is given only to what already has one. refs: those of a reading just made (snapshot), whose
+    // facts alone are wanted; without them the whole page is read, for the user's own hand.
+    // Values are not sent back: only whether a field holds one.
+    recordRead({ refs: wanted = null, max = 300, budget = 60 } = {}) {
+      const began = performance.now();
+      const late = () => performance.now() - began > budget;
+      const { found } = roots();
+      const ms = () => Math.round((performance.now() - began) * 10) / 10;
+      // For the user's hand, a cheap look first: a page with no field to speak of, no file field, no place for a
+      // file and no way in to an application (a job list, an article) is not read any further.
+      let only = null;
+      if (!wanted) {
+        let fields = 0;
+        let file = false;
+        for (const root of found) {
+          for (const element of root.querySelectorAll('input, select, textarea, [role="combobox"], [role="textbox"], [contenteditable="true"]')) {
+            const type = element.tagName === 'INPUT' ? (element.type || 'text').toLowerCase() : '';
+            if (type === 'file') { file = true; continue; }
+            if (['hidden', 'search', 'range', 'color', ...BUTTON_TYPES].includes(type)) continue;
+            fields += 1;
+          }
+        }
+        const pressable = [];
+        let upload = false;
+        let looked = 0;
+        for (const root of found) {
+          for (const element of root.querySelectorAll('a[href], button, [role="button"], [role="link"], input[type="submit"], input[type="button"]')) {
+            if ((looked += 1) > 6000) break;
+            const said = clean(element.getAttribute('aria-label') || element.textContent || element.value || '', 80);
+            if (!said || said.length > 60) continue;
+            if (WAY_IN.test(said)) pressable.push(element);
+            if (UPLOAD_WORDS.test(said)) upload = true;
+          }
+        }
+        const drop = found.some(root => DROP_WORDS.test(((root.body || root).textContent || '').slice(0, 100000)));
+        if (fields < 2 && !file && !upload && !drop) {
+          if (!pressable.length) return { url: location.href, title: document.title, look: 'none', ms: ms() };
+          only = pressable.filter(element => shown(element)).slice(0, 12);
+        }
+      }
+      const all = only || controls(found, { until: began + budget, max: wanted ? Infinity : max });
+      let cut = all.cut || '';
+      const { drawn } = only ? { drawn: new Set() } : drawnByFields(all);
+      const facts = {};
+      const items = [];
+      let fresh = 0;
+      const take = new Set(Array.isArray(wanted) ? wanted : []);
+      let done = 0;
+      for (const element of all) {
+        if ((done += 1) % 10 === 0 && late()) { cut = 'time'; break; }
+        const known = ids.get(element);
+        if (wanted && !take.has(known)) continue;
+        // What a field draws for a value it holds is read for no one's hand: it gets no ref of its own.
+        if (!wanted && drawn.has(element)) continue;
+        const item = describe(element, known || `r${(fresh += 1)}`, { mark: false });
+        const fact = factsOf(element, item);
+        if (drawn.has(element)) fact.ofValue = true;
+        facts[item.ref] = fact;
+        if (!wanted && !fact.ofValue && items.length < max) {
+          const { value, href, ...rest } = item;
+          items.push({ ...rest, ...(value ? { value: true } : {}), ...(fact.noLabel ? { name: fact.beside || '' } : {}) });
+        }
+      }
+      if (only) return { url: location.href, title: document.title, facts, items, wayInOnly: true, spots: [], drops: [], files: [], humans: [], headings: [], ms: ms() };
+      // Places for a file that are no control: the drop zones, and the file fields a page keeps out of sight.
+      const buttons = all.filter(uploadButton).slice(0, 12);
+      const zones = late() ? [] : dropZones(found).slice(0, 12);
+      const spots = [];
+      const used = new Set();
+      for (const button of buttons) {
+        const group = uploadGroup(button, buttons);
+        const zone = zones.find(item => !used.has(item) && (within(group, item) || within(item, button))) || null;
+        if (zone) used.add(zone);
+        spots.push({ ref: ids.get(button) || null, name: name(button), about: clean(wholeText(zone && !within(group, zone) ? zone : group), 300) });
+      }
+      const drops = [];
+      for (const zone of zones) {
+        if (used.has(zone)) continue;
+        const spot = { ref: null, name: clean(wholeText(zone), 120), about: clean(wholeText(uploadGroup(zone, [...buttons, ...zones])), 300) };
+        spots.push(spot);
+        drops.push({ label: spot.name, about: spot.about, shadow: shadowDepth(zone) });
+      }
+      const files = [];
+      for (const root of found) {
+        for (const field of root.querySelectorAll('input[type="file"]')) {
+          if (files.length >= 12) break;
+          files.push({ ref: ids.get(field) || null, label: name(field), accept: clean(field.getAttribute('accept') || '', 120), multiple: field.multiple === true,
+            hidden: !shown(field), shadow: shadowDepth(field), ...(field.ownerDocument !== document ? { frame: 'same site' } : {}) });
+        }
+      }
+      const checks = [['Cloudflare Turnstile', '[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]'], ['reCAPTCHA', '[name="g-recaptcha-response"], iframe[src*="recaptcha"]'],
+        ['hCaptcha', '[name="h-captcha-response"], iframe[src*="hcaptcha"]']];
+      const humans = checks.filter(([, box]) => found.some(root => root.querySelector(box))).map(([vendor]) => vendor);
+      const headings = [];
+      for (const root of found) {
+        for (const heading of root.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+          if (headings.length >= 6) break;
+          const text = visible(heading) ? clean(textOf(heading), 120) : '';
+          if (text && !headings.includes(text)) headings.push(text);
+        }
+      }
+      if (late()) cut = 'time';
+      return { url: location.href, title: document.title, facts, ...(wanted ? {} : { items }), spots, drops, files, humans, headings, ...(cut ? { cut } : {}), ms: ms() };
     },
 
     // Where to click. An element the mouse already reaches is left where it is (a list that dropped down may close

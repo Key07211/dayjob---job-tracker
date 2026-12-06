@@ -47,7 +47,7 @@ const REQUIRED_BEFORE = [
 // Steps that only inform: written to the report, never required. Only what is not a yes or no (the keys Autofill
 // filled, a time, what was left); every step that is true or false is required by its family.
 const INFORM = [
-  'autofillKeys', 'shadowMs', 'boxedAutofillKeys', 'boxedAutofillLeft',
+  'autofillKeys', 'shadowMs', 'boxedAutofillKeys', 'boxedAutofillLeft', 'formRecordTimes',
 ];
 
 const literal = (name, open, close) => {

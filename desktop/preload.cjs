@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   // 助手的位置: the window makes room at its right for the side chat (true) or takes it back (false). Gives back how
   // much wider the window gets (0: it stays as it is) and how long the move takes (desktop/assistant-room.cjs).
   assistantRoom: (open, options) => ipcRenderer.invoke('dayjob:assistant-room', open === true, { instant: options?.instant === true, color: typeof options?.color === 'string' ? options.color : '' }),
-  openDataFolder: what => ipcRenderer.invoke('dayjob:open-data-folder', ['feedback', 'usage', 'cover-letters', 'transcripts'].includes(what) ? what : undefined),
+  openDataFolder: what => ipcRenderer.invoke('dayjob:open-data-folder', ['feedback', 'usage', 'cover-letters', 'transcripts', 'form-records'].includes(what) ? what : undefined),
   openCoverLetter: id => ipcRenderer.invoke('dayjob:open-cover-letter', String(id)),
   // 投递留档: an application's pages kept as PDFs (before and after it was sent).
   hasRecord: id => ipcRenderer.invoke('dayjob:has-record', String(id)),
@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
     // 自动登录: on or off, and after a sign-in that did not go through, try again or let it be.
     setAutoLogin: value => ipcRenderer.invoke('dayjob:browser-auto-login', value),
     setAutoTrack: value => ipcRenderer.invoke('dayjob:browser-auto-track', value),
+    setFormRecords: value => ipcRenderer.invoke('dayjob:browser-form-records', value),
     setGoogleWay: value => ipcRenderer.invoke('dayjob:browser-google-way', value),
     answerApplied: answer => ipcRenderer.invoke('dayjob:browser-applied-answer', answer),
     retryLogin: () => ipcRenderer.invoke('dayjob:browser-login-retry'),
