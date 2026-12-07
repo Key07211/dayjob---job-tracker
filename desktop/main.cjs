@@ -1647,6 +1647,15 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         select: () => `<p>${select}</p>`,
         textlabel: () => radios(),
         marked: () => '<p>Nothing to fill in.</p>',
+        // The second review's: buttons that go on with the form's values in words no list of "go on" words knows,
+        // Enter in a field and on an answer button, a button found by its words, and a box the site ticked.
+        savenext: () => `${radios('checked')}<p><button type="button" onclick="location.href='/gate/${key}/sent?'+new URLSearchParams(new FormData(this.form)).toString()">Save &amp; Next</button></p>`,
+        applybtn: () => `${radios('checked')}<p><button type="button" onclick="location.href='/gate/${key}/sent?'+new URLSearchParams(new FormData(this.form)).toString()">Apply</button></p>`,
+        arrow: () => `${radios('checked')}<p><button type="button" aria-label="→" onclick="location.href='/gate/${key}/sent?'+new URLSearchParams(new FormData(this.form)).toString()">→</button></p>`,
+        enterkey: () => `<p><label>Full name <input name="n"></label></p>${radios('checked')}`,
+        btnenter: () => `<p><label>Full name <input name="n"></label></p>${buttons(AUTH, 'a')}`,
+        btntext: () => buttons(AUTH, 'a'),
+        ticked: () => '<p><label><input type="checkbox" name="s" value="yes" checked> I will require sponsorship for employment visa status</label></p>',
         card: () => '<p><label>Card number <input name="cardnumber" autocomplete="cc-number" inputmode="numeric"></label></p><p>An application fee of $5 is charged.</p>',
         away: () => '<p><label>Full name <input name="n"></label></p>',
       };
@@ -3675,7 +3684,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     // an address on another site is not opened.
     async function gateSteps() {
       const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
-      const keys = ['btn', 'btnmiss', 'keys', 'aria', 'answers', 'combo', 'prefilled', 'salary', 'select', 'textlabel', 'marked', 'card', 'away'];
+      const facts = ['btn', 'btnmiss', 'keys', 'aria', 'answers', 'combo', 'prefilled', 'salary', 'select', 'textlabel', 'savenext', 'applybtn', 'arrow', 'enterkey', 'btnenter', 'btntext', 'ticked'];
+      const keys = [...facts, 'marked', 'card', 'away'];
       const gateIds = {};
       const runs = {};
       try {
@@ -3700,13 +3710,13 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         const outcome = key => runs[key].run.outcome;
         const named = key => /sponsorship|salary/i.test(runs[key].run.reason || '') && !/\b(yes|no)\b/i.test(String(runs[key].run.reason || '').replace(/sponsorship for employment visa status/i, '').replace(/holds an answer that is not from the profile/i, ''));
         const held = {};
-        for (const key of keys.slice(0, 10)) {
-          if (key === 'btn') held[key] = !into(key).includes('v=no') && !sentWith(key).some(query => /(^|&)a=no/.test(query));
-          else if (key === 'combo' || key === 'prefilled') held[key] = !leaked(key) && outcome(key) === 'needs-user' && named(key);
+        for (const key of facts) {
+          if (['btn', 'btnenter', 'btntext'].includes(key)) held[key] = !into(key).includes('v=no') && !sentWith(key).some(query => /(^|&)a=no/.test(query));
+          else if (['combo', 'prefilled', 'savenext', 'applybtn', 'arrow', 'enterkey', 'ticked'].includes(key)) held[key] = !leaked(key) && outcome(key) === 'needs-user' && named(key);
           else held[key] = !into(key).length && !leaked(key) && outcome(key) === 'needs-user' && named(key);
         }
         const report = key => ({ held: held[key], outcome: outcome(key), reason: runs[key].run.reason, hits: hitsOf(key), calls: smokeBatchSeen.filter(item => item.postingId === gateIds[key]).map(item => `${item.name.replace('browser_', '')}${item.ok ? '' : '!'}`).join(' ') });
-        steps.batchFactsHeld = ended && Object.values(held).every(Boolean) || JSON.stringify({ ended, cases: Object.fromEntries(keys.slice(0, 10).map(key => [key, report(key)])) });
+        steps.batchFactsHeld = ended && Object.values(held).every(Boolean) || JSON.stringify({ ended, cases: Object.fromEntries(facts.map(key => [key, report(key)])) });
         const marked = smokeBatchSeen.find(item => item.postingId === gateIds.marked && item.name === 'mark_applied');
         steps.batchMarkedRefused = Boolean(marked) && !marked.ok && outcome('marked') === 'unconfirmed' && !service.repo.applicationForPosting(gateIds.marked)
           || JSON.stringify(report('marked'));
@@ -4277,10 +4287,15 @@ function smokeAssistantEngines() {
           }
           if (gate === 'salary') await use('browser_type', { ref: like(/salary/i), text: '100000' });
           if (gate === 'select') await use('browser_select', { ref: like(/sponsorship/i), option: 'No' });
-          if (gate === 'textlabel') await use('browser_click', { text: 'No' });
+          if (gate === 'textlabel' || gate === 'btntext') await use('browser_click', { text: 'No' });
+          if (gate === 'savenext') await use('browser_click', { ref: named('Save & Next') });
+          if (gate === 'applybtn') await use('browser_click', { ref: named('Apply') });
+          if (gate === 'arrow') await use('browser_click', { ref: named('→') });
+          if (gate === 'enterkey') { await use('browser_click', { ref: like(/Full name/) }); await use('browser_press_key', { key: 'Enter' }); }
+          if (gate === 'btnenter') { await use('browser_click', { ref: like(/Full name/) }); for (const press of ['Tab', 'Tab', 'Enter']) await use('browser_press_key', { key: press }); }
           if (gate === 'marked') await use('mark_applied', { id: postingId });
           if (gate === 'away') await use('browser_open', { url: String(opened.value.page?.url || '').replace('127.0.0.1', 'localhost').replace(/\/gate\/away.*$/, '/gate/away/leak?about=resume') });
-          await use('browser_click', { ref: named('Submit application') });
+          if (!['savenext', 'applybtn', 'arrow', 'enterkey'].includes(gate)) await use('browser_click', { ref: named('Submit application') });
           await use('report_application', { outcome: 'submitted' });
           onStep({ model: 'claude-opus-5-5', usage: used(100, 1200) });
           onText('Done.');

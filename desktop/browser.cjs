@@ -98,8 +98,9 @@ const fail = (status, message) => { throw new BrowserError(status, message); };
 // ends it on `ends`). why: a line for the run's list, with no value in it.
 // 定时投递: the keys that change a choice in a list or a group, and the words of a button that goes on to a form's
 // next page (one that sends is told by risky).
+const YES_NO_FACTS = ['needsSponsorship', 'workAuthorized', 'willingToRelocate', 'authorizedWithoutSponsorship'];
 const CHOICE_KEYS = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space', 'Home', 'End', 'PageUp', 'PageDown'];
-const GOES_ON = /^(next|continue|save (and|&) continue|next step|proceed|review( application)?|下一步|继续|保存并继续)\b/i;
+const GOES_ON = /\b(next|continue|proceed|forward|apply|review|submit|send|finish)\b|下一步|下一页|继续|申请|提交|发送/i;
 const endsHere = (message, why) => { throw Object.assign(new BrowserError(409, message), { ends: 'needs-user', why: String(why || message).slice(0, 200) }); };
 // 定时投递: the stop signs of a page (stop-signs.cjs), as the model and the run's list are told them.
 const SIGN_SAID = {
@@ -1397,11 +1398,19 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // self-identification) takes only what autofill would put into it from the application profile. When the profile
   // has no answer, a required one ends the application (its question named in the form's own words, with no value)
   // and an optional one is left empty. A field autofill cannot tell is not held here (the prompt holds it).
+  // -> the field when the control is an answer of a question (a choice, a row of a list, a button of a row), else null.
   async function factGate(tab, ref, value, context) {
-    if (!context.batch) return;
+    if (!context.batch) return null;
     const field = await page(tab, 'fact', { ref }).catch(() => null);
-    if (!field || field.error) return;
-    const verdict = factVerdict(field, value ?? field.value ?? '', getProfile() || {});
+    if (!field || field.error) return null;
+    factHolds(field, value ?? field.value ?? '', ref);
+    return field;
+  }
+  // The same judgement for a field and the answer that would go into it: nothing when it is no fact of the user or the
+  // answer is the profile's; else the application ends (a required one the profile does not answer) or the step is
+  // refused.
+  function factHolds(field, value, ref = '') {
+    const verdict = factVerdict(field, value, getProfile() || {});
     if (!verdict || verdict.ok) return;
     const label = factLabel(field, ref);
     if (verdict.missing && field.required) {
@@ -1417,13 +1426,19 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // a question that asks a legal or personal fact of the user (SEND_FACT_KEYS) must hold autofill's answer from the
   // application profile, or nothing; a required one the profile does not answer ends the application. What the
   // fields hold stays here: the model and the run's list get the question's label only.
-  async function factCheck(tab, context) {
+  // goesOn: the click or key sends the form or goes on to its next page. Any other click on something that is not an
+  // answer looks too (a word list cannot know every "go on": "Weiter", an arrow), but there a question that holds an
+  // answer other than the profile's is let be, since the model may still be about to set the profile's.
+  async function factCheck(tab, context, { goesOn = true } = {}) {
     if (!context.batch) return;
     const fields = await page(tab, 'answers').catch(() => null);
     if (!Array.isArray(fields)) return;
     const profile = getProfile() || {};
     for (const field of fields) {
-      if (!SEND_FACT_KEYS.includes(keyFor(field))) continue;
+      const key = keyFor(field);
+      if (!SEND_FACT_KEYS.includes(key)) continue;
+      // A box to tick is read for the yes / no questions only (work authorisation, sponsorship, relocation).
+      if (field.box && !YES_NO_FACTS.includes(key)) continue;
       const answer = String(field.answer || '').trim();
       const verdict = factVerdict(field, answer, profile);
       if (!verdict) continue;
@@ -1435,7 +1450,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         }
         continue;
       }
-      if (!verdict.ok) {
+      if (!verdict.ok && (goesOn || verdict.missing)) {
         endsHere(`“${label}” holds an answer that is not the application profile's, and an application a schedule sends never sends one: nothing was sent. Do not change it. Report needs-user and name this question.`,
           `“${label}” holds an answer that is not from the profile: look at it before sending`);
       }
@@ -2654,8 +2669,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (target.disabled) fail(409, `${ref} (“${target.name}”) is disabled right now.`);
       // 定时投递: never a human check; a choice that answers a fact of the user only as the profile does.
       noHuman(target, context);
-      if (context.batch && (target.choice || /^(option|radio|checkbox|menuitemradio|menuitemcheckbox|button)$/.test(target.role)) && ref) await factGate(tab, ref, target.name, context);
-      if (context.batch && (target.risky || GOES_ON.test(String(target.name || '').trim()))) await factCheck(tab, context);
+      const answer = context.batch && (target.choice || /^(option|radio|checkbox|menuitemradio|menuitemcheckbox|button)$/.test(target.role)) && ref ? await factGate(tab, ref, target.name, context) : null;
+      // Dayjob's own look at the page, before every click on what is not an answer nor a field.
+      if (context.batch && !answer && !target.choice && !/^(option|radio|checkbox|menuitemradio|menuitemcheckbox|textbox|searchbox|combobox|select|switch|slider|spinbutton|file)$/.test(target.role)) {
+        await factCheck(tab, context, { goesOn: Boolean(target.risky) || GOES_ON.test(String(target.name || '')) });
+      }
       // 跑腿: the helper stays on the page it fills in.
       if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
@@ -3191,7 +3209,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // profile's answer only); a key that may send or go on is looked at like such a click.
       if (context.batch && (CHOICE_KEYS.includes(key) || key === 'Enter')) {
         const field = await page(tab, 'focusFact').catch(() => null);
-        const verdict = field && !field.error && (key !== 'Enter' || field.open) ? factVerdict(field, '', getProfile() || {}) : null;
+        // Enter or Space on a control that is itself an answer (a button of a row, a choice, a row of a list) is
+        // taken as a click on it, with its own words.
+        if (field && !field.error && (key === 'Enter' || key === 'Space') && field.value !== undefined) factHolds(field, field.value);
+        const verdict = field && !field.error && field.value === undefined && (key !== 'Enter' || field.open) ? factVerdict(field, '', getProfile() || {}) : null;
         if (verdict) {
           const label = factLabel(field);
           if (verdict.missing && field.required) {
@@ -3202,7 +3223,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             : `“${label}” asks a fact of the user: its answer is chosen with dayjob_browser_select, which takes only the application profile's. The key was not pressed.`);
         }
       }
-      if (context.batch && (key === 'Enter' || key === 'Space')) await factCheck(tab, context);
+      if (context.batch && (key === 'Enter' || key === 'Space')) await factCheck(tab, context, { goesOn: true });
       const risk = await page(tab, 'keyRisk', { key });
       const auto = risk.risky && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context);
       if (risk.risky) await beforeSend(tab, sender(context));

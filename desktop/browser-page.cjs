@@ -1510,7 +1510,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
         if (!field.error && out.length < 200) out.push({ ...field, answer: clean(answer, 200) });
       };
       for (const root of found) {
-        for (const element of root.querySelectorAll('select, input, [role="radiogroup"], [role="combobox"], button, [role="button"]')) {
+        for (const element of root.querySelectorAll('select, input, textarea, [role="radiogroup"], [role="combobox"], [role="checkbox"], button, [role="button"]')) {
           if (out.length >= 200) break;
           const type = element.tagName === 'INPUT' ? String(element.type || 'text').toLowerCase() : '';
           if (element.tagName === 'SELECT') {
@@ -1525,8 +1525,19 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
             const group = key ? [...(element.form || element.ownerDocument).querySelectorAll('input[type="radio"]')].filter(node => node.name === element.name) : [element];
             const chosen = group.find(node => node.checked);
             add(group[0], chosen ? name(chosen) || chosen.value : '');
-          } else if (element.tagName === 'INPUT') {
-            if (!['text', 'number', 'date', 'month', 'tel', ''].includes(type) || !shown(element)) continue;
+          } else if (type === 'checkbox' || role(element) === 'checkbox') {
+            // A box ticked (by the site, say) says yes to what its words say, or no when they say "not".
+            if (!shown(element)) continue;
+            const ticked = type === 'checkbox' ? element.checked : element.getAttribute('aria-checked') === 'true';
+            const field = factOf(element);
+            if (field.error) continue;
+            const words = String(field.value || field.label || '');
+            const said = !ticked ? '' : /\b(not|don.?t|won.?t|no)\b|不需要|不是|没有/i.test(words) ? 'No' : 'Yes';
+            const { options: _options, ...rest } = field;
+            // (Told as a yes / no question: autofill reads a box to tick as no fact of the user.)
+            add(element, said, { ...rest, label: words, kind: 'radio', type: '', box: true });
+          } else if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') {
+            if (!(element.tagName === 'TEXTAREA' || ['text', 'number', 'date', 'month', 'tel', ''].includes(type)) || !shown(element)) continue;
             add(element, element.value);
           } else if (role(element) === 'radiogroup') {
             if (!shown(element)) continue;

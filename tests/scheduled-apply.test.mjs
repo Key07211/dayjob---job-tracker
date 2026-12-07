@@ -30,8 +30,8 @@ const PROFILE = { workAuthorized: 'yes' };
 
 const USAGE = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const BROWSER_SOURCE = fs.readFileSync(new URL('../desktop/browser.cjs', import.meta.url), 'utf8');
-const TOOLS_SOURCE = fs.readFileSync(new URL('../server/assistant/tools.mjs', import.meta.url), 'utf8');
+const BROWSER_SOURCE = fs.readFileSync(new URL('../desktop/browser.cjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const TOOLS_SOURCE = fs.readFileSync(new URL('../server/assistant/tools.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 // ---------- the postings, in a database of their own ----------
 function shelf(now = clock('2026-12-07T17:00:00Z')) {
@@ -350,7 +350,7 @@ test('the desktop browser ends a batch\'s application at a stop sign, a human ch
   assert.match(BROWSER_SOURCE, /if \(!\(error instanceof BrowserError\) \|\| error\.ends \|\|/);
   // The page that sends a batch's application says so, and nothing in the HTTP API can make a call a batch's.
   assert.match(BROWSER_SOURCE, /const autoNote = context => \(context\?\.batch \? BATCH_NOTE/);
-  const app = fs.readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8');
+  const app = fs.readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(app, /try \{ return await options\.browser\.run\(match\[1\], action\); \}/, 'the browser API passes no context');
 });
 
@@ -590,7 +590,7 @@ test('every assistant tool is named as offered to a batch\'s application or refu
     assert.ok(BATCH_REFUSED.has(name), name);
   }
   // Its tool words keep clear of what the assistant's tools may not say.
-  const words = fs.readFileSync(new URL('../server/assistant/schedule-tools.mjs', import.meta.url), 'utf8').match(/name: '[a-z_]+'|^\s+(\w+): (?:z\.|range\()/gm) || [];
+  const words = fs.readFileSync(new URL('../server/assistant/schedule-tools.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n').match(/name: '[a-z_]+'|^\s+(\w+): (?:z\.|range\()/gm) || [];
   for (const word of words) assert.doesNotMatch(word, /vault|password|secret|delete|key|script/i);
 });
 
@@ -792,7 +792,7 @@ test('a batch\'s application stops at its limit of steps or of cost, and its row
   // The run's budget counted what they spent.
   assert.ok(app.schedules.get(made.id).lastResult.cost >= BATCH_LIMITS.cost);
   // The limit of minutes is a timer on each application's flight, cleared when it ends.
-  const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8');
+  const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(index, /conversation\.run\.batch \? setTimeout\(\(\) => endBatchRun\(conversation, 'limit', BATCH_ENDS\.minutes\), BATCH_LIMITS\.minutes \* 60e3\)/);
   assert.match(index, /\.finally\(\(\) => clearTimeout\(timer\)\)/);
 });
@@ -805,7 +805,7 @@ test('the tabs of a batch\'s applications that did not go through are put to sle
   assert.match(rest, /resting\.length > keep/);
   assert.match(rest, /if \(tab === active \|\| waitingOn\(tab\)\) \{ index \+= 1; continue; \}/);
   assert.match(rest, /closeTab\(tab\.id\)/);
-  const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8');
+  const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(index, /rest: ids => \{ try \{ browser\?\.restRuns\?\.\(ids, BATCH_LIMITS\.keptTabs\); \}/);
 });
 
@@ -871,16 +871,20 @@ test('the browser holds a fact however the answer would go in: a row of buttons,
   const sponsor = { ...row, label: 'Will you now or in the future require sponsorship for employment visa status' };
   assert.equal(factVerdict(sponsor, 'No', PROFILE).missing, true);
   // The page reader: the button row, the focused field, every question's answer, and a card field.
-  const PAGE_SOURCE = fs.readFileSync(new URL('../desktop/browser-page.cjs', import.meta.url), 'utf8');
+  const PAGE_SOURCE = fs.readFileSync(new URL('../desktop/browser-page.cjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   for (const method of ['fact({ ref })', 'focusFact()', 'answers()', 'cardHere()', 'function buttonRow(element)', 'function factOf(start)']) assert.ok(PAGE_SOURCE.includes(method), method);
   // A click on a button is gated like a choice; a click that sends or goes on, and Enter or Space, first have the page read.
   const click = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async click('), BROWSER_SOURCE.indexOf('async click(') + 6000);
-  assert.match(click, /menuitemcheckbox\|button\)\$\/\.test\(target\.role\)\) && ref\) await factGate\(/);
-  assert.match(click, /if \(context\.batch && \(target\.risky \|\| GOES_ON\.test\(String\(target\.name \|\| ''\)\.trim\(\)\)\)\) await factCheck\(tab, context\);/);
+  assert.match(click, /menuitemcheckbox\|button\)\$\/\.test\(target\.role\)\) && ref \? await factGate\(/);
+  // Before every click on what is not an answer nor a field; a wrong answer ends it there only at a send or a go-on.
+  assert.match(click, /if \(context\.batch && !answer && !target\.choice && [^\n]*\) \{\s*await factCheck\(tab, context, \{ goesOn: Boolean\(target\.risky\) \|\| GOES_ON\.test\(String\(target\.name \|\| ''\)\) \}\);/);
+  for (const words of ['Save & Next', 'Save and Next', 'Go to next step', 'Save and proceed', 'Apply', 'Forward', '下一页', 'Review application']) assert.match(words, new RegExp(/GOES_ON = (\/.*\/i);/.exec(BROWSER_SOURCE)[1].slice(1, -2), 'i'), words);
   assert.ok(click.indexOf('await factCheck(tab, context)') < click.indexOf('await approve('), 'read before anything is sent');
   const key = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('    async key({ key }, context) {'), BROWSER_SOURCE.indexOf('    async scroll('));
   assert.match(key, /if \(context\.batch && \(CHOICE_KEYS\.includes\(key\) \|\| key === 'Enter'\)\) \{/);
-  assert.match(key, /if \(context\.batch && \(key === 'Enter' \|\| key === 'Space'\)\) await factCheck\(tab, context\);/);
+  assert.match(key, /if \(context\.batch && \(key === 'Enter' \|\| key === 'Space'\)\) await factCheck\(tab, context, \{ goesOn: true \}\);/);
+  // Enter or Space on a control that is itself an answer is taken as a click on it, with its own words.
+  assert.match(key, /\(key === 'Enter' \|\| key === 'Space'\) && field\.value !== undefined\) factHolds\(field, field\.value\);/);
   assert.ok(key.indexOf('factCheck') < key.indexOf('press(tab.view.webContents, key)'));
   for (const press of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space', 'Home', 'End', 'PageUp', 'PageDown']) assert.ok(BROWSER_SOURCE.includes(`'${press}'`), press);
   // Its own look: the legal and personal facts, never the degree or the years (a site fills those from the resume).
