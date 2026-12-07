@@ -333,6 +333,9 @@ test('the desktop browser ends a batch\'s application at a stop sign, a human ch
   const click = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async click('), BROWSER_SOURCE.indexOf('async click(') + 6000);
   assert.ok(click.indexOf('noHuman(target, context);') > 0 && click.indexOf('noHuman(target, context);') < click.indexOf('await approve('), 'checked before anything is approved or clicked');
   assert.match(BROWSER_SOURCE, /if \(context\.batch && tracked\.sending\?\.still && tracked\.sending\.humanCheck\) \{\s*endsHere\(/);
+  // A point of a picture is never clicked: it is the way into a human check's frame, which no ref names.
+  assert.match(click, /if \(context\.batch && input\.x != null\) fail\(409/);
+  assert.ok(click.indexOf('input.x != null) fail(409') < click.indexOf('await aim(tab, input)'));
   // What ends it is never taken for one field's error in a list of answers.
   assert.match(BROWSER_SOURCE, /if \(!\(error instanceof BrowserError\) \|\| error\.ends \|\|/);
   // The page that sends a batch's application says so, and nothing in the HTTP API can make a call a batch's.

@@ -2579,6 +2579,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     async click(input, context) {
       const tab = mine(context);
       const before = tab;
+      // 定时投递: by ref or by words only. A point of a picture is the way into what a ref cannot name, such as the
+      // frame of a human check, which an application nobody watches never touches.
+      if (context.batch && input.x != null) fail(409, 'An application a schedule sends clicks by ref or by the words on the thing, never at a point of a picture.');
       await reveal(context);
       let target = await aim(tab, input);
       const ref = target.ref;
