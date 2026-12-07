@@ -3631,6 +3631,11 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         service.repo.setPostingStatus(item.id, 'saved');
         ids[key] = item.id;
       }
+      // After the other families the profile holds jobs of theirs that a batch could pick: they are set aside for
+      // the run (as not interested) and put back after, so that the batch sees only its four.
+      const asideStatus = service.db.prepare("SELECT id, status FROM postings WHERE status IN ('saved', 'new')").all().filter(row => !Object.values(ids).includes(row.id));
+      const setStatus = service.db.prepare('UPDATE postings SET status = ? WHERE id = ?');
+      for (const row of asideStatus) setStatus.run('dismissed', row.id);
       const batchName = 'Smoke applying';
       const row = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(batchName)})`;
       const notesBefore = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying').length;
@@ -3699,6 +3704,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         steps.batchSwitchKept = modeBefore === 'confirm' && modeAfter === 'confirm' && cards === 0 || JSON.stringify({ modeBefore, modeAfter, cards });
       } finally {
         clearInterval(watch);
+        for (const row of asideStatus) setStatus.run(row.status, row.id);
         const made = service.schedules.list().find(item => item.name === batchName);
         if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }
         for (const id of Object.values(ids)) {
