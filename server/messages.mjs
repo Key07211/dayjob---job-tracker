@@ -21,6 +21,9 @@ const TEXT = {
     taskNeedsYou: ({ task }) => ({ title: `定时任务等你确认：${cut(task)}`, body: '有一步要你确认，30 分钟没有回答，这次先停下了，什么都没做。打开助手看看。' }),
     taskEnded: ({ task, limit, why }) => ({ title: `定时任务没有做完：${cut(task)}`,
       body: { steps: '到了步数上限，先停下了。', minutes: '到了时间上限，先停下了。', cost: '到了花费上限，先停下了。' }[limit] || why || '打开 Dayjob 的助手查看。' }),
+    batchDone: ({ name, sent, unconfirmed, needsUser, failed, closed, cost, ended }) => ({ title: `定时投递结束：${cut(name || '定时投递')}`,
+      body: `投出 ${sent} · 待核实 ${unconfirmed} · 需要你 ${needsUser} · 没成 ${failed}${closed ? ` · 已关闭 ${closed}` : ''} · $${Number(cost || 0).toFixed(2)}`
+        + ({ budget: '。预算用完了。', hours: '。到了 4 小时上限。', day: '。今天的 30 个已投满。', tries: '。尝试次数到了上限。', none: '。没有更多可投的岗位了。' }[ended] || '') }),
     digest: ({ newCount, closed, followUps }) => ({ title: 'Dayjob 每日摘要', body: `新岗位 ${newCount} 个 · 关闭 ${closed} 个 · 待跟进 ${followUps} 个` }),
     noteClosed: () => '岗位已停止接受申请。',
     noteReopened: () => '岗位重新开放申请。',
@@ -44,6 +47,9 @@ const TEXT = {
     taskDone: ({ task, said }) => ({ title: `Scheduled task done: ${cut(task)}`, body: said || 'Open the assistant in Dayjob to see it.' }),
     taskNeedsYou: ({ task }) => ({ title: `Scheduled task waits for you: ${cut(task)}`, body: 'A step needed your OK and nobody answered in 30 minutes, so it stopped there and did nothing. Open the assistant to see it.' }),
     taskEnded: ({ task, why }) => ({ title: `Scheduled task not finished: ${cut(task)}`, body: why || 'Open the assistant in Dayjob to see it.' }),
+    batchDone: ({ name, sent, unconfirmed, needsUser, failed, closed, cost, ended }) => ({ title: `Scheduled applying finished: ${cut(name || 'scheduled applying')}`,
+      body: `Sent ${sent} · to check ${unconfirmed} · needs you ${needsUser} · did not go through ${failed}${closed ? ` · closed ${closed}` : ''} · $${Number(cost || 0).toFixed(2)}`
+        + ({ budget: '. The budget is used up.', hours: '. It reached the 4-hour limit.', day: ". Today's 30 are sent.", tries: '. It reached its number of tries.', none: '. No more jobs were left to apply to.' }[ended] || '') }),
     digest: ({ newCount, closed, followUps }) => ({ title: 'Dayjob daily digest', body: `${newCount} new ${newCount === 1 ? 'job' : 'jobs'} · ${closed} closed · ${followUps} ${followUps === 1 ? 'follow-up' : 'follow-ups'} due` }),
     noteClosed: () => 'The posting is no longer accepting applications.',
     noteReopened: () => 'The posting is accepting applications again.',

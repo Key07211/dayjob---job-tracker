@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { searchTerms } = require('./search-terms.cjs');
-const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
+const { acceptsFile, autofillScript, factVerdict, isTrap, keyFor, pickFileField, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
@@ -68,9 +68,8 @@ const HUMAN_MS = 15 * 1000;
 // 看页面: the picture for the in-app assistant, at most this long on its longer side and this many pixels in all.
 const LOOK_SIDE = 1280;
 const LOOK_AREA = 1100000;
-// A page of another site inside the page that is such a check.
-const HUMAN_FRAMES = [[/^https:\/\/challenges\.cloudflare\.com\//i, 'Cloudflare Turnstile'], [/^https:\/\/(www\.)?(google\.com|recaptcha\.net)\/recaptcha\//i, 'reCAPTCHA'],
-  [/^https:\/\/([a-z0-9-]+\.)?hcaptcha\.com\//i, 'hCaptcha'], [/^https:\/\/([a-z0-9-]+\.)?(arkoselabs|funcaptcha)\.com\//i, 'Arkose']];
+// A page of another site inside the page that is such a check (stop-signs.cjs keeps the signs).
+const { HUMAN_FRAMES, humanWords, stopSign } = require('./stop-signs.cjs');
 const APPLIED_NOTE_MS = 3 * 60 * 1000;
 const SEND_WAIT_MS = 2500;
 const SENT_NOTE_MS = 3500;
@@ -95,6 +94,15 @@ class BrowserError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 const fail = (status, message) => { throw new BrowserError(status, message); };
+// 定时投递: what ends an application a schedule sends there and then, as "needs you" (server/assistant/index.mjs
+// ends it on `ends`). why: a line for the run's list, with no value in it.
+const endsHere = (message, why) => { throw Object.assign(new BrowserError(409, message), { ends: 'needs-user', why: String(why || message).slice(0, 200) }); };
+// 定时投递: the stop signs of a page (stop-signs.cjs), as the model and the run's list are told them.
+const SIGN_SAID = {
+  sso: ['This page is a single sign-on of a school or a company', 'The site wants a single sign-on of a school or a company.'],
+  payment: ['This page asks for a payment', 'The site asks for a payment.'],
+  assessment: ['This page is an assessment or a test', 'The site wants an assessment or a test.'],
+};
 // A choice that found no option like the one asked for: the options it did find go with the error ({ option,
 // options, count, short? }), for the in-app assistant to tell the closest of them (see browser_select in
 // server/assistant/tools.mjs). short: the message without its list of options, for a long list.
@@ -120,6 +128,7 @@ const hostname = url => { try { return new URL(url).hostname; } catch { return '
 const PREFILL_ONLY = (what, fields = []) => `This page's only place for files (${fields.join(' | ') || 'no label'}) reads a resume to fill the form in for the user. It is not the application's ${what} field, and Dayjob does not put files there. The application's own ${what} field may be further down or on a later step: go on with the form and try again there. If the form has none, ask the user to attach the ${what} in the Dayjob window.`;
 const AUTO_NOTE = 'Auto-submit is on in Dayjob, so this went ahead without asking the user.';
 const TAKEOVER_NOTE = 'The user has handed applications over to the assistant (full takeover), so this went ahead without asking.';
+const BATCH_NOTE = 'A schedule the user set sends this application (定时投递), so this went ahead without asking.';
 const escapeHtml = value => String(value).replace(/[&<>"]/g, mark => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[mark]);
 
 // A letter as a PDF, laid out from plain text by a page that runs no scripts and loads nothing.
@@ -1291,6 +1300,32 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     layout();
     broadcast();
   }
+  // 定时投递: the tabs of a batch's applications that did not go through, put to sleep at the end of its run (the page
+  // is let go of; its address and title stay, and it loads again when shown or used), and at most `keep` such tabs
+  // kept from batches: the oldest are closed first, never one on show nor one with a card waiting.
+  const resting = [];
+  const waitingOn = tab => [...approvals.values()].some(item => item.tab === tab);
+  function restRuns(keys, keep) {
+    for (const key of keys) {
+      const run = runs.get(String(key));
+      for (const tab of run?.tabs || []) {
+        if (!tabs.includes(tab)) continue;
+        if (!resting.includes(tab)) resting.push(tab);
+        if (tab === active || waitingOn(tab) || tab.asleep) continue;
+        tab.asleep = { url: tab.view.webContents.getURL(), title: String(tab.view.webContents.getTitle() || '').slice(0, 200) };
+        tab.view.webContents.loadURL('about:blank').catch(() => {});
+      }
+    }
+    for (let index = 0; resting.length > keep && index < resting.length;) {
+      const tab = resting[index];
+      if (!tabs.includes(tab)) { resting.splice(index, 1); continue; }
+      if (tab === active || waitingOn(tab)) { index += 1; continue; }
+      resting.splice(index, 1);
+      closeTab(tab.id);
+    }
+    layout();
+    broadcast();
+  }
   // Takes the turn to act; resolves to what gives it back.
   function take() {
     let release;
@@ -1328,8 +1363,36 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   // Who is asking, from what agent() was given: the assistant in the Dayjob window (by: 'assistant'), which the user
   // may have handed applications over to (takeover), or Claude over MCP. signal ends a question nobody waits for.
-  const autoNote = context => (context?.takeover && !autoSubmit ? TAKEOVER_NOTE : AUTO_NOTE);
+  const autoNote = context => (context?.batch ? BATCH_NOTE : context?.takeover && !autoSubmit ? TAKEOVER_NOTE : AUTO_NOTE);
   const sender = context => (context?.by === 'assistant' ? 'assistant' : 'claude');
+  // 定时投递: a page that is a single sign-on, an assessment or a payment ends the application (stop-signs.cjs).
+  function stopSigns(tab) {
+    if (!tab || tab.asleep || tab.view.webContents.isDestroyed()) return;
+    const sign = stopSign({ url: tab.view.webContents.getURL(), title: tab.view.webContents.getTitle() });
+    if (sign) endsHere(`${SIGN_SAID[sign][0]}, which is the user's alone in an application a schedule sends: nothing more is done here. Report needs-user.`, SIGN_SAID[sign][1]);
+  }
+  // 定时投递: a control that is a check that the visitor is a person is never touched; the application ends.
+  function noHuman(target, context) {
+    if (context.batch && humanWords(target?.name)) endsHere(`“${String(target.name).slice(0, 80)}” is a check that the visitor is a person, which only the user answers: nothing was clicked. Report needs-user.`, 'The site wants a check that the visitor is a person.');
+  }
+  // 定时投递: a field that asks a fact of the user (work authorisation, sponsorship, pay, start date, degree,
+  // self-identification) takes only what autofill would put into it from the application profile. When the profile
+  // has no answer, a required one ends the application (its question named in the form's own words, with no value)
+  // and an optional one is left empty. A field autofill cannot tell is not held here (the prompt holds it).
+  async function factGate(tab, ref, value, context) {
+    if (!context.batch) return;
+    const field = await page(tab, 'fact', { ref }).catch(() => null);
+    if (!field || field.error) return;
+    const verdict = factVerdict(field, value ?? field.value ?? '', getProfile() || {});
+    if (!verdict || verdict.ok) return;
+    const label = String(field.label || field.name || ref).replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (verdict.missing && field.required) {
+      endsHere(`“${label}” asks a fact of the user that the application profile does not answer, and an application a schedule sends never answers one for them: nothing went in. Report needs-user and name this question.`,
+        `Needs an answer the profile does not give: “${label}”`);
+    }
+    if (verdict.missing) fail(409, `“${label}” asks a fact of the user that the application profile does not answer. It is not required: leave it empty and go on.`);
+    fail(409, `“${label}” asks a fact of the user: only the application profile's answer may go in, which is “${String(verdict.expected).slice(0, 120)}”. Nothing went in.`);
+  }
   // Resolves true when auto-submit, or the assistant's full takeover, allowed it without asking.
   async function approve(tab, action, name, context = {}, way = '') {
     // 申请状态检查: it runs with nobody there and only looks, whatever auto-submit and takeover say.
@@ -1342,6 +1405,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (context.helper || context.noSend) fail(403, `Nothing happened: “${String(name || action).slice(0, 80)}” would send or submit something, and this step only fills in. Sending is the assistant's, not the helper's.`);
     // 追加消息: nothing is sent while a message the user wrote has not been read, with full takeover too.
     if (context.unread?.()) fail(409, 'Nothing happened: the user has written to you and you have not read it yet. Read their message first, then decide whether to send.');
+    // 定时投递: the schedule is the user's consent to send, for its own applications only (context.batch, which
+    // Dayjob gives them, never a request, a tool's input or the model). They send without asking, whatever the
+    // manual-confirm switch says; create an account only when their schedule allows it; never reset a sign-in; and
+    // a code from the mail is asked about on a card, which ends the application when nobody answers it (unanswered).
+    if (context.batch) {
+      if (action === 'reset') endsHere('Nothing happened: an application a schedule sends never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
+      if (action === 'account' && !context.batch.signUp) {
+        endsHere('Nothing happened: this schedule may not create accounts. The application ends here, for the user to finish.', 'The site wants a new account, and this schedule may not create one.');
+      }
+      if (action !== 'mailcode') return true;
+    }
     if (!context.scheduled && (autoSubmit || context.takeover)) return true;
     const id = randomUUID();
     const byAssistant = context.by === 'assistant';
@@ -2513,6 +2587,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (target.picksFile) fail(409, `${ref} (“${target.name}”) only opens the computer's file dialog, which nobody but the user can answer. ${FILE_BY_HAND}`);
       if (target.role === 'select') fail(409, `${ref} is a dropdown; use dayjob_browser_select.`);
       if (target.disabled) fail(409, `${ref} (“${target.name}”) is disabled right now.`);
+      // 定时投递: never a human check; a choice that answers a fact of the user only as the profile does.
+      noHuman(target, context);
+      if (context.batch && (target.choice || /^(option|radio|checkbox|menuitemradio|menuitemcheckbox)$/.test(target.role)) && ref) await factGate(tab, ref, target.name, context);
       // 跑腿: the helper stays on the page it fills in.
       if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
@@ -2597,6 +2674,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             + 'through is not known. Tell the user so: they can look at the page in the Dayjob window, and should look for the site\'s confirmation in their mail before the form is sent a second time, by anyone. ')
           + 'Do not click the button again and do not reload the page. Report it as needs-user, with this as the reason; never as submitted.';
       }
+      // 定时投递: a page that waits on a human check after the send is the user's: the application ends there.
+      if (context.batch && tracked.sending?.still && tracked.sending.humanCheck) {
+        endsHere(`After the click the page waits on a check that the visitor is a person (${tracked.sending.humanCheck}), which only the user answers. Do not click again. Report needs-user.`,
+          'After sending, the site waits on a check that the visitor is a person.');
+      }
       // A link whose click changed nothing Dayjob can see: said, so that it is not taken for done.
       const idle = target.role === 'link' && !sends && !target.coveredBy && tabs.includes(tab) && tabs.length === others && tab.documents === documents
         && tab.view.webContents.getURL() === address && !after.appeared && state?.expanded === target.expanded;
@@ -2630,6 +2712,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         const chosen = await actions.select({ ref, option: text }, context);
         return { ...chosen, note: [`${ref} is a dropdown, so Dayjob chose the option that reads like what you typed. Use dayjob_browser_select for dropdowns.`, chosen.note].filter(Boolean).join(' ') };
       }
+      // 定时投递: never into a human check; a fact of the user only as the profile answers it.
+      if (context.batch && text) { noHuman(kind, context); await factGate(tab, ref, text, context); }
       await reveal(context);
       const suggesting = kind.opens === 'suggestions' && Boolean(text) && !pressEnter;
       if (suggesting) await page(tab, 'mark');
@@ -2783,7 +2867,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           } else entry.error = `Not a field to answer (${kind.role}). Click it with dayjob_browser_click.`;
         } catch (error) {
           // What one field refuses is that field's; anything else (Claude paused, the page gone) ends the call.
-          if (!(error instanceof BrowserError) || ![400, 404, 408, 409].includes(error.status) || context.signal?.aborted || !tabs.includes(tab)) throw error;
+          if (!(error instanceof BrowserError) || error.ends || ![400, 404, 408, 409].includes(error.status) || context.signal?.aborted || !tabs.includes(tab)) throw error;
           entry.error = error.message;
           if (error.choices) entry.choices = error.choices;
           // A question to the user that nobody answered ends it there, with what was answered before it told.
@@ -2798,6 +2882,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     async select({ ref, option }, context, within = null) {
       const tab = within || mine(context);
       if (!within) fresh(tab);
+      // 定时投递: a fact of the user only as the profile answers it (Dayjob's own autofill, `within`, is that answer).
+      if (!within && context.batch) await factGate(tab, ref, option, context);
       // 跑腿: the helper's choice is only an option that is its answer as written (tidied: case, spaces, accents,
       // punctuation); anything else comes back with the closest options, for the assistant to settle.
       const exact = Boolean(context?.helper);
@@ -3726,12 +3812,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // type into or picture them, or open them: the way through them is browser_sign_up / browser_sign_in's.
       const onGoogle = refusedOnGoogle(action, standing(call)?.view.webContents.getURL() || '', input, googleHosts);
       if (onGoogle) fail(403, onGoogle);
+      // 定时投递: a page that is the user's alone ends the application before anything is done on it, and after.
+      if (context.batch) stopSigns(standing(call));
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
       const acted = standing(call);
       if (acted) acted.agentAt = Date.now();
       const result = await own(() => acting.run(call, () => actions[action](input, call)));
+      if (context.batch) stopSigns(standing(call));
       // 重设登录: the address of the page a reset link led to goes back without the link's secret.
       const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
       return withoutGoogle(shown ? withoutLink(result, shown) : result);
@@ -3807,7 +3896,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
+  return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack, setFormRecords,
     // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.
     formRecordTimes: () => Object.fromEntries(Object.entries(recordTimes).map(([kind, list]) => [kind, list.slice()])), flushFormRecords: () => recorder?.flush(),

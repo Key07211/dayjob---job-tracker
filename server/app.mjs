@@ -21,7 +21,7 @@ import { createTracker } from './jobs/tracker.mjs';
 import { createScheduler, localDay } from './jobs/scheduler.mjs';
 import { createSchedules } from './jobs/schedules.mjs';
 import { digestCounts } from './jobs/digest.mjs';
-import { MAX_SCHEDULES } from './jobs/schedule-rules.mjs';
+import { MAX_SCHEDULES, batchWidens } from './jobs/schedule-rules.mjs';
 import { recommend } from './jobs/recommend.mjs';
 import { createGoals } from './jobs/goals.mjs';
 import { createDashboard, DASHBOARD_WEEKS } from './jobs/dashboard.mjs';
@@ -45,6 +45,8 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 // How long the 定时 queue waits for a status check before going on without it (see kinds.status_check).
 const STATUS_CHECK_HOLD_MS = 30 * 60 * 1000;
+// How long the 定时 queue waits for a run of scheduled applying before it goes on (the run goes on by itself).
+const BATCH_HOLD_MS = 5 * 60 * 1000;
 
 export const DEFAULT_PORT = 4318;
 
@@ -278,6 +280,13 @@ export async function createApp(options = {}) {
     if (pathname === '/api/schedules') return scheduleList();
     match = pathname.match(/^\/api\/schedules\/([^/]+)$/);
     if (match) return need(schedules.get(match[1]), 'Schedule');
+    // 定时投递: the applications of a schedule's runs (one run: ?run=), newest first.
+    match = pathname.match(/^\/api\/schedules\/([^/]+)\/tries$/);
+    if (match) {
+      need(schedules.get(match[1]), 'Schedule');
+      const run = number(params.get('run'));
+      return { tries: assistant.batches.tries(match[1], { runId: Number.isInteger(run) ? run : null }) };
+    }
     if (pathname === '/api/companies') return repo.listCompanies();
     if (pathname === '/api/resumes') return repo.listResumes();
     match = pathname.match(/^\/api\/resumes\/([^/]+)$/);
@@ -358,10 +367,35 @@ export async function createApp(options = {}) {
       if (method === 'DELETE') return { ok: repo.deleteSearch(current.id) };
     }
     // 定时: add, change (pause and resume are enabled: false and true), remove, run now, stop.
-    if (pathname === '/api/schedules' && method === 'POST') return [201, schedules.create({ ...input, createdBy: 'user' })];
+    // 定时投递 (apply_batch): over MCP it can only be read and stopped (B16). Made, or changed so that it may do more
+    // (more applications, a larger budget, a lower score line, a wider scope, accounts allowed, resumed), it is saved
+    // only with the user's second yes in the page (confirm: true) (B14).
+    const BATCH_MCP = 'Scheduled applying sends applications in the user\'s name: it is set up in Dayjob\'s window only.';
+    const BATCH_CONFIRM = 'Scheduled applying sends applications without asking: confirm it once more in Dayjob before it is saved.';
+    // 定时投递: let a batch try a posting again (the button on a run's list).
+    match = pathname.match(/^\/api\/schedules\/tries\/(\d+)\/again$/);
+    if (match && method === 'POST') {
+      if (source === 'mcp') throw new HttpError(403, BATCH_MCP);
+      if (!assistant.batches.again(Number(match[1]))) throw new HttpError(404, 'That try was not found.');
+      return { ok: true };
+    }
+    if (pathname === '/api/schedules' && method === 'POST') {
+      const { confirm, ...wanted } = input;
+      if (wanted.kind === 'apply_batch' && source === 'mcp') throw new HttpError(403, BATCH_MCP);
+      if (wanted.kind === 'apply_batch' && confirm !== true) throw new HttpError(409, BATCH_CONFIRM, { confirm: true });
+      return [201, schedules.create({ ...wanted, createdBy: 'user' })];
+    }
     match = pathname.match(/^\/api\/schedules\/([^/]+)(?:\/(run|stop))?$/);
     if (match) {
-      need(schedules.get(match[1]), 'Schedule');
+      const current = need(schedules.get(match[1]), 'Schedule');
+      if (current.kind === 'apply_batch' && source === 'mcp' && match[2] !== 'stop') throw new HttpError(403, BATCH_MCP);
+      if (current.kind === 'apply_batch' && !match[2] && method === 'PATCH') {
+        const { confirm, ...patch } = input;
+        const after = schedules.update(match[1], patch, { dry: true });
+        if ((batchWidens(current.options, after.options) || (after.enabled && !current.enabled)) && confirm !== true) throw new HttpError(409, BATCH_CONFIRM, { confirm: true });
+        schedules.update(match[1], patch);
+        return scheduleList();
+      }
       if (match[2] === 'run' && method === 'POST') { schedules.runNow(match[1]); return [202, scheduleList()]; }
       if (match[2] === 'stop' && method === 'POST') { schedules.stop(match[1]); await Promise.race([schedules.wait(), new Promise(resolve => setTimeout(resolve, 3000))]); return scheduleList(); }
       if (!match[2] && method === 'PATCH') { schedules.update(match[1], input); return scheduleList(); }
@@ -595,7 +629,7 @@ export async function createApp(options = {}) {
   }
 
   // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
-  const assistant = createAssistant({ schedules: () => schedules, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
+  const assistant = createAssistant({ schedules: () => schedules, checkOne: posting => tracker.checkOne(posting), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
     companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },
@@ -640,6 +674,15 @@ export async function createApp(options = {}) {
       // 定时任务: a line for the assistant to do, in a conversation of its own; it ends by itself at its limits
       // (index.mjs), so the queue waits for it.
       assistant_task: { run: ({ schedule, trigger, signal }) => assistant.startTask({ schedule, trigger, signal }) },
+      // 定时投递: applications Dayjob picks and sends (assistant/batch.mjs). The queue waits for the run at most
+      // batchHoldMs; after that the run goes on by itself and its row is written when it ends (schedules.mjs).
+      apply_batch: {
+        run({ schedule, signal, runId }) {
+          const going = assistant.batches.run({ schedule, runId, signal });
+          const hold = options.batchHoldMs ?? BATCH_HOLD_MS;
+          return Promise.race([going, new Promise(resolve => { const timer = setTimeout(() => resolve({ detached: going, going: true }), hold); timer.unref?.(); })]);
+        },
+      },
       // 每日摘要: three numbers in a notification, with no model.
       digest: {
         run({ schedule }) {

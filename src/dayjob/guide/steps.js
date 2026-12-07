@@ -114,6 +114,7 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['每天抓什么，在这里定：“保存的搜索”里是关键词、地点和要看的招聘网站，“关注的公司”里是公司自己的招聘页。', 'What the daily search looks for is decided here: “Saved searches” hold the keywords, the place and the job sites, and “Followed companies” are companies\' own job boards.'] },
         { text: ['每次抓到多少、哪里没成功，看本页的“最近的抓取”。', 'How much each run found, and what failed, is under “Recent searches” on this page.'] },
         { text: ['页面上方切到“定时”：每日抓取、“岗位还在吗”和“申请状态检查”什么时候自己运行，都在那里定，也可以立即运行一次。还能加每日摘要，或者让我到点做一件事。', 'Switch to “Schedules” at the top of the page: when the daily search, “Are the jobs still open” and the “Status check” run by themselves is set there, and each can be run at once. A daily digest can be added there too, or a task for me to do at a set time.'] },
+        { text: ['“定时投递”也在那里：到点 Dayjob 自己挑岗位，由我一个个申请并直接提交，不再逐个问你。保存前会再问你一次；人机验证、测评、单点登录和资料里没有答案的必填问题都会停下留给你。', '“Scheduled applying” is there too: at its time Dayjob picks jobs and I apply to each and send it without asking you about each one. It asks you once more before it is saved; a human check, an assessment, a single sign-on or a required question your profile does not answer is left for you.'] },
         { text: ['也可以直接跟我说，比如让我每天早上 8 点发一份摘要。我会弹出一张卡片，写清做什么、什么时候、花不花额度，你按了保存才算。', 'Or just tell me, for example to send you a digest every morning at 8. I show a card that says what it does, when, and whether it spends your allowance; nothing is saved until you press Save.'] },
       ],
       where: [

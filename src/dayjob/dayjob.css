@@ -1139,6 +1139,23 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .schedule-list .schedule-task { font-style: italic; overflow-wrap: anywhere; }
 .schedule-form .schedule-task-field { grid-column: 1 / -1; }
 .schedule-list .last-result.needs-you, .schedule-list .last-result.limit { color: var(--orange); }
+.schedule-list .last-result.running { color: var(--green); }
+/* 定时投递: the second yes, and a schedule's runs with the applications each tried. */
+.batch-confirm { display: grid; gap: 6px; margin: 10px 0; border-left: 3px solid var(--orange); }
+.batch-confirm p { margin: 0; line-height: 1.5; }
+.batch-confirm .form-actions { margin-top: 4px; }
+.schedule-list .batch-runs, .schedule-list .batch-tries { list-style: none; margin: 0; padding: 0; }
+.schedule-list .batch-runs { flex-basis: 100%; display: grid; gap: 4px; }
+.schedule-list .batch-runs li { display: block; padding: 4px 0; border-top: 0; }
+.schedule-list .batch-run-head { text-align: left; font-size: 13px; }
+.schedule-list .batch-tries { padding-left: 14px; display: grid; gap: 2px; }
+.schedule-list .batch-tries li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; padding: 2px 0; }
+.schedule-list .batch-try-job { min-width: 0; overflow-wrap: anywhere; }
+.schedule-list .batch-tries small { flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; }
+.schedule-list .batch-try-outcome { font-style: normal; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--line); }
+.schedule-list .batch-try-outcome.submitted { background: var(--green-soft); color: var(--green); }
+.schedule-list .batch-try-outcome.needs-user, .schedule-list .batch-try-outcome.unconfirmed { background: var(--amber-soft); }
+.schedule-list .batch-try-actions { display: inline-flex; gap: 2px; margin-left: auto; }
 .schedule-form .day-picks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; grid-column: 1 / -1; }
 .schedule-form .day-pick { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; cursor: pointer; }
 .schedule-form .day-pick input { position: absolute; opacity: 0; pointer-events: none; }

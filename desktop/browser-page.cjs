@@ -1366,6 +1366,43 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       return { disabled: disabled(element), busy, errors, human };
     },
 
+    // 定时投递: what a field asks, as autofill reads a field (label, name, id, placeholder, autocomplete, section,
+    // kind, type, options, required), for the browser to tell whether it asks a fact of the user (autofill.cjs,
+    // factVerdict). A radio button or a checkbox is told by its question, with its group's rows as the options; a row
+    // of a list that opened, by the box that opened it.
+    fact({ ref }) {
+      let element = find(ref);
+      if (!element) return { error: 'missing' };
+      let own = '';
+      const kindOf = node => (node.tagName === 'SELECT' ? 'select' : role(node) === 'radio' ? 'radio' : role(node) === 'checkbox' ? 'checkbox'
+        : opensList(node) || suggests(node) ? 'combo' : 'text');
+      if (role(element) === 'option' && element.tagName !== 'OPTION') {
+        own = name(element);
+        const list = element.closest('[role="listbox"]');
+        const id = list?.id;
+        const box = id ? [...document.querySelectorAll('[aria-controls], [aria-owns]')].find(node => `${node.getAttribute('aria-controls') || ''} ${node.getAttribute('aria-owns') || ''}`.split(/\s+/).includes(id)) : null;
+        if (!box) return { error: 'unknown' };
+        element = box;
+      }
+      const kind = kindOf(element);
+      const attr = key => String(element.getAttribute(key) || '');
+      const field = { label: name(element), name: attr('name'), id: element.id || '', placeholder: attr('placeholder'), autocomplete: attr('autocomplete'),
+        section: section(element), kind, type: element.tagName === 'TEXTAREA' ? 'textarea' : String(element.type || ''), required: Boolean(element.required || attr('aria-required') === 'true'),
+        ...(own ? { value: own } : {}) };
+      if (kind === 'radio' || kind === 'checkbox') {
+        field.value = name(element);
+        field.label = question(element) || field.label;
+        const group = element.name && element.tagName === 'INPUT'
+          ? [...(element.form || element.ownerDocument).querySelectorAll(`input[type="${element.type}"]`)].filter(node => node.name === element.name)
+          : [...(around(element, '[role="radiogroup"], [role="group"], fieldset')?.querySelectorAll('[role="radio"], [role="checkbox"], input[type="radio"], input[type="checkbox"]') || [])];
+        if (group.length) field.options = group.map(node => name(node));
+        if (group.some(node => node.required || node.getAttribute('aria-required') === 'true')) field.required = true;
+        const box = around(element, '[role="radiogroup"], [role="group"], fieldset');
+        if (box?.getAttribute('aria-required') === 'true') field.required = true;
+      } else if (element.tagName === 'SELECT') field.options = [...element.options].slice(0, 80).map(option => clean(option.text, 120));
+      else if (kind === 'combo') { const known = listed(element); if (known) field.options = known.slice(0, 80); }
+      return field;
+    },
     target({ ref }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };

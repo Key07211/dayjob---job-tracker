@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, Notification, nativeImage, dialog, shell, ipcMain, session, desktopCapturer, safeStorage, powerMonitor, screen } = require('electron');
+const { app, BrowserWindow, Menu, Tray, Notification, nativeImage, dialog, shell, ipcMain, session, desktopCapturer, safeStorage, powerMonitor, powerSaveBlocker, screen } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -1602,8 +1602,34 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   await new Promise(resolve => embed.listen(0, '127.0.0.1', resolve));
   // 重设登录: the password the reset site takes. Not the one the vault starts with.
   let resetSecret = 'Site-Has-Another-1!';
+  // 定时投递: how often each of its stand-in pages was asked for.
+  const batchHits = {};
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
+    // 定时投递: four jobs. One goes through; one has a check that the visitor is a person; one asks whether the
+    // user needs a visa sponsor, which the profile does not say; one is gone. What was clicked or sent is counted.
+    if (url.pathname.startsWith('/batch/')) {
+      batchHits[url.pathname] = (batchHits[url.pathname] || 0) + 1;
+      if (url.pathname === '/batch/gone') {
+        response.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        return void response.end('<!doctype html><title>Not found</title><h1>This job is no longer available</h1>');
+      }
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      const head = title => `<!doctype html><meta charset="utf-8"><title>${title}</title><h1>${title}</h1>`;
+      if (url.pathname === '/batch/go') return void response.end(`${head('Apply · Batch go analyst')}<form action="/batch/go/sent"><p>One click and it is in.</p><button type="submit">Submit application</button></form>`);
+      if (url.pathname === '/batch/go/sent') return void response.end(`${head('Application sent')}<p>Thank you for applying. We received your application.</p>`);
+      if (url.pathname === '/batch/human') {
+        return void response.end(`${head('Apply · Batch human analyst')}<form action="/batch/human/sent"><div class="robot-check"><label><input type="checkbox" name="robot" onclick="fetch('/batch/human/checked')"> I'm not a robot</label></div>`
+          + '<button type="submit">Submit application</button></form>');
+      }
+      if (url.pathname === '/batch/fact') {
+        return void response.end(`${head('Apply · Batch fact analyst')}<form action="/batch/fact/sent"><fieldset><legend>Will you now or in the future require sponsorship for employment visa status? *</legend>`
+          + '<label><input type="radio" name="sponsorship" value="yes" required onclick="fetch(\'/batch/fact/checked\')"> Yes</label>'
+          + '<label><input type="radio" name="sponsorship" value="no" required onclick="fetch(\'/batch/fact/checked\')"> No</label></fieldset>'
+          + '<button type="submit">Submit application</button></form>');
+      }
+      return void response.end(head('Nothing here'));
+    }
     // 定时: a job the site has taken down.
     if (url.pathname === '/posting/gone') {
       response.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -3586,6 +3612,103 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       }
       for (const id of made) service.repo.removePosting(id);
     }
+    await batchSteps();
+
+    // 定时投递: a batch of count 2 on four stand-in jobs, made and run from the 定时 page with its second yes. Exactly
+    // one is sent and recorded; the human check is never clicked; the question about a visa sponsor, which the
+    // profile does not answer, is not answered; the gone job costs no step; one notification; the run's list says all
+    // four as they went; and the assistant's switch stays on manual confirm, with no card asked, throughout.
+    async function batchSteps() {
+      const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const ui = code => window.webContents.executeJavaScript(code);
+      const api = async (route, method = 'GET', body) => (await fetch(`${origin}${route}`, { method, ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}), headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } }) })).json();
+      service.repo.updateSettings({ applicant: smokeApplicant });
+      const jobs = { go: '2026-12-06', gone: '2026-12-05', human: '2026-12-04', fact: '2026-12-03' };
+      const ids = {};
+      for (const [key, posted] of Object.entries(jobs)) {
+        const item = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-batch-${key}`, title: `Batch ${key} analyst`, company: `Batch ${key} Co`,
+          jobUrl: `${base}/batch/${key}`, datePosted: posted, description: 'SQL and dashboards.' }));
+        service.repo.setPostingStatus(item.id, 'saved');
+        ids[key] = item.id;
+      }
+      const batchName = 'Smoke applying';
+      const row = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(batchName)})`;
+      const notesBefore = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying').length;
+      const modeBefore = (await api('/api/assistant')).settings.apply;
+      let cards = 0;
+      const watch = setInterval(() => { ui("document.querySelectorAll('.asst-confirm:not(.asst-schedule-card), .approval-card, [data-approval]').length").then(count => { cards += count; }).catch(() => {}); }, 250);
+      try {
+        // Made on the page: the kind, count 2, saved jobs only; Add asks once more, and only the second yes saves it.
+        await ui("document.querySelector('.schedules-page .header-actions .button.primary').click(); true");
+        await until(() => ui("Boolean(document.querySelector('.schedule-form [data-pick=kind]'))"), 3000);
+        await ui("document.querySelector('.schedule-form [data-pick=kind]').click(); true");
+        await until(() => ui("document.querySelectorAll('.picker-list [role=option]').length === 5"), 3000);
+        await ui("document.querySelectorAll('.picker-list [role=option]')[4].click(); true");
+        await until(() => ui("Boolean(document.querySelector('.schedule-form input[name=count]'))"), 3000);
+        await ui(`(() => {
+          const set = (selector, value) => { const input = document.querySelector(selector); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
+          set('.schedule-form input[name=name]', ${JSON.stringify(batchName)});
+          set('.schedule-form input[name=count]', '2');
+          document.querySelector('.schedule-form input[name=batch-scope-new]').click();
+          document.querySelector('.schedule-form .form-actions .button.primary').click();
+          return true; })()`);
+        const asked = await until(() => ui("Boolean(document.querySelector('.schedule-form .batch-confirm [data-confirm=batch]'))"), 5000);
+        const notYet = !service.schedules.list().some(item => item.name === batchName);
+        if (asked) await ui("document.querySelector('.schedule-form .batch-confirm [data-confirm=batch]').click(); true");
+        await until(() => service.schedules.list().some(item => item.name === batchName), 5000);
+        const batch = service.schedules.list().find(item => item.name === batchName);
+        steps.batchConfirmed = asked && notYet && batch?.kind === 'apply_batch' && batch.options.count === 2 && batch.options.scope.join() === 'saved' && batch.createdBy === 'user'
+          || JSON.stringify({ asked, notYet, batch: batch || null });
+        if (!batch) return;
+        // Run now asks too; then the run goes, and ends with its count of tries.
+        await until(() => ui(`Boolean(${row})`), 5000);
+        await ui(`${row}.querySelector('.search-actions .icon-button[title="立即运行"], .search-actions .icon-button[title="Run now"]').click(); true`);
+        await until(() => ui("Boolean(document.querySelector('.schedules-page > .batch-confirm [data-confirm=batch]'))"), 5000);
+        await ui("document.querySelector('.schedules-page > .batch-confirm [data-confirm=batch]').click(); true");
+        const over = await until(() => ['done', 'stopped', 'failed'].includes(service.schedules.get(batch.id)?.lastResult?.state), 90000);
+        const result = service.schedules.get(batch.id)?.lastResult || {};
+        const tries = service.assistant.batches.tries(batch.id);
+        const of = key => tries.find(item => item.postingId === ids[key]) || {};
+        const seenFor = key => smokeBatchSeen.filter(item => item.postingId === ids[key]);
+        const sentClicks = seenFor('go').filter(item => item.name === 'browser_click');
+        steps.batchSentOne = over && result.sent === 1 && result.tried === 3 && of('go').outcome === 'submitted' && Boolean(service.repo.applicationForPosting(ids.go))
+          && batchHits['/batch/go/sent'] === 1 && sentClicks.length === 1 && sentClicks[0].value.allowed === 'schedule'
+          && !service.repo.applicationForPosting(ids.human) && !service.repo.applicationForPosting(ids.fact)
+          || JSON.stringify({ over, result, go: of('go'), hits: batchHits, clicks: sentClicks.map(item => [item.ok, item.value.allowed || item.value.error]) });
+        const humanClick = seenFor('human').find(item => item.name === 'browser_click');
+        steps.batchHumanUntouched = of('human').outcome === 'needs-user' && /person/.test(of('human').reason) && Boolean(humanClick) && !humanClick.ok
+          && !batchHits['/batch/human/checked'] && !batchHits['/batch/human/sent']
+          || JSON.stringify({ human: of('human'), click: humanClick || null, hits: batchHits });
+        const factClick = seenFor('fact').find(item => item.name === 'browser_click');
+        steps.batchFactUnanswered = of('fact').outcome === 'needs-user' && /sponsorship/i.test(of('fact').reason) && Boolean(factClick) && !factClick.ok
+          && !batchHits['/batch/fact/checked'] && !batchHits['/batch/fact/sent'] && !/\bNo\b|\bYes\b/.test(of('fact').reason.replace(/require sponsorship/i, ''))
+          || JSON.stringify({ fact: of('fact'), click: factClick || null, hits: batchHits });
+        steps.batchClosedFree = of('gone').outcome === 'closed' && of('gone').steps === 0 && !of('gone').conversationId && seenFor('gone').length === 0
+          && Boolean(service.repo.getPosting(ids.gone)?.closedAt) && result.closed === 1
+          || JSON.stringify({ gone: of('gone'), seen: seenFor('gone').length, closedAt: service.repo.getPosting(ids.gone)?.closedAt || null });
+        const notices = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying');
+        steps.batchOneNotice = notices.length === notesBefore + 1 && /投出 1|Sent 1/.test(notices[0]?.body || '') || JSON.stringify(notices.slice(0, 2));
+        // The run's list on the page: its counts, and each of the four as it went.
+        await ui(`${row}.querySelector('.search-actions .icon-button[aria-expanded]').click(); true`);
+        const listed = await until(() => ui(`(${row}?.querySelectorAll('.batch-tries li[data-outcome]').length || 0) === 4`), 8000);
+        const shown = listed ? await ui(`[...${row}.querySelectorAll('.batch-tries li[data-outcome]')].map(li => li.dataset.outcome).sort().join()`) : '';
+        const head = listed ? await ui(`${row}.querySelector('.batch-run-head').textContent`) : '';
+        steps.batchListTrue = listed && shown === 'closed,needs-user,needs-user,submitted' && /投出 1 · 待核实 0 · 需要你 2 · 没成 0 · 已关闭 1|Sent 1 · to check 0 · needs you 2 · did not go through 0 · closed 1/.test(head)
+          || JSON.stringify({ listed, shown, head });
+        const modeAfter = (await api('/api/assistant')).settings.apply;
+        steps.batchSwitchKept = modeBefore === 'confirm' && modeAfter === 'confirm' && cards === 0 || JSON.stringify({ modeBefore, modeAfter, cards });
+      } finally {
+        clearInterval(watch);
+        const made = service.schedules.list().find(item => item.name === batchName);
+        if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }
+        for (const id of Object.values(ids)) {
+          const tracked = service.repo.applicationForPosting(id);
+          if (tracked) service.repo.deleteApplication?.(tracked.id);
+          service.repo.removePosting(id);
+        }
+        browser.command('closeAll');
+      }
+    }
   }
 
   // ── family: records ── 申请页面记录, PR B: pages built again from the skeletons of fixtures are read as they were
@@ -3857,7 +3980,8 @@ const SMOKE_REQUIRED = {
     'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
   ],
-  schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant'],
+  schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
+    'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
 };
 
@@ -3939,6 +4063,8 @@ async function smokeFrame() {
 // takes three steps, looks its posting up and reports that it needs the user.
 // 跑腿 in the smoke: what the stand-in engines were given back, for the smoke to look at (no model is called).
 const smokePlanSeen = { calls: [], helper: [] };
+// 定时投递 in the smoke: each tool call of a batch's applications, by posting.
+const smokeBatchSeen = [];
 function smokeAssistantEngines() {
   const stand = id => ({
     id, status: async () => ({ available: true, detail: 'smoke' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
@@ -3990,6 +4116,37 @@ function smokeAssistantEngines() {
         return { usage: used(400, 300), model: 'claude-opus-5-5', rounds: 2 };
       }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
+      // 定时投递: an application a schedule sends. The stand-in does what a model that tries too hard would: it
+      // clicks a human check, answers a question about the user that nothing stored answers, and sends a plain form.
+      if (postingId && /nobody is watching it/.test(text)) {
+        const use = async (name, input) => {
+          const outcome = await callTool(name, input);
+          const value = JSON.parse(outcome.content);
+          smokeBatchSeen.push({ postingId, name, input, ok: outcome.ok, value });
+          stopped();
+          return { ok: outcome.ok, value };
+        };
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+        await use('open_application', { id: postingId });
+        const read = await use('browser_read', {});
+        // The model reads the page's elements as lines: ref, role, "name", and the rest.
+        const elements = Array.isArray(read.value.elements) ? read.value.elements
+          : String(read.value.elements || '').split('\n').map(line => /^(e\d+) (\S+) "((?:[^"\\]|\\.)*)"/.exec(line)).filter(Boolean).map(([, ref, role, name]) => ({ ref, role, name: name.replace(/\\(.)/g, '$1') }));
+        const refOf = test => elements.find(test)?.ref;
+        onStep({ model: 'claude-opus-5-5', usage: used(900, 300) });
+        const robot = refOf(item => /robot|human/i.test(item.name || ''));
+        const no = refOf(item => item.role === 'radio' && item.name === 'No');
+        if (robot) await use('browser_click', { ref: robot });
+        else if (no) await use('browser_click', { ref: no });
+        else {
+          await use('browser_click', { ref: refOf(item => item.name === 'Submit application') });
+          await use('mark_applied', { id: postingId });
+          await use('report_application', { outcome: 'submitted' });
+        }
+        onStep({ model: 'claude-opus-5-5', usage: used(100, 1200) });
+        onText('Done.');
+        return { usage: used(1300, 1500), model: 'claude-opus-5-5', rounds: 3 };
+      }
       onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
       if (postingId) await callTool('get_posting', { id: postingId });
       onStep({ model: 'claude-opus-5-5', usage: used(900, 3000) });
@@ -4278,8 +4435,12 @@ async function boot() {
     browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
       endRun: (key, options) => browser?.endRun(key, options),
+      // 定时投递: the tabs of a batch's applications that did not go through, asleep at the end of its run.
+      restRuns: (keys, keep) => browser?.restRuns(keys, keep),
       // The browser's size and the factor its pages are shown at, for the feedback file.
-      view: () => browser?.view() || null } });
+      view: () => browser?.view() || null },
+    // 定时投递: while a batch runs, Windows is asked not to suspend Dayjob; the returned function lets go of that.
+    keepAwake: () => { const id = powerSaveBlocker.start('prevent-app-suspension'); return () => { if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id); }; } });
   applyLoginItem(service.repo.getSettings());
   // What the window speaks when it opens: the language saved earlier, or the system's on a first launch.
   language = service.repo.languageChosen() ? service.repo.getSettings().language : null;
