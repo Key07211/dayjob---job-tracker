@@ -621,6 +621,70 @@ if (kind === 'zone') { document.getElementById('browse').remove(); document.getE
 } else { document.getElementById('browse').addEventListener('click', ask('got', 'shown')); document.getElementById('browse2').addEventListener('click', ask('got2', 'shown2'));
   document.getElementById('browse3').addEventListener('click', ask('got3', 'shown3')); }</script></body></html>`;
 
+// 来源菜单: an application form whose upload buttons open a menu of sources instead of the computer's file dialog,
+// made as the form of an applicant tracking system many employers share is made (Example Co here). Each button
+// ("Select" under "Add Resume*", "Add Cover Letter", "Add Portfolio") opens a box of its own, all three children of
+// the page's body and all with the same id, named by no button: Dropbox, "File" (a label for a 1 px input that
+// opens the dialog), typing the file in, a close link and a LinkedIn frame. Escape is heard only inside a box; the
+// button again, the close link or a click outside shut it. The page counts every press (presses) and writes down
+// which input got which file (got0 to got2, gotx). kind: '' as it is; 'plain' (the "File" item is a plain row
+// that opens nothing, and the input shows with the box; the box stays open once a file is in); 'two' (two file
+// fields come with the box, and no item for this computer); 'elsewhere' (Dropbox and typing only).
+const MENU_UPLOAD_PAGE = kind => {
+  const clip = 'position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0';
+  const file = n => (kind === 'plain' ? `<div class="jv-add-attachment-item"><span tabindex="0" role="button" data-press="file-${n}">File</span> <input id="file-input-${n}" type="file" aria-label="File"></div>`
+    : kind === 'two' ? `<div class="jv-add-attachment-item"><label for="file-input-${n}">Your file</label><input id="file-input-${n}" type="file" style="${clip}"></div><div class="jv-add-attachment-item"><label for="extra-${n}">Another file</label><input id="extra-${n}" type="file" style="${clip}"></div>`
+      : kind === 'elsewhere' ? ''
+        : `<div class="jv-add-attachment-item"><label class="jv-text-block" for="file-input-${n}"><i class="icon"></i> <span tabindex="0" role="button" data-press="file-${n}">File</span></label><input id="file-input-${n}" type="file" style="${clip}"></div>`);
+  const kinds = ['Resume', 'Cover Letter', 'Portfolio'];
+  const box = n => `<div class="jv-add-attachment" id="attachmentDropdown" data-n="${n}" role="dialog" aria-label="Attachment Options" aria-hidden="true" tabindex="-1" style="display:none;position:absolute;width:262px;background:#fff;border:1px solid #888;padding:8px">
+<div class="jv-add-attachment-item"><span tabindex="0" role="button" data-press="dropbox-${n}"><i class="icon"></i> Dropbox</span></div><hr>${file(n)}
+<div class="jv-add-attachment-item"><span tabindex="0" role="button" data-press="paste-${n}"><i class="icon"></i> Type or Paste ${kinds[n]}</span></div>
+<a class="jv-close" href="" tabindex="0" data-press="close-${n}"><i class="icon icon-close"><span>Close</span></i></a>
+<div><iframe title="LinkedIn Embedded Content" data-linkedin="${n}" style="height:40px;border:0"></iframe></div></div>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Example Co</title></head>
+<body><h1>Apply for Data Analyst</h1><form action="/applied" method="get"><p><label>First name <input name="first" required></label></p>
+<div><h3 id="jv-resume-header">Add Resume*</h3><p>To ensure your application is properly evaluated, attach your resume.</p>
+<div id="attachResume"><div id="resumePick"><button class="jv-button" type="button" aria-haspopup="true" aria-labelledby="jv-resume-header" aria-expanded="false" data-box="0">Select <i class="icon"></i></button></div><ul class="jv-file-list" id="list0"></ul></div></div>
+<div><h3>Additional Files (optional)</h3><span><button class="jv-button" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Add Cover Letter" data-box="1">Add Cover Letter</button></span>
+<button class="jv-button" type="button" aria-haspopup="true" aria-expanded="false" data-box="2">Add Portfolio</button><ul class="jv-file-list" id="list1"></ul></div>
+<p id="got0"></p><p id="got1"></p><p id="got2"></p><p id="gotx"></p><p id="presses">{}</p><button>Send application</button></form>
+${[0, 1, 2].map(box).join('\n')}
+<script>const kind = '${kind}';
+const counts = {};
+function pressed(key) { counts[key] = (counts[key] || 0) + 1; document.getElementById('presses').textContent = JSON.stringify(counts); }
+const boxes = [...document.querySelectorAll('body > .jv-add-attachment')];
+const buttons = [...document.querySelectorAll('button[data-box]')];
+const isOpen = n => boxes[n].style.display === 'block';
+function hide(n) { boxes[n].style.display = 'none'; boxes[n].setAttribute('aria-hidden', 'true'); buttons[n].setAttribute('aria-expanded', 'false'); }
+function show(n) {
+  boxes.forEach((item, other) => { if (other !== n) hide(other); });
+  const rect = buttons[n].getBoundingClientRect();
+  boxes[n].style.top = (rect.bottom + scrollY + 4) + 'px'; boxes[n].style.left = (rect.left + scrollX) + 'px';
+  boxes[n].style.display = 'block'; boxes[n].setAttribute('aria-hidden', 'false'); buttons[n].setAttribute('aria-expanded', 'true');
+}
+buttons.forEach((button, n) => button.addEventListener('click', () => { pressed('select-' + n); if (isOpen(n)) hide(n); else show(n); }));
+document.addEventListener('click', event => boxes.forEach((box, n) => { if (isOpen(n) && !box.contains(event.target) && !buttons[n].contains(event.target)) hide(n); }));
+document.querySelectorAll('[data-press]').forEach(item => item.addEventListener('click', event => {
+  pressed(item.dataset.press);
+  if (item.matches('a')) { event.preventDefault(); hide(Number(item.closest('.jv-add-attachment').dataset.n)); }
+}));
+boxes.forEach((box, n) => box.addEventListener('keyup', event => { if (event.key === 'Escape') hide(n); }));
+document.querySelectorAll('iframe[data-linkedin]').forEach(frame => {
+  frame.srcdoc = '<button type="button">Apply With LinkedIn</button>';
+  frame.addEventListener('load', () => frame.contentDocument.querySelector('button').addEventListener('click', () => pressed('linkedin-' + frame.dataset.linkedin)));
+});
+document.querySelectorAll('.jv-add-attachment input[type=file]').forEach(input => input.addEventListener('change', async () => {
+  const file = input.files[0];
+  if (!file) return;
+  const n = Number(input.closest('.jv-add-attachment').dataset.n);
+  document.getElementById(input.id.startsWith('extra') ? 'gotx' : 'got' + n).textContent = file.name + '|' + file.size + '|' + (await file.text()).slice(0, 8);
+  const row = document.createElement('li'); row.textContent = file.name; document.getElementById(n ? 'list1' : 'list0').append(row);
+  if (n === 0) document.getElementById('resumePick').style.display = 'none';
+  if (kind !== 'plain') hide(n);
+}));</script></body></html>`;
+};
+
 // Questions with choices, drawn the ways application forms draw them: the real radio button see-through and stretched
 // over its own label; shrunk to a dot beside a label that stands in for it; lying under a picture of itself; and a
 // checkbox under its label. Then two ordinary fields that carry a hint meant for passwords and codes (sites put it
@@ -1690,6 +1754,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     // 停止: a page that takes its time to come, for a tool that is still at work when the user stops.
     if (url.pathname === '/slow-page') return void setTimeout(() => response.end('<!doctype html><title>Slow page</title><p>slow</p>'), 6000).unref();
     if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
+    if (url.pathname === '/upload-menu') return response.end(MENU_UPLOAD_PAGE(['plain', 'two', 'elsewhere'].find(kind => kind === url.searchParams.get('kind')) || ''));
     if (url.pathname === '/applied') return response.end(`<!doctype html><title>Applied</title><h1>Thank you for applying, ${escape(url.searchParams.get('first'))}</h1>`);
     return response.end(url.pathname === '/submitted'
       ? `<!doctype html><title>Submitted</title><h1>Thanks ${escape(url.searchParams.get('name'))}</h1><p>Source: ${escape(url.searchParams.get('source'))}</p>`
@@ -2149,6 +2214,66 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     const letterHandOver = await browser.agent('letter', { text: letterWords }, { by: 'assistant' }).then(() => '', error => `${error.status} ${error.message}`);
     steps.letterByHand = letterHandOver.startsWith('409 ') && letterHandOver.includes('click “Upload cover letter” in the Dayjob window and choose “Cover Letter - Smoke Tester.pdf”')
       && /go on without it/.test(letterHandOver) && (await wrote(closedPage, 'got3')) === '';
+    // 来源菜单 (see MENU_UPLOAD_PAGE): the resume's button opens a menu of sources, not the dialog. Its item for a
+    // file from this computer is pressed with the dialog held, and the resume goes into that button's own input;
+    // Dropbox, typing it in and LinkedIn are never pressed, and the menu is shut after. The cover letter goes the
+    // same way through its own button into its own input.
+    const menuAt = () => pageAt(`${base}/upload-menu`);
+    const menuOf = async () => JSON.parse(await wrote(menuAt(), 'presses'));
+    const boxOpen = n => menuAt().executeJavaScript(`document.querySelectorAll('body > .jv-add-attachment')[${n}].style.display === 'block'`);
+    const elsewhere = presses => Object.keys(presses).some(key => /^(dropbox|paste|linkedin)-/.test(key));
+    await call('open', { url: `${base}/upload-menu` });
+    const byMenu = await browser.agent('upload', {}, byAssistant);
+    const byMenuPresses = await menuOf();
+    steps.uploadByMenu = byMenu.uploaded.resume === 'Smoke Resume.txt' && byMenu.uploaded.field === 'Add Resume*' && /own upload button/.test(byMenu.uploaded.through || '') && !byMenu.check
+      && (await wrote(menuAt(), 'got0')) === resumeGot && (await wrote(menuAt(), 'got1')) === '' && (await wrote(menuAt(), 'got2')) === ''
+      && (await wrote(menuAt(), 'list0')) === 'Smoke Resume.txt' && byMenuPresses['select-0'] === 1 && byMenuPresses['file-0'] === 1 && !elsewhere(byMenuPresses)
+      && !(await boxOpen(0)) || JSON.stringify({ byMenu, byMenuPresses, got: await wrote(menuAt(), 'got0'), open: await boxOpen(0) });
+    const letterByMenu = await browser.agent('letter', { text: letterWords }, byAssistant);
+    const letterPresses = await menuOf();
+    steps.letterByMenu = letterByMenu.letter.as === 'file' && letterByMenu.letter.field === 'Add Cover Letter' && /own upload button/.test(letterByMenu.letter.through || '')
+      && /^Cover Letter - Smoke Tester\.pdf\|\d+\|%PDF-/.test(await wrote(menuAt(), 'got1')) && (await wrote(menuAt(), 'got0')) === resumeGot && (await wrote(menuAt(), 'got2')) === ''
+      && letterPresses['select-1'] === 1 && letterPresses['file-1'] === 1 && letterPresses['file-0'] === 1 && !elsewhere(letterPresses) && !(await boxOpen(1))
+      || JSON.stringify({ letterByMenu, letterPresses, got1: await wrote(menuAt(), 'got1') });
+    // 自动填写 on the same form attaches the resume the same way, and sends nothing.
+    await call('open', { url: `${base}/upload-menu?for=autofill` });
+    const menuFill = await browser.autofill({});
+    const menuFillPresses = await menuOf();
+    steps.autofillByMenu = menuFill.resume?.attached === true && menuFill.submitted === false && menuFill.filled.some(item => item.key === 'firstName')
+      && (await wrote(menuAt(), 'got0')) === resumeGot && menuFillPresses['file-0'] === 1 && !elsewhere(menuFillPresses) && !(await boxOpen(0))
+      && menuAt().getURL().includes('/upload-menu') || JSON.stringify({ resume: menuFill.resume, submitted: menuFill.submitted, menuFillPresses });
+    // The menu is open already (the assistant pressed the button itself): it is used as it is, not shut and opened
+    // again by a press of the button.
+    await call('open', { url: `${base}/upload-menu?for=open` });
+    const openRead = await browser.agent('read', {}, byAssistant);
+    await browser.agent('click', { ref: openRead.elements.find(item => item.name === 'Add Resume*').ref }, byAssistant);
+    const openedFirst = await boxOpen(0);
+    const byOpenMenu = await browser.agent('upload', {}, byAssistant);
+    const openPresses = await menuOf();
+    steps.uploadMenuOpen = openedFirst && byOpenMenu.uploaded.resume === 'Smoke Resume.txt' && (await wrote(menuAt(), 'got0')) === resumeGot && openPresses['select-0'] === 1
+      && openPresses['file-0'] === 1 && !elsewhere(openPresses) && !(await boxOpen(0)) || JSON.stringify({ openedFirst, byOpenMenu, openPresses });
+    // The "File" item opens nothing, and the input shows with the menu: the file is given to that one input. The
+    // page leaves its menu open once it has the file, and Dayjob shuts it.
+    await call('open', { url: `${base}/upload-menu?kind=plain` });
+    const byField = await browser.agent('upload', {}, byAssistant);
+    const fieldPresses = await menuOf();
+    steps.uploadMenuByField = byField.uploaded.resume === 'Smoke Resume.txt' && /file field/.test(byField.uploaded.through || '') && (await wrote(menuAt(), 'got0')) === resumeGot
+      && fieldPresses['file-0'] === 1 && !elsewhere(fieldPresses) && !(await boxOpen(0)) || JSON.stringify({ byField, fieldPresses, open: await boxOpen(0) });
+    // Two file fields come with the menu and no item says "this computer": nothing is guessed, and the menu is shut.
+    await call('open', { url: `${base}/upload-menu?kind=two` });
+    const twoFields = await browser.agent('upload', {}, byAssistant).then(() => '', error => `${error.status} ${error.message}`);
+    const twoPresses = await menuOf();
+    steps.uploadMenuTwoFields = twoFields.startsWith('409 ') && /click “Add Resume\*”/.test(twoFields) && (await wrote(menuAt(), 'got0')) === '' && (await wrote(menuAt(), 'gotx')) === ''
+      && !elsewhere(twoPresses) && !(await boxOpen(0)) || JSON.stringify({ twoFields, twoPresses });
+    // A menu with only Dropbox and typing it in: nothing in it is pressed, the menu is shut again (by its button: the
+    // focus is not inside it, so Escape would not be heard), and whoever asked is told both presses the user makes.
+    await call('open', { url: `${base}/upload-menu?kind=elsewhere` });
+    const menuByHand = await post('upload');
+    const menuByHandSaid = (await menuByHand.json()).error || '';
+    const handPresses = await menuOf();
+    steps.uploadMenuByHand = menuByHand.status === 409 && menuByHandSaid.includes('click “Add Resume*”, then ') && menuByHandSaid.includes('choose “Smoke Resume.txt”')
+      && /nor through the menu the button opens/.test(menuByHandSaid) && handPresses['select-0'] === 2 && !elsewhere(handPresses) && !Object.keys(handPresses).some(key => /^(file|close)-/.test(key))
+      && !(await boxOpen(0)) || JSON.stringify({ status: menuByHand.status, menuByHandSaid, handPresses });
     browser.command('closeAll');
     steps.uploadCopiesCleared = handedNow.length === 3 && !handedFolders().some(name => handedNow.includes(name));
     for (const item of transcriptList) await send(`/api/transcripts/${item.id}`, 'DELETE');
@@ -3825,7 +3950,8 @@ const SMOKE_REQUIRED = {
     'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'transcriptsKept', 'resumeUnderLine',
     'transcriptUploaded', 'trapLeftEmpty', 'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick',
     'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop', 'uploadByChooser',
-    'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadCopiesCleared',
+    'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadByMenu', 'letterByMenu', 'autofillByMenu', 'uploadMenuOpen',
+    'uploadMenuByField', 'uploadMenuTwoFields', 'uploadMenuByHand', 'uploadCopiesCleared',
     'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsSameList', 'formRecordsLabels', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
   ],
   accounts: [

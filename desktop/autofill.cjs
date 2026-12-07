@@ -1066,6 +1066,28 @@ function pickUploader(spots, want = 'resume', { loose = false } = {}) {
   if (best) return best.spot;
   return loose && want === 'resume' && counted.length === 1 && plain.length === 1 ? plain[0] : null;
 }
+// 来源菜单. A page's upload button may open a menu of the places a file can come from (this computer, Dropbox, a
+// drive, LinkedIn, typing it in) instead of the computer's file dialog. items: what the press brought on show
+// ({ name, role, disabled, risky, leaves }: leaves, a link to another page). The one that means "a file from this
+// computer", by the whole of its words, or null: never one that names another source or way, never a guess between
+// two.
+const SOURCE_YES = new Set(['file', 'files', 'upload', 'upload file', 'upload files', 'browse', 'browse files', 'choose file', 'select file',
+  'attach', 'attach file', 'computer', 'my computer', 'my device', 'this device', 'device', 'local file', 'upload from computer', 'upload from device',
+  ...['my', 'your', 'this'].flatMap(whose => [`from ${whose} computer`, `from ${whose} device`, `upload from ${whose} computer`, `upload from ${whose} device`]),
+  '本地文件', '本地上传', '从电脑上传', '我的电脑', '上传文件', '选择文件']);
+const SOURCE_ELSEWHERE = /dropbox|google\s*drive|\bdrive\b|one\s*drive|\bbox\b|icloud|linked\s*in|indeed|\burls?\b|\blinks?\b|\bweb\b|camera|photo|scan|paste|\btype\b|write|粘贴|网盘|链接/i;
+const sourceWords = text => String(text || '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase()
+  // An icon's words (an icon font writes its picture's name: "upload_file", "cloud_upload") and a trailing "…".
+  .split(/\s+/).filter(word => !word.includes('_')).join(' ').replace(/(\.\.\.|…)\s*$/, '').replace(/\s+/g, ' ').trim();
+function pickSourceItem(items) {
+  const yes = (Array.isArray(items) ? items : []).filter(item => {
+    const said = String(item?.name || '').replace(/\s+/g, ' ').trim();
+    if (!said || said.length > 40 || item.disabled || item.risky || item.leaves) return false;
+    if (SOURCE_ELSEWHERE.test(said) || APPLY_ELSEWHERE.test(plainWords(said))) return false;
+    return SOURCE_YES.has(sourceWords(said));
+  });
+  return yes.length === 1 ? yes[0] : null;
+}
 // A file's name as a file of the computer may be called: what a folder cannot hold is taken out.
 function safeFileName(name, fallback = 'file') {
   const text = String(name || '').normalize('NFC').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/ \./g, '.').replace(/^[ .]+|[ .]+$/g, '').slice(-120).trim();
@@ -1086,4 +1108,4 @@ function autofillScript(name, method, args) {
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, prefillOnly, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, prefillOnly, safeFileName, acceptsFile, isTrap };
