@@ -630,24 +630,43 @@ if (kind === 'zone') { document.getElementById('browse').remove(); document.getE
 // which input got which file (got0 to got2, gotx). kind: '' as it is; 'plain' (the "File" item is a plain row
 // that opens nothing, and the input shows with the box; the box stays open once a file is in); 'two' (two file
 // fields come with the box, and no item for this computer); 'elsewhere' (Dropbox and typing only).
-// 来源菜单, a dialog whose way out undoes: the button (which says nothing of how it stands) opens a dialog with one
-// file field, made when it opens, and two buttons: "Cancel" takes the file out again and shuts it, "Done" shuts it.
-const KEEP_UPLOAD_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Example Co</title></head>
+// 来源菜单, a dialog whose way out undoes: the button (which says nothing of how it stands) opens a dialog. kind:
+// '' one file field, made when it opens, with "Cancel" (takes the file out again and shuts it) and "Done" (shuts
+// it); 'confirm' the same field with "Cancel" and "Upload" (only that puts the file on the form, as some dialogs
+// do); 'blind' an item "Upload a file" that makes an input never put in the page (the page then says only "1 file
+// selected") and "Close", which throws the file away.
+const KEEP_UPLOAD_PAGE = kind => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply · Example Co</title></head>
 <body><h1>Apply for Data Analyst</h1><form action="/applied" method="get"><p><label>First name <input name="first"></label></p>
 <h3>Resume*</h3><p><button type="button" id="open">Upload resume</button></p><p id="got"></p><p id="presses">{}</p><button>Send application</button></form>
 <div id="dlg" role="dialog" style="display:none;position:fixed;top:160px;left:60px;width:280px;background:#fff;border:1px solid #000;padding:12px"></div>
-<script>const counts = {};
+<script>const kind = '${kind}';
+const counts = {};
 function pressed(key) { counts[key] = (counts[key] || 0) + 1; document.getElementById('presses').textContent = JSON.stringify(counts); }
 const dlg = document.getElementById('dlg');
+const got = document.getElementById('got');
+let held = null;
+const button = (key, words, then) => { const item = document.createElement('button'); item.type = 'button'; item.id = key; item.textContent = words; item.addEventListener('click', () => { pressed(key); then(); }); return item; };
+const hide = () => { dlg.style.display = 'none'; };
+function build() {
+  if (kind === 'blind') {
+    dlg.append(button('item', 'Upload a file', () => {
+      const input = document.createElement('input'); input.type = 'file';
+      input.addEventListener('change', () => { held = input.files[0] || null; got.textContent = held ? '1 file selected' : ''; });
+      input.click();
+    }), ' ', button('close', 'Close', () => { held = null; got.textContent = ''; hide(); }));
+    return;
+  }
+  dlg.innerHTML = '<p>Choose your resume</p><p><input id="f" type="file" aria-label="File"></p><p id="row"></p>';
+  const input = document.getElementById('f');
+  input.addEventListener('change', () => { held = input.files[0] || null; if (kind !== 'confirm') got.textContent = held ? held.name : ''; });
+  const out = () => { input.value = ''; held = null; got.textContent = ''; hide(); };
+  document.getElementById('row').append(button('cancel', 'Cancel', out), ' ', kind === 'confirm'
+    ? button('upload', 'Upload', () => { got.textContent = input.files[0] ? input.files[0].name : 'nothing'; hide(); })
+    : button('done', 'Done', hide));
+}
 document.getElementById('open').addEventListener('click', () => {
   pressed('open');
-  if (!dlg.firstChild) {
-    dlg.innerHTML = '<p>Choose your resume</p><p><input id="f" type="file" aria-label="File"></p><p><button type="button" id="cancel">Cancel</button> <button type="button" id="done">Done</button></p>';
-    const input = document.getElementById('f');
-    input.addEventListener('change', () => { document.getElementById('got').textContent = input.files[0] ? input.files[0].name : ''; });
-    document.getElementById('cancel').addEventListener('click', () => { pressed('cancel'); input.value = ''; document.getElementById('got').textContent = ''; dlg.style.display = 'none'; });
-    document.getElementById('done').addEventListener('click', () => { pressed('done'); dlg.style.display = 'none'; });
-  }
+  if (!dlg.firstChild) build();
   dlg.style.display = 'block';
 });</script></body></html>`;
 
@@ -1775,7 +1794,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     // 停止: a page that takes its time to come, for a tool that is still at work when the user stops.
     if (url.pathname === '/slow-page') return void setTimeout(() => response.end('<!doctype html><title>Slow page</title><p>slow</p>'), 6000).unref();
     if (/^\/upload-(button|zone|closed)$/.test(url.pathname)) return response.end(BUTTON_UPLOAD_PAGE(url.pathname.slice(8)));
-    if (url.pathname === '/upload-keep') return response.end(KEEP_UPLOAD_PAGE);
+    if (url.pathname === '/upload-keep') return response.end(KEEP_UPLOAD_PAGE(['confirm', 'blind'].find(kind => kind === url.searchParams.get('kind')) || ''));
     if (url.pathname === '/upload-menu') return response.end(MENU_UPLOAD_PAGE(['plain', 'two', 'elsewhere'].find(kind => kind === url.searchParams.get('kind')) || ''));
     if (url.pathname === '/applied') return response.end(`<!doctype html><title>Applied</title><h1>Thank you for applying, ${escape(url.searchParams.get('first'))}</h1>`);
     return response.end(url.pathname === '/submitted'
@@ -2297,16 +2316,31 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       && /nor through the menu the button opens/.test(menuByHandSaid) && handPresses['select-0'] === 2 && !elsewhere(handPresses) && !Object.keys(handPresses).some(key => /^(file|close)-/.test(key))
       && !(await boxOpen(0)) || JSON.stringify({ status: menuByHand.status, menuByHandSaid, handPresses });
     // A dialog whose Cancel takes the file out again: once the file is in, it is shut only by what cannot undo that
-    // (here nothing: no bare Close, a button that says nothing of how it stands), so Cancel is never pressed, and
-    // the page still holds the file afterwards.
-    await call('open', { url: `${base}/upload-keep` });
-    const keeps = await browser.agent('upload', {}, byAssistant).then(value => value, error => ({ error: `${error.status} ${error.message}` }));
-    const keepPage = pageAt(`${base}/upload-keep`);
-    const keepPresses = JSON.parse(await wrote(keepPage, 'presses'));
-    const keepHeld = await keepPage.executeJavaScript("(document.getElementById('f')?.files[0]?.name) || ''");
-    steps.uploadMenuKeeps = keeps.uploaded?.resume === 'Smoke Resume.txt' && /file field/.test(keeps.uploaded.through || '') && !keeps.check
-      && (await wrote(keepPage, 'got')) === 'Smoke Resume.txt' && keepHeld === 'Smoke Resume.txt' && !keepPresses.cancel && !keepPresses.done && keepPresses.open === 1
-      || JSON.stringify({ keeps, keepPresses, keepHeld });
+    // (here nothing: no bare Close, a button that says nothing of how it stands), so Cancel is never pressed, the
+    // page still holds the file afterwards, and whoever asked is told the box is still open and why.
+    const keepAt = async kind => {
+      await call('open', { url: `${base}/upload-keep${kind ? `?kind=${kind}` : ''}` });
+      const said = await browser.agent('upload', {}, byAssistant).then(value => value, error => ({ error: `${error.status} ${error.message}` }));
+      const at = pageAt(`${base}/upload-keep`);
+      return { said, presses: JSON.parse(await wrote(at, 'presses')), got: await wrote(at, 'got'), held: await at.executeJavaScript('held ? held.name : ""'),
+        open: await at.executeJavaScript("document.getElementById('dlg').style.display === 'block'") };
+    };
+    const stillOpen = said => /still open \(its buttons: “Cancel”, “(Done|Upload)”\)/.test(said.check || '') && /confirming button/.test(said.check || '');
+    const keeps = await keepAt('');
+    steps.uploadMenuKeeps = keeps.said.uploaded?.resume === 'Smoke Resume.txt' && /file field/.test(keeps.said.uploaded.through || '') && stillOpen(keeps.said)
+      && keeps.got === 'Smoke Resume.txt' && keeps.held === 'Smoke Resume.txt' && !keeps.presses.cancel && !keeps.presses.done && keeps.presses.open === 1 && keeps.open
+      || JSON.stringify(keeps);
+    // A bare "Upload" beside the one file field is the box's own button, not a source: the field gets the file and
+    // the button is left for whoever reads the page next (pressing it with nothing in would send nothing).
+    const confirmBox = await keepAt('confirm');
+    steps.uploadMenuConfirm = confirmBox.said.uploaded?.resume === 'Smoke Resume.txt' && /file field/.test(confirmBox.said.uploaded.through || '') && stillOpen(confirmBox.said)
+      && confirmBox.held === 'Smoke Resume.txt' && !confirmBox.presses.upload && !confirmBox.presses.cancel && confirmBox.open || JSON.stringify(confirmBox);
+    // The file goes into an input the page never shows, so Dayjob cannot see it afterwards: nothing is pressed to
+    // shut the box (its Close would throw the file away unseen), and both checks are said.
+    const unseen = await keepAt('blind');
+    steps.uploadMenuBlind = unseen.said.uploaded?.resume === 'Smoke Resume.txt' && /own upload button/.test(unseen.said.uploaded.through || '') && /does not show its name/.test(unseen.said.check || '')
+      && /still open \(its buttons: “Upload a file”, “Close”\)/.test(unseen.said.check || '') && unseen.held === 'Smoke Resume.txt' && unseen.got === '1 file selected'
+      && !unseen.presses.close && unseen.presses.item === 1 && unseen.open || JSON.stringify(unseen);
     browser.command('closeAll');
     steps.uploadCopiesCleared = handedNow.length === 3 && !handedFolders().some(name => handedNow.includes(name));
     for (const item of transcriptList) await send(`/api/transcripts/${item.id}`, 'DELETE');
@@ -3984,7 +4018,8 @@ const SMOKE_REQUIRED = {
     'transcriptUploaded', 'trapLeftEmpty', 'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick',
     'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop', 'uploadByChooser',
     'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadByMenu', 'letterByMenu', 'autofillByMenu', 'uploadMenuOpen',
-    'uploadMenuByField', 'uploadMenuTwoFields', 'uploadMenuByHand', 'uploadMenuKeeps', 'uploadCopiesCleared',
+    'uploadMenuByField', 'uploadMenuTwoFields', 'uploadMenuByHand', 'uploadMenuKeeps', 'uploadMenuConfirm', 'uploadMenuBlind',
+    'uploadCopiesCleared',
     'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsSameList', 'formRecordsLabels', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
   ],
   accounts: [

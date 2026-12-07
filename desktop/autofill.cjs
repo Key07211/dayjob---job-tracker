@@ -1091,12 +1091,16 @@ const SOURCE_ELSEWHERE = /dropbox|google\s*drive|\bdrive\b|one\s*drive|\bbox\b|i
 const sourceWords = text => String(text || '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase()
   // An icon's words (an icon font writes its picture's name: "upload_file", "cloud_upload") and a trailing "…".
   .split(/\s+/).filter(word => !word.includes('_')).join(' ').replace(/(\.\.\.|…)\s*$/, '').replace(/\s+/g, ' ').trim();
-function pickSourceItem(items) {
+// oneField: one file field came with the box. Then a bare "Upload" or "Attach" in it is the box's own button that
+// takes what was put in the field (Cancel / Upload), not a source, and is not taken: the field gets the file.
+const BARE_CONFIRM = /^(upload|attach)$/;
+function pickSourceItem(items, { oneField = false } = {}) {
   const yes = (Array.isArray(items) ? items : []).filter(item => {
     const said = String(item?.name || '').replace(/\s+/g, ' ').trim();
     if (!said || said.length > 40 || item.disabled || item.risky || item.leaves) return false;
     if (SOURCE_ELSEWHERE.test(said) || APPLY_ELSEWHERE.test(plainWords(said))) return false;
     const words = sourceWords(said);
+    if (oneField && BARE_CONFIRM.test(words)) return false;
     return SOURCE_YES.test(words) || SOURCE_YES_CJK.has(words);
   });
   return yes.length === 1 ? yes[0] : null;

@@ -58,6 +58,15 @@ test('the wider wordings for this computer are taken, and wordings of anything e
   for (const words of no) assert.equal(picked(words), null, words);
 });
 
+test('a bare Upload or Attach beside the one file field that came is the box\'s own button, not a source', () => {
+  const box = ['Cancel', 'Upload'].map(name => item(name));
+  assert.equal(pickSourceItem(box), box[1]);
+  assert.equal(pickSourceItem(box, { oneField: true }), null);
+  assert.equal(pickSourceItem([item('Attach')], { oneField: true }), null);
+  // Words that say where the file comes from are still taken beside one field.
+  for (const words of ['File', 'Upload a file', 'From my computer', 'Browse']) assert.equal(pickSourceItem([item(words)], { oneField: true })?.name, words, words);
+});
+
 test('once a file went in, a menu is shut only by what cannot take it out again', () => {
   const items = ['Dropbox', 'Cancel', 'Done', 'Close'].map(name => item(name));
   // Nothing went in: any way out will do, the first one there.
@@ -84,6 +93,10 @@ test('the browser follows an upload button that opens a menu one step deeper, an
   // After a file went in: shut only the safe ways, and looked at again.
   assert.match(give, /shutMenu\(tab, spot, opened, \{ kept: true \}\)/);
   assert.match(give, /fileShown\(tab, files, 1000\)/);
+  // A file that cannot be seen is never followed by a press that could take it out; what stays open is said.
+  assert.match(give, /if \(!done\.shown\) \{/);
+  assert.match(give, /leftOpen: names/);
+  assert.match(browser, /item\?\.leftOpen\)/);
   // Two file fields that came are never chosen between.
   assert.match(give, /fields\.length === 1/);
   // The by-hand words name both presses.
