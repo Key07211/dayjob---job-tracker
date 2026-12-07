@@ -212,7 +212,8 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   }
 
   // patch: { name, rule, options, enabled }. Pausing (enabled: false) takes a queued run off the queue; one that
-  // is running goes on (stop() stops it). Resuming counts from now: what was missed while paused is not caught up.
+  // is running goes on (stop() stops it), except scheduled applying's: a run that sends in the user's name stops
+  // when they pause it. Resuming counts from now: what was missed while paused is not caught up.
   // by: who changes it ('user' or 'assistant'), for the 定时 page.
   function update(id, patch = {}, { by = 'user', dry = false } = {}) {
     const row = found(id);
@@ -236,7 +237,8 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     if (dry) return { ...view(row), name, rule, options, enabled, nextRunAt: enabled ? next : null };
     q('UPDATE schedules SET name = ?, rule = ?, options = ?, enabled = ?, next_run_at = ?, changed_by = ?, updated_at = ? WHERE id = ?')
       .run(name, JSON.stringify(rule), JSON.stringify(options), enabled ? 1 : 0, next, by, iso(), id);
-    if (!enabled) drop(id);
+    if (!enabled && row.kind === 'apply_batch') stop(id);
+    else if (!enabled) drop(id);
     const saved = rowOf(id);
     mirrorOut(saved);
     return view(saved);

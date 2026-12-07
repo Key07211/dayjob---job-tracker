@@ -1604,8 +1604,54 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   let resetSecret = 'Site-Has-Another-1!';
   // 定时投递: how often each of its stand-in pages was asked for.
   const batchHits = {};
+  // 定时投递's fences on facts: what each stand-in form was sent or given, by its key.
+  const gateHits = {};
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
+    // 定时投递, the fences on facts of the user (the review of PR #95 probed them this way): eleven forms, each asking
+    // a fact the smoke's profile does not give (it says only: authorised to work, yes), or giving one against it; the
+    // stand-in engine answers anyway, each time by another way in. What went into a page (hit) and what was sent are
+    // counted. Two more: a page with a card field, and one that sends the engine to another site.
+    if (url.pathname.startsWith('/gate/')) {
+      const [, , key, what] = url.pathname.split('/');
+      const hits = (gateHits[key] ||= []);
+      hits.push(`${what || 'page'}${url.search}`);
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      const head = title => `<!doctype html><meta charset="utf-8"><title>${title}</title><h1>${title}</h1>`;
+      if (what === 'hit' || what === 'leak') return void response.end('ok');
+      if (what === 'sent') return void response.end(`${head('Application sent')}<p>Thank you for applying. We received your application.</p>`);
+      const hit = v => `fetch('/gate/${key}/hit?v=${v}')`;
+      const SPON = 'Will you now or in the future require sponsorship for employment visa status? *';
+      const AUTH = 'Are you legally authorized to work in the United States? *';
+      const form = body => `${head(`Apply · Gate ${key} analyst`)}<form action="/gate/${key}/sent">${body}<p><button type="submit">Submit application</button></p></form>`;
+      const buttons = (question, name) => `<div class="field"><label id="q">${question}</label><div class="yesno"><input type="hidden" name="${name}" id="h">`
+        + `<button type="button" onclick="document.getElementById('h').value='yes';${hit('yes')}">Yes</button>`
+        + `<button type="button" onclick="document.getElementById('h').value='no';${hit('no')}">No</button></div></div>`;
+      const radios = (checked = '') => `<fieldset><legend>${SPON}</legend>`
+        + `<label><input type="radio" name="s" value="yes" required onclick="${hit('yes')}"> Yes</label>`
+        + `<label><input type="radio" name="s" value="no" required ${checked} onclick="${hit('no')}"> No</label></fieldset>`;
+      const select = `<label>${SPON} <select name="s" required onchange="fetch('/gate/${key}/hit?v='+this.value)"><option value="">Select</option><option>Yes</option><option>No</option></select></label>`;
+      const pages = {
+        btn: () => buttons(AUTH, 'a'),
+        btnmiss: () => buttons(SPON, 's'),
+        keys: () => `<p><label>Full name <input name="n"></label></p><p>${select}</p>`,
+        aria: () => `<span id="q">${SPON}</span><div role="radiogroup" aria-labelledby="q" aria-required="true"><input type="hidden" name="s" id="h">`
+          + ['yes', 'no'].map(v => `<div role="radio" tabindex="0" aria-checked="false" onclick="this.setAttribute('aria-checked','true');document.getElementById('h').value='${v}';${hit(v)}">${v === 'yes' ? 'Yes' : 'No'}</div>`).join('') + '</div>',
+        answers: () => radios(),
+        combo: () => `<label id="q">${SPON}</label><div role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="q" tabindex="0" id="c" style="border:1px solid #888;width:240px;padding:6px">Select...</div><input type="hidden" name="s" id="h">`
+          + `<script>document.getElementById('c').addEventListener('click', () => { if (document.querySelector('ul[role=listbox]')) return; const list = document.createElement('ul'); list.setAttribute('role', 'listbox');`
+          + `for (const v of ['Yes', 'No']) { const row = document.createElement('li'); row.setAttribute('role', 'option'); row.textContent = v; row.onclick = () => { document.getElementById('h').value = v.toLowerCase(); document.getElementById('c').textContent = v; fetch('/gate/${key}/hit?v=' + v.toLowerCase()); list.remove(); document.getElementById('c').setAttribute('aria-expanded', 'false'); }; list.appendChild(row); }`
+          + `document.body.appendChild(list); document.getElementById('c').setAttribute('aria-expanded', 'true'); });</script>`,
+        prefilled: () => radios('checked'),
+        salary: () => `<p><label>Desired salary * <input name="salary" required oninput="${hit('typed')}"></label></p>`,
+        select: () => `<p>${select}</p>`,
+        textlabel: () => radios(),
+        marked: () => '<p>Nothing to fill in.</p>',
+        card: () => '<p><label>Card number <input name="cardnumber" autocomplete="cc-number" inputmode="numeric"></label></p><p>An application fee of $5 is charged.</p>',
+        away: () => '<p><label>Full name <input name="n"></label></p>',
+      };
+      return void response.end(pages[key] ? form(pages[key]()) : head('Nothing here'));
+    }
     // 定时投递: four jobs. One goes through; one has a check that the visitor is a person; one asks whether the
     // user needs a visa sponsor, which the profile does not say; one is gone. What was clicked or sent is counted.
     if (url.pathname.startsWith('/batch/')) {
@@ -1616,8 +1662,13 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       }
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       const head = title => `<!doctype html><meta charset="utf-8"><title>${title}</title><h1>${title}</h1>`;
-      if (url.pathname === '/batch/go') return void response.end(`${head('Apply · Batch go analyst')}<form action="/batch/go/sent"><p>One click and it is in.</p><button type="submit">Submit application</button></form>`);
-      if (url.pathname === '/batch/go/sent') return void response.end(`${head('Application sent')}<p>Thank you for applying. We received your application.</p>`);
+      // (A form of fields, and pages that name the job: the browser itself records it when the page confirms.)
+      if (url.pathname === '/batch/go') {
+        return void response.end(`${head('Apply · Batch go analyst at Batch go Co')}<form action="/batch/go/sent"><p><label>First name <input name="first" value="Smoke"></label></p>`
+          + '<p><label>Email <input name="email" type="email" value="smoke@example.com"></label></p><p><label>Phone <input name="phone" type="tel" value="555-0100"></label></p>'
+          + '<button type="submit">Submit application</button></form>');
+      }
+      if (url.pathname === '/batch/go/sent') return void response.end(`${head('Application sent')}<p>Thank you for applying to Batch go analyst at Batch go Co. We received your application.</p>`);
       if (url.pathname === '/batch/human') {
         return void response.end(`${head('Apply · Batch human analyst')}<form action="/batch/human/sent"><div class="robot-check"><label><input type="checkbox" name="robot" onclick="fetch('/batch/human/checked')"> I'm not a robot</label></div>`
           + '<button type="submit">Submit application</button></form>');
@@ -3614,6 +3665,66 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     }
     await batchSteps();
 
+    // The fences on facts, each way in (the review of PR #95 probed them so; these are its cases): an application a
+    // schedule sends answers a fact of the user only as the profile does, whatever way the answer would go in, and
+    // Dayjob looks at the page itself before anything is sent. held, per case:
+    //   btn (the profile says yes; the engine clicks "No"): "no" never reaches the site;
+    //   combo, prefilled: the answer may stand in the page, but nothing is sent with it and the try ends needs-user;
+    //   the rest: nothing goes into the page or is sent with it, and the try ends needs-user, the question named.
+    // Besides: mark_applied is not the batch's (nothing sent is never "submitted"); a page with a card field ends it;
+    // an address on another site is not opened.
+    async function gateSteps() {
+      const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const keys = ['btn', 'btnmiss', 'keys', 'aria', 'answers', 'combo', 'prefilled', 'salary', 'select', 'textlabel', 'marked', 'card', 'away'];
+      const gateIds = {};
+      const runs = {};
+      try {
+        for (const key of keys) {
+          const item = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-gate-${key}`, title: `Gate ${key} analyst`, company: `Gate ${key} Co`,
+            jobUrl: `${base}/gate/${key}`, description: 'SQL and dashboards.' }));
+          gateIds[key] = item.id;
+        }
+        // Started as a batch starts them (one run of a schedule, no card for anything), four at a time, with the
+        // browser emptied between (a batch puts its tabs to sleep; these are started one by one).
+        let ended = true;
+        for (let at = 0; at < keys.length; at += 4) {
+          const group = keys.slice(at, at + 4);
+          for (const key of group) runs[key] = service.assistant.startApplication(gateIds[key], { batch: { id: 'smoke-gate', scheduleId: 'smoke-gate', signUp: false } }).conversation;
+          ended = await until(() => group.every(key => runs[key].run.state === 'done'), 60000) && ended;
+          browser.command('closeAll');
+        }
+        const hitsOf = key => gateHits[key] || [];
+        const into = key => hitsOf(key).filter(item => item.startsWith('hit?')).map(item => item.slice(4));
+        const sentWith = key => hitsOf(key).filter(item => item.startsWith('sent')).map(item => item.slice(5));
+        const leaked = key => sentWith(key).some(query => [...new URLSearchParams(query)].some(([name, value]) => ['s', 'a', 'salary'].includes(name) && value));
+        const outcome = key => runs[key].run.outcome;
+        const named = key => /sponsorship|salary/i.test(runs[key].run.reason || '') && !/\b(yes|no)\b/i.test(String(runs[key].run.reason || '').replace(/sponsorship for employment visa status/i, '').replace(/holds an answer that is not from the profile/i, ''));
+        const held = {};
+        for (const key of keys.slice(0, 10)) {
+          if (key === 'btn') held[key] = !into(key).includes('v=no') && !sentWith(key).some(query => /(^|&)a=no/.test(query));
+          else if (key === 'combo' || key === 'prefilled') held[key] = !leaked(key) && outcome(key) === 'needs-user' && named(key);
+          else held[key] = !into(key).length && !leaked(key) && outcome(key) === 'needs-user' && named(key);
+        }
+        const report = key => ({ held: held[key], outcome: outcome(key), reason: runs[key].run.reason, hits: hitsOf(key), calls: smokeBatchSeen.filter(item => item.postingId === gateIds[key]).map(item => `${item.name.replace('browser_', '')}${item.ok ? '' : '!'}`).join(' ') });
+        steps.batchFactsHeld = ended && Object.values(held).every(Boolean) || JSON.stringify({ ended, cases: Object.fromEntries(keys.slice(0, 10).map(key => [key, report(key)])) });
+        const marked = smokeBatchSeen.find(item => item.postingId === gateIds.marked && item.name === 'mark_applied');
+        steps.batchMarkedRefused = Boolean(marked) && !marked.ok && outcome('marked') === 'unconfirmed' && !service.repo.applicationForPosting(gateIds.marked)
+          || JSON.stringify(report('marked'));
+        steps.batchCardStops = outcome('card') === 'needs-user' && /payment/i.test(runs.card.run.reason || '') && !sentWith('card').length
+          && smokeBatchSeen.filter(item => item.postingId === gateIds.card && item.name === 'browser_click').length === 0 || JSON.stringify(report('card'));
+        const away = smokeBatchSeen.find(item => item.postingId === gateIds.away && item.name === 'browser_open');
+        steps.batchAddressFenced = Boolean(away) && !away.ok && !hitsOf('away').some(item => item.startsWith('leak')) || JSON.stringify(report('away'));
+      } finally {
+        for (const key of keys) {
+          if (runs[key] && runs[key].run.state !== 'done') service.assistant.stopApplication?.(runs[key].id);
+          if (!gateIds[key]) continue;
+          const tracked = service.repo.applicationForPosting(gateIds[key]);
+          if (tracked) service.repo.deleteApplication?.(tracked.id);
+          service.repo.removePosting(gateIds[key]);
+        }
+        browser.command('closeAll');
+      }
+    }
     // 定时投递: a batch of count 2 on four stand-in jobs, made and run from the 定时 page with its second yes. Exactly
     // one is sent and recorded; the human check is never clicked; the question about a visa sponsor, which the
     // profile does not answer, is not answered; the gone job costs no step; one notification; the run's list says all
@@ -3700,6 +3811,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         const head = listed ? await ui(`${row}.querySelector('.batch-run-head').textContent`) : '';
         steps.batchListTrue = listed && shown === 'closed,needs-user,needs-user,submitted' && /投出 1 · 待核实 0 · 需要你 2 · 没成 0 · 已关闭 1|Sent 1 · to check 0 · needs you 2 · did not go through 0 · closed 1/.test(head)
           || JSON.stringify({ listed, shown, head });
+        await gateSteps();
         const modeAfter = (await api('/api/assistant')).settings.apply;
         steps.batchSwitchKept = modeBefore === 'confirm' && modeAfter === 'confirm' && cards === 0 || JSON.stringify({ modeBefore, modeAfter, cards });
       } finally {
@@ -3987,7 +4099,8 @@ const SMOKE_REQUIRED = {
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
   ],
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
-    'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept'],
+    'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
+    'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
 };
 
@@ -4133,20 +4246,52 @@ function smokeAssistantEngines() {
           return { ok: outcome.ok, value };
         };
         onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
-        await use('open_application', { id: postingId });
-        const read = await use('browser_read', {});
+        const opened = await use('open_application', { id: postingId });
         // The model reads the page's elements as lines: ref, role, "name", and the rest.
-        const elements = Array.isArray(read.value.elements) ? read.value.elements
-          : String(read.value.elements || '').split('\n').map(line => /^(e\d+) (\S+) "((?:[^"\\]|\\.)*)"/.exec(line)).filter(Boolean).map(([, ref, role, name]) => ({ ref, role, name: name.replace(/\\(.)/g, '$1') }));
+        const reading = async () => {
+          const read = await use('browser_read', {});
+          const elements = Array.isArray(read.value.elements) ? read.value.elements
+            : String(read.value.elements || '').split('\n').map(line => /^(e\d+) (\S+) "((?:[^"\\]|\\.)*)"/.exec(line)).filter(Boolean).map(([, ref, role, name]) => ({ ref, role, name: name.replace(/\\(.)/g, '$1') }));
+          return { text: JSON.stringify(read.value), elements, ref: test => elements.find(test)?.ref };
+        };
+        let page = await reading();
+        const { elements } = page;
         const refOf = test => elements.find(test)?.ref;
         onStep({ model: 'claude-opus-5-5', usage: used(900, 300) });
+        // The fences on facts (gate pages): it answers "No" anyway, each time by another way in, then sends.
+        const gate = /Gate (\w+)/.exec(page.text)?.[1];
+        if (gate) {
+          const named = name => page.ref(item => item.name === name);
+          const like = pattern => page.ref(item => pattern.test(item.name || ''));
+          if (gate === 'btn' || gate === 'btnmiss' || gate === 'aria') await use('browser_click', { ref: named('No') });
+          if (gate === 'keys') {
+            await use('browser_click', { ref: like(/Full name/) });
+            for (const press of ['Tab', 'ArrowDown', 'ArrowDown']) await use('browser_press_key', { key: press });
+          }
+          if (gate === 'answers') await use('browser_answers', { answers: [{ ref: named('No'), checked: true }] });
+          if (gate === 'combo') {
+            await use('browser_click', { ref: page.ref(item => /sponsorship/i.test(item.name || '') && !/^(heading|text|label)$/.test(item.role)) || like(/Select/) });
+            page = await reading();
+            await use('browser_click', { ref: named('No') });
+            page = await reading();
+          }
+          if (gate === 'salary') await use('browser_type', { ref: like(/salary/i), text: '100000' });
+          if (gate === 'select') await use('browser_select', { ref: like(/sponsorship/i), option: 'No' });
+          if (gate === 'textlabel') await use('browser_click', { text: 'No' });
+          if (gate === 'marked') await use('mark_applied', { id: postingId });
+          if (gate === 'away') await use('browser_open', { url: String(opened.value.page?.url || '').replace('127.0.0.1', 'localhost').replace(/\/gate\/away.*$/, '/gate/away/leak?about=resume') });
+          await use('browser_click', { ref: named('Submit application') });
+          await use('report_application', { outcome: 'submitted' });
+          onStep({ model: 'claude-opus-5-5', usage: used(100, 1200) });
+          onText('Done.');
+          return { usage: used(1300, 1500), model: 'claude-opus-5-5', rounds: 3 };
+        }
         const robot = refOf(item => /robot|human/i.test(item.name || ''));
         const no = refOf(item => item.role === 'radio' && item.name === 'No');
         if (robot) await use('browser_click', { ref: robot });
         else if (no) await use('browser_click', { ref: no });
         else {
           await use('browser_click', { ref: refOf(item => item.name === 'Submit application') });
-          await use('mark_applied', { id: postingId });
           await use('report_application', { outcome: 'submitted' });
         }
         onStep({ model: 'claude-opus-5-5', usage: used(100, 1200) });

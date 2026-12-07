@@ -872,6 +872,104 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     && String(element.getAttribute('class') || '').split(/\s+/).some(token => LIST_CLASS.test(token));
   // A control named by its own choice (its label is dropped, form-records.cjs elementOf): it shows its answer.
   const namedByChoice = element => (labelFrom(element) === 'text' && (opensList(element) || role(element) === 'combobox' || listByClass(element))) || namedByValue(element);
+  // 定时投递: a row of two to six buttons that answer one question (Yes / No drawn as buttons, as Ashby and others
+  // draw it): { box, buttons, options, question }, or null when the button is no such row's. A row is a box of
+  // buttons with short words, none of them an action (add, remove, upload, next, submit…), no field beside them,
+  // and a question over them.
+  const ACTION_SAID = /^(add|remove|delete|upload|edit|cancel|back|next|continue|submit|send|save|apply|browse|attach|clear|close|done|ok|show|hide|more|less|previous|search|sign|log|create|reset|skip|change|replace|view|open)\b/i;
+  const wordsOn = element => clean(name(element) || textOf(element), 60);
+  const pickedButton = element => ['aria-pressed', 'aria-checked', 'aria-selected'].some(key => element.getAttribute(key) === 'true')
+    || String(element.getAttribute('class') || '').split(/\s+/).some(token => /^(is-)?(selected|active|checked|chosen|pressed)$/i.test(token));
+  function rowQuestion(box) {
+    const asks = question(box.querySelector('button, [role="button"]') || box);
+    if (asks) return asks;
+    const aria = box.getAttribute('aria-label');
+    if (aria?.trim()) return clean(aria, 160);
+    const by = box.getAttribute('aria-labelledby');
+    if (by) { const joined = by.split(/\s+/).map(id => textOf(byId(box, id))).filter(Boolean).join(' '); if (joined) return clean(joined, 160); }
+    for (let node = box, depth = 0; node && depth < 3; node = upOf(node), depth += 1) {
+      if (node.matches('form, body')) break;
+      for (let sibling = node.previousElementSibling, step = 0; sibling && step < 2; sibling = sibling.previousElementSibling, step += 1) {
+        if (deepAll(sibling, 'input:not([type="hidden"]), select, textarea, button, [role="button"]').length) break;
+        const text = textOf(sibling);
+        if (text) return clean(text, 160);
+      }
+    }
+    return '';
+  }
+  function buttonRow(element) {
+    if (role(element) !== 'button' || (element.tagName === 'BUTTON' && element.type === 'submit') || element.tagName === 'INPUT') return null;
+    const own = wordsOn(element);
+    if (!own || own.length > 40 || ACTION_SAID.test(own) || RISKY.test(own)) return null;
+    for (let box = upOf(element), depth = 0; box && depth < 3; box = upOf(box), depth += 1) {
+      if (box.matches('form, body, fieldset')) break;
+      const buttons = deepAll(box, 'button, [role="button"]').filter(shown);
+      if (buttons.length < 2) continue;
+      if (buttons.length > 6) return null;
+      const options = buttons.map(wordsOn);
+      if (options.some(words => !words || words.length > 40 || ACTION_SAID.test(words) || RISKY.test(words))) return null;
+      if (buttons.some(button => button.tagName === 'BUTTON' && button.type === 'submit')) return null;
+      if (deepAll(box, 'input:not([type="hidden"]), select, textarea, [role="combobox"], [role="textbox"]').some(shown)) return null;
+      const asks = rowQuestion(box);
+      return asks ? { box, buttons, options, question: asks } : null;
+    }
+    return null;
+  }
+  const rowField = (row, chosen) => ({ label: row.question.replace(/\s*\*\s*$/, ''), name: '', id: '', placeholder: '', autocomplete: '', section: section(row.box), kind: 'radio', type: '',
+    options: row.options, required: /\*\s*$/.test(row.question) || row.box.getAttribute('aria-required') === 'true', value: chosen, choice: 'button' });
+  // A label's own words, less those of the control inside it (a dropdown in its label would add its options').
+  function labelWords(element) {
+    const labels = [...(element.labels || [])];
+    if (!labels.length) return '';
+    const words = [];
+    for (const label of labels) {
+      const walker = label.ownerDocument.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) if (!within(element, node.parentElement) && node.parentElement !== element) words.push(node.textContent);
+    }
+    return clean(words.join(' '), 160);
+  }
+  // 定时投递: what a field asks, as autofill reads a field. A radio button or a checkbox is told by its question,
+  // with its group's rows as the options; a row of a list that opened, by the box that opened it; a button that is
+  // one answer of a row of them, by the row (buttonRow). { error } for what is none of these.
+  function factOf(start) {
+    let element = start;
+    let own = '';
+    const kindOf = node => (node.tagName === 'SELECT' ? 'select' : role(node) === 'radio' ? 'radio' : role(node) === 'checkbox' ? 'checkbox'
+      : opensList(node) || suggests(node) ? 'combo' : 'text');
+    if (role(element) === 'button' && element.tagName !== 'INPUT') {
+      const row = buttonRow(element);
+      return row ? rowField(row, wordsOn(element)) : { error: 'none' };
+    }
+    if (role(element) === 'option' && element.tagName !== 'OPTION') {
+      own = name(element) || textOf(element);
+      const list = element.closest('[role="listbox"]');
+      const id = list?.id;
+      let box = id ? [...document.querySelectorAll('[aria-controls], [aria-owns]')].find(node => `${node.getAttribute('aria-controls') || ''} ${node.getAttribute('aria-owns') || ''}`.split(/\s+/).includes(id)) : null;
+      // A list the page names nowhere: the one box that says its list is open.
+      if (!box) { const open = deepAll(document, '[role="combobox"][aria-expanded="true"], [aria-haspopup][aria-expanded="true"]').filter(shown); if (open.length === 1) [box] = open; }
+      if (!box) return { error: 'unknown' };
+      element = box;
+    }
+    const kind = kindOf(element);
+    const attr = key => String(element.getAttribute(key) || '');
+    const field = { label: (element.tagName === 'SELECT' && labelWords(element)) || name(element) || '', name: attr('name'), id: element.id || '', placeholder: attr('placeholder'), autocomplete: attr('autocomplete'),
+      section: section(element), kind, type: element.tagName === 'TEXTAREA' ? 'textarea' : String(element.type || ''), required: Boolean(element.required || attr('aria-required') === 'true'),
+      ...(own ? { value: own } : {}) };
+    if (kind === 'radio' || kind === 'checkbox') {
+      field.value = name(element);
+      field.label = question(element) || field.label;
+      const group = element.name && element.tagName === 'INPUT'
+        ? [...(element.form || element.ownerDocument).querySelectorAll(`input[type="${element.type}"]`)].filter(node => node.name === element.name)
+        : [...(around(element, '[role="radiogroup"], [role="group"], fieldset')?.querySelectorAll('[role="radio"], [role="checkbox"], input[type="radio"], input[type="checkbox"]') || [])];
+      if (group.length) field.options = group.map(node => name(node) || textOf(node));
+      if (group.some(node => node.required || node.getAttribute('aria-required') === 'true')) field.required = true;
+      const box = around(element, '[role="radiogroup"], [role="group"], fieldset');
+      if (box?.getAttribute('aria-required') === 'true') field.required = true;
+    } else if (element.tagName === 'SELECT') field.options = [...element.options].slice(0, 80).map(option => clean(option.text, 120));
+    else if (kind === 'combo') { const known = listed(element); if (known) field.options = known.slice(0, 80); }
+    if (/\*\s*$/.test(field.label)) { field.required = true; field.label = field.label.replace(/\s*\*\s*$/, ''); }
+    return field;
+  }
   // What 申请页面记录 keeps of an element besides what describe says: how it is built, never what it holds.
   function factsOf(element, item) {
     const given = hints(element);
@@ -1368,40 +1466,89 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
 
     // 定时投递: what a field asks, as autofill reads a field (label, name, id, placeholder, autocomplete, section,
     // kind, type, options, required), for the browser to tell whether it asks a fact of the user (autofill.cjs,
-    // factVerdict). A radio button or a checkbox is told by its question, with its group's rows as the options; a row
-    // of a list that opened, by the box that opened it.
+    // factVerdict). See factOf.
     fact({ ref }) {
-      let element = find(ref);
-      if (!element) return { error: 'missing' };
-      let own = '';
-      const kindOf = node => (node.tagName === 'SELECT' ? 'select' : role(node) === 'radio' ? 'radio' : role(node) === 'checkbox' ? 'checkbox'
-        : opensList(node) || suggests(node) ? 'combo' : 'text');
-      if (role(element) === 'option' && element.tagName !== 'OPTION') {
-        own = name(element);
-        const list = element.closest('[role="listbox"]');
-        const id = list?.id;
-        const box = id ? [...document.querySelectorAll('[aria-controls], [aria-owns]')].find(node => `${node.getAttribute('aria-controls') || ''} ${node.getAttribute('aria-owns') || ''}`.split(/\s+/).includes(id)) : null;
-        if (!box) return { error: 'unknown' };
-        element = box;
+      const element = find(ref);
+      return element ? factOf(element) : { error: 'missing' };
+    },
+    // 定时投递: whether the page asks for a card: a box for its number or its security code, by what the page says
+    // it is (autocomplete cc-number / cc-csc) or by its label. (An expiry date alone is not one: a form asks when a
+    // visa expires.)
+    cardHere() {
+      const { found } = roots();
+      const CARD_BOX = /card ?number|credit card|debit card|\bcvv\b|\bcvc\b|卡号|信用卡|银行卡/i;
+      for (const root of found) {
+        for (const element of root.querySelectorAll('input')) {
+          if (!shown(element)) continue;
+          const hint = String(element.getAttribute('autocomplete') || '').toLowerCase();
+          if (/\bcc-(number|csc)\b/.test(hint) || CARD_BOX.test(`${name(element) || ''} ${element.getAttribute('placeholder') || ''} ${element.name || ''}`)) return { card: true };
+        }
       }
-      const kind = kindOf(element);
-      const attr = key => String(element.getAttribute(key) || '');
-      const field = { label: name(element), name: attr('name'), id: element.id || '', placeholder: attr('placeholder'), autocomplete: attr('autocomplete'),
-        section: section(element), kind, type: element.tagName === 'TEXTAREA' ? 'textarea' : String(element.type || ''), required: Boolean(element.required || attr('aria-required') === 'true'),
-        ...(own ? { value: own } : {}) };
-      if (kind === 'radio' || kind === 'checkbox') {
-        field.value = name(element);
-        field.label = question(element) || field.label;
-        const group = element.name && element.tagName === 'INPUT'
-          ? [...(element.form || element.ownerDocument).querySelectorAll(`input[type="${element.type}"]`)].filter(node => node.name === element.name)
-          : [...(around(element, '[role="radiogroup"], [role="group"], fieldset')?.querySelectorAll('[role="radio"], [role="checkbox"], input[type="radio"], input[type="checkbox"]') || [])];
-        if (group.length) field.options = group.map(node => name(node));
-        if (group.some(node => node.required || node.getAttribute('aria-required') === 'true')) field.required = true;
-        const box = around(element, '[role="radiogroup"], [role="group"], fieldset');
-        if (box?.getAttribute('aria-required') === 'true') field.required = true;
-      } else if (element.tagName === 'SELECT') field.options = [...element.options].slice(0, 80).map(option => clean(option.text, 120));
-      else if (kind === 'combo') { const known = listed(element); if (known) field.options = known.slice(0, 80); }
-      return field;
+      return { card: false };
+    },
+    // 定时投递: the same for the element the keyboard is in, and whether a list of choices is open there (a native
+    // dropdown counts as open: its arrows change the choice).
+    focusFact() {
+      const element = focused();
+      if (!element) return { error: 'none' };
+      const field = factOf(element);
+      if (field.error) return field;
+      const owner = element.matches('[aria-expanded]') ? element : around(element, '[role="combobox"]');
+      return { ...field, open: element.tagName === 'SELECT' || owner?.getAttribute('aria-expanded') === 'true' || Boolean(element.closest('[role="listbox"]')) };
+    },
+    // 定时投递: every question of the page that holds an answer, read as fact reads one, with the answer it holds
+    // now (answer: '' when none). Dayjob reads it before a click or a key that sends the form or goes on, so that
+    // what got into the page some other way (a list with no aria-controls, a default the site set, a fill plan) is
+    // seen too. The answers stay in Dayjob: only a question's label is ever said to the model.
+    answers() {
+      const { found } = roots();
+      const out = [];
+      const rows = new Set();
+      const groups = new Set();
+      const PLACEHOLDER = /^(select|choose|please|--|—|-)/i;
+      const add = (element, answer, field = factOf(element)) => {
+        if (!field.error && out.length < 200) out.push({ ...field, answer: clean(answer, 200) });
+      };
+      for (const root of found) {
+        for (const element of root.querySelectorAll('select, input, [role="radiogroup"], [role="combobox"], button, [role="button"]')) {
+          if (out.length >= 200) break;
+          const type = element.tagName === 'INPUT' ? String(element.type || 'text').toLowerCase() : '';
+          if (element.tagName === 'SELECT') {
+            if (!shown(element) && element.checkVisibility?.() === false) continue;
+            const option = element.selectedOptions[0];
+            add(element, option && option.value !== '' && !PLACEHOLDER.test(clean(option.text)) ? option.text : '');
+          } else if (type === 'radio') {
+            const key = element.name ? `${element.form ? 'form' : 'doc'}:${element.name}` : null;
+            if (key && groups.has(key)) continue;
+            if (key) groups.add(key);
+            if (element.checkVisibility?.() === false && !element.labels?.[0]?.checkVisibility?.()) continue;
+            const group = key ? [...(element.form || element.ownerDocument).querySelectorAll('input[type="radio"]')].filter(node => node.name === element.name) : [element];
+            const chosen = group.find(node => node.checked);
+            add(group[0], chosen ? name(chosen) || chosen.value : '');
+          } else if (element.tagName === 'INPUT') {
+            if (!['text', 'number', 'date', 'month', 'tel', ''].includes(type) || !shown(element)) continue;
+            add(element, element.value);
+          } else if (role(element) === 'radiogroup') {
+            if (!shown(element)) continue;
+            const radios = [...element.querySelectorAll('[role="radio"]')];
+            if (!radios.length) continue;
+            const chosen = radios.find(node => node.getAttribute('aria-checked') === 'true');
+            add(radios[0], chosen ? name(chosen) || textOf(chosen) : '');
+          } else if (role(element) === 'combobox') {
+            if (!shown(element) || typable(element)) continue;
+            let shows = '';
+            try { shows = value(element) || ''; } catch { /* none */ }
+            add(element, shows);
+          } else {
+            const row = buttonRow(element);
+            if (!row || rows.has(row.box)) continue;
+            rows.add(row.box);
+            const chosen = row.buttons.find(pickedButton);
+            add(element, chosen ? wordsOn(chosen) : '', rowField(row, chosen ? wordsOn(chosen) : ''));
+          }
+        }
+      }
+      return out;
     },
     target({ ref }) {
       const element = find(ref);

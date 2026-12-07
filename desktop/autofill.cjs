@@ -931,6 +931,10 @@ const FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'degree', 'graduation'
 // Whether `value` may go into `field` (as the page reader tells it: label, name, id, placeholder, autocomplete,
 // section, kind, type, options) in such an application: null when the field is no fact of the user (or one autofill
 // cannot tell); else { key, ok, missing (the profile gives no answer, or none autofill could choose), expected }.
+// The legal and personal ones, which Dayjob also reads off the whole page before anything is sent (browser.cjs,
+// factCheck). Not the degree, its dates, the GPA or the years of experience: sites fill those from the resume in
+// their own words, and the gate on what goes in is enough there.
+const SEND_FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability'];
 function factVerdict(field, value, profile = {}) {
   const key = keyFor(field);
   if (!key || !FACT_KEYS.includes(key)) return null;
@@ -1120,4 +1124,4 @@ function autofillScript(name, method, args) {
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, factVerdict, FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, prefillOnly, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, prefillOnly, safeFileName, acceptsFile, isTrap };

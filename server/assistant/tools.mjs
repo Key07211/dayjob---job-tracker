@@ -105,9 +105,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // something is refused; a card waits waitMs, and one nobody answered ends the task (unanswered).
       // 定时投递 (context.batch, which Dayjob gives the applications a schedule sends, and nothing else can): sent
       // without asking whatever the switch says, within the fences in desktop/browser.cjs (approve, stopSigns,
-      // noHuman, factGate); a card waits waitMs, and what the browser says ends it (ends) ends the application.
+      // noHuman, factGate, factCheck, the fence on addresses from home); it is shown no card, and what the browser
+      // says ends it (ends) ends the application.
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
-        ...(context?.batch ? { batch: { signUp: context.batch.signUp === true }, waitMs: context.waitMs, unanswered: context.unanswered } : {}),
+        ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, home: String(context.batch.home || '') } } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
@@ -629,6 +630,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: { id, again: z.boolean().optional() },
       label: (input, result) => [`打开投递页：${named(result.posting)}`, `Opened the application page: ${named(result.posting)}`],
       async run(input, context) {
+        // 定时投递: an application a schedule sends opens its own job only.
+        if (context?.batch && context.batch.postingId && input.id !== context.batch.postingId) throw new HttpError(409, 'An application a schedule sends opens only its own job.');
+        if (context?.batch && input.again === true) throw new HttpError(409, 'An application a schedule sends never applies a second time.');
         const posting = need(repo.getPosting(input.id), 'Posting');
         const application = repo.applicationForPosting(posting.id);
         if (application && input.again !== true) throw new HttpError(409, `This job is already tracked as applied (${application.appliedAt}). Do not apply again unless the user asks for exactly that.`);
@@ -976,6 +980,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       label: (input, result) => MAIL_CODE[result.status][1](result.site || '…'),
       async run(input, context) {
         const say = (status, site, more = {}) => ({ result: { status, site: site || '', what: MAIL_CODE[status][0], ...more } });
+        // 定时投递: nobody is there to type the code, so with reading mail off the application ends here.
+        if (!mailCodes?.enabled() && context?.batch) context.endsWith?.('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.');
         if (!mailCodes?.enabled()) return say('off');
         const box = await inBrowser('codebox', {}, context);
         if (box.status !== 'field') return say(MAIL_CODE[box.status] ? box.status : 'unavailable', box.site, { page: box.page });

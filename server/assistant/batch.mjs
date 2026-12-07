@@ -83,6 +83,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (info && info.state !== 'done') continue;
         item.settled = true;
         const outcome = info?.outcome || 'stopped';
+        // Its tabs, when it did not go through, are put to sleep at once: the next ones need the room.
+        if (!SENT.includes(outcome)) { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
         const cost = typeof info?.cost === 'number' ? info.cost : null;
         q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ? WHERE id = ?')
           .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), item.tryId);
@@ -175,9 +177,9 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       active = null;
       try { letGo(); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     }
-    // The tabs of the ones that did not go through stay for the user, asleep.
-    try { applications.rest([...mine.keys()].filter(id => !SENT.includes(applications.info(id)?.outcome))); }
-    catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+    // The tabs of the ones that did not go through stay for the user, asleep (those that ended in the run already are).
+    const left = [...mine.keys()].filter(id => !mine.get(id).rested && !SENT.includes(applications.info(id)?.outcome));
+    try { if (left.length) applications.rest(left); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     const cost = Math.round(tally.cost * 100) / 100;
     const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
       failed: tally.failed, closed: tally.closed, tried: tally.tried, cost, ...(runId !== null ? { runId } : {}) };

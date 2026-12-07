@@ -95,16 +95,19 @@ const TASK_ENDS = {
 // is a list of what it is given, like a task's (tests/assistant-schedules.test.mjs names every tool as one or the
 // other); it ends as "needs you" at what is the user's alone (desktop/browser.cjs: a human check, a fact the profile
 // does not answer, a single sign-on, an assessment, a payment, a sign-in reset, a new account when the schedule
-// does not allow one, a card nobody answered); and it stops at BATCH_LIMITS.
+// does not allow one, a code in the mail with reading mail off); it is shown no card; and it stops at BATCH_LIMITS.
 export { BATCH_LIMITS };
 export const BATCH_REFUSED = new Set(['browser_reset_sign_in', 'start_applications', ...SCHEDULE_CHANGERS, 'list_schedules', 'get_schedule',
   'remember', 'forget', 'update_profile', 'set_score_formula', 'run_search', 'add_postings', 'save_search', 'follow_company',
   'set_posting_status', 'add_application', 'update_application', 'save_cover_letter', 'handshake_jobs', 'find_company_board', 'show_in_app',
   // Nothing of the rest of the user's job search is needed for this one application.
-  'list_postings', 'list_searches', 'get_dashboard', 'get_goals', 'list_application_runs']);
+  'list_postings', 'list_searches', 'get_dashboard', 'get_goals', 'list_application_runs', 'list_applications', 'get_application', 'get_score_formula',
+  // An application a schedule sends is "submitted" only when the browser itself recorded the page's confirmation:
+  // what only the model says is "to check" (report_application), never a tracked application.
+  'mark_applied']);
 export const BATCH_OFFERED = new Set([
-  'get_status', 'get_posting', 'list_resumes', 'get_resume', 'get_profile', 'get_cover_letter_samples', 'get_score_formula', 'list_applications', 'get_application',
-  'open_application', 'mark_applied', 'browser_open', 'browser_read', 'browser_look', 'browser_click', 'browser_hover', 'browser_type', 'browser_select', 'browser_options',
+  'get_status', 'get_posting', 'list_resumes', 'get_resume', 'get_profile', 'get_cover_letter_samples',
+  'open_application', 'browser_open', 'browser_read', 'browser_look', 'browser_click', 'browser_hover', 'browser_type', 'browser_select', 'browser_options',
   'browser_answers', 'browser_press_key', 'browser_scroll', 'browser_navigate', 'browser_tabs', 'browser_autofill', 'browser_upload_resume',
   'list_transcripts', 'browser_upload_transcript', 'browser_sign_in', 'browser_sign_up', 'browser_mail_code', 'browser_cover_letter', 'browser_fill_plan',
   'browser_check_plan', 'report_application',
@@ -121,9 +124,7 @@ const BATCH_ENDS = {
   steps: `It stopped at the limit of ${BATCH_LIMITS.steps} steps.`,
   minutes: `It stopped at the limit of ${BATCH_LIMITS.minutes} minutes.`,
   cost: `It stopped at the cost limit of $${BATCH_LIMITS.cost.toFixed(2)}.`,
-  ask: `A card waited ${BATCH_LIMITS.askMinutes} minutes for the user and nobody answered.`,
 };
-const BATCH_ASK_MS = BATCH_LIMITS.askMinutes * 60 * 1000;
 // 助手设定时: how long a card about a schedule waits in the chat.
 const ASK_MS = ASK_MINUTES * 60 * 1000;
 
@@ -384,8 +385,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ask: card => ask(conversation, card, { signal }),
       ...(conversation.task ? { scheduled: true, waitMs: TASK_ASK_MS, unanswered: () => endTask(conversation, 'needs-you') } : {}),
       // 定时投递: given here, from the run Dayjob started, and from nothing a request or the model says.
-      ...(conversation.run?.batch ? { batch: { signUp: conversation.run.batch.signUp === true }, waitMs: BATCH_ASK_MS, unanswered: () => endBatchRun(conversation, 'needs-user', BATCH_ENDS.ask),
-        endsWith: (outcome, why) => endBatchRun(conversation, outcome, why) } : {}),
+      // home: the host of the job's link, the one address the model may open before a click has led elsewhere.
+      ...(conversation.run?.batch ? { batch: { signUp: conversation.run.batch.signUp === true, postingId: conversation.run.postingId, home: batchHome(conversation.run.postingId) }, endsWith: (outcome, why) => endBatchRun(conversation, outcome, why) } : {}),
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : '') } };
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
@@ -1161,6 +1162,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
 
   // ---------- 定时投递 (apply_batch) ----------
+  const batchHome = postingId => { const posting = repo.getPosting(postingId); try { return new URL(posting?.applyUrl || posting?.jobUrl || '').hostname.toLowerCase(); } catch { return ''; } };
   // The tabs of a batch's applications that did not go through stay for the user, asleep; at most keptTabs of them
   // are kept from batches, the oldest closed first (never one on show, nor one with a card waiting: browser.cjs).
   const batches = createBatches({ db, repo, checkOne, keepAwake, now, log, notify, say: (key, params) => message(repo.getSettings().language, key, params),

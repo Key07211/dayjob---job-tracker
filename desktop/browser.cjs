@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { searchTerms } = require('./search-terms.cjs');
-const { acceptsFile, autofillScript, factVerdict, isTrap, keyFor, pickFileField, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
+const { acceptsFile, autofillScript, factVerdict, isTrap, SEND_FACT_KEYS, keyFor, pickFileField, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
@@ -96,6 +96,10 @@ class BrowserError extends Error {
 const fail = (status, message) => { throw new BrowserError(status, message); };
 // 定时投递: what ends an application a schedule sends there and then, as "needs you" (server/assistant/index.mjs
 // ends it on `ends`). why: a line for the run's list, with no value in it.
+// 定时投递: the keys that change a choice in a list or a group, and the words of a button that goes on to a form's
+// next page (one that sends is told by risky).
+const CHOICE_KEYS = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space', 'Home', 'End', 'PageUp', 'PageDown'];
+const GOES_ON = /^(next|continue|save (and|&) continue|next step|proceed|review( application)?|下一步|继续|保存并继续)\b/i;
 const endsHere = (message, why) => { throw Object.assign(new BrowserError(409, message), { ends: 'needs-user', why: String(why || message).slice(0, 200) }); };
 // 定时投递: the stop signs of a page (stop-signs.cjs), as the model and the run's list are told them.
 const SIGN_SAID = {
@@ -1063,8 +1067,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return state();
   }
 
+  // 定时投递: the tabs batches left asleep for the user, oldest first (restRuns).
+  const resting = [];
+  const waitingOn = tab => [...approvals.values()].some(item => item.tab === tab);
   function openTab(url, { activate = true, from = null, asleep = null } = {}) {
     halt();
+    // A full browser lets go of the oldest tab a batch left asleep for the user before it refuses a new one: a run of
+    // twenty would otherwise stop opening jobs once a dozen had not gone through.
+    if (tabs.length >= MAX_TABS) {
+      const oldest = resting.find(tab => tabs.includes(tab) && tab !== active && !waitingOn(tab));
+      if (oldest) { resting.splice(resting.indexOf(oldest), 1); closeTab(oldest.id); }
+    }
     if (tabs.length >= MAX_TABS) fail(409, `The Dayjob browser already has ${MAX_TABS} tabs open. Close one first (dayjob_browser_tabs).`);
     const view = new WebContentsView({ webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
       webSecurity: true, backgroundThrottling: false, devTools } });
@@ -1300,11 +1313,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     layout();
     broadcast();
   }
-  // 定时投递: the tabs of a batch's applications that did not go through, put to sleep at the end of its run (the page
+  // 定时投递: the tabs of a batch's applications that did not go through, put to sleep as each ends (the page
   // is let go of; its address and title stay, and it loads again when shown or used), and at most `keep` such tabs
   // kept from batches: the oldest are closed first, never one on show nor one with a card waiting.
-  const resting = [];
-  const waitingOn = tab => [...approvals.values()].some(item => item.tab === tab);
   function restRuns(keys, keep) {
     for (const key of keys) {
       const run = runs.get(String(key));
@@ -1366,9 +1377,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const autoNote = context => (context?.batch ? BATCH_NOTE : context?.takeover && !autoSubmit ? TAKEOVER_NOTE : AUTO_NOTE);
   const sender = context => (context?.by === 'assistant' ? 'assistant' : 'claude');
   // 定时投递: a page that is a single sign-on, an assessment or a payment ends the application (stop-signs.cjs).
-  function stopSigns(tab) {
+  // A card's own boxes that a payment service puts in a page of its own inside the page.
+  const CARD_FRAMES = /^https:\/\/(js\.stripe\.com\/v\d\/elements-inner-card|([a-z0-9-]+\.)?braintreegateway\.com\/.*hosted-fields|checkoutshopper-[a-z]+\.adyen\.com\/.*securedfields)/i;
+  async function stopSigns(tab) {
     if (!tab || tab.asleep || tab.view.webContents.isDestroyed()) return;
-    const sign = stopSign({ url: tab.view.webContents.getURL(), title: tab.view.webContents.getTitle() });
+    let sign = stopSign({ url: tab.view.webContents.getURL(), title: tab.view.webContents.getTitle() });
+    if (!sign) {
+      let framed = false;
+      try { framed = tab.view.webContents.mainFrame.framesInSubtree.some(frame => CARD_FRAMES.test(frame.url)); } catch { /* the page is going */ }
+      if (framed || (await page(tab, 'cardHere').catch(() => null))?.card) sign = 'payment';
+    }
     if (sign) endsHere(`${SIGN_SAID[sign][0]}, which is the user's alone in an application a schedule sends: nothing more is done here. Report needs-user.`, SIGN_SAID[sign][1]);
   }
   // 定时投递: a control that is a check that the visitor is a person is never touched; the application ends.
@@ -1385,13 +1403,43 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!field || field.error) return;
     const verdict = factVerdict(field, value ?? field.value ?? '', getProfile() || {});
     if (!verdict || verdict.ok) return;
-    const label = String(field.label || field.name || ref).replace(/\s+/g, ' ').trim().slice(0, 120);
+    const label = factLabel(field, ref);
     if (verdict.missing && field.required) {
       endsHere(`“${label}” asks a fact of the user that the application profile does not answer, and an application a schedule sends never answers one for them: nothing went in. Report needs-user and name this question.`,
         `Needs an answer the profile does not give: “${label}”`);
     }
     if (verdict.missing) fail(409, `“${label}” asks a fact of the user that the application profile does not answer. It is not required: leave it empty and go on.`);
     fail(409, `“${label}” asks a fact of the user: only the application profile's answer may go in, which is “${String(verdict.expected).slice(0, 120)}”. Nothing went in.`);
+  }
+  const factLabel = (field, ref = '') => String(field.label || field.name || field.placeholder || ref).replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim().slice(0, 120);
+  // 定时投递: Dayjob's own look at the page before a click or a key that sends the form or goes on to its next page,
+  // whatever way an answer got in (a list the page names nowhere, a default the site set, a fill plan, the helper):
+  // a question that asks a legal or personal fact of the user (SEND_FACT_KEYS) must hold autofill's answer from the
+  // application profile, or nothing; a required one the profile does not answer ends the application. What the
+  // fields hold stays here: the model and the run's list get the question's label only.
+  async function factCheck(tab, context) {
+    if (!context.batch) return;
+    const fields = await page(tab, 'answers').catch(() => null);
+    if (!Array.isArray(fields)) return;
+    const profile = getProfile() || {};
+    for (const field of fields) {
+      if (!SEND_FACT_KEYS.includes(keyFor(field))) continue;
+      const answer = String(field.answer || '').trim();
+      const verdict = factVerdict(field, answer, profile);
+      if (!verdict) continue;
+      const label = factLabel(field);
+      if (!answer) {
+        if (verdict.missing && field.required) {
+          endsHere(`“${label}” asks a fact of the user that the application profile does not answer, and an application a schedule sends never answers one for them: nothing was sent. Report needs-user and name this question.`,
+            `Needs an answer the profile does not give: “${label}”`);
+        }
+        continue;
+      }
+      if (!verdict.ok) {
+        endsHere(`“${label}” holds an answer that is not the application profile's, and an application a schedule sends never sends one: nothing was sent. Do not change it. Report needs-user and name this question.`,
+          `“${label}” holds an answer that is not from the profile: look at it before sending`);
+      }
+    }
   }
   // Resolves true when auto-submit, or the assistant's full takeover, allowed it without asking.
   async function approve(tab, action, name, context = {}, way = '') {
@@ -1408,13 +1456,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // 定时投递: the schedule is the user's consent to send, for its own applications only (context.batch, which
     // Dayjob gives them, never a request, a tool's input or the model). They send without asking, whatever the
     // manual-confirm switch says; create an account only when their schedule allows it; never reset a sign-in; and
-    // a code from the mail is asked about on a card, which ends the application when nobody answers it (unanswered).
+    // read a code from the mail with no card, since the user allowed that in Settings (邮箱验证码: the tool is not
+    // reached with it off, and the application ends there). Nobody is there to answer a card: a batch shows none.
     if (context.batch) {
       if (action === 'reset') endsHere('Nothing happened: an application a schedule sends never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
       if (action === 'account' && !context.batch.signUp) {
         endsHere('Nothing happened: this schedule may not create accounts. The application ends here, for the user to finish.', 'The site wants a new account, and this schedule may not create one.');
       }
-      if (action !== 'mailcode') return true;
+      return true;
     }
     if (!context.scheduled && (autoSubmit || context.takeover)) return true;
     const id = randomUUID();
@@ -2291,7 +2340,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (value) setTimeout(() => { if (applied === value && value.state === 'recorded') { applied = null; broadcast(); } }, APPLIED_NOTE_MS);
   };
   function remember(tab, url) {
-    if (!/^https?:/i.test(url) || tab.trail[0] === url) return;
+    if (!/^https?:/i.test(url)) return;
+    // Every site the tab has been on, for 定时投递's fence on addresses (open).
+    try { (tab.hosts ||= new Set()).add(new URL(url).hostname.toLowerCase()); } catch { /* no host */ }
+    if (tab.trail[0] === url) return;
     tab.trail.unshift(url);
     tab.trail.length = Math.min(tab.trail.length, 12);
   }
@@ -2505,6 +2557,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   const actions = {
     async open({ url, newTab }, context) {
       const target = pageUrl(url) || fail(400, 'Only web pages can be opened in the Dayjob browser, and not Dayjob itself.');
+      // 定时投递: the model holds the profile and the resume's words, and a page could send it elsewhere with them. An
+      // address it gives opens only on a site this application has been on (its job's own, one a click led to,
+      // Google's sign-in); a link on the page is clicked as ever.
+      if (context?.batch) {
+        const known = new Set([context.batch.home, ...googleHosts].filter(Boolean));
+        for (const each of runOf(context)?.tabs || []) for (const site of each.hosts || []) known.add(site);
+        let asked = '';
+        try { asked = new URL(target).hostname.toLowerCase(); } catch { /* none */ }
+        if (!known.has(asked)) fail(409, `An application a schedule sends opens an address only on a site it has been on (${[...known].slice(0, 6).join(', ')}): ${asked || 'this one'} is not one of them. Follow a link on the page instead.`);
+      }
       await reveal(context);
       const own = Boolean(context?.run?.own);
       let run = runOf(context);
@@ -2592,7 +2654,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (target.disabled) fail(409, `${ref} (“${target.name}”) is disabled right now.`);
       // 定时投递: never a human check; a choice that answers a fact of the user only as the profile does.
       noHuman(target, context);
-      if (context.batch && (target.choice || /^(option|radio|checkbox|menuitemradio|menuitemcheckbox)$/.test(target.role)) && ref) await factGate(tab, ref, target.name, context);
+      if (context.batch && (target.choice || /^(option|radio|checkbox|menuitemradio|menuitemcheckbox|button)$/.test(target.role)) && ref) await factGate(tab, ref, target.name, context);
+      if (context.batch && (target.risky || GOES_ON.test(String(target.name || '').trim()))) await factCheck(tab, context);
       // 跑腿: the helper stays on the page it fills in.
       if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
@@ -3124,6 +3187,22 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const tab = mine(context);
       const before = tab;
       await reveal(context);
+      // 定时投递: a key that changes a choice never answers a fact of the user (dayjob_browser_select does, with the
+      // profile's answer only); a key that may send or go on is looked at like such a click.
+      if (context.batch && (CHOICE_KEYS.includes(key) || key === 'Enter')) {
+        const field = await page(tab, 'focusFact').catch(() => null);
+        const verdict = field && !field.error && (key !== 'Enter' || field.open) ? factVerdict(field, '', getProfile() || {}) : null;
+        if (verdict) {
+          const label = factLabel(field);
+          if (verdict.missing && field.required) {
+            endsHere(`“${label}” asks a fact of the user that the application profile does not answer, and an application a schedule sends never answers one for them: the key was not pressed. Report needs-user and name this question.`,
+              `Needs an answer the profile does not give: “${label}”`);
+          }
+          fail(409, verdict.missing ? `“${label}” asks a fact of the user that the application profile does not answer. It is not required: leave it as it is and go on. The key was not pressed.`
+            : `“${label}” asks a fact of the user: its answer is chosen with dayjob_browser_select, which takes only the application profile's. The key was not pressed.`);
+        }
+      }
+      if (context.batch && (key === 'Enter' || key === 'Space')) await factCheck(tab, context);
       const risk = await page(tab, 'keyRisk', { key });
       const auto = risk.risky && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context);
       if (risk.risky) await beforeSend(tab, sender(context));
@@ -3816,14 +3895,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const onGoogle = refusedOnGoogle(action, standing(call)?.view.webContents.getURL() || '', input, googleHosts);
       if (onGoogle) fail(403, onGoogle);
       // 定时投递: a page that is the user's alone ends the application before anything is done on it, and after.
-      if (context.batch) stopSigns(standing(call));
+      if (context.batch) await stopSigns(standing(call));
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
       const acted = standing(call);
       if (acted) acted.agentAt = Date.now();
       const result = await own(() => acting.run(call, () => actions[action](input, call)));
-      if (context.batch) stopSigns(standing(call));
+      if (context.batch) await stopSigns(standing(call));
       // 重设登录: the address of the page a reset link led to goes back without the link's secret.
       const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
       return withoutGoogle(shown ? withoutLink(result, shown) : result);

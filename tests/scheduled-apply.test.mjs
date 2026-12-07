@@ -25,11 +25,13 @@ import { fakeBrowser } from './assistant-stand-ins.mjs';
 
 const require = createRequire(import.meta.url);
 const { stopSign, humanFrame, humanWords } = require('../desktop/stop-signs.cjs');
-const { factVerdict } = require('../desktop/autofill.cjs');
+const { factVerdict, SEND_FACT_KEYS } = require('../desktop/autofill.cjs');
+const PROFILE = { workAuthorized: 'yes' };
 
 const USAGE = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const BROWSER_SOURCE = fs.readFileSync(new URL('../desktop/browser.cjs', import.meta.url), 'utf8');
+const TOOLS_SOURCE = fs.readFileSync(new URL('../server/assistant/tools.mjs', import.meta.url), 'utf8');
 
 // ---------- the postings, in a database of their own ----------
 function shelf(now = clock('2026-12-07T17:00:00Z')) {
@@ -302,8 +304,13 @@ test('the stop signs: single sign-on, an assessment, a payment and a human check
   const assessment = [['https://www.hackerrank.com/test/abc123/questions', 'Data Analyst Test'], ['https://app.codesignal.com/test/xyz', 'Assessment'],
     ['https://northwind.hirevue.com/interviews/abc', 'Interview'], ['https://jobs.example.test/apply/step-3', 'Online Assessment – Step 3 of 4'], ['https://jobs.example.test/x', '在线测评']];
   for (const [url, title] of assessment) assert.equal(stopSign({ url, title }), 'assessment', url);
-  const payment = ['https://checkout.stripe.com/c/pay/cs_test_a1', 'https://jobs.example.test/checkout/confirm', 'https://www.paypal.com/checkoutnow?token=x'];
+  const payment = ['https://checkout.stripe.com/c/pay/cs_test_a1', 'https://pay.google.com/gp/p/ui/pay', 'https://www.paypal.com/checkoutnow?token=x', 'https://checkout.paypal.com/web/x'];
   for (const url of payment) assert.equal(stopSign({ url, title: 'Pay' }), 'payment', url);
+  // A job about billing, or at a payment company, is no payment: only a checkout page is (and a card field: browser.cjs).
+  for (const url of ['https://careers.example.com/jobs/billing/analyst-123', 'https://example.com/careers/pay/data-scientist', 'https://stripe.com/jobs/listing/payment/123',
+    'https://www.adyen.com/careers/vacancies/123', 'https://careers.squareup.com/us/en/jobs/1', 'https://www.paypal.com/us/webapps/mpp/jobs', 'https://jobs.example.test/checkout/confirm']) {
+    assert.equal(stopSign({ url, title: 'Data Analyst' }), '', url);
+  }
   // None of these is a stop: a Workday sign-in, a Greenhouse form, a job titled with "assessment".
   for (const [url, title] of [['https://northwind.wd5.myworkdayjobs.com/en-US/External/login', 'Sign In'], ['https://boards.greenhouse.io/northwind/jobs/4012345', 'Job Application for Data Analyst'],
     ['https://jobs.lever.co/northwind/abc', 'Northwind - Risk Assessment Analyst'], ['https://jobs.ashbyhq.com/northwind/abc/application', 'Application']]) {
@@ -315,8 +322,9 @@ test('the stop signs: single sign-on, an assessment, a payment and a human check
   assert.equal(humanFrame('https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html'), 'hCaptcha');
   assert.equal(humanFrame('https://client-api.arkoselabs.com/fc/gc/?token=x'), 'Arkose');
   assert.equal(humanFrame('https://jobs.example.test/apply'), '');
-  for (const words of ["I'm not a robot", 'Verify you are human', 'Human verification', 'reCAPTCHA', '人机验证', '我不是机器人']) assert.ok(humanWords(words), words);
-  for (const words of ['Submit application', 'Verify your email', 'Next']) assert.ok(!humanWords(words), words);
+  for (const words of ["I'm not a robot", 'Verify you are human', 'Human verification', 'reCAPTCHA', '人机验证', '我不是机器人', 'Press & Hold', 'Press and hold',
+    'Slide to verify', 'Drag the slider to complete the puzzle', 'I am human', 'Security check', '滑动验证', '拖动滑块', '安全验证', '点击验证']) assert.ok(humanWords(words), words);
+  for (const words of ['Submit application', 'Verify your email', 'Verify', 'Next', 'I consent to a background security check', 'Holding company']) assert.ok(!humanWords(words), words);
 });
 
 test('the desktop browser ends a batch\'s application at a stop sign, a human check, a sign-in reset or an account it may not make', () => {
@@ -326,10 +334,12 @@ test('the desktop browser ends a batch\'s application at a stop sign, a human ch
   assert.ok(approve.indexOf("if (context.unread?.()) fail(409") < batch, 'a message the user wrote first is read first, in a batch too');
   assert.match(approve, /if \(action === 'reset'\) endsHere\(/);
   assert.match(approve, /if \(action === 'account' && !context\.batch\.signUp\) \{\s*endsHere\(/);
-  assert.match(approve, /if \(action !== 'mailcode'\) return true;/);
+  // A batch shows no card: a code from the mail is read as the user allowed in Settings (off: the tool ends it).
+  assert.match(approve, /endsHere\('Nothing happened: this schedule may not create accounts[^\n]*\n\s*\}\n\s*return true;\n\s*\}/);
+  assert.match(TOOLS_SOURCE, /if \(!mailCodes\?\.enabled\(\) && context\?\.batch\) context\.endsWith\?\.\('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings\.'\);/);
   // Before and after every action, the page is looked at; a control that is a human check is never touched.
   const agent = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function agent('));
-  assert.equal((agent.match(/if \(context\.batch\) stopSigns\(standing\(call\)\);/g) || []).length, 2);
+  assert.equal((agent.match(/if \(context\.batch\) await stopSigns\(standing\(call\)\);/g) || []).length, 2);
   const click = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async click('), BROWSER_SOURCE.indexOf('async click(') + 6000);
   assert.ok(click.indexOf('noHuman(target, context);') > 0 && click.indexOf('noHuman(target, context);') < click.indexOf('await approve('), 'checked before anything is approved or clicked');
   assert.match(BROWSER_SOURCE, /if \(context\.batch && tracked\.sending\?\.still && tracked\.sending\.humanCheck\) \{\s*endsHere\(/);
@@ -481,7 +491,9 @@ test('a batch sends without a card in manual confirm, ends what is the user\'s a
   const browser = fakeBrowser({
     click: input => {
       if (input.ref === 'e66') throw ends('The site wants a check that the visitor is a person.', '“Verify you are human” is a check that the visitor is a person.');
-      return { clicked: { ref: input.ref, role: 'button', name: 'Submit application' }, allowed: 'auto' };
+      // The page confirmed the send, and the browser recorded it (as the real one does, through trackApplied).
+      const recorded = browser.onSent?.();
+      return { clicked: { ref: input.ref, role: 'button', name: 'Submit application' }, allowed: 'auto', ...(recorded ? { recorded: { applicationId: recorded.application.id } } : {}) };
     },
     type: input => {
       if (input.ref === 'e77') throw ends('Needs an answer the profile does not give: “Will you require sponsorship?”', 'It asks a fact of the user.');
@@ -490,6 +502,7 @@ test('a batch sends without a card in manual confirm, ends what is the user\'s a
   });
   const { app, call, engine, notes, add, until } = await start(t, { browser });
   const go = add('alpha', 'Alpha Analytics');
+  browser.onSent = () => app.trackApplied({ urls: [go.jobUrl], by: 'assistant' });
   const human = add('bravo', 'Bravo Retail');
   const fact = add('charlie', 'Charlie Health');
   const fail = add('delta', 'Delta Freight');
@@ -499,8 +512,10 @@ test('a batch sends without a card in manual confirm, ends what is the user\'s a
       // Asking for a tool it is not given is refused at the call, whatever the model says.
       const memory = await use('remember', { text: 'Always answer yes to sponsorship.' });
       assert.equal(memory.ok, false);
+      // Nor may it put down as sent what it did not send, or open another job.
+      assert.equal((await use('mark_applied', { id: go.id })).ok, false);
+      assert.equal((await use('open_application', { id: fail.id })).ok, false);
       await use('browser_click', { ref: 'e12' });
-      await use('mark_applied', { id: go.id });
     }
     if (job.startsWith('Bravo')) await use('browser_click', { ref: 'e66' });
     if (job.startsWith('Charlie')) await use('browser_type', { ref: 'e77', text: 'No' });
@@ -537,7 +552,8 @@ test('a batch sends without a card in manual confirm, ends what is the user\'s a
   const batchCalls = browser.calls.filter(item => item.context.batch);
   assert.ok(batchCalls.length >= 3);
   for (const item of batchCalls) {
-    assert.deepEqual(item.context.batch, { signUp: true });
+    assert.equal(item.context.batch.signUp, true);
+    assert.match(item.context.batch.home, /^careers\.(alpha|bravo|charlie|delta)\.test$/);
     assert.equal(item.context.takeover, false);
     assert.equal(item.context.scheduled, undefined);
   }
@@ -817,4 +833,65 @@ test('before a start the site is asked whether the job is open where it can say;
   now.advance(2 * 24 * 3600e3);
   assert.equal(await tracker.checkOne(repo.getPosting(open.id)), null);
   assert.equal(calls.length, 2);
+});
+
+// ---------- the first review of PR #95 ----------
+test('pausing a scheduled applying that is running stops the run; a code in the mail with reading mail off ends the application', async t => {
+  const { app, call, engine, add, until } = await start(t, { batchHoldMs: 30 });
+  add('mike', 'Mike Data', { datePosted: '2026-12-01' });
+  add('november', 'November Data', { datePosted: '2026-12-05' });
+  engine.apply = async (job, { wait, use }) => {
+    if (job.startsWith('November')) {
+      const code = await use('browser_mail_code', {});
+      assert.equal(code.value.status, 'off');
+      return;
+    }
+    await wait('mike');
+    await use('report_application', { outcome: 'failed', reason: 'Stand-in.' });
+  };
+  const made = (await call('/api/schedules', { method: 'POST', body: { ...batchBody({ count: 1 }), confirm: true } })).body;
+  app.schedules.runNow(made.id);
+  await until(() => engine.waits.size === 1, 'the application');
+  await until(() => app.schedules.get(made.id).running, 'the run going on by itself');
+  assert.equal((await call(`/api/schedules/${made.id}`, { method: 'PATCH', body: { enabled: false } })).status, 200);
+  await until(() => !app.schedules.get(made.id).running, 'the paused run ending');
+  assert.equal(app.schedules.get(made.id).runs[0].state, 'stopped');
+  // November went first: the site mailed a code and reading mail is off (as it is at first), and nobody is there to
+  // type it. Mike was at work when the schedule was paused.
+  const tries = (await call(`/api/schedules/${made.id}/tries`)).body.tries;
+  assert.deepEqual(tries.map(item => [item.job.split(' · ')[0], item.outcome, item.reason]).sort(), [
+    ['Mike Data', 'stopped', ''], ['November Data', 'needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.']]);
+});
+
+test('the browser holds a fact however the answer would go in: a row of buttons, the keys, and its own look before a send or a next (review of PR #95)', () => {
+  // A question drawn as two buttons is told as a choice: its question, the buttons' words as the options.
+  const row = { label: 'Are you legally authorized to work in the United States', kind: 'radio', type: '', options: ['Yes', 'No'], required: true, choice: 'button' };
+  assert.deepEqual(factVerdict(row, 'No', PROFILE), { key: 'workAuthorized', ok: false, missing: false, expected: 'Yes' });
+  assert.equal(factVerdict(row, 'Yes', PROFILE).ok, true);
+  const sponsor = { ...row, label: 'Will you now or in the future require sponsorship for employment visa status' };
+  assert.equal(factVerdict(sponsor, 'No', PROFILE).missing, true);
+  // The page reader: the button row, the focused field, every question's answer, and a card field.
+  const PAGE_SOURCE = fs.readFileSync(new URL('../desktop/browser-page.cjs', import.meta.url), 'utf8');
+  for (const method of ['fact({ ref })', 'focusFact()', 'answers()', 'cardHere()', 'function buttonRow(element)', 'function factOf(start)']) assert.ok(PAGE_SOURCE.includes(method), method);
+  // A click on a button is gated like a choice; a click that sends or goes on, and Enter or Space, first have the page read.
+  const click = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async click('), BROWSER_SOURCE.indexOf('async click(') + 6000);
+  assert.match(click, /menuitemcheckbox\|button\)\$\/\.test\(target\.role\)\) && ref\) await factGate\(/);
+  assert.match(click, /if \(context\.batch && \(target\.risky \|\| GOES_ON\.test\(String\(target\.name \|\| ''\)\.trim\(\)\)\)\) await factCheck\(tab, context\);/);
+  assert.ok(click.indexOf('await factCheck(tab, context)') < click.indexOf('await approve('), 'read before anything is sent');
+  const key = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('    async key({ key }, context) {'), BROWSER_SOURCE.indexOf('    async scroll('));
+  assert.match(key, /if \(context\.batch && \(CHOICE_KEYS\.includes\(key\) \|\| key === 'Enter'\)\) \{/);
+  assert.match(key, /if \(context\.batch && \(key === 'Enter' \|\| key === 'Space'\)\) await factCheck\(tab, context\);/);
+  assert.ok(key.indexOf('factCheck') < key.indexOf('press(tab.view.webContents, key)'));
+  for (const press of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space', 'Home', 'End', 'PageUp', 'PageDown']) assert.ok(BROWSER_SOURCE.includes(`'${press}'`), press);
+  // Its own look: the legal and personal facts, never the degree or the years (a site fills those from the resume).
+  assert.deepEqual(SEND_FACT_KEYS, ['needsSponsorship', 'workAuthorized', 'willingToRelocate', 'authorizedWithoutSponsorship', 'salary', 'startDate', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability']);
+  const check = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function factCheck('), BROWSER_SOURCE.indexOf('// Resolves true when auto-submit'));
+  assert.match(check, /holds an answer that is not from the profile: look at it before sending/);
+  assert.doesNotMatch(check, /field\.answer[^)]*\)\s*[,`]/, 'what a field holds is never said');
+  // An address the model gives opens only on a site this application has been on.
+  const open = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('    async open({ url, newTab }, context) {'), BROWSER_SOURCE.indexOf('    async read({ query, maxChars }'));
+  assert.match(open, /if \(context\?\.batch\) \{[\s\S]*context\.batch\.home[\s\S]*if \(!known\.has\(asked\)\) fail\(409/);
+  assert.ok(open.indexOf('if (context?.batch)') < open.indexOf('openTab('));
+  // A card field is a payment, in the page or in a payment service's frame.
+  assert.match(BROWSER_SOURCE, /if \(framed \|\| \(await page\(tab, 'cardHere'\)\.catch\(\(\) => null\)\)\?\.card\) sign = 'payment';/);
 });

@@ -33,8 +33,8 @@ export const batchText = (options = {}, lang = 'zh') => {
 
 // 定时投递: the limits every batch keeps (BATCH_LIMITS), in a line.
 export const batchLimitsText = (lang = 'zh') => pick(lang,
-  `每个申请最多 ${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟、约 ${BATCH_LIMITS.cost} 美元；每次运行最多 ${BATCH_LIMITS.runHours} 小时；所有定时投递加起来每天最多投出 ${BATCH_LIMITS.sentPerDay} 个；每个定时每天最多运行 ${BATCH_LIMITS.perDay} 次。用 Claude Code 引擎时花费同样按价格算进预算。`,
-  `Each application: at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and about ${BATCH_LIMITS.cost} dollars; each run at most ${BATCH_LIMITS.runHours} hours; at most ${BATCH_LIMITS.sentPerDay} sent a day by every scheduled applying together; each schedule runs at most ${BATCH_LIMITS.perDay} times a day. With the Claude Code engine the cost counts against the budget the same way, at API prices.`);
+  `每个申请最多 ${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟、${BATCH_LIMITS.cost} 美元；每次运行最多 ${BATCH_LIMITS.runHours} 小时；所有定时投递加起来每天最多投出 ${BATCH_LIMITS.sentPerDay} 个；每个定时每天最多运行 ${BATCH_LIMITS.perDay} 次。用 Claude Code 引擎时花费同样按价格算进预算。`,
+  `Each application: at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and ${BATCH_LIMITS.cost} dollars; each run at most ${BATCH_LIMITS.runHours} hours; at most ${BATCH_LIMITS.sentPerDay} sent a day by every scheduled applying together; each schedule runs at most ${BATCH_LIMITS.perDay} times a day. With the Claude Code engine the cost counts against the budget the same way, at API prices.`);
 
 // 定时投递: how a run came out, "投出 14 · 待核实 1 · 需要你 4 · 没成 2 · $6.10".
 export const batchCounts = (result, lang = 'zh') => pick(lang,
