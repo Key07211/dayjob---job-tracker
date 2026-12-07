@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import autofill from '../desktop/autofill.cjs';
 import pageScript from '../desktop/browser-page.cjs';
 
-const { pickSourceItem } = autofill;
+const { pickSourceItem, pickCloser } = autofill;
 const item = (name, extra = {}) => ({ ref: `e${name.length}`, name, role: 'button', ...extra });
 const picked = (...names) => pickSourceItem(names.map(name => (typeof name === 'string' ? item(name) : name)))?.name ?? null;
 // Source text as the tests read it: a Windows checkout has CRLF line ends.
@@ -45,6 +45,33 @@ test('the item is picked beside the other sources, and never guessed between two
   assert.equal(pickSourceItem(null), null);
 });
 
+test('the wider wordings for this computer are taken, and wordings of anything else are not (the review\'s lists)', () => {
+  const yes = ['Upload a file', 'Choose files', 'Select files', 'Select a file', 'From computer', 'From device', 'Browse my computer', 'Browse…', 'Local files',
+    'Upload from my computer', 'Choose from device', 'Upload document', 'My files', 'File upload', 'Upload a new file', '从本地上传', '本地', 'Add file', 'Add a file',
+    'Attach a document', 'Upload file from computer', 'Choose a file from your device', 'This computer', 'Local'];
+  for (const words of yes) assert.equal(picked(words), words, words);
+  const no = ['Dropbox', 'Google Drive', 'OneDrive', 'Type or Paste Resume', 'Apply With LinkedIn', 'Enter manually', 'Remove file', 'Delete file', 'View file', 'Download file',
+    'Replace', 'Add another', 'Select', 'Choose', 'Add', 'Pick', 'Resume', 'Cover letter', 'Upload resume', 'Upload cover letter', 'Files (2)', 'Close', 'Cancel', 'Done', 'Save',
+    'Recent files', 'Saved files', 'Previously uploaded', 'File a complaint', 'My documents on Example', 'Device storage', 'Use my profile', 'Add link', 'Select all',
+    'Upload later', 'Skip', 'My profile', 'From my profile', 'Use last resume', 'Shared files', 'Cloud files', 'Files on this site', 'Local time',
+    'A file from this computer, or one you saved before'];
+  for (const words of no) assert.equal(picked(words), null, words);
+});
+
+test('once a file went in, a menu is shut only by what cannot take it out again', () => {
+  const items = ['Dropbox', 'Cancel', 'Done', 'Close'].map(name => item(name));
+  // Nothing went in: any way out will do, the first one there.
+  assert.equal(pickCloser(items)?.name, 'Cancel');
+  // A file went in: only a bare Close or ×, never Cancel, Dismiss, Done, Discard, Remove, Clear, Reset or Back.
+  assert.equal(pickCloser(items, { kept: true })?.name, 'Close');
+  assert.equal(pickCloser([item('×')], { kept: true })?.name, '×');
+  assert.equal(pickCloser([item('icon_close Close')], { kept: true })?.name, 'icon_close Close');
+  for (const words of ['Cancel', 'Dismiss', 'Done', 'Discard', 'Remove', 'Clear', 'Reset', 'Back', '取消', 'Close and discard'])
+    assert.equal(pickCloser([item(words)], { kept: true }), null, words);
+  assert.equal(pickCloser([item('Close', { leaves: true }), item('Close', { disabled: true }), item('Close', { risky: true })]), null);
+  assert.equal(pickCloser(null), null);
+});
+
 test('the browser follows an upload button that opens a menu one step deeper, and leaves the page as found', () => {
   for (const method of ['menuBefore(', 'menuAfter(', 'menuState(', 'menuField(']) assert.ok(pageScript.PAGE_SOURCE.includes(method), method);
   const browser = source('browser.cjs');
@@ -54,6 +81,9 @@ test('the browser follows an upload button that opens a menu one step deeper, an
   assert.match(give, /via: 'field'/);
   assert.match(give, /DOM\.setFileInputFiles/);
   assert.match(give, /shutMenu\(/);
+  // After a file went in: shut only the safe ways, and looked at again.
+  assert.match(give, /shutMenu\(tab, spot, opened, \{ kept: true \}\)/);
+  assert.match(give, /fileShown\(tab, files, 1000\)/);
   // Two file fields that came are never chosen between.
   assert.match(give, /fields\.length === 1/);
   // The by-hand words name both presses.

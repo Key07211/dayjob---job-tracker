@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { searchTerms } = require('./search-terms.cjs');
-const { acceptsFile, autofillScript, isTrap, keyFor, pickFileField, pickSourceItem, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
+const { acceptsFile, autofillScript, isTrap, keyFor, pickCloser, pickFileField, pickSourceItem, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
@@ -1985,8 +1985,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             }
           }
           if (!done && !deeper && opened.fields.length === 1 && here()) done = await byField(opened.fields[0]);
-          if (here()) await shutMenu(tab, spot, opened);
-          if (done) return done;
+          if (done?.attached) {
+            // Shut only by a way that cannot undo, then looked at again: a file the shutting took out is not in.
+            const shutting = here() ? await shutMenu(tab, spot, opened, { kept: true }) : { pressed: false };
+            if (!shutting.pressed || !done.shown || await fileShown(tab, files, 1000)) return done;
+          } else {
+            if (here()) await shutMenu(tab, spot, opened);
+            if (done) return done;
+          }
         }
       } catch { /* the next way */ } finally {
         void wire.sendCommand('Runtime.releaseObjectGroup', { objectGroup: UPLOAD_HOLD }).catch(() => {});
@@ -2004,28 +2010,36 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // 来源菜单: what an upload button opened is shut again. First by the button, when it says it is open; else by the
   // menu's own close item; else by Escape, only while the focus is inside the menu (pressed elsewhere it could
   // shut a dialog the whole form is in, and many menus hear it only inside themselves); else by the button once
-  // more, when it says nothing of how it stands. Whether it is shut.
-  async function shutMenu(tab, spot, opened) {
+  // more, when it says nothing of how it stands. kept: a file went in, and only what cannot undo that is used: the
+  // button that says it is open, a bare "Close" or "×" (see pickCloser); never Cancel or Escape (in many dialogs
+  // Escape is Cancel). With none of these it stays open, and whoever reads the page next sees it.
+  // { shut, pressed }: whether it is shut; whether anything was pressed to shut it.
+  async function shutMenu(tab, spot, opened, { kept = false } = {}) {
     const state = () => page(tab, 'menuState').catch(() => ({ open: false }));
+    let pressed = false;
     const pressOn = async ref => {
       const target = ref ? await page(tab, 'target', { ref }).catch(() => null) : null;
       if (!target || target.error || target.coveredBy || target.disabled || target.risky) return false;
       await mouse(tab, target);
       await delay(250);
+      pressed = true;
       return true;
     };
     let now = await state();
+    const closer = pickCloser(opened.items, { kept });
     const ways = [
       () => now.expanded === true && pressOn(spot.ref),
-      () => Boolean(opened.closer) && pressOn(opened.closer),
-      async () => { if (!now.inside) return false; press(tab.view.webContents, 'Escape'); await delay(250); return true; },
-      () => now.expanded === null && pressOn(spot.ref),
+      () => Boolean(closer) && pressOn(closer.ref),
+      ...(kept ? [] : [
+        async () => { if (!now.inside) return false; press(tab.view.webContents, 'Escape'); pressed = true; await delay(250); return true; },
+        () => now.expanded === null && pressOn(spot.ref),
+      ]),
     ];
     for (const way of ways) {
       if (!now.open || !tabs.includes(tab)) break;
       if (await way()) now = await state();
     }
-    return !now.open;
+    return { shut: !now.open, pressed };
   }
   // The menu an upload button opened, for the by-hand words (see byHand).
   const menuOf = done => (done.menu ? { menu: true, ...(done.item ? { item: done.item } : {}) } : {});

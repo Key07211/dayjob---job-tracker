@@ -765,7 +765,6 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   let menu = null;
   const POPUPS = '[role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"], [aria-modal="true"]';
   const PRESSED = ['button', 'link', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'option', 'treeitem', 'tab', 'clickable'];
-  const CLOSES = /^(close|cancel|dismiss|done|x|×|✕|关闭|取消)$/i;
   const fileField = element => element.tagName === 'INPUT' && element.type === 'file';
   // The box a button names as the one it opens, when it is on show.
   function namedBox(button) {
@@ -776,7 +775,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     return null;
   }
   // A menu that is open already and that its button does not name: the one box on show that floats over the page
-  // as a menu or a dialog does, holds a few things to press, and is not around the button.
+  // as a menu or a dialog does, holds a few things to press, and is not around the button. When two such boxes are
+  // on show (the menu and a cookie notice, say), none wins: the button is pressed as if nothing were open, which
+  // shuts the menu, and since things then only went away it is pressed once more and opens it (see giveFile).
   function openBox(button, found) {
     const boxes = [];
     for (const root of found) {
@@ -802,11 +803,10 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     } catch { return true; }
   }
   // What came, as giveFile is told of it: the things to press (items), the file fields (a 1 px input whose label is
-  // on show is one), and the item that closes the menu.
+  // on show is one). (Which item shuts the menu is pickCloser's to say, in autofill.cjs.)
   function menuList(elements, button) {
     const items = [];
     const fields = [];
-    let closer = null;
     for (const element of elements) {
       if (element === button || within(element, button) || within(button, element)) continue;
       if (fileField(element)) {
@@ -816,10 +816,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       if (!PRESSED.includes(role(element))) continue;
       const said = name(element);
       const entry = { ref: refFor(element), name: said, role: role(element), disabled: disabled(element), risky: riskyAt(element, element), leaves: leavesPage(element) };
-      if (!closer && CLOSES.test(said) && !entry.leaves && !entry.risky) closer = entry.ref;
       items.push(entry);
     }
-    return { items: items.slice(0, 20), fields: fields.slice(0, 6), closer };
+    return { items: items.slice(0, 20), fields: fields.slice(0, 6) };
   }
   const ownRoots = element => roots().found.filter(root => (root.ownerDocument || root) === element.ownerDocument);
   // ---------- 申请页面记录 (form-records.cjs) ----------
