@@ -103,12 +103,18 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // option only when it is the answer as written); Dayjob's own click on a plan's "next" never sends (noSend).
       // 定时任务 (context.scheduled): asked about as in manual confirm whatever the switch says, and what would send
       // something is refused; a card waits waitMs, and one nobody answered ends the task (unanswered).
-      const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && applyMode() === 'takeover', signal: context?.signal,
+      // 定时投递 (context.batch, which Dayjob gives the applications a schedule sends, and nothing else can): sent
+      // without asking whatever the switch says, within the fences in desktop/browser.cjs (approve, stopSigns,
+      // noHuman, factGate, factCheck, the fence on addresses from home); it is shown no card, and what the browser
+      // says ends it (ends) ends the application.
+      const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
+        ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, home: String(context.batch.home || '') } } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
         ...(context?.heed ? { heed: context.heed, unread: context.unread } : {}) });
       if (outcome?.page) delete outcome.page.favicon;
+      if (context?.batch && outcome?.allowed === 'auto') outcome.allowed = 'schedule';
       // 遮挡: what Dayjob cleared from over a field (a cookie banner, a chat box, ...) is told to the model in words
       // (cleared); its kinds are kept for the feedback file instead (memo.cleared: how many of each), see index.mjs.
       // A field of browser_answers that found no option like its answer: its error tells the closest ones.
@@ -125,6 +131,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       return outcome;
     } catch (error) {
       if (error instanceof HttpError) throw error;
+      // 定时投递: the browser met what is the user's alone (a human check, a fact the profile does not answer, a
+      // single sign-on, ...): the application ends as soon as this call is answered.
+      if (error.ends && context?.batch) context.endsWith?.(error.ends, error.why || error.message);
       const said = error.status && error.choices ? withClosest(error.message, error.choices) : error.message;
       throw new HttpError(error.status || 502, (error.status ? said : `The Dayjob browser failed: ${error.message}`).replace(/dayjob_browser_/g, 'browser_'));
     }
@@ -621,6 +630,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: { id, again: z.boolean().optional() },
       label: (input, result) => [`打开投递页：${named(result.posting)}`, `Opened the application page: ${named(result.posting)}`],
       async run(input, context) {
+        // 定时投递: an application a schedule sends opens its own job only.
+        if (context?.batch && context.batch.postingId && input.id !== context.batch.postingId) throw new HttpError(409, 'An application a schedule sends opens only its own job.');
+        if (context?.batch && input.again === true) throw new HttpError(409, 'An application a schedule sends never applies a second time.');
         const posting = need(repo.getPosting(input.id), 'Posting');
         const application = repo.applicationForPosting(posting.id);
         if (application && input.again !== true) throw new HttpError(409, `This job is already tracked as applied (${application.appliedAt}). Do not apply again unless the user asks for exactly that.`);
@@ -694,8 +706,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'the form is waited for, up to a minute; when it is still at it then, the result carries "sending" (still: true, and humanCheck when the page waits on a check that the visitor is a person): '
         + 'whether it went through is not known, so do not click again; its note says what to tell the user.',
       shape: { ref: ref.optional(), text: z.string().min(1).max(200).optional().describe('In place of ref: the words on the thing, as the page shows them.') },
-      label: (input, result) => (result.allowed ? [`点了“${short(result.clicked.name, 40)}”（${result.allowed === 'user' ? '你确认过' : '全权接管'}）${result.recorded ? '，已自动记为已投递' : result.sending?.still ? (result.sending.humanCheck ? '，页面在等真人验证' : '，页面还在提交') : ''}`,
-        `Clicked “${short(result.clicked.name, 40)}” (${result.allowed === 'user' ? 'you allowed it' : 'full takeover'})${result.recorded ? '; recorded as applied' : result.sending?.still ? (result.sending.humanCheck ? '; the page waits on a human check' : '; the page is still sending') : ''}`]
+      label: (input, result) => (result.allowed ? [`点了“${short(result.clicked.name, 40)}”（${result.allowed === 'user' ? '你确认过' : result.allowed === 'schedule' ? '定时投递' : '全权接管'}）${result.recorded ? '，已自动记为已投递' : result.sending?.still ? (result.sending.humanCheck ? '，页面在等真人验证' : '，页面还在提交') : ''}`,
+        `Clicked “${short(result.clicked.name, 40)}” (${result.allowed === 'user' ? 'you allowed it' : result.allowed === 'schedule' ? 'scheduled applying' : 'full takeover'})${result.recorded ? '; recorded as applied' : result.sending?.still ? (result.sending.humanCheck ? '; the page waits on a human check' : '; the page is still sending') : ''}`]
         : result.clicked.checked === true ? [`选了“${short(result.clicked.name, 40)}”`, `Chose “${short(result.clicked.name, 40)}”`]
           : result.clicked.expanded === true && result.appeared ? [`点开了“${short(result.clicked.name, 40) || result.clicked.role}”`, `Opened “${short(result.clicked.name, 40) || result.clicked.role}”`]
             : [`点了“${short(result.clicked.name, 40) || result.clicked.role}”`, `Clicked “${short(result.clicked.name, 40) || result.clicked.role}”`]),
@@ -968,6 +980,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       label: (input, result) => MAIL_CODE[result.status][1](result.site || '…'),
       async run(input, context) {
         const say = (status, site, more = {}) => ({ result: { status, site: site || '', what: MAIL_CODE[status][0], ...more } });
+        // 定时投递: nobody is there to type the code, so with reading mail off the application ends here.
+        if (!mailCodes?.enabled() && context?.batch) context.endsWith?.('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.');
         if (!mailCodes?.enabled()) return say('off');
         const box = await inBrowser('codebox', {}, context);
         if (box.status !== 'field') return say(MAIL_CODE[box.status] ? box.status : 'unavailable', box.site, { page: box.page });

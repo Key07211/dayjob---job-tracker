@@ -1,6 +1,6 @@
 // 定时 in words: a rule, a schedule's name, and how its last run went, for the 定时 page. lang: 'zh' | 'en'.
 
-import { TASK_LIMITS } from '../../server/jobs/schedule-rules.mjs';
+import { BATCH_LIMITS, TASK_LIMITS } from '../../server/jobs/schedule-rules.mjs';
 
 const DAYS = { zh: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'], en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
 const pick = (lang, zh, en) => (lang === 'en' ? en : zh);
@@ -11,6 +11,7 @@ export const KIND_NAMES = {
   posting_check: ['岗位还在吗', 'Are the jobs still open'],
   assistant_task: ['助手定时任务', 'Assistant task'],
   digest: ['每日摘要', 'Daily digest'],
+  apply_batch: ['定时投递', 'Scheduled applying'],
 };
 export const SCOPE_NAMES = {
   applied: ['已投递的', 'Applied'],
@@ -18,6 +19,30 @@ export const SCOPE_NAMES = {
   new_today: ['今天新抓到的', 'New today'],
   open: ['全部未关闭的', 'Every open one'],
 };
+
+// 定时投递: which postings a batch may pick (server/jobs/batch-pick.mjs).
+export const BATCH_SCOPE_NAMES = { saved: ['已收藏的', 'Saved'], new: ['新抓到的', 'New'] };
+
+// 定时投递: what a batch does, in a line. options: { count, scope, minScore, perCompany, budget, signUp }.
+export const batchText = (options = {}, lang = 'zh') => {
+  const scope = (options.scope || []).map(item => pick(lang, ...(BATCH_SCOPE_NAMES[item] || [item, item]))).join(pick(lang, '、', ', '));
+  return pick(lang,
+    `每次投出 ${options.count} 个 · ${scope}（新岗位匹配度 ≥ ${options.minScore}）· 每家公司最多 ${options.perCompany} 个 · 预算 $${options.budget} · ${options.signUp ? '可以注册账号' : '不注册账号'}`,
+    `Sends ${options.count} a run · ${scope} (new ones scoring ${options.minScore} or more) · at most ${options.perCompany} per company · budget $${options.budget} · ${options.signUp ? 'may create accounts' : 'creates no account'}`);
+};
+
+// 定时投递: the limits every batch keeps (BATCH_LIMITS), in a line.
+export const batchLimitsText = (lang = 'zh') => pick(lang,
+  `每个申请最多 ${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟、${BATCH_LIMITS.cost} 美元；每次运行最多 ${BATCH_LIMITS.runHours} 小时；所有定时投递加起来每天最多投出 ${BATCH_LIMITS.sentPerDay} 个；每个定时每天最多运行 ${BATCH_LIMITS.perDay} 次。用 Claude Code 引擎时花费同样按价格算进预算。`,
+  `Each application: at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and ${BATCH_LIMITS.cost} dollars; each run at most ${BATCH_LIMITS.runHours} hours; at most ${BATCH_LIMITS.sentPerDay} sent a day by every scheduled applying together; each schedule runs at most ${BATCH_LIMITS.perDay} times a day. With the Claude Code engine the cost counts against the budget the same way, at API prices.`);
+
+// 定时投递: how a run came out, "投出 14 · 待核实 1 · 需要你 4 · 没成 2 · $6.10".
+export const batchCounts = (result, lang = 'zh') => pick(lang,
+  `投出 ${result.sent || 0} · 待核实 ${result.unconfirmed || 0} · 需要你 ${result.needsUser || 0} · 没成 ${result.failed || 0}${result.closed ? ` · 已关闭 ${result.closed}` : ''} · $${Number(result.cost || 0).toFixed(2)}`,
+  `Sent ${result.sent || 0} · to check ${result.unconfirmed || 0} · needs you ${result.needsUser || 0} · did not go through ${result.failed || 0}${result.closed ? ` · closed ${result.closed}` : ''} · $${Number(result.cost || 0).toFixed(2)}`);
+// Why a batch ended, in words; '' for the usual (it sent its count) and for a stop.
+const BATCH_ENDED = { budget: ['预算用完', 'budget used up'], hours: [`到了 ${BATCH_LIMITS.runHours} 小时上限`, `hit the ${BATCH_LIMITS.runHours}-hour limit`],
+  day: [`今天的 ${BATCH_LIMITS.sentPerDay} 个已投满`, `today's ${BATCH_LIMITS.sentPerDay} are sent`], tries: ['尝试次数到了上限', 'hit its number of tries'], none: ['没有更多可投的岗位', 'no more jobs to apply to'] };
 
 // 定时任务: what one run may use and how many a day, in a line (TASK_LIMITS, server/jobs/schedule-rules.mjs).
 export const taskLimitsText = (lang = 'zh') => pick(lang,
@@ -51,9 +76,17 @@ const LIMITS = { steps: ['到了步数上限', 'hit the step limit'], minutes: [
 export function resultText(result, lang = 'zh') {
   if (!result) return null;
   const state = { done: ['完成', 'Done'], failed: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'], missed: ['已错过', 'Missed'],
-    skipped: result.reason === 'day-limit' ? ['今天已运行 4 次', 'Ran 4 times today already'] : ['今天已查过', 'Already done today'],
+    skipped: result.reason === 'day-limit' ? ['今天已运行到上限', 'Ran as often as it may today'] : result.reason === 'still-running' ? ['上一次还在运行，这次跳过', 'Skipped: the last run was still going']
+      : ['今天已查过', 'Already done today'],
+    running: ['正在运行', 'Running'],
     'needs-you': ['等你确认', 'Waits for you'], limit: ['没有做完', 'Not finished'] }[result.state];
   const parts = [state ? pick(lang, ...state) : result.state];
+  // 定时投递: its counts, and why it ended when that was not the usual.
+  if (result.sent !== undefined) {
+    parts.push(batchCounts(result, lang));
+    if (BATCH_ENDED[result.ended]) parts.push(pick(lang, ...BATCH_ENDED[result.ended]));
+    return parts.join(pick(lang, '，', ', '));
+  }
   if (result.checked !== undefined) {
     parts.push(pick(lang, `查了 ${result.checked} 个，关闭 ${result.closed || 0} 个，不确定 ${result.unknown || 0} 个`,
       `${result.checked} checked, ${result.closed || 0} closed, ${result.unknown || 0} unknown`));

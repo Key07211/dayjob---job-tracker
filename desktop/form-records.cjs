@@ -474,9 +474,9 @@ function skeletonOf(raw, step, scrub) {
 
 // ---------- the recorder ----------
 
-// Single sign-on: the school's or the company's own sign-in, never recorded (R6).
-const SSO_HOST = /(^|\.)(okta|oktapreview|onelogin|auth0|duosecurity|pingidentity|pingone)\.(com|net|io)$|^login\.microsoftonline\.com$|^login\.live\.com$|^(sso|idp|adfs|login\.sso)\./i;
-const SSO_PATH = /\/(adfs|saml2?|idp|shibboleth|oauth2?\/authorize)(\/|$)|\/cas\/login/i;
+// Single sign-on (the school's or the company's own sign-in) and payment pages are never recorded (R6). Their signs
+// are kept in one place (stop-signs.cjs).
+const { SSO_HOST, SSO_PATH, PAYMENT_PATH: PAYMENT } = require('./stop-signs.cjs');
 
 const dayOf = at => { const date = new Date(at); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; };
 const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
@@ -524,7 +524,6 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
   }
 
   // R6: pages never recorded at all (Google, single sign-on, payment).
-  const PAYMENT = /\/(checkout|payment|billing|pay)(\/|$)/i;
   const neverRecorded = (address, facts) => {
     const host = hostOf(address);
     let where = '';

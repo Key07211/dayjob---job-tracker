@@ -9,8 +9,8 @@ import { Q, leave } from './groove/fx.js';
 import { BeatLoader } from './groove/BrandMark.jsx';
 
 const ICONS = { daily: Sparkles, scored: Sparkles, 'follow-up': BellRing, ghost: Ghost, 'posting-closed': CalendarX, error: TriangleAlert, spend: CircleDollarSign,
-  'assistant-task': CalendarClock, digest: Newspaper };
-const TARGET = { daily: 'feed', scored: 'feed', 'follow-up': 'applications', ghost: 'applications', 'posting-closed': 'applications', digest: 'home' };
+  'assistant-task': CalendarClock, 'scheduled-applying': CalendarClock, digest: Newspaper };
+const TARGET = { daily: 'feed', scored: 'feed', 'follow-up': 'applications', ghost: 'applications', 'posting-closed': 'applications', digest: 'home', 'scheduled-applying': 'schedules' };
 
 export function NotificationsPanel({ onClose, onChanged, setView, openItem }) {
   const { t } = useI18n();

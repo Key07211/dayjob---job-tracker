@@ -163,5 +163,17 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
     // checked or listed within the last hour is left out, and applied and saved ones found closed lately are asked
     // about again.
     checkPostings: ({ scope = ['applied', 'saved'], limit = CHECK_LIMIT.usual, signal } = {}) => checkPostings({ scope, limit, recheckHours: 1, reopenDays: REOPEN_DAYS, signal }),
+    // 定时投递: whether one posting is still open, asked of its site with no model where the site can say (close-check.mjs:
+    // a sure site, or a page that is gone with a 404 or 410; never one behind a sign-in) and the posting was not
+    // found open within freshDays. A closed one is put down as the posting check does. -> true (open), false
+    // (closed), null (not asked, or the site said nothing).
+    async checkOne(posting, { freshDays = 3 } = {}) {
+      if (!posting || closeCheck(posting) === 'none') return null;
+      if (posting.openConfirmedAt && Date.parse(posting.openConfirmedAt) >= now().getTime() - freshDays * DAY) return null;
+      let open = null;
+      try { open = await isOpen(posting, new Map()); } catch (error) { log(`[dayjob] check ${posting.id}: ${error.message}`); return null; }
+      if (open === true || open === false) repo.markChecked(posting.id, open);
+      return open === true || open === false ? open : null;
+    },
   };
 }

@@ -1,0 +1,212 @@
+import { BATCH_LIMITS } from '../jobs/schedule-rules.mjs';
+import { batchCandidates, companyKey, siteOf } from '../jobs/batch-pick.mjs';
+import { scrub } from './feedback.mjs';
+
+// 定时投递 (apply_batch): a schedule's run that applies to postings Dayjob picks with no model (batch-pick.mjs),
+// each one an ordinary application of the list (index.mjs startApplication: its own conversation and tab, the
+// queue, the feedback file, the token bill), sent without asking: the schedule is the user's consent, which Dayjob
+// gives those applications alone (run.batch), never a request, a tool's input or the model.
+//
+// How a run goes:
+// - Only one batch at a time; a second one that falls due waits for the first (B10).
+// - It feeds the list as places come free: never more of its own unfinished there than 同时申请, so an application
+//   the user starts meanwhile goes next (index.mjs pump runs it before the batch feeds its next).
+// - Before a posting whose site can say whether it is still open (and that was not found open in the last three
+//   days) is started, its site is asked, with no model; a closed one is put down and costs no step.
+// - It ends when `count` were sent (submitted and unconfirmed both count), when the tries reach count + half, when
+//   nothing is left to pick, when the run's hours or budget are used up, or when it is stopped. Applications at work
+//   then finish under their own limits (60 steps, 25 minutes, 2 dollars); a stop stops them.
+// - A site that ended twice in a run as "needs you" gets no more tries in that run (its postings stay pickable).
+// - All apply schedules together send at most BATCH_LIMITS.sentPerDay in a local day.
+// - Each try is a row in batch_tries; the user is told once, when the run ends.
+//
+// applications (index.mjs): start(postingId, batch) -> conversation id; info(id) -> { state, outcome, reason, steps,
+// cost } or null; stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) -> unsubscribe;
+// rest(ids) (the tabs of the ones that did not go through are put to sleep, at most keptTabs kept).
+// checkOne(posting) -> true | false | null (tracker.mjs). notify({ kind, title, body, refId }). say(key, params).
+// keepAwake() -> a function that lets go (Electron's powerSaveBlocker in the desktop app).
+export const SENT = ['submitted', 'unconfirmed'];
+// A try's reason as its row keeps it: no address, no long number (scrub), no file name, and nothing after a word for a
+// password or a code. The row never holds what was typed into a field.
+const SECRET_AFTER = /\b(password|passcode|passwd|pwd|pin|code|otp)\b(\s*(is|was|:|=|：)\s*|\s+)\S+/gi;
+const FILE_NAME = /[^\s"'“”‘’()\[\]/\\]+\.(pdf|docx?|rtf|odt|txt|pages|png|jpe?g|heic)\b/gi;
+export const cleanReason = text => scrub(String(text || '').replace(SECRET_AFTER, '$1 [removed]').replace(/(密码|验证码)\s*[:：是为]?\s*\S+/g, '$1 [removed]')
+  .replace(FILE_NAME, '[file]'), 200);
+
+export function createBatches({ db, repo, applications, checkOne = async () => null, keepAwake = () => () => {}, notify = () => {}, say = () => ({}), now = () => new Date(), log = console.warn, limits = BATCH_LIMITS }) {
+  const q = sql => db.prepare(sql);
+  const iso = () => now().toISOString();
+  let line = Promise.resolve();
+  let active = null;
+
+  const startOfDay = () => { const day = new Date(now()); day.setHours(0, 0, 0, 0); return day.toISOString(); };
+  // Sent today by every apply schedule together (local day).
+  const sentToday = () => q(`SELECT COUNT(*) AS n FROM batch_tries WHERE ended_at >= ? AND outcome IN ('submitted', 'unconfirmed')`).get(startOfDay()).n;
+
+  // A run of a schedule. -> its result, for the schedule's row: counts and the cost.
+  function run({ schedule, runId = null, signal = null }) {
+    const go = line.then(() => runOne({ schedule, runId, signal }));
+    line = go.catch(() => {});
+    return go;
+  }
+
+  async function runOne({ schedule, runId, signal }) {
+    const options = schedule.options;
+    const started = now().getTime();
+    const deadline = started + limits.runHours * 3600e3;
+    const cap = options.count + Math.ceil(options.count / 2);
+    const tally = { sent: 0, unconfirmed: 0, needsUser: 0, failed: 0, closed: 0, tried: 0, cost: 0 };
+    const mine = new Map();   // conversation id -> { tryId, postingId, site }
+    const perCompany = new Map();
+    const siteNeeds = new Map();
+    const pausedSites = new Set();
+    const seen = new Set();
+    let why = '';
+    let wake = null;
+    const nudge = () => { const fn = wake; wake = null; fn?.(); };
+    // Put down the moment it ends, before the list could let it go (index.mjs dismisses old ones to make room).
+    const unsubscribe = applications.onEnded(id => { if (mine.has(id)) { settle(); nudge(); } });
+    const onAbort = () => nudge();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    active = { scheduleId: schedule.id, mine };
+    // Windows is asked not to suspend Dayjob while the run goes on, and let go of that however it ends.
+    let letGo = () => {};
+    try { letGo = keepAwake() || (() => {}); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+    const unfinished = () => [...mine.keys()].filter(id => { const info = applications.info(id); return info && info.state !== 'done'; });
+    const sentSoFar = () => tally.sent + tally.unconfirmed;
+
+    // The tries that ended since last looked at: their rows, the counts, and the sites paused.
+    function settle() {
+      for (const [id, item] of mine) {
+        if (item.settled) continue;
+        const info = applications.info(id);
+        if (info && info.state !== 'done') continue;
+        item.settled = true;
+        const outcome = info?.outcome || 'stopped';
+        // Its tabs, when it did not go through, are put to sleep at once: the next ones need the room.
+        if (!SENT.includes(outcome)) { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
+        const cost = typeof info?.cost === 'number' ? info.cost : null;
+        q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ? WHERE id = ?')
+          .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), item.tryId);
+        if (cost) tally.cost += cost;
+        if (outcome === 'submitted') tally.sent += 1;
+        else if (outcome === 'unconfirmed') tally.unconfirmed += 1;
+        else if (outcome === 'needs-user') {
+          tally.needsUser += 1;
+          const count = (siteNeeds.get(item.site) || 0) + 1;
+          siteNeeds.set(item.site, count);
+          if (item.site && count >= limits.sitePause) pausedSites.add(item.site);
+        } else tally.failed += 1;
+      }
+    }
+    // Why no more applications may start, or ''.
+    function stopReason() {
+      if (signal?.aborted) return 'stopped';
+      if (sentSoFar() >= options.count) return 'count';
+      if (tally.tried >= cap) return 'tries';
+      // What the ones still at work have spent so far counts too.
+      const spending = unfinished().reduce((sum, id) => sum + (applications.info(id)?.cost || 0), 0);
+      if (tally.cost + spending >= options.budget) return 'budget';
+      if (now().getTime() >= deadline) return 'hours';
+      if (sentToday() >= limits.sentPerDay) return 'day';
+      return '';
+    }
+    // The next posting to start, or null when none is left. A closed one found on the way is put down.
+    async function next() {
+      const busy = new Set(applications.busy());
+      for (const posting of batchCandidates(db, { scope: options.scope, minScore: options.minScore, busy })) {
+        if (seen.has(posting.id)) continue;
+        const company = companyKey(posting);
+        if ((perCompany.get(company) || 0) >= options.perCompany) continue;
+        const site = siteOf(posting);
+        if (pausedSites.has(site)) continue;
+        seen.add(posting.id);
+        const full = repo.getPosting(posting.id);
+        const open = await checkOne(full);
+        if (signal?.aborted) return null;
+        if (open === false) {
+          tally.closed += 1;
+          const at = iso();
+          q(`INSERT INTO batch_tries (schedule_id, run_id, posting_id, site, outcome, reason, steps, started_at, ended_at) VALUES (?, ?, ?, ?, 'closed', ?, 0, ?, ?)`)
+            .run(schedule.id, runId, posting.id, site, 'The site says the job is closed.', at, at);
+          continue;
+        }
+        return { posting, company, site };
+      }
+      return null;
+    }
+
+    try {
+      for (;;) {
+        settle();
+        why = stopReason();
+        // Feed the list while there is room for one more of its own, and one more could still be needed.
+        let fed = false;
+        while (!why && unfinished().length < applications.parallel() && sentSoFar() + unfinished().length < options.count
+          && sentToday() + unfinished().length < limits.sentPerDay && tally.tried < cap) {
+          const pick = await next();
+          if (signal?.aborted) { why = 'stopped'; break; }
+          if (!pick) { why = unfinished().length ? '' : 'none'; break; }
+          let id;
+          try { id = applications.start(pick.posting.id, { id: `${schedule.id}:${runId}`, scheduleId: schedule.id, signUp: options.signUp === true }); }
+          catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); continue; }
+          const tryId = q('INSERT INTO batch_tries (schedule_id, run_id, posting_id, conversation_id, site, started_at) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(schedule.id, runId, pick.posting.id, id, pick.site, iso()).lastInsertRowid;
+          mine.set(id, { tryId, postingId: pick.posting.id, site: pick.site });
+          perCompany.set(pick.company, (perCompany.get(pick.company) || 0) + 1);
+          tally.tried += 1;
+          fed = true;
+          why = stopReason();
+        }
+        if (!unfinished().length && (why || !fed)) {
+          if (!why) why = 'none';
+          break;
+        }
+        if (signal?.aborted) for (const id of unfinished()) applications.stop(id);
+        // Wait for one of its own to end, the stop, or the run's hours.
+        await new Promise(resolve => {
+          wake = resolve;
+          const timer = setTimeout(resolve, Math.max(1000, Math.min(60e3, deadline - now().getTime())));
+          timer.unref?.();
+        });
+      }
+      settle();
+    } finally {
+      unsubscribe();
+      signal?.removeEventListener('abort', onAbort);
+      active = null;
+      try { letGo(); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+    }
+    // The tabs of the ones that did not go through stay for the user, asleep (those that ended in the run already are).
+    const left = [...mine.keys()].filter(id => !mine.get(id).rested && !SENT.includes(applications.info(id)?.outcome));
+    try { if (left.length) applications.rest(left); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+    const cost = Math.round(tally.cost * 100) / 100;
+    const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
+      failed: tally.failed, closed: tally.closed, tried: tally.tried, cost, ...(runId !== null ? { runId } : {}) };
+    // One notification for the whole run, with its numbers.
+    if (!signal?.aborted && (tally.tried || tally.closed)) {
+      try { notify({ kind: 'scheduled-applying', ...say('batchDone', { ...result, name: schedule.name }), refId: schedule.id }); }
+      catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+    }
+    return result;
+  }
+
+  // The tries of a schedule's runs, newest first, with the posting each was for (the 定时 page's list).
+  function tries(scheduleId, { runId = null, limit = 200 } = {}) {
+    const rows = q(`SELECT t.*, p.title, p.company FROM batch_tries t LEFT JOIN postings p ON p.id = t.posting_id
+      WHERE t.schedule_id = ? ${runId !== null ? 'AND t.run_id = ?' : ''} ORDER BY t.id DESC LIMIT ?`).all(...[scheduleId, ...(runId !== null ? [runId] : []), limit]);
+    return rows.map(row => ({ id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
+      site: row.site, outcome: row.outcome, reason: row.reason, steps: row.steps, cost: row.cost, startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at) }));
+  }
+  // The user lets a batch try that posting again (the button on a run's list).
+  function again(tryId) {
+    const row = q('SELECT posting_id FROM batch_tries WHERE id = ?').get(tryId);
+    if (!row) return false;
+    q('UPDATE batch_tries SET again_at = ? WHERE posting_id = ? AND again_at IS NULL').run(iso(), row.posting_id);
+    return true;
+  }
+  // A try that never ended (Dayjob was closed during it) is put down as stopped.
+  q("UPDATE batch_tries SET outcome = 'stopped', ended_at = started_at WHERE outcome IS NULL").run();
+
+  return { run, tries, again, sentToday, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
+}

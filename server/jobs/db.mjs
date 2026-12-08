@@ -341,6 +341,29 @@ const migrations = [
   `
   ALTER TABLE schedules ADD COLUMN changed_by TEXT;
   `,
+  // 定时投递: each posting a schedule's batch tried, kept for good (the 定时 page's list of a run, and so that a
+  // batch never tries a posting again: again_at is set when the user lets it). run_id: the schedule_runs row the
+  // try belongs to (those rows are pruned; these are not). outcome, reason (scrubbed, 200 characters), steps and
+  // cost come when the application ends. Never a field's value, a password or a file's name.
+  `
+  CREATE TABLE batch_tries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id TEXT NOT NULL,
+    run_id INTEGER,
+    posting_id TEXT NOT NULL,
+    conversation_id TEXT,
+    site TEXT NOT NULL DEFAULT '',
+    outcome TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    steps INTEGER NOT NULL DEFAULT 0,
+    cost REAL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    again_at TEXT
+  );
+  CREATE INDEX batch_tries_posting ON batch_tries (posting_id);
+  CREATE INDEX batch_tries_run ON batch_tries (run_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

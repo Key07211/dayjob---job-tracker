@@ -923,6 +923,44 @@ function typed(field, key, answer) {
 // filled ones, so a second pass lines up) takes the nth entry. Inside an
 // Education or Work Experience part, a field that comes after the start of a
 // later entry belongs to that entry.
+// 定时投递: the facts of the user a form may ask (work authorisation, sponsorship, relocation, pay, when they can
+// start, their degree and its dates, their experience, and the self-identification questions). In an application a
+// schedule sends, the browser lets only what autofill itself would put into such a field go into it: an answer the
+// application profile does not give is never made up (browser.cjs, factGate).
+const FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'degree', 'graduation', 'gpa', 'yearsExperience', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability'];
+// Whether `value` may go into `field` (as the page reader tells it: label, name, id, placeholder, autocomplete,
+// section, kind, type, options) in such an application: null when the field is no fact of the user (or one autofill
+// cannot tell); else { key, ok, missing (the profile gives no answer, or none autofill could choose), expected }.
+// The legal and personal ones, which Dayjob also reads off the whole page before anything is sent (browser.cjs,
+// factCheck). Not the degree, its dates, the GPA or the years of experience: sites fill those from the resume in
+// their own words, and the gate on what goes in is enough there.
+const SEND_FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability'];
+function factVerdict(field, value, profile = {}) {
+  const key = keyFor(field);
+  if (!key || !FACT_KEYS.includes(key)) return null;
+  let answer = String(answerFor(key, profile, 0) || '').trim();
+  if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field);
+  if (!answer) return { key, ok: false, missing: true };
+  const given = norm(value);
+  const options = Array.isArray(field.options) ? field.options.map(option => String(option || '')) : [];
+  if (options.length) {
+    const index = optionFor(key, answer, options);
+    if (index < 0) return { key, ok: false, missing: true };
+    const expected = options[index];
+    const want = norm(expected);
+    // The option itself, or the start of its words when no other option starts so.
+    const ok = given === want || (given.length > 0 && want.startsWith(given) && options.filter(option => norm(option).startsWith(given)).length === 1);
+    return { key, ok, missing: false, expected };
+  }
+  if (YES_NO_KEYS.includes(key)) {
+    const yes = /^(yes|是)\b/.test(given) || given === '是';
+    const no = /^(no|否)\b/.test(given) || given === '否';
+    return { key, ok: answer === 'yes' ? yes && !no : no && !yes, missing: false, expected: answer === 'yes' ? 'Yes' : 'No' };
+  }
+  if (key.startsWith('eeo')) return { key, ok: answer === 'decline' && DECLINE.test(given), missing: false, expected: 'decline to answer' };
+  return { key, ok: given === norm(answer), missing: false, expected: answer };
+}
+
 function planFill(fields, profile) {
   const fills = [];
   const picks = [];
@@ -1134,4 +1172,4 @@ function autofillScript(name, method, args) {
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CalendarClock } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
-import { KIND_NAMES, SCOPE_NAMES, ruleText, taskLimitsText } from '../schedule-text.js';
+import { KIND_NAMES, SCOPE_NAMES, batchLimitsText, batchText, ruleText, taskLimitsText } from '../schedule-text.js';
 import { cue } from '../groove/sound.js';
 import { assistant } from './store.js';
 
@@ -17,6 +17,7 @@ function lines(schedule, t, lang) {
   if (!schedule) return {};
   const options = schedule.options || {};
   const what = schedule.kind === 'assistant_task' ? t(`让助手做：${options.task}`, `The assistant does: ${options.task}`)
+    : schedule.kind === 'apply_batch' ? `${t(...KIND_NAMES.apply_batch)} · ${batchText(options, lang)}`
     : schedule.kind === 'posting_check' && options.scope ? `${t(...KIND_NAMES.posting_check)} · ${options.scope.map(scope => t(...SCOPE_NAMES[scope])).join(t('、', ', '))} · ${t(`每次最多 ${options.limit}`, `at most ${options.limit}`)}`
       : t(...(KIND_NAMES[schedule.kind] || [schedule.kind, schedule.kind]));
   return {
@@ -64,6 +65,13 @@ export function ScheduleCard({ ask }) {
         ? t('会消耗额度：每次运行都会用你的 AI 额度。', 'Uses your allowance: each run spends your AI allowance.')
         : t('不花额度：不用 AI。', 'No allowance spent: no AI is used.')}</p>
       {shown?.kind === 'assistant_task' ? <p className="asst-schedule-limits">{taskLimitsText(lang)}</p> : null}
+      {shown?.kind === 'apply_batch' ? (
+        <>
+          <p className="asst-schedule-sends">{t('到时间会以你的名义直接提交申请，不再逐个问你，也没有人在旁边看。遇到人机验证、测评、学校或公司的单点登录、或者资料里没有答案的必填问题，就停下留给你。',
+            'At its time it sends applications in your name without asking you about each one, with nobody watching. A human check, an assessment, a school\'s or a company\'s single sign-on, or a required question your profile does not answer is left for you.')}</p>
+          <p className="asst-schedule-limits">{batchLimitsText(lang)}</p>
+        </>
+      ) : null}
       <div className="asst-confirm-actions">
         <button type="button" className="button primary" disabled={busy} onClick={() => answer(true)}>{yes}</button>
         <button type="button" className="button" disabled={busy} onClick={() => answer(false)}>{t('取消', 'Cancel')}</button>
