@@ -724,11 +724,15 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   // A button that applies through another site (Apply with LinkedIn, Apply With Indeed) is never one: Dayjob does
   // not press those (see APPLY_ELSEWHERE in autofill.cjs).
   const APPLY_ELSEWHERE = /\b(apply|sign\s*(in|up)|log\s*in|continue|connect|import|autofill|fill)\s+(with|using|via|from|through)\s+(linkedin|indeed|seek|xing|glassdoor|monster|ziprecruiter|dice)\b|(用|通过)\s*(linkedin|领英|indeed)\s*(申请|填写|导入)/i;
+  // A button that says it opens a menu and names a kind of file to add ("Add Cover Letter") is one too: such a menu
+  // holds the ways a file can come (see giveFile).
+  const ADD_FILE = /^(add|attach)\s+(an?\s+|your\s+|the\s+)?(r[eé]sum[eé]|cv|cover\s*letter|transcript|document|file)s?\b/i;
   function uploadButton(element) {
     if (element.matches('select, textarea, input:not([type="button"])') || disabled(element) || picksFile(element) || risky(element)) return false;
     if (element.matches('a[href]') && /^https?:/i.test(element.getAttribute('href') || '')) return false;
     const said = `${name(element)} ${element.getAttribute('title') || ''}`;
-    return said.length <= 200 && UPLOAD_WORDS.test(said) && !APPLY_ELSEWHERE.test(said);
+    const menu = /^(true|menu|dialog)$/.test(element.getAttribute('aria-haspopup') || '') && ADD_FILE.test(name(element));
+    return said.length <= 200 && (UPLOAD_WORDS.test(said) || menu) && !APPLY_ELSEWHERE.test(said);
   }
   // The innermost box whose words ask for a file to be dropped: whatever listens for the drop is it or around it.
   function dropZones(found) {
@@ -754,6 +758,69 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     }
     return group;
   }
+  // 来源菜单 (see giveFile in browser.cjs). An upload button may open a menu of the places a file can come from
+  // instead of the computer's file dialog. What its press brought is looked for in the button's own document (and
+  // its open shadow roots); another site's frame in the menu (a LinkedIn button) is not looked into, since nothing
+  // in it can be read from here, and neither is a frame of the same site.
+  let menu = null;
+  const POPUPS = '[role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"], [aria-modal="true"]';
+  const PRESSED = ['button', 'link', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'option', 'treeitem', 'tab', 'clickable'];
+  const fileField = element => element.tagName === 'INPUT' && element.type === 'file';
+  // The box a button names as the one it opens, when it is on show.
+  function namedBox(button) {
+    for (const id of `${button.getAttribute('aria-controls') || ''} ${button.getAttribute('aria-owns') || ''}`.split(/\s+/).filter(Boolean)) {
+      const box = byId(button, id);
+      if (box && visible(box) && !within(box, button)) return box;
+    }
+    return null;
+  }
+  // A menu that is open already and that its button does not name: the one box on show that floats over the page
+  // as a menu or a dialog does, holds a few things to press, and is not around the button. When two such boxes are
+  // on show (the menu and a cookie notice, say), none wins: the button is pressed as if nothing were open, which
+  // shuts the menu, and since things then only went away it is pressed once more and opens it (see giveFile).
+  function openBox(button, found) {
+    const boxes = [];
+    for (const root of found) {
+      for (const box of root.querySelectorAll(POPUPS)) {
+        if (!visible(box) || within(box, button) || boxes.some(other => within(other, box))) continue;
+        if (!/^(absolute|fixed)$/.test(box.ownerDocument.defaultView.getComputedStyle(box).position)) continue;
+        const inside = controls([box]);
+        if (inside.length && inside.length <= 12) boxes.push(box);
+      }
+    }
+    return boxes.length === 1 ? boxes[0] : null;
+  }
+  // A link to another page (not one that only runs the page's own script or moves within it).
+  function leavesPage(element) {
+    if (!element.matches('a[href]')) return false;
+    const raw = element.getAttribute('href').trim();
+    if (!raw || raw.startsWith('#') || /^javascript:/i.test(raw)) return false;
+    if (element.target && element.target !== '_self') return true;
+    try {
+      const to = new URL(raw, element.baseURI);
+      const here = new URL(element.ownerDocument.URL);
+      return !/^https?:$/.test(to.protocol) || `${to.origin}${to.pathname}${to.search}` !== `${here.origin}${here.pathname}${here.search}`;
+    } catch { return true; }
+  }
+  // What came, as giveFile is told of it: the things to press (items), the file fields (a 1 px input whose label is
+  // on show is one). (Which item shuts the menu is pickCloser's to say, in autofill.cjs.)
+  function menuList(elements, button) {
+    const items = [];
+    const fields = [];
+    for (const element of elements) {
+      if (element === button || within(element, button) || within(button, element)) continue;
+      if (fileField(element)) {
+        if (!element.disabled) fields.push({ ref: refFor(element), accept: element.getAttribute('accept') || '', multiple: element.multiple });
+        continue;
+      }
+      if (!PRESSED.includes(role(element))) continue;
+      const said = name(element);
+      const entry = { ref: refFor(element), name: said, role: role(element), disabled: disabled(element), risky: riskyAt(element, element), leaves: leavesPage(element) };
+      items.push(entry);
+    }
+    return { items: items.slice(0, 20), fields: fields.slice(0, 6) };
+  }
+  const ownRoots = element => roots().found.filter(root => (root.ownerDocument || root) === element.ownerDocument);
   // ---------- 申请页面记录 (form-records.cjs) ----------
   // Where a name came from, in the order name() takes them.
   function labelFrom(element) {
@@ -2057,6 +2124,59 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
       return { shown };
     },
 
+    // 来源菜单 (see menuList and giveFile). menuBefore: just before the button is pressed, what is on show; a menu
+    // it opened before is found without pressing it again (that would shut it): the box it names, or the one open.
+    menuBefore({ ref }) {
+      const button = find(ref);
+      if (!button) return { error: 'missing' };
+      const found = ownRoots(button);
+      const said = button.getAttribute('aria-expanded');
+      menu = { button, shown: controls(found), came: [], box: null };
+      const expanded = said === 'true' ? true : said === 'false' ? false : null;
+      if (expanded) {
+        const box = namedBox(button) || openBox(button, found);
+        if (box) {
+          menu.box = box;
+          menu.came = controls([box]);
+          return { expanded, open: menuList(menu.came, button) };
+        }
+      }
+      return { expanded };
+    },
+    // After the press: what came on show (in the box the button names, if it names one), and whether something
+    // only went away (a menu that was open and is now shut).
+    menuAfter() {
+      const button = menu?.button;
+      if (!button?.isConnected) return { error: 'missing' };
+      const now = controls(ownRoots(button));
+      const box = namedBox(button) || (menu.box?.isConnected ? menu.box : null);
+      const was = new Set(menu.shown);
+      menu.box = box;
+      menu.came = box ? now.filter(element => within(box, element)) : now.filter(element => !was.has(element));
+      const went = menu.shown.some(element => !element.isConnected || !shown(element));
+      return { went, ...menuList(menu.came, button) };
+    },
+    // Whether what the press brought is still open; whether the focus is in it (Escape is heard there only); how
+    // the button says it stands.
+    menuState() {
+      if (!menu) return { open: false };
+      const things = menu.came.filter(element => !fileField(element));
+      const open = Boolean(menu.box && menu.box.isConnected && visible(menu.box)) || things.some(element => element.isConnected && shown(element));
+      const focus = focused();
+      const inside = Boolean(focus) && (menu.box ? within(menu.box, focus) : things.some(element => within(element, focus)));
+      const said = menu.button?.isConnected ? menu.button.getAttribute('aria-expanded') : null;
+      return { open, inside, expanded: said === 'true' ? true : said === 'false' ? false : null };
+    },
+    // Marks the file field that came (or takes the mark off), for the debugger to find it by: it cannot be handed
+    // an element from here.
+    menuField({ ref, mark = '' }) {
+      for (const marked of document.querySelectorAll('[data-dayjob-hand]')) marked.removeAttribute('data-dayjob-hand');
+      if (!mark) return { marked: false };
+      const element = find(ref);
+      if (!element || !fileField(element) || element.disabled || !menu?.came.includes(element)) return { error: 'missing' };
+      element.setAttribute('data-dayjob-hand', String(mark).slice(0, 40));
+      return { marked: true };
+    },
     // 跑腿的核对: what the form on show holds, field by field, for Dayjob to compare with a fill plan
     // (server/assistant/fill-plan.mjs): each field's ref, label, kind (text | choice | check | radio | file | secret),
     // what it holds (value, or checked; the files a file field holds), its question (group) and whether it is

@@ -1104,6 +1104,54 @@ function pickUploader(spots, want = 'resume', { loose = false } = {}) {
   if (best) return best.spot;
   return loose && want === 'resume' && counted.length === 1 && plain.length === 1 ? plain[0] : null;
 }
+// 来源菜单. A page's upload button may open a menu of the places a file can come from (this computer, Dropbox, a
+// drive, LinkedIn, typing it in) instead of the computer's file dialog. items: what the press brought on show
+// ({ name, role, disabled, risky, leaves }: leaves, a link to another page). The one that means "a file from this
+// computer", by the whole of its words, or null: never one that names another source or way, never a guess between
+// two.
+// The words that say it: a bare verb that can only mean a file (Upload, Attach, Browse); a verb with a file or a
+// document (Choose files, Upload a file from my computer); a verb from a place (Choose from device); a file or a
+// place alone (My files, Local files, File upload, From computer, This device). A kind of file ("Upload resume",
+// "Cover letter") is not one: which kind is wanted is not known here.
+const SOURCE_VERB = '(?:upload|attach|choose|select|browse|pick|add)';
+const SOURCE_DET = '(?:an?|your|my|the|new|a new)';
+const SOURCE_NOUN = '(?:files?|documents?)';
+const SOURCE_PLACE = '(?:(?:my|your|this|the)\\s+)?(?:computer|device|pc|mac|desktop)';
+const SOURCE_YES = new RegExp('^(?:(?:upload|attach|browse)'
+  + `|${SOURCE_VERB}(?:\\s+${SOURCE_DET})?\\s+${SOURCE_NOUN}(?:\\s+from\\s+${SOURCE_PLACE})?`
+  + `|${SOURCE_VERB}\\s+from\\s+${SOURCE_PLACE}`
+  + `|browse\\s+${SOURCE_PLACE}`
+  + `|(?:my\\s+|local\\s+)?${SOURCE_NOUN}(?:\\s+upload)?(?:\\s+from\\s+${SOURCE_PLACE})?`
+  + `|(?:from\\s+)?${SOURCE_PLACE}`
+  + '|local)$');
+const SOURCE_YES_CJK = new Set(['本地文件', '本地上传', '从电脑上传', '从本地上传', '我的电脑', '上传文件', '选择文件', '本地', '从设备上传', '浏览文件']);
+const SOURCE_ELSEWHERE = /dropbox|google\s*drive|\bdrive\b|one\s*drive|\bbox\b|icloud|linked\s*in|indeed|\burls?\b|\blinks?\b|\bweb\b|camera|photo|scan|paste|\btype\b|write|粘贴|网盘|链接/i;
+const sourceWords = text => String(text || '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase()
+  // An icon's words (an icon font writes its picture's name: "upload_file", "cloud_upload") and a trailing "…".
+  .split(/\s+/).filter(word => !word.includes('_')).join(' ').replace(/(\.\.\.|…)\s*$/, '').replace(/\s+/g, ' ').trim();
+// oneField: one file field came with the box. Then a bare "Upload" or "Attach" in it is the box's own button that
+// takes what was put in the field (Cancel / Upload), not a source, and is not taken: the field gets the file.
+const BARE_CONFIRM = /^(upload|attach)$/;
+function pickSourceItem(items, { oneField = false } = {}) {
+  const yes = (Array.isArray(items) ? items : []).filter(item => {
+    const said = String(item?.name || '').replace(/\s+/g, ' ').trim();
+    if (!said || said.length > 40 || item.disabled || item.risky || item.leaves) return false;
+    if (SOURCE_ELSEWHERE.test(said) || APPLY_ELSEWHERE.test(plainWords(said))) return false;
+    const words = sourceWords(said);
+    if (oneField && BARE_CONFIRM.test(words)) return false;
+    return SOURCE_YES.test(words) || SOURCE_YES_CJK.has(words);
+  });
+  return yes.length === 1 ? yes[0] : null;
+}
+// What shuts a menu (its own items: { name, disabled, risky, leaves }), or null. kept: a file went in, and only a
+// way that cannot undo that is taken: a bare "Close" or "×". Cancel, Dismiss, Done and the like may take the file
+// out again (a dialog whose Cancel throws away what was chosen), so they are taken only when nothing went in.
+const CLOSE_ONLY = /^(close|x|×|✕|╳|关闭)$/i;
+const CLOSE_ANY = /^(close|cancel|dismiss|done|x|×|✕|╳|关闭|取消|完成)$/i;
+function pickCloser(items, { kept = false } = {}) {
+  const words = kept ? CLOSE_ONLY : CLOSE_ANY;
+  return (Array.isArray(items) ? items : []).find(item => item && !item.disabled && !item.risky && !item.leaves && words.test(sourceWords(item.name))) || null;
+}
 // A file's name as a file of the computer may be called: what a folder cannot hold is taken out.
 function safeFileName(name, fallback = 'file') {
   const text = String(name || '').normalize('NFC').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/ \./g, '.').replace(/^[ .]+|[ .]+$/g, '').slice(-120).trim();
@@ -1124,4 +1172,4 @@ function autofillScript(name, method, args) {
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, prefillOnly, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };
