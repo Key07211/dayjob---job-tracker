@@ -2984,6 +2984,14 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     const keptLater = recordFiles(dataDir).filter(file => !/\.(db|sqlite)(-wal|-shm)?$/.test(file)).some(file => /Stay-27182818284|ShortTk9q2/.test(fs.readFileSync(file, 'latin1')));
     steps.mailLinkShortPath = shortOpened.status === 'opened' && shortOpened.page.url === `${mlAt}/ml/v/…` && shortRead.page.url === `${mlAt}/ml/v/…`
       && !JSON.stringify([shortOpened, shortRead, shortTabs]).includes('ShortTk9q2') && !keptLater;
+    // Plain words in the link's query are no secret: a later address with them in its path is given whole.
+    await browser.agent('open', { url: `${mlAt}/ml/check` }, byAssistant);
+    await browser.agent('linkwait', {}, handedOver);
+    const wordyOpened = await browser.agent('linkopen', { url: `${mlAt}/ml/verify?flow=application&src=careers&token=wordytoken` }, handedOver);
+    await browser.agent('open', { url: `${mlAt}/ml/careers/jobs/123?gh_jid=55` }, byAssistant);
+    const wordyRead = await browser.agent('read', {}, byAssistant);
+    steps.mailLinkWordsKept = wordyOpened.status === 'opened' && wordyOpened.page.url === `${mlAt}/ml/verify` && wordyRead.page.url === `${mlAt}/ml/careers/jobs/123?gh_jid=55`
+      && !JSON.stringify([wordyOpened, wordyRead, await browser.agent('tabs', {}, byAssistant)]).includes('wordytoken');
     const linkNotOffered = [];
     for (const action of ['linkwait', 'linkopen']) {
       linkNotOffered.push((await post(action, { url: mlVerify })).status, await browser.agent(action, { url: mlVerify }, {}).then(() => 200, error => error.status));
@@ -4623,7 +4631,7 @@ const SMOKE_REQUIRED = {
     'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried',
     'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn',
     'resetNotLogin', 'resetOnlyAssistant', 'mailLinkNotAsked', 'mailLinkCodeBox', 'mailLinkAfterSignUp', 'mailLinkAsks', 'mailLinkElsewhere', 'mailLinkTracked',
-    'mailLinkOpened', 'mailLinkHidden', 'mailLinkReplaced', 'mailLinkShortPath', 'mailLinkOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
+    'mailLinkOpened', 'mailLinkHidden', 'mailLinkReplaced', 'mailLinkShortPath', 'mailLinkWordsKept', 'mailLinkOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
     'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
     'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',

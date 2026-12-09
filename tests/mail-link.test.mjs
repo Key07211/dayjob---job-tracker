@@ -168,6 +168,18 @@ test('the secret parts of a link are hidden wherever they turn up, not only in t
   ];
   for (const [address, shown] of cases) assert.equal(hideSecrets(address, secrets), shown, address);
   assert.equal(hideSecrets(LINK, new Set()), LINK);
+  // Plain words in a link's query are no secret, whatever site they turn up on later; a value is one by its look or
+  // by a key that names a secret.
+  const wordy = new Set(secretParts('https://careers.northwind.example.com/verify?flow=application&src=careers&action=confirm&source=newsletter&token=abcdefgh'));
+  assert.deepEqual([...wordy], ['abcdefgh']);
+  for (const address of ['https://other.example.org/careers/jobs/123?gh_jid=55', 'https://careers.northwind.example.com/applications', 'https://careers.northwind.example.com/confirm/step?jobId=778899']) {
+    assert.equal(hideSecrets(address, wordy), address);
+  }
+  assert.deepEqual(secretParts('https://a.example.com/x?u=AbCdEfGh&lang=english&n=lowercaseword'), ['AbCdEfGh']);
+  assert.deepEqual(secretParts('https://a.example.com/x?authToken=abcdefgh&X-Amz-Signature=qwertyui&code=qwerty&sig=short'), ['abcdefgh', 'qwertyui', 'qwerty']);
+  assert.deepEqual(secretParts('https://a.example.com/x?keyword=analyst&postcode=berkeley&author=someone&state=plainword'), []);
+  assert.deepEqual(secretParts('https://a.example.com/x#access_token=abcdefgh&state=plainword'), ['abcdefgh']);
+  assert.deepEqual(secretParts('https://a.example.com/x?ref=campaign2026&id=lowercasewordslong'), ['campaign2026', 'lowercasewordslong']);
   const browser = source('desktop/browser.cjs');
   assert.match(browser, /if \(tab\.linkSettling\) keepSecrets\(url\);\n    url = hideAddress\(url\);/);
   assert.match(browser, /userAgent: browserSession\.getUserAgent\(\)/);

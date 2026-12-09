@@ -91,23 +91,32 @@ async function resolveLink(link, { onSite, fetch = globalThis.fetch, local = fal
   }
 }
 
-// The secret parts of a link from a mail (and of every address it led to): each query value and fragment value of
-// 6 or more characters, and each part of the path (or the fragment) of 16 or more characters, or of 6 or more with a
-// digit in it. Shorter parts are left as they are (a token that short guards nothing, and "/v2/" stays readable).
+// The secret parts of a link from a mail (and of every address it led to). A part of the path (or of the fragment)
+// is one when it has 16 or more characters, or 6 or more with a digit in it. A query or fragment value is one when it
+// passes the same test, or has 6 or more characters with both an upper-case and a lower-case letter, or stands under
+// a key that names a secret (token, code, key, sig, hash, otp, auth, ticket, nonce ...) and has 6 or more characters.
+// A plain word under any other key ("?src=careers", "?flow=application") is not, nor is anything shorter: a token
+// that short guards nothing, and the words stay readable in every other address.
 const SECRET_MIN = 6;
+// A key names a secret by one of its words (access_token, authToken, X-Amz-Signature), never by a part of a word
+// ("keyword", "postcode" and "author" name none).
+const SECRET_KEY = /^(token|code|key|sig|signature|hash|hmac|otp|auth|ticket|nonce|secret|session|jwt)$/;
+const keyWords = key => key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+const namesSecret = key => keyWords(key).some(word => SECRET_KEY.test(word));
 const decoded = text => { try { return decodeURIComponent(text); } catch { return text; } };
 const secretLooking = part => part.length >= 16 || (part.length >= SECRET_MIN && /\d/.test(part));
+const secretValue = (key, value) => value.length >= SECRET_MIN && (secretLooking(value) || (/[A-Z]/.test(value) && /[a-z]/.test(value)) || namesSecret(key));
 function secretParts(address) {
   let url;
   try { url = new URL(address); } catch { return []; }
   const parts = [];
-  for (const [, value] of url.searchParams) if (value.length >= SECRET_MIN) parts.push(value);
+  for (const [key, value] of url.searchParams) if (secretValue(key, value)) parts.push(value);
   for (const part of url.pathname.split('/').map(decoded)) if (secretLooking(part)) parts.push(part);
   const hash = url.hash.replace(/^#/, '');
   if (hash) {
     for (const pair of hash.split(/[&?]/)) {
       const at = pair.indexOf('=');
-      if (at > 0 && decoded(pair.slice(at + 1)).length >= SECRET_MIN) parts.push(decoded(pair.slice(at + 1)));
+      if (at > 0 && secretValue(decoded(pair.slice(0, at)), decoded(pair.slice(at + 1)))) parts.push(decoded(pair.slice(at + 1)));
       for (const part of (at > 0 ? pair.slice(0, at) : pair).split('/').map(decoded)) if (secretLooking(part)) parts.push(part);
     }
   }
