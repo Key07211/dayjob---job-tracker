@@ -364,6 +364,16 @@ const migrations = [
   CREATE INDEX batch_tries_posting ON batch_tries (posting_id);
   CREATE INDEX batch_tries_run ON batch_tries (run_id);
   `,
+  // 技能需求, read by the model (skill-model.mjs): one reading a posting, by the prompt version it was read with.
+  `
+  CREATE TABLE posting_skills (
+    posting_id TEXT PRIMARY KEY REFERENCES postings (id) ON DELETE CASCADE,
+    reading TEXT NOT NULL,
+    model TEXT,
+    prompt_version INTEGER NOT NULL,
+    read_at TEXT NOT NULL
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

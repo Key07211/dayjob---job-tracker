@@ -149,13 +149,13 @@ export function createScorer({ repo, providers, log = console.warn }) {
     get paused() { return paused; },
     // Any other single question for the same provider, outside the scoring
     // queue. kind names it in the usage log.
-    async ask({ kind = 'ask', ...request }) {
+    async ask({ kind = 'ask', postingId = null, ...request }) {
       const current = provider();
       const state = await current.status();
       if (!state.available) throw new Error(state.detail);
       const startedAt = Date.now();
       const reply = await current.ask(request);
-      record(kind, reply, startedAt);
+      record(kind, reply, startedAt, postingId);
       return reply;
     },
     // A single posting asked for while paused waits with the others.

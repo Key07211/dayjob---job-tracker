@@ -1,4 +1,5 @@
 import { SKILL_GROUPS, SKILL_WORDS } from './skill-words.mjs';
+import { PROMPT_VERSION } from './skill-model.mjs';
 
 // 技能需求: which skills and requirements the job descriptions of a resume's postings share, and what share of them
 // asks for each. Read only, on this computer: the descriptions are matched against a word list (skill-words.mjs),
@@ -242,7 +243,9 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
       const entries = wordList(saved, missing);
       // The version a reading was made with: the entries and their spellings (not the hidden ones, which only
       // leave the page).
-      built = { key, entries, matcher: buildMatcher(entries), version: hashOf(JSON.stringify(entries.map(entry => [entry.id, entry.aliases]))) };
+      const aliasIndex = new Map();
+      for (const entry of entries) for (const alias of entry.aliases) if (!aliasIndex.has(normalWord(alias))) aliasIndex.set(normalWord(alias), entry.id);
+      built = { key, entries, aliasIndex, matcher: buildMatcher(entries), version: hashOf(JSON.stringify(entries.map(entry => [entry.id, entry.aliases]))) };
     }
     return { ...built, hidden: new Set(saved.hidden || []), saved };
   }
@@ -254,6 +257,37 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     readings.set(id, { version: list.version, hash, reading });
     return reading;
   }
+
+  // ---------- read by the model (K11, skill-model.mjs) ----------
+  // The readings kept at the current prompt version, mapped onto the word list: a name that is a spelling of an
+  // entry, or in which K1's matching finds entries, counts for those; any other is an entry of its own (group
+  // "other", id model:<normalised name>), which the user can merge into an entry or hide like a learned word.
+  function modelReadings(list) {
+    const merges = new Map((list.saved.merged || []).map(item => [item.from, item.to]));
+    const names = new Map();
+    const mapped = new Map();
+    for (const row of q('SELECT posting_id, reading FROM posting_skills WHERE prompt_version = ?').all(PROMPT_VERSION)) {
+      let reading;
+      try { reading = JSON.parse(row.reading); } catch { continue; }
+      const skills = new Map();
+      for (const { name, kind } of Array.isArray(reading?.requirements) ? reading.requirements : []) {
+        const key = normalWord(name);
+        if (!key) continue;
+        let ids = list.aliasIndex.has(key) ? [list.aliasIndex.get(key)] : [...new Set(findAll(name, list.matcher).map(hit => hit.id))];
+        if (!ids.length) {
+          ids = [`model:${key}`];
+          if (!names.has(ids[0])) names.set(ids[0], String(name).trim());
+        }
+        for (const found of ids) {
+          const id = merges.get(found) || found;
+          if (skills.get(id) !== 'asked') skills.set(id, kind === 'must' ? 'asked' : 'preferred');
+        }
+      }
+      mapped.set(row.posting_id, { skills, degree: reading.degree || 'none', years: reading.years || 'none', auth: Array.isArray(reading.auth) ? reading.auth : [] });
+    }
+    return { mapped, names };
+  }
+  const sourceOf = (wanted, list) => (['words', 'model'].includes(wanted) ? wanted : list.saved.source === 'model' ? 'model' : 'words');
 
   // The postings of a group: resume (an id, or 'all'), state, days, minScore. Each posting once (duplicates
   // folded), each description once.
@@ -282,15 +316,18 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     return { counted, short };
   }
 
-  function group(filters, list) {
-    const { counted, short } = postingsOf(filters);
+  function group(filters, list, model = null) {
+    const { counted: all, short } = postingsOf(filters);
+    // With the model as the source, only the postings it has read count (and the line says how many of all).
+    const counted = model ? all.filter(row => model.mapped.has(row.id)) : all;
+    const readOf = row => (model ? model.mapped.get(row.id) : readingOf(row.id, String(row.description), list));
     const tally = new Map();
     const degree = new Map();
     const years = new Map();
     const auth = new Map();
     const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
     for (const row of counted) {
-      const reading = readingOf(row.id, String(row.description), list);
+      const reading = readOf(row);
       for (const [id, kind] of reading.skills) {
         const item = tally.get(id) || { count: 0, preferred: 0 };
         item.count += 1;
@@ -304,16 +341,20 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     }
     const size = counted.length;
     const resumeText = filters.resume && filters.resume !== 'all' ? q('SELECT text FROM resumes WHERE id = ?').get(filters.resume)?.text : null;
-    const inResume = resumeText ? new Set(readingOf(`resume:${filters.resume}`, resumeText, list).skills.keys()) : null;
+    const named = resumeText ? new Set(readingOf(`resume:${filters.resume}`, resumeText, list).skills.keys()) : null;
+    // A name only the model gave is in the resume when the resume has it as a word of its own.
+    const plainResume = resumeText ? ` ${String(resumeText).toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, ' ')} ` : '';
+    const inResume = named && { has: id => (id.startsWith('model:') ? plainResume.includes(` ${id.slice(6).replace(/[^\p{L}\p{N}+#]+/gu, ' ')} `) : named.has(id)) };
     const entryOf = new Map(list.entries.map(entry => [entry.id, entry]));
+    for (const [id, name] of model?.names || []) entryOf.set(id, { id, name, group: 'other', fromModel: true });
     const skills = [...tally].filter(([id]) => entryOf.has(id) && !list.hidden.has(id)).map(([id, item]) => ({
       id, name: entryOf.get(id).name, group: entryOf.get(id).group, count: item.count, share: percent(item.count, size),
       preferredOnly: item.preferred, ...(inResume ? { inResume: inResume.has(id) } : {}),
-      ...(entryOf.get(id).learned ? { learned: true } : {}), ...(entryOf.get(id).added ? { added: true } : {}),
+      ...(entryOf.get(id).learned ? { learned: true } : {}), ...(entryOf.get(id).added ? { added: true } : {}), ...(entryOf.get(id).fromModel ? { fromModel: true } : {}),
     })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
     const blocks = (map, order) => order.filter(id => map.has(id)).map(id => ({ id, count: map.get(id), share: percent(map.get(id), size) }));
     return {
-      size, leftOut: short, skills,
+      size, leftOut: short, skills, ...(model ? { modelRead: { read: counted.length, total: all.length } } : {}),
       requirements: {
         degree: blocks(degree, ['bachelor', 'master', 'phd', 'none']),
         years: blocks(years, [...YEAR_BANDS, 'none']),
@@ -329,8 +370,10 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
   });
 
   // GET /api/skills. resumes: up to two ids or 'all' (the page's compare asks for two).
-  function report({ resumes = [], ...filters } = {}) {
+  function report({ resumes = [], source: wanted, ...filters } = {}) {
     const list = words();
+    const source = sourceOf(wanted, list);
+    const model = source === 'model' ? modelReadings(list) : null;
     // Each resume with how many postings it is matched to; the page opens on the one with the most (Dayjob has
     // no resume marked as the one in use: each posting is matched to the resume that fits it best).
     const known = q(`SELECT r.id, r.name, (SELECT COUNT(*) FROM postings p WHERE p.resume_id = r.id AND p.duplicate_of IS NULL) AS postings
@@ -343,13 +386,15 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     return {
       filters: options,
       resumes: known.map(item => ({ id: item.id, name: item.name, postings: item.postings })),
-      groups: (asked.length ? asked : ['all']).map(id => ({ id, name: id === 'all' ? null : known.find(item => item.id === id)?.name || null, ...group({ resume: id, ...options }, list) })),
+      groups: (asked.length ? asked : ['all']).map(id => ({ id, name: id === 'all' ? null : known.find(item => item.id === id)?.name || null, ...group({ resume: id, ...options }, list, model) })),
       groupsOrder: SKILL_GROUPS,
+      source, modelOn: list.saved.model === true,
       line: SKILL_LINES.includes(Number(saved.line)) ? Number(saved.line) : 5,
       words: {
         added: (saved.added || []).map(item => ({ id: addedId(item.name), name: item.name, aliases: item.aliases || [] })),
         merged: saved.merged || [],
-        hidden: [...list.hidden].map(id => ({ id, name: list.entries.find(entry => entry.id === id)?.name || id })),
+        hidden: [...list.hidden].map(id => ({ id, name: list.entries.find(entry => entry.id === id)?.name || model?.names.get(id) || id.replace(/^model:/, '') })),
+        fromModel: model ? [...model.names].filter(([id]) => !list.hidden.has(id)).map(([id, name]) => ({ id, name })) : [],
         learned: list.entries.filter(entry => entry.learned).map(entry => ({ id: entry.id, name: entry.name })),
         entries: list.entries.filter(entry => !entry.learned).map(entry => ({ id: entry.id, name: entry.name, group: entry.group })),
       },
@@ -357,13 +402,21 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
   }
 
   // GET /api/skills/:id/postings: the postings of the group that name one skill.
-  function postings(id, { resume = 'all', ...filters } = {}) {
+  function postings(id, { resume = 'all', source: wanted, ...filters } = {}) {
     const list = words();
+    const model = sourceOf(wanted, list) === 'model' ? modelReadings(list) : null;
     const { counted } = postingsOf({ resume, ...clean(filters) });
-    return counted.filter(row => readingOf(row.id, String(row.description), list).skills.has(id))
+    const readOf = row => (model ? model.mapped.get(row.id) : readingOf(row.id, String(row.description), list));
+    return counted.filter(row => readOf(row)?.skills.has(id))
       .map(row => ({ id: row.id, title: row.title, company: row.company, status: row.status, closed: Boolean(row.closed_at), score: row.score ?? null,
-        preferred: readingOf(row.id, String(row.description), list).skills.get(id) === 'preferred' }))
+        preferred: readOf(row).skills.get(id) === 'preferred' }))
       .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  }
+
+  // The postings of a group the model has not read at the current prompt version: [{ id, length }].
+  function unread({ resume = 'all', ...filters } = {}) {
+    const read = new Set(q('SELECT posting_id FROM posting_skills WHERE prompt_version = ?').all(PROMPT_VERSION).map(row => row.posting_id));
+    return postingsOf({ resume, ...clean(filters) }).counted.filter(row => !read.has(row.id)).map(row => ({ id: row.id, length: String(row.description).length }));
   }
 
   // The home card: the five most asked skills of the postings of the resume the page opens on.
@@ -373,5 +426,5 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     return { resume: first.id, name: first.name, size: first.size, skills: first.skills.slice(0, count).map(({ id, name, share, count: n }) => ({ id, name, share, count: n })) };
   }
 
-  return { report, postings, top, forget: () => readings.clear() };
+  return { report, postings, top, unread, forget: () => readings.clear() };
 }

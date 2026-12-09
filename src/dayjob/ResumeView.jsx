@@ -18,6 +18,7 @@ import { EMPTY_EDUCATION, EMPTY_EXPERIENCE, MAX_EDUCATION, MAX_EXPERIENCE, month
 import { Tip } from './Tip.jsx';
 import { Fold } from './Fold.jsx';
 import { holdReason, profileChanged, profileSummary } from './fold-rules.js';
+import { SkillsModelSwitch } from './SkillsView.jsx';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -209,6 +210,30 @@ function Usage({ landed, provider, openItem }) {
   );
 }
 
+// 技能需求 read by the model (settings skills.model, off by default), saved as soon as it is ticked.
+function SkillsModelSetting({ boot, reload }) {
+  const [perPosting, setPerPosting] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const on = boot.settings.skills?.model === true;
+  useEffect(() => {
+    let cancelled = false;
+    api('/api/skills/model?resume=all').then(value => { if (!cancelled) setPerPosting(value.perPosting); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [boot.settings.ai.provider, boot.settings.ai.model]);
+  async function change(value) {
+    setBusy(true);
+    try { await api('/api/settings', { method: 'PATCH', body: { skills: { model: value } } }); await reload(); setError(''); }
+    catch (failure) { setError(failure.message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="skills-model-setting">
+      <SkillsModelSwitch on={on} perPosting={perPosting} onChange={change} disabled={busy} />
+      {error ? <p className="notice error">{error}</p> : null}
+    </div>
+  );
+}
+
 function AiSettings({ boot, reload, status, openItem }) {
   const { t } = useI18n();
   const ai = boot.settings.ai;
@@ -354,6 +379,7 @@ function AiSettings({ boot, reload, status, openItem }) {
         ))}
       </div>
       <ScoreFormula value={formula} onChange={setFormula} />
+      <SkillsModelSetting boot={boot} reload={reload} />
       <Tip>{t('每打一个岗位调用一次 AI，会用掉 Claude Code 或 Codex 的额度（或 API 费用）。选哪份简历是在本机比较关键词，不用额度。',
         'Each scored job is one AI call and uses your Claude Code or Codex allowance (or API credit). Choosing the resume is a keyword comparison on this computer and uses none.')}</Tip>
       <Usage landed={scoring.landed?.at(-1)?.seq ?? 0} provider={ai.provider} openItem={openItem} />
