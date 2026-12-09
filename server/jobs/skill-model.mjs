@@ -87,8 +87,8 @@ export function estimate(lengths, { provider, model }) {
 }
 
 // The runs: reading the unread postings of a group in the background, a posting newly scored, the guards.
-// ask: the provider call (scorer.ask, or a stand-in in the smoke); skills: createSkills' object (its unread() and
-// lengths); helper(): the helper model saved in the assistant's settings.
+// ask: the provider call (scorer.ask, or a stand-in in the smoke); scorer: for its paused flag; helper(): the helper
+// model saved in the assistant's settings.
 export function createSkillReader({ db, repo, ask, scorer = null, helper = () => null, now = () => new Date(), log = console.warn }) {
   const q = sql => db.prepare(sql);
   let run = null;          // the run going on or last ended: { id, total, done, failed, state, why, resume, startedAt, endedAt }

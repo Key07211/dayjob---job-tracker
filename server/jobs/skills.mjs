@@ -34,6 +34,11 @@ const SENTENCE_START = /(?:^|[.!?。！？]\s+|\n[ \t]*(?:(?:[-*•·]|\d{1,2}[.
 // Languages that are also common words: at such a start, only beside another name of the list or before a word
 // that says it is a language ("Swift resolution of issues" is not).
 const WORDLIKE_LANGUAGES = new Set(['swift', 'rust', 'ruby', 'dart', 'julia', 'scala']);
+const WORDLIKE_AFTER = /^[ \t]+(experience|development|developers?|engineers?|engineering|skills?|proficiency|knowledge|expertise)\b/i;
+// After "in", "with", "using" (not "of"), a short name before "and" / "or" is a language too: "Experience with R and a
+// passion for data", "Proficiency in R or a similar language" ("R and D" is not).
+const SHORT_JOIN_LEAD_IN = /(?:\b(?:in|with|using)\s+|(?:使用|熟悉|掌握|会用)\s*)$/i;
+const SHORT_JOINED = /^[ \t]+(?:and|or)[ \t]+(?!D\b)/i;
 
 function buildMatcher(entries) {
   const byKey = new Map();
@@ -92,13 +97,15 @@ function findAll(text, matcher) {
       if (next && ORDINARY_NEXT.test(next[1])) return false;
       const joined = /^([ \t]+(?:and|or)[ \t]+)/i.exec(after);
       if (joined && !found.some(other => other.at === hit.at + hit.length + joined[1].length)) return false;
-      if (WORDLIKE_LANGUAGES.has(hit.id)) return beside(hit) || SHORT_AFTER.test(after);
+      if (WORDLIKE_LANGUAGES.has(hit.id)) return beside(hit) || SHORT_AFTER.test(after) || WORDLIKE_AFTER.test(after);
       return true;
     }
     if (!hit.short) return true;
     if (NOT_SHORT_AFTER.test(after)) return false;
     if (SHORT_AFTER.test(after)) return true;
-    if (SHORT_LEAD_IN.test(text.slice(Math.max(0, hit.at - 8), hit.at)) && SHORT_ENDS.test(after)) return true;
+    const lead = text.slice(Math.max(0, hit.at - 8), hit.at);
+    if (SHORT_LEAD_IN.test(lead) && SHORT_ENDS.test(after)) return true;
+    if (SHORT_JOIN_LEAD_IN.test(lead) && SHORT_JOINED.test(after)) return true;
     return beside(hit);
   });
 }

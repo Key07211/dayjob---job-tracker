@@ -71,8 +71,13 @@ test('K1 (review R1): a short name alone after in, with, using, of counts where 
     '熟悉R，有建模经验', 'Statistical computing in R. Strong communication skills.']) assert.ok(has(text, 'r'), text);
   assert.ok(has('Firmware written in C.', 'c'));
   assert.ok(has('Back-end services in Go, deployed on Kubernetes.', 'go'));
+  // Second review S1: before "and" / "or" with no name of the list behind it, after in / with / using.
+  assert.ok(has('Experience with R and a passion for data', 'r'));
+  assert.ok(has('Proficiency in R or a similar language', 'r'));
+  assert.ok(!has('The history of R and its people', 'r'), 'not after "of"');
   for (const text of ['Lead R&D with us.', 'Partner with R&D teams.', 'Work with R. Smith, our director.', 'Contact R. Smith for details.', 'Present to the C-suite.',
-    'Experience with C-suite stakeholders.', 'Go to market with us.', 'A grade of C or better in statistics', 'In R we trust? No.']) {
+    'Experience with C-suite stakeholders.', 'Go to market with us.', 'A grade of C or better in statistics', 'In R we trust? No.',
+    'Experience with R and D teams', 'A grade of C or D']) {
     assert.ok(!['r', 'c', 'go'].some(id => has(text, id)), text);
   }
 });
@@ -83,7 +88,9 @@ test('K1 (review R3): a name only as written that starts a sentence as an ordina
     assert.ok(!has(text, id), text);
   }
   for (const [text, id] of [['Excel, SQL and Tableau', 'excel'], ['Excel (pivot tables)', 'excel'], ['- Excel', 'excel'], ['Excel and SQL', 'excel'], ['Excel skills are a must.', 'excel'],
-    ['Spark or Flink', 'spark'], ['- Swift and Kotlin', 'swift'], ['Swift programming for iOS.', 'swift'], ['We build in Swift daily.', 'swift'], ['Advanced Excel in finance.', 'excel']]) {
+    ['Spark or Flink', 'spark'], ['- Swift and Kotlin', 'swift'], ['Swift programming for iOS.', 'swift'], ['We build in Swift daily.', 'swift'], ['Advanced Excel in finance.', 'excel'],
+    // Second review S2: before a word that speaks of the skill.
+    ['- Scala experience preferred', 'scala'], ['- Swift development for iOS', 'swift'], ['Rust experience required.', 'rust'], ['Julia skills a plus', 'julia']]) {
     assert.ok(has(text, id), text);
   }
 });

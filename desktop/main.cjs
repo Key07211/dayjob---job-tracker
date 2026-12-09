@@ -4195,13 +4195,19 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         }
         steps.skillsEnglish = english;
 
-        // Left alone, nothing on the page moves.
+        // Left alone, nothing on the page moves: no animation of the page advances, and no row shifts. An animation
+        // counts as moving when its time goes on between two looks; one that never started (a transition left pending
+        // while the hidden smoke window draws no frames, seen in the cloud) moves nothing.
         await new Promise(resolve => setTimeout(resolve, 1500));
-        const moving = await ui("document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.skills-page')?.contains(item.effect?.target)).length");
+        const sample = "JSON.stringify(document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.skills-page')?.contains(item.effect?.target)).map(item => [item.id || '', item.effect.target.dataset?.pick || item.effect.target.getAttribute?.('class') || '', item.animationName || item.transitionProperty || '', item.startTime === null ? null : item.currentTime]))";
         const before = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
+        const first = JSON.parse(await ui(sample));
         await new Promise(resolve => setTimeout(resolve, 600));
         const after = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
-        steps.skillsStill = moving === 0 && before === after && before.length > 2 || JSON.stringify({ moving, same: before === after });
+        const second = JSON.parse(await ui(sample));
+        const moving = second.filter(([, target, property, time]) => time !== null && !first.some(([, was, wasProperty, wasTime]) => was === target && wasProperty === property && wasTime === time));
+        steps.skillsStill = moving.length === 0 && before === after && before.length > 2
+          || JSON.stringify({ moving: moving.slice(0, 6), same: before === after, pending: second.filter(item => item[3] === null).length });
 
         // Read by the model (the stand-in above): with the setting off, choosing it as the source sends nothing, not
         // even for a posting scored meanwhile; the count and the cost come before anything is read, and cancel sends
