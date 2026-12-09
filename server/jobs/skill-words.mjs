@@ -2,7 +2,8 @@
 //   group | name as shown | more spellings, separated by ";" | flags
 // The name is a spelling too. Flags: "c" = only as written (capitals and all), for names that are also ordinary
 // words ("Spark", "Excel", "Snowflake"); "s" = a short name (R, C, Go) that counts only where it stands as a
-// language: beside another language in a list, or before "programming", "language" and the like.
+// language: beside another language in a list, or before "programming", "language" and the like. A spelling that
+// starts with "=" is matched only as written, one that starts with "~" in any case, whatever the entry's flags.
 // Groups: languages, tools (data and cloud tools), methods (statistics and machine learning), engineering
 // (engineering practice), business (business and people skills).
 export const SKILL_GROUPS = ['languages', 'tools', 'methods', 'engineering', 'business', 'other'];
@@ -52,10 +53,13 @@ languages|T-SQL|TSQL;Transact-SQL
 languages|Spark SQL|SparkSQL
 languages|NoSQL
 languages|Cypher||c
-tools|Excel|Microsoft Excel;MS Excel;spreadsheets|c
+tools|Excel|Microsoft Excel;MS Excel;spreadsheets;~pivot tables;~pivot table;~VLOOKUP;~XLOOKUP|c
 tools|Google Sheets
 tools|Tableau
 tools|Power BI|PowerBI;Microsoft Power BI
+tools|Business intelligence|=BI;BI tools;商业智能
+tools|Power Query|PowerQuery
+tools|Streamlit
 tools|Looker||c
 tools|Looker Studio|Data Studio;Google Data Studio
 tools|Qlik|QlikView;Qlik Sense
@@ -138,7 +142,7 @@ tools|Azure|Microsoft Azure
 tools|PostgreSQL|Postgres
 tools|MySQL
 tools|SQL Server|MSSQL;Microsoft SQL Server
-tools|Oracle Database|Oracle DB;Oracle SQL
+tools|Oracle Database|Oracle DB;Oracle SQL;=Oracle
 tools|SQLite
 tools|MongoDB
 tools|Cassandra
@@ -191,7 +195,7 @@ methods|Deep learning|深度学习;neural networks;neural network
 methods|A/B testing|A/B tests;A/B test;AB testing;split testing;experimentation;online experiments;controlled experiments;experiment design;experimental design;A/B 测试;AB 测试;实验设计
 methods|Hypothesis testing|statistical significance;significance testing;t-test;t-tests;chi-square;假设检验
 methods|Causal inference|causal analysis;causal modeling;difference-in-differences;diff-in-diff;synthetic control;instrumental variables;propensity score;propensity scores;因果推断
-methods|Regression analysis|linear regression;logistic regression;regression models;regression modeling;回归分析
+methods|Regression analysis|linear regression;logistic regression;regression models;regression modeling;regression;回归分析;回归
 methods|Time series|time-series;time series analysis;ARIMA;时间序列
 methods|Forecasting|demand forecasting
 methods|Bayesian statistics|Bayesian;Bayesian methods;Bayesian inference
@@ -206,7 +210,7 @@ methods|Predictive modeling|predictive models;predictive modelling;predictive an
 methods|Data mining
 methods|Feature engineering|feature selection;特征工程
 methods|Clustering|cluster analysis;k-means;segmentation
-methods|Classification models|classification models;classifiers
+methods|Classification models|classification models;classifiers;classification
 methods|Random forest|random forests;decision trees;tree-based models
 methods|Gradient boosting|boosting;GBM
 methods|Dimensionality reduction|PCA;principal component analysis
@@ -266,6 +270,7 @@ engineering|APIs|API;REST;RESTful;REST APIs;API development
 engineering|GraphQL
 engineering|Microservices|microservice
 engineering|Version control|source control
+engineering|Regression testing|regression tests;回归测试
 engineering|Unit testing|testing frameworks;test-driven development;TDD;automated testing;pytest
 engineering|Code review|code reviews
 engineering|Software engineering|software development;software engineering practices
@@ -328,6 +333,12 @@ business|Spanish||c
 export const skillId = name => String(name).toLowerCase().replace(/[^a-z0-9+#/一-鿿]+/g, '-').replace(/^-+|-+$/g, '') || 'x';
 export const SKILL_WORDS = LINES.trim().split('\n').map(line => {
   const [group, name, more = '', flags = ''] = line.split('|');
-  const aliases = [name, ...more.split(';').map(item => item.trim()).filter(Boolean)];
-  return { id: skillId(name), name, group, aliases: [...new Set(aliases)], exact: flags.includes('c'), short: flags.includes('s') };
+  const spelled = more.split(';').map(item => item.trim()).filter(Boolean);
+  const plain = item => item.replace(/^[=~]/, '');
+  const entry = { id: skillId(name), name, group, aliases: [...new Set([name, ...spelled.map(plain)])], exact: flags.includes('c'), short: flags.includes('s') };
+  const exactAliases = spelled.filter(item => item.startsWith('=')).map(plain);
+  const looseAliases = spelled.filter(item => item.startsWith('~')).map(plain);
+  if (exactAliases.length) entry.exactAliases = exactAliases;
+  if (looseAliases.length) entry.looseAliases = looseAliases;
+  return entry;
 });
