@@ -161,3 +161,21 @@ test('near words must say code; "verify" alone, or words elsewhere in the form, 
   assert.equal(oneBox(wide({ said: 'Enter the code we sent to your email' }), 'We sent a message to your email address.'), true);
   assert.equal(oneBox(wide({ said: 'Verify email address' }), 'We sent a message to your email address.'), false);
 });
+
+test('"code" counts only when the word before it is no other kind of code, and a box by its words comes before a hinted one', () => {
+  const { plainCode } = codeModule.installCode();
+  for (const said of ['Code', 'Enter code', 'Enter the code we sent to your email', '6-digit code', 'Your code', 'PIN', 'Code digit 1', 'Email code', 'Activation code', 'Reset code', 'We sent you an email. Code'])
+    assert.equal(plainCode(said), true, said);
+  for (const said of ['Job code', 'Program code', 'Employer code', 'School code character 1', 'Department code', 'Course code', 'Tax code', 'Sort code', 'Company code', 'Product code', 'Please confirm your details below. Program code'])
+    assert.equal(plainCode(said), false, said);
+  const wide = more => box(0, { width: 300, chars: 30, ...more });
+  assert.equal(oneBox(wide({ said: 'Program code' }), 'Please confirm your details below.'), false);
+  assert.equal(oneBox(wide({ said: 'Employer code' }), 'Employment verification'), false);
+  assert.equal(oneBox(wide({ said: 'Enter code' }), 'We sent a 6-digit code to your email.'), true);
+  // A row of boxes that each say "School code character N", with nothing about sending: no code.
+  assert.ok(!isRow(row(6, index => ({ said: `School code character ${index + 1}`, maxLength: 1 })), 'Your school'));
+  assert.ok(isRow(row(6, index => ({ said: `Code digit ${index + 1}` })), ''));
+  // In find, a box that says code comes before a box that only has the hint (see the smoke step codeHintNotFirst).
+  const page = source('page-code.cjs');
+  assert.match(page, /free\.find\(box => oneBox\(\{ \.\.\.box, code: false \}, near\(box\)\)\)\n\s*\|\| \(hints \? free\.find\(box => box\.code && !HINT_OTHER\.test/);
+});

@@ -12,6 +12,19 @@ function installCode() {
   // never does.
   const CODE_SURE = /\botp\b|one[- ]?time|\b2fa\b|\bmfa\b|pass ?code|(verif\w*|security|auth\w*|confirmation|access|login|sign[- ]?in|e-?mail) code|验证码|校验码|动态码|确认码/i;
   const CODE_PLAIN = /\bcode\b|\bpin\b/i;
+  // "Code" or "PIN" counts only when it is not another kind of code: the word right before it is missing, a filler,
+  // or a kind of code a site sends. "Job code", "Program code", "Employer code", "School code" never count,
+  // whatever stands near them.
+  const BEFORE_CODE = /^(the|a|an|your|this|that|my|enter|type|input|new|digit|digits|character|characters|numeric|\d+-?digits?|\d+|verification|validation|verify|security|secure|auth\w*|confirmation|confirm|access|login|log-?in|sign-?in|e-?mail|mail|sms|text|activation|activate|registration|reset|recovery|temporary|one-?time|otp|2fa|mfa|passcode|this-?time|six|four|five|seven|eight)$/i;
+  function plainCode(text) {
+    for (const match of String(text || '').matchAll(/\b(code|pin)\b/gi)) {
+      const before = /([\p{L}\d][\p{L}\d-]*)[^\p{L}\d]*$/u.exec(String(text).slice(0, match.index).trimEnd());
+      if (!before || BEFORE_CODE.test(before[1])) return true;
+      // Words separated from it by a stop ("We sent you an email. Code") do not name it.
+      if (/[.:;!?|]\s*$/.test(String(text).slice(0, match.index))) return true;
+    }
+    return false;
+  }
   const CODE_OTHER = /zip|postal|post ?code|country|area|dial|promo|coupon|voucher|discount|referr|invit|邮编|邮政|区号|优惠|邀请|推荐/i;
   const CODE_ABOUT = /verif|one[- ]?time|confirm your|we('ve| have)? (just )?(sent|e-?mailed)|sent (you )?(a|an|the)|check your (e-?mail|inbox)|enter the code|验证|已发送|发送到|查收/i;
   // One box whose own words say it is for something else (an address, a password, a name, a phone number), unless
@@ -21,7 +34,8 @@ function installCode() {
   // a bare "verify" does not count here: "Please verify the hours ...", "I verify that the above is true".
   const SENT_NEAR = /verification|verify (your|it'?s you|it is you|this|that it'?s)|one[- ]?time|confirm your|we('ve| have)? (just )?(sent|e-?mailed)|sent (you )?(a|an|the)|check your (e-?mail|inbox)|enter the code|验证码|已发送|发送到|查收/i;
   // Near words that say a code: a word that says it for sure, or "code" with words about sending or verifying it.
-  const saysCode = words => CODE_SURE.test(words) || (CODE_PLAIN.test(words) && SENT_NEAR.test(words));
+  const saysCode = words => CODE_SURE.test(words) || (plainCode(words) && SENT_NEAR.test(words));
+  const HINT_OTHER = new RegExp(`${ONE_OTHER.source}|profile|link|url|website|portfolio|github|linkedin`, 'i');
   const BY_MAIL = /e-?mail|inbox|邮箱|邮件/i;
   const BY_OTHER = /\bsms\b|text message|texted|\bphone\b|\bmobile\b|authenticator|auth\w* app|短信|手机|验证器/i;
   // A box of a row says what else it is for: a date, a phone number, a card. Its own words only (the page around
@@ -87,7 +101,7 @@ function installCode() {
     // Boxes that say "code" themselves are a code's; boxes that say nothing of one need near words that say code
     // ("verify" alone is never enough).
     const own = run.map(box => box.said || '').join(' ');
-    if (CODE_SURE.test(own) || CODE_PLAIN.test(own)) return true;
+    if (CODE_SURE.test(own) || run.some(box => plainCode(box.said))) return true;
     return saysCode(`${own} ${wordsOf(aroundWords)}`);
   }
   // Whether a box (not one of a row) is the one box for a code. box.code: its autocomplete says one-time-code;
@@ -97,10 +111,10 @@ function installCode() {
     const says = `${box.keys || ''} ${box.said || ''}`;
     // A one-time-code hint always counts here (browser-page.cjs sets it aside for "secret").
     if (box.code) return true;
-    if (ONE_OTHER.test(box.said || '') && !CODE_SURE.test(box.said || '') && !CODE_PLAIN.test(box.said || '')) return false;
+    if (ONE_OTHER.test(box.said || '') && !CODE_SURE.test(box.said || '') && !plainCode(box.said)) return false;
     if (CODE_OTHER.test(says)) return false;
     // "Code" or "PIN" alone needs near words about sending or verifying it (aroundWords: see nearWords).
-    return CODE_SURE.test(says) || (CODE_PLAIN.test(says) && SENT_NEAR.test(`${box.said || ''} ${wordsOf(aroundWords)}`));
+    return CODE_SURE.test(says) || ((plainCode(box.said) || plainCode(box.keys)) && SENT_NEAR.test(`${box.said || ''} ${wordsOf(aroundWords)}`));
   }
 
   // ---------- on the page ----------
@@ -170,11 +184,16 @@ function installCode() {
     // One of several alike on a line is never the one box. The words near a box are asked only of one that says
     // "code" (around, the words of its whole form, is not used for this: see nearWords).
     const inRows = new Set(runs.filter(run => run.length >= 3).flat().map(box => box.input));
-    const one = described.find(box => !inRows.has(box.input) && oneBox(hints ? box : { ...box, code: false }, () => nearOf(box.input, upOf)));
+    // A box that is the code's by its words comes first; a box by its one-time-code hint alone only when none is, and
+    // not one whose words name something else (a box for a profile link a site marked one-time-code).
+    const free = described.filter(box => !inRows.has(box.input));
+    const near = box => () => nearOf(box.input, upOf);
+    const one = free.find(box => oneBox({ ...box, code: false }, near(box)))
+      || (hints ? free.find(box => box.code && !HINT_OTHER.test(box.said || '') && oneBox(box, near(box))) : null);
     return one ? { kind: 'one', boxes: [one.input] } : null;
   }
 
-  return { CODE_SURE, CODE_PLAIN, CODE_OTHER, CODE_ABOUT, SENT_NEAR, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, nearOf, find };
+  return { CODE_SURE, CODE_PLAIN, plainCode, CODE_OTHER, CODE_ABOUT, SENT_NEAR, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, nearOf, find };
 }
 
 module.exports = { installCode, CODE_SOURCE: installCode.toString() };

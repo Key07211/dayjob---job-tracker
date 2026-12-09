@@ -1606,6 +1606,10 @@ const CODE_ROW_PAGE = kind => {
 <p>I verify that the information above is true.</p><button type="button">Send</button></form></body></html>`;
   if (kind === 'onemail') return `${head('Check your inbox')}<p>We sent a message to your email address.</p><form><p><label>Enter the code we sent to your email <input type="text" name="mailcode"></label></p>
 <button type="button">Continue</button></form></body></html>`;
+  if (kind === 'programcode') return `${head('Your details')}<form><p>Please confirm your details below.</p><p><label>Program code <input type="text" name="program"></label></p>
+<button type="button">Save</button></form></body></html>`;
+  if (kind === 'hintfirst') return `${head('Check your inbox')}<p>We sent a code to your email address.</p><form><p><label>LinkedIn profile <input type="text" name="linkedin" autocomplete="one-time-code"></label></p>
+<p><label>Verification code <input type="text" name="mailcode"></label></p><button type="button">Continue</button></form></body></html>`;
   if (kind === 'emailcode') return `${head('Create your account')}<form><p>We sent a message to your email address.</p>
 <p><label>Email verification code <input type="text" name="mailcode"></label></p><button type="button">Continue</button></form></body></html>`;
   const cell = (label, more = '') => `<div class="cell"><div><span><input ${more} aria-label="${label}"></span></div></div>`;
@@ -3081,6 +3085,22 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       return refused === '409' && found.status === 'field' && found.boxes === 1 && filled.status === 'filled' && held === '730942'
         || JSON.stringify({ refused, found: found.status, filled: filled.status, held: held.length });
     })().catch(error => String(error.message || error));
+    // A box named for another kind of code ("Program code" after "Please confirm your details") is no code box; and
+    // a box for a profile link a site marked one-time-code does not take the code when a "Verification code" box is there.
+    steps.codeNotOtherCode = await (async () => {
+      await browser.agent('open', { url: rowAt('programcode') }, byAssistant);
+      const found = (await browser.agent('codebox', {}, handedOver)).status;
+      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Program code/.test(item.name || ''));
+      const typed = await browser.agent('type', { ref: field?.ref, text: 'DS-7' }, byAssistant).then(() => 'typed', error => String(error.status));
+      return found === 'no-field' && typed === 'typed' || JSON.stringify({ found, typed });
+    })().catch(error => String(error.message || error));
+    steps.codeHintNotFirst = await (async () => {
+      await browser.agent('open', { url: rowAt('hintfirst') }, byAssistant);
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '318406' }, handedOver);
+      const held = await pageAt(rowAt('hintfirst')).executeJavaScript("[document.querySelector('input[name=linkedin]').value, document.querySelector('input[name=mailcode]').value]");
+      return found.status === 'field' && filled.status === 'filled' && held[0] === '' && held[1] === '318406' || JSON.stringify({ found: found.status, filled: filled.status, lengths: held.map(value => value.length) });
+    })().catch(error => String(error.message || error));
     // Rows of boxes that are not a code: a date of birth, a phone number, a card number in groups of four.
     steps.codeNotRow = await (async () => {
       const seen = {};
@@ -4463,7 +4483,7 @@ const SMOKE_REQUIRED = {
     'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
     'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',
-    'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail',
+    'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail', 'codeNotOtherCode', 'codeHintNotFirst',
   ],
   lists: [
     'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap',
