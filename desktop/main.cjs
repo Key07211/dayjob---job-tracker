@@ -6,6 +6,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createClaudeConnection } = require('./claude-connection.cjs');
 const { createBrowser, letterPdf } = require('./browser.cjs');
+const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { createGoogleMail } = require('./google-mail.cjs');
 const { createVault, readPasswordCsv, VaultError } = require('./vault.cjs');
 const { createUpdater } = require('./updater.cjs');
@@ -1583,6 +1584,77 @@ const VERIFY_PAGE = kind => `<!doctype html><html lang="en"><head><meta charset=
 ${kind === 'row' ? '<div class="row">' + [1, 2, 3, 4, 5, 6].map(index => `<input name="d${index}" maxlength="1" inputmode="numeric" aria-label="Digit ${index}">`).join('') + '</div>'
     : '<label>Verification code <input name="otp" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></label>'}
 <button>Verify</button></form></body></html>`;
+// 邮箱验证码, a row of boxes as some application sites draw it (page-code.cjs): no form, each box three wrappers
+// deep, the words about the code only on the boxes' own labels. deep: the row comes in place a moment after Send is
+// pressed; keys: a box keeps only what a key typed (event.isTrusted) and the page moves the focus on by itself;
+// drop: the page throws away what is typed. inplace and away: the page takes the code at its last box and goes on by
+// itself (the row replaced in place, or another address); upper: the page writes what is typed in capitals.
+// dob, phone and card are rows of boxes that are not a code; hours (a box a weekday, in a form that says "I verify")
+// and verifymail ("Verify email address") are boxes Claude types in; emailcode is one box for a code, by its words.
+const CODE_ROW_PAGE = kind => {
+  const head = title => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title} · Smoke Co</title><style>td input{width:28px;font-size:16px}</style></head><body><h1>${title}</h1>`;
+  if (kind === 'done') return `${head('Welcome')}<p id="done">Your email is verified.</p></body></html>`;
+  if (kind === 'hours') return `${head('Your availability')}<form><p><label>First name <input name="first"></label></p><p>Hours you can work each day</p>
+<table><tr>${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => `<td><label>${day}<br><input type="number" name="h${day}"></label></td>`).join('')}</tr></table>
+<p>I verify that the information above is true and complete.</p><button type="button">Save</button></form></body></html>`;
+  if (kind === 'verifymail') return `${head('Create your account')}<form><p><label>Email address <input type="email" name="email"></label></p>
+<p><label>Verify email address <input type="text" name="email2"></label></p><p><label>First name <input name="first"></label></p><button type="button">Create account</button></form></body></html>`;
+  if (kind === 'hourstable') return `${head('Your availability')}<form><p><label>First name <input name="first"></label></p><p>Please verify the hours you can work each day.</p>
+<table><tr>${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => `<th>${day}</th>`).join('')}</tr><tr>${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => `<td><input type="number" name="t${day}"></td>`).join('')}</tr></table>
+<button type="button">Save</button></form></body></html>`;
+  if (kind === 'jobcode') return `${head('Application')}<form><p><label>First name <input name="first"></label></p><p><label>Job code <input type="text" name="jobcode"></label></p>
+<p>I verify that the information above is true.</p><button type="button">Send</button></form></body></html>`;
+  if (kind === 'onemail') return `${head('Check your inbox')}<p>We sent a message to your email address.</p><form><p><label>Enter the code we sent to your email <input type="text" name="mailcode"></label></p>
+<button type="button">Continue</button></form></body></html>`;
+  if (kind === 'programcode') return `${head('Your details')}<form><p>Please confirm your details below.</p><p><label>Program code <input type="text" name="program"></label></p>
+<button type="button">Save</button></form></body></html>`;
+  if (kind === 'dotkey') return `${head('Your details')}<form><p>Please confirm your details below.</p><p><label>Program <input type="text" name="program.code" id="program:code"></label></p>
+<button type="button">Save</button></form></body></html>`;
+  if (kind === 'hintmail') return `${head('Check your inbox')}<p>We sent a message to your email address.</p><form><p><label>Enter the 6 digits we sent to your email <input type="text" name="digits" autocomplete="one-time-code"></label></p>
+<button type="button">Continue</button></form></body></html>`;
+  if (kind === 'hintfirst') return `${head('Check your inbox')}<p>We sent a code to your email address.</p><form><p><label>LinkedIn profile <input type="text" name="linkedin" autocomplete="one-time-code"></label></p>
+<p><label>Verification code <input type="text" name="mailcode"></label></p><button type="button">Continue</button></form></body></html>`;
+  if (kind === 'emailcode') return `${head('Create your account')}<form><p>We sent a message to your email address.</p>
+<p><label>Email verification code <input type="text" name="mailcode"></label></p><button type="button">Continue</button></form></body></html>`;
+  const cell = (label, more = '') => `<div class="cell"><div><span><input ${more} aria-label="${label}"></span></div></div>`;
+  const row = kind === 'dob' ? ['Month', 'Day', 'Year'].map(label => cell(`Date of birth, ${label}`, 'maxlength="4" inputmode="numeric"'))
+    : kind === 'phone' ? ['Area code', 'Prefix', 'Line number'].map(label => cell(`Phone, ${label}`, 'maxlength="4" inputmode="numeric"'))
+      : kind === 'card' ? [1, 2, 3, 4].map(index => cell(`Card number, group ${index} of 4`, 'maxlength="4" inputmode="numeric" class="wide"'))
+        : ['inplace', 'away', 'upper'].includes(kind) ? [1, 2, 3, 4, 5, 6].map(() => `<div class="cell"><div><span><input maxlength="1"></span></div></div>`)
+          : [1, 2, 3, 4, 5, 6].map(index => cell(`Verification code digit ${index} of 6`, kind === 'deep' ? 'maxlength="1" inputmode="numeric"' : 'inputmode="numeric"'));
+  const said = kind === 'deep' ? 'Press Send and we will write to your email address.' : 'Enter the code we sent to your email address.';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Verify your email · Smoke Co</title><style>
+body{font:16px sans-serif}.cell{display:inline-block;margin-right:8px}input{width:40px;height:44px;font-size:22px;padding:0;text-align:center}input.wide{width:72px}</style></head>
+<body><h1>Verify your email</h1><p id="said">${said}</p>${kind === 'deep' ? '<button type="button" id="send">Send</button>' : ''}
+<div class="cells" id="cells">${kind === 'deep' ? '' : row.join('')}</div><p id="done"></p><button type="button">Verify</button>
+<script>
+var row = ${JSON.stringify(row.join(''))};
+function watch() {
+  var boxes = [].slice.call(document.querySelectorAll('.cells input'));
+  boxes.forEach(function (box, index) {
+    box.addEventListener('input', function (event) {
+      if (${JSON.stringify(kind)} === 'drop') { box.value = ''; return; }
+      if (${JSON.stringify(kind)} === 'upper') box.value = box.value.toUpperCase();
+      if (/^(inplace|away)$/.test(${JSON.stringify(kind)}) && boxes.every(function (each) { return each.value; })) setTimeout(function () {
+        if (${JSON.stringify(kind)} === 'away') { location.href = '/verify-row?kind=done'; return; }
+        document.getElementById('cells').innerHTML = '';
+        document.getElementById('done').textContent = 'Code accepted.';
+      }, 30);
+      if (${JSON.stringify(kind)} !== 'keys') return;
+      if (!event.isTrusted) { box.value = box.dataset.kept || ''; return; }
+      box.value = box.value.slice(-1);
+      box.dataset.kept = box.value;
+      if (box.value && boxes[index + 1]) boxes[index + 1].focus();
+    });
+  });
+}
+var send = document.getElementById('send');
+if (send) send.addEventListener('click', function () {
+  document.getElementById('said').textContent = 'We sent a message to your email address.';
+  setTimeout(function () { document.getElementById('cells').innerHTML = row; watch(); }, 1500);
+}); else watch();
+</script></body></html>`;
+};
 const CHECKOUT_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Your details · Smoke Co</title></head>
 <body><h1>Your details</h1><form><label>Promo code <input name="promo"></label> <label>ZIP code <input name="zip" maxlength="5"></label> <button>Save</button></form></body></html>`;
 // A two-step sign-in: the user name on one page, the password on the next.
@@ -1832,6 +1904,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     if (url.pathname === '/gcallback') return response.end('<!doctype html><title>Signing in · Google Co</title><p>One moment</p><script>setTimeout(() => location.replace("/gwelcome"), 300)</script>');
     if (url.pathname === '/gwelcome') return response.end('<!doctype html><title>Welcome · Google Co</title><h1>Finish your profile</h1><label>Country <input name="country"></label>');
     if (url.pathname === '/verify') return response.end(VERIFY_PAGE(url.searchParams.get('kind') || 'one'));
+    if (url.pathname === '/verify-row') return response.end(CODE_ROW_PAGE(url.searchParams.get('kind') || 'deep'));
     if (url.pathname === '/checkout') return response.end(CHECKOUT_PAGE);
     if (url.pathname === '/login-step1') return response.end(STEP_ONE_PAGE);
     if (url.pathname === '/login-step2') return response.end(STEP_TWO_PAGE(escape(url.searchParams.get('email'))));
@@ -2911,6 +2984,149 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     const notOffered = await Promise.all(['codebox', 'codefill'].map(action => browser.agent(action, { code: '123456' }, {}).then(() => 0, error => error.status)));
     steps.codeOnlyMail = bySms.status === 'not-mail' && noCode.status === 'no-field' && (await browser.agent('codefill', { code: '123456' }, handedOver)).status === 'no-field'
       && await codeBoxes(`${codes}/checkout`) === '' && notOffered.every(status => status === 404);
+    // A row of boxes as some sites draw it (page-code.cjs): no form, wrappers around each box, the words about the
+    // code only on the boxes' labels, the row in place a moment after Send. Each box gets a real key; the page's
+    // boxes are read back, and a page that did not keep the code has its boxes emptied (not-taken, no code said).
+    const rowAt = kind => `${codes}/verify-row?kind=${kind}`;
+    const rowValues = kind => pageAt(rowAt(kind)).executeJavaScript("[...document.querySelectorAll('.cells input')].map(box => box.value)");
+    steps.codeRowDeep = await (async () => {
+      await browser.agent('open', { url: rowAt('deep') }, byAssistant);
+      await pageAt(rowAt('deep')).executeJavaScript("document.getElementById('send').click(); true");
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '305918' }, handedOver);
+      const held = (await rowValues('deep')).join('');
+      return found.status === 'field' && found.boxes === 6 && found.length === 6 && filled.status === 'filled' && filled.boxes === 6 && held === '305918'
+        || JSON.stringify({ found: found.status, boxes: found.boxes, filled: filled.status, held: held.length });
+    })().catch(error => String(error.message || error));
+    steps.codeRowKeys = await (async () => {
+      await browser.agent('open', { url: rowAt('keys') }, byAssistant);
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '640271' }, handedOver);
+      const held = await rowValues('keys');
+      return found.status === 'field' && found.boxes === 6 && filled.status === 'filled' && held.join('') === '640271' && held[0].length === 1
+        || JSON.stringify({ found: found.status, boxes: found.boxes, filled: filled.status, lengths: held.map(value => value.length) });
+    })().catch(error => String(error.message || error));
+    steps.codeRowNotTaken = await (async () => {
+      await browser.agent('open', { url: rowAt('drop') }, byAssistant);
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '918274' }, handedOver);
+      const held = await rowValues('drop');
+      return found.status === 'field' && filled.status === 'not-taken' && held.every(value => value === '') && !/918274/.test(JSON.stringify([found, filled, browser.state()]))
+        || JSON.stringify({ found: found.status, filled: filled.status, lengths: held.map(value => value.length) });
+    })().catch(error => String(error.message || error));
+    // The boxes of a row are a code's: Claude cannot type in them, a read does not show what they hold, and the
+    // paint before a picture of the page covers them.
+    steps.codeRowSecret = await (async () => {
+      await browser.agent('open', { url: rowAt('keys') }, byAssistant);
+      const first = (await browser.agent('read', {}, byAssistant)).elements.find(item => /digit 1 of 6/.test(item.name || ''));
+      const refused = await browser.agent('type', { ref: first?.ref, text: '7' }, byAssistant).then(() => 200, error => `${error.status} ${error.message}`);
+      await pageAt(rowAt('keys')).executeJavaScript("document.querySelector('.cells input').value = '7'; true");
+      const again = (await browser.agent('read', {}, byAssistant)).elements.filter(item => /digit \d of 6/.test(item.name || ''));
+      const at = pageAt(rowAt('keys'));
+      const veiled = await at.executeJavaScript(`${PAGE_SOURCE}.veil({ on: true })`);
+      const painted = await at.executeJavaScript("[...document.querySelectorAll('.cells input')].filter(box => box.hasAttribute('data-dayjob-veil')).length");
+      await at.executeJavaScript(`${PAGE_SOURCE}.veil({ on: false })`);
+      await at.executeJavaScript("document.querySelector('.cells input').value = ''; true");
+      return Boolean(first) && /^409 .*one-time codes/.test(refused) && again.length === 6 && again.every(item => item.value !== '7') && veiled?.veiled >= 6 && painted === 6
+        || JSON.stringify({ first: Boolean(first), refused, values: again.map(item => item.value), veiled, painted });
+    })().catch(error => String(error.message || error));
+    // A page that takes the code at its last box and goes on by itself, in place or to another address: Dayjob says
+    // the page went on (not that it did not take the code, nor that there was no box), and the code is in no result.
+    steps.codeRowWentOn = await (async () => {
+      const seen = {};
+      for (const [kind, code] of [['inplace', '264809'], ['away', '519370']]) {
+        await browser.agent('open', { url: rowAt(kind) }, byAssistant);
+        const found = await browser.agent('codebox', {}, handedOver);
+        const filled = await browser.agent('codefill', { code }, handedOver);
+        seen[kind] = { found: found.status, filled: filled.status, said: new RegExp(code).test(JSON.stringify([found, filled, browser.state()])) };
+      }
+      const done = Boolean(pageAt(rowAt('done')));
+      return Object.values(seen).every(one => one.found === 'field' && one.filled === 'went-on' && !one.said) && done || JSON.stringify({ seen, done });
+    })().catch(error => String(error.message || error));
+    // A page that writes the code in capitals holds it all the same: filled.
+    steps.codeRowCapitals = await (async () => {
+      await browser.agent('open', { url: rowAt('upper') }, byAssistant);
+      const filled = await browser.agent('codefill', { code: 'k7m2q9' }, handedOver);
+      const held = (await rowValues('upper')).join('');
+      return filled.status === 'filled' && held === 'K7M2Q9' || JSON.stringify({ filled: filled.status, held: held.length });
+    })().catch(error => String(error.message || error));
+    // Boxes that are not a code stay boxes Claude types in: hours per weekday under "I verify that ..." and a box
+    // "Verify email address"; a box whose words say "Email verification code" is a code's.
+    steps.codeNotSecret = await (async () => {
+      const typeInto = async (kind, name, text) => {
+        await browser.agent('open', { url: rowAt(kind) }, byAssistant);
+        const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => name.test(item.name || ''));
+        return browser.agent('type', { ref: field?.ref, text }, byAssistant).then(() => 'typed', error => String(error.status));
+      };
+      await browser.agent('open', { url: rowAt('hours') }, byAssistant);
+      const hours = (await browser.agent('codebox', {}, handedOver)).status;
+      const seen = { hours, mon: await typeInto('hours', /^Mon/, '8'), again: await typeInto('verifymail', /^Verify email address/, 'smoke@example.com'), code: await typeInto('emailcode', /Email verification code/, '123456') };
+      return seen.hours === 'no-field' && seen.mon === 'typed' && seen.again === 'typed' && seen.code === '409' || JSON.stringify(seen);
+    })().catch(error => String(error.message || error));
+    // A table of hours under "Please verify the hours ..." and a "Job code" box in a form that says "I verify that ..."
+    // are no code: no box for one, and Claude types in them. One box "Enter the code we sent to your email" is one.
+    steps.codeNotRowTable = await (async () => {
+      await browser.agent('open', { url: rowAt('hourstable') }, byAssistant);
+      const found = (await browser.agent('codebox', {}, handedOver)).status;
+      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /textbox|spinbutton/.test(item.role || '') && !/First name/.test(item.name || ''));
+      const typed = await browser.agent('type', { ref: field?.ref, text: '8' }, byAssistant).then(() => 'typed', error => String(error.status));
+      return found === 'no-field' && typed === 'typed' || JSON.stringify({ found, typed, field: field ? { role: field.role, name: field.name } : null });
+    })().catch(error => String(error.message || error));
+    steps.codeNotCodeBox = await (async () => {
+      await browser.agent('open', { url: rowAt('jobcode') }, byAssistant);
+      const found = (await browser.agent('codebox', {}, handedOver)).status;
+      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Job code/.test(item.name || ''));
+      const typed = await browser.agent('type', { ref: field?.ref, text: 'DS-204' }, byAssistant).then(() => 'typed', error => String(error.status));
+      return found === 'no-field' && typed === 'typed' || JSON.stringify({ found, typed });
+    })().catch(error => String(error.message || error));
+    steps.codeOneByMail = await (async () => {
+      await browser.agent('open', { url: rowAt('onemail') }, byAssistant);
+      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Enter the code/.test(item.name || ''));
+      const refused = await browser.agent('type', { ref: field?.ref, text: '1' }, byAssistant).then(() => 'typed', error => String(error.status));
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '730942' }, handedOver);
+      const held = await pageAt(rowAt('onemail')).executeJavaScript("document.querySelector('input[name=mailcode]').value");
+      return refused === '409' && found.status === 'field' && found.boxes === 1 && filled.status === 'filled' && held === '730942'
+        || JSON.stringify({ refused, found: found.status, filled: filled.status, held: held.length });
+    })().catch(error => String(error.message || error));
+    // A box named for another kind of code ("Program code" after "Please confirm your details") is no code box; and
+    // a box for a profile link a site marked one-time-code does not take the code when a "Verification code" box is there.
+    steps.codeNotOtherCode = await (async () => {
+      const seen = {};
+      // "Program code" in words; "Program" with the name program.code and the id program:code.
+      for (const kind of ['programcode', 'dotkey']) {
+        await browser.agent('open', { url: rowAt(kind) }, byAssistant);
+        const found = (await browser.agent('codebox', {}, handedOver)).status;
+        const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Program/.test(item.name || ''));
+        const typed = await browser.agent('type', { ref: field?.ref, text: 'DS-7' }, byAssistant).then(() => 'typed', error => String(error.status));
+        seen[kind] = { found, typed };
+      }
+      return Object.values(seen).every(one => one.found === 'no-field' && one.typed === 'typed') || JSON.stringify(seen);
+    })().catch(error => String(error.message || error));
+    // A box marked one-time-code whose words speak of the digits sent to the email is the code's.
+    steps.codeHintByMail = await (async () => {
+      await browser.agent('open', { url: rowAt('hintmail') }, byAssistant);
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '582731' }, handedOver);
+      const held = await pageAt(rowAt('hintmail')).executeJavaScript("document.querySelector('input[name=digits]').value");
+      return found.status === 'field' && filled.status === 'filled' && held === '582731' || JSON.stringify({ found: found.status, filled: filled.status, held: held.length });
+    })().catch(error => String(error.message || error));
+    steps.codeHintNotFirst = await (async () => {
+      await browser.agent('open', { url: rowAt('hintfirst') }, byAssistant);
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '318406' }, handedOver);
+      const held = await pageAt(rowAt('hintfirst')).executeJavaScript("[document.querySelector('input[name=linkedin]').value, document.querySelector('input[name=mailcode]').value]");
+      return found.status === 'field' && filled.status === 'filled' && held[0] === '' && held[1] === '318406' || JSON.stringify({ found: found.status, filled: filled.status, lengths: held.map(value => value.length) });
+    })().catch(error => String(error.message || error));
+    // Rows of boxes that are not a code: a date of birth, a phone number, a card number in groups of four.
+    steps.codeNotRow = await (async () => {
+      const seen = {};
+      for (const kind of ['dob', 'phone', 'card']) {
+        await browser.agent('open', { url: rowAt(kind) }, byAssistant);
+        seen[kind] = (await browser.agent('codebox', {}, handedOver)).status;
+      }
+      return Object.values(seen).every(status => status === 'no-field') || JSON.stringify(seen);
+    })().catch(error => String(error.message || error));
     // A two-step sign-in: the user name, Next, then the password and Sign in.
     vault.save({ site: 'localhost', username: 'two@example.com', password: 'Tw0-step!' });
     const local = `http://localhost:${site.address().port}`;
@@ -4283,6 +4499,8 @@ const SMOKE_REQUIRED = {
     'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
     'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
+    'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',
+    'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail', 'codeNotOtherCode', 'codeHintNotFirst', 'codeHintByMail',
   ],
   lists: [
     'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap',
