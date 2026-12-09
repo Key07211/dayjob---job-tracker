@@ -4329,19 +4329,31 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         }
         steps.skillsEnglish = english;
 
-        // Left alone, nothing on the page moves: no animation of the page advances, and no row shifts. An animation
-        // counts as moving when its time goes on between two looks; one that never started (a transition left pending
-        // while the hidden smoke window draws no frames, seen in the cloud) moves nothing.
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        const sample = "JSON.stringify(document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.skills-page')?.contains(item.effect?.target)).map(item => [item.id || '', item.effect.target.dataset?.pick || item.effect.target.getAttribute?.('class') || '', item.animationName || item.transitionProperty || '', item.startTime === null ? null : item.currentTime]))";
-        const before = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
+        // Left alone, nothing on the page moves. First the page settles: the language switch above plays the page's
+        // entrance again (the title types in, the rest rises 12 px), and the hidden smoke window may draw no frames
+        // for a while, so those animations can sit pending; Dayjob is asked to draw (invalidate) until none of the
+        // page's animations is pending or running, for at most 8 s. Then, over two looks 600 ms apart, no animation
+        // advances or repeats without end, and no row shifts. One that stays pending (a picker's transition left
+        // over from a choice, seen in the cloud with the timeline standing still) moves nothing.
+        const sample = "JSON.stringify(document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.skills-page')?.contains(item.effect?.target)).map(item => [item.effect.target.dataset?.pick || item.effect.target.getAttribute?.('class') || item.effect.target.tagName, item.animationName || item.transitionProperty || '', item.startTime === null ? null : item.currentTime, item.effect?.getComputedTiming?.().iterations === Infinity]))";
+        const settleBy = Date.now() + 8000;
+        let settling = [];
+        while (Date.now() < settleBy) {
+          window.webContents.invalidate();
+          settling = JSON.parse(await ui(sample));
+          if (!settling.length) break;
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const rows = "JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))";
+        const before = await ui(rows);
         const first = JSON.parse(await ui(sample));
         await new Promise(resolve => setTimeout(resolve, 600));
-        const after = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
+        const after = await ui(rows);
         const second = JSON.parse(await ui(sample));
-        const moving = second.filter(([, target, property, time]) => time !== null && !first.some(([, was, wasProperty, wasTime]) => was === target && wasProperty === property && wasTime === time));
+        const moving = second.filter(([target, property, time, endless]) => endless || (time !== null && !first.some(([was, wasProperty, wasTime]) => was === target && wasProperty === property && wasTime === time)));
         steps.skillsStill = moving.length === 0 && before === after && before.length > 2
-          || JSON.stringify({ moving: moving.slice(0, 6), same: before === after, pending: second.filter(item => item[3] === null).length });
+          || JSON.stringify({ moving: moving.slice(0, 6), same: before === after, settling: settling.slice(0, 4), pending: second.filter(item => item[2] === null).length });
 
         // Read by the model (the stand-in above): with the setting off, choosing it as the source sends nothing, not
         // even for a posting scored meanwhile; the count and the cost come before anything is read, and cancel sends

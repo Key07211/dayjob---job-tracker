@@ -259,6 +259,8 @@ export const SKILL_SCORES = [0, 65, 85];
 export const SKILL_LINES = [3, 5, 10];
 // The most entries the user can add, merge or hide (each list).
 export const MAX_SKILL_WORDS = 300;
+// From this many postings read by the model, names it alone gave that one posting names are summed, not listed.
+export const MODEL_SINGLES_FROM = 20;
 const DAY = 864e5;
 const hashOf = text => {
   let hash = 2166136261;
@@ -386,14 +388,19 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     const inResume = named && { has: id => (id.startsWith('model:') ? plainResume.includes(` ${id.slice(6).replace(/[^\p{L}\p{N}+#]+/gu, ' ')} `) : named.has(id)) };
     const entryOf = new Map(list.entries.map(entry => [entry.id, entry]));
     for (const [id, name] of model?.names || []) entryOf.set(id, { id, name, group: 'other', fromModel: true });
-    const skills = [...tally].filter(([id]) => entryOf.has(id) && !list.hidden.has(id)).map(([id, item]) => ({
+    const everySkill = [...tally].filter(([id]) => entryOf.has(id) && !list.hidden.has(id)).map(([id, item]) => ({
       id, name: entryOf.get(id).name, group: entryOf.get(id).group, count: item.count, share: percent(item.count, size),
       preferredOnly: item.preferred, ...(inResume ? { inResume: inResume.has(id) } : {}),
       ...(entryOf.get(id).learned ? { learned: true } : {}), ...(entryOf.get(id).added ? { added: true } : {}), ...(entryOf.get(id).fromModel ? { fromModel: true } : {}),
     })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    // A reading can bring 40 names: from 20 read postings on, a name only the model gave and only one posting names
+    // is summed in one line, not listed.
+    const single = skill => model && size >= MODEL_SINGLES_FROM && skill.fromModel && skill.count < 2;
+    const skills = everySkill.filter(skill => !single(skill));
+    const singles = everySkill.length - skills.length;
     const blocks = (map, order) => order.filter(id => map.has(id)).map(id => ({ id, count: map.get(id), share: percent(map.get(id), size) }));
     return {
-      size, leftOut: short, skills, ...(model ? { modelRead: { read: counted.length, total: all.length } } : {}),
+      size, leftOut: short, skills, ...(model ? { modelRead: { read: counted.length, total: all.length }, modelSingles: singles } : {}),
       requirements: {
         degree: blocks(degree, ['bachelor', 'master', 'phd', 'none']),
         years: blocks(years, [...YEAR_BANDS, 'none']),
@@ -433,11 +440,23 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
         added: (saved.added || []).map(item => ({ id: addedId(item.name), name: item.name, aliases: item.aliases || [] })),
         merged: saved.merged || [],
         hidden: [...list.hidden].map(id => ({ id, name: list.entries.find(entry => entry.id === id)?.name || model?.names.get(id) || id.replace(/^model:/, '') })),
-        fromModel: model ? [...model.names].filter(([id]) => !list.hidden.has(id)).map(([id, name]) => ({ id, name })) : [],
+        ...modelWords(model, list),
         learned: list.entries.filter(entry => entry.learned).map(entry => ({ id: entry.id, name: entry.name })),
         entries: list.entries.filter(entry => !entry.learned).map(entry => ({ id: entry.id, name: entry.name, group: entry.group })),
       },
     };
+  }
+
+  // Names only the model gave, for the word list: with 20 read postings or more, those named by one posting only are
+  // summed (fromModelSingles), not listed.
+  function modelWords(model, list) {
+    if (!model) return { fromModel: [], fromModelSingles: 0 };
+    const postingsOfName = new Map();
+    for (const reading of model.mapped.values()) for (const id of reading.skills.keys()) if (id.startsWith('model:')) postingsOfName.set(id, (postingsOfName.get(id) || 0) + 1);
+    const names = [...model.names].filter(([id]) => !list.hidden.has(id));
+    const many = model.mapped.size >= MODEL_SINGLES_FROM;
+    const listed = names.filter(([id]) => !many || (postingsOfName.get(id) || 0) >= 2);
+    return { fromModel: listed.map(([id, name]) => ({ id, name })), fromModelSingles: names.length - listed.length };
   }
 
   // GET /api/skills/:id/postings: the postings of the group that name one skill.
@@ -459,10 +478,16 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
   }
 
   // The home card: the five most asked skills of the postings of the resume the page opens on.
+  // It counts by the word list unless the model is the source and has read at least half of that resume's postings.
   function top({ count = 5 } = {}) {
-    const result = report({});
-    const first = result.groups[0];
-    return { resume: first.id, name: first.name, size: first.size, skills: first.skills.slice(0, count).map(({ id, name, share, count: n }) => ({ id, name, share, count: n })) };
+    let first = null;
+    if (words().saved.source === 'model') {
+      const byModel = report({ source: 'model' }).groups[0];
+      if (byModel.modelRead.total && byModel.modelRead.read * 2 >= byModel.modelRead.total) first = byModel;
+    }
+    first ||= report({ source: 'words' }).groups[0];
+    return { resume: first.id, name: first.name, size: first.size, skills: first.skills.slice(0, count).map(({ id, name, share, count: n }) => ({ id, name, share, count: n })),
+      ...(first.modelRead ? { modelRead: first.modelRead } : {}) };
   }
 
   return { report, postings, top, unread, forget: () => readings.clear() };

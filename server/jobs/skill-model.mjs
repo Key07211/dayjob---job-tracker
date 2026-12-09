@@ -80,9 +80,12 @@ export function readModel(ai, helper) {
 // and the dollars are only a reference).
 export function estimate(lengths, { provider, model }) {
   const overhead = SKILL_SYSTEM.length + JSON.stringify(SKILL_SCHEMA).length + skillPrompt('').length;
-  const inputTokens = lengths.reduce((sum, chars) => sum + Math.ceil((overhead + Math.min(chars, MAX_DESCRIPTION)) / 4), 0);
+  // Each posting is a request of its own, priced on its own (a sum over a long-request line is no request's price).
+  const each = lengths.map(chars => Math.ceil((overhead + Math.min(chars, MAX_DESCRIPTION)) / 4));
+  const inputTokens = each.reduce((sum, tokens) => sum + tokens, 0);
   const outputTokens = lengths.length * OUTPUT_TOKENS;
-  const usd = lengths.length ? costOf(model, { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 }) : 0;
+  const prices = each.map(tokens => costOf(model, { inputTokens: tokens, outputTokens: OUTPUT_TOKENS, cacheReadTokens: 0, cacheWriteTokens: 0 }));
+  const usd = prices.some(price => price === null) ? null : prices.reduce((sum, price) => sum + price, 0);
   return { count: lengths.length, inputTokens, outputTokens, usd: usd === null ? null : Math.round(usd * 10000) / 10000, model, provider, metered: METERED.includes(provider) };
 }
 

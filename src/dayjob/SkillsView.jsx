@@ -258,6 +258,7 @@ function Words({ words, onSave, saving }) {
         ) : null}
         {tidy(words.learned, t('学到的', 'Learned'))}
         {tidy(fromModel, t('模型读出、词表里没有的', 'Found by the model, not in the list'))}
+        {words.fromModelSingles ? <p className="hint" data-word-singles={words.fromModelSingles}>{t(`其余 ${words.fromModelSingles} 个只在一个岗位里出现`, `${words.fromModelSingles} more in a single posting each`)}</p> : null}
         {words.merged.length ? (
           <div><h4>{t('合并过的', 'Merged')}</h4>
             <ul className="word-chips">{words.merged.map(item => (
@@ -288,12 +289,14 @@ const STOPPED = {
   error: ['出错停下了', 'Stopped by an error'],
 };
 const tokens = value => (value >= 10000 ? `${Math.round(value / 1000)}k` : String(value));
-const dollars = value => (value === null || value === undefined ? '' : value < 0.01 ? '< $0.01' : `$${value.toFixed(2)}`);
+const dollars = value => (value === null || value === undefined ? '' : `$${value.toFixed(2)}`);
 
 // What reading costs, in one line: tokens, and dollars where a price is known (a reference only on a subscription).
 function costLine(estimate, t) {
   const usd = dollars(estimate.usd);
-  const money = !usd ? '' : estimate.metered ? t(`，约 ${usd}`, `, about ${usd}`) : t(`（按 API 价约 ${usd}，用订阅额度时只作参考）`, ` (about ${usd} at API prices; a reference only on a subscription)`);
+  const tiny = estimate.usd !== null && estimate.usd !== undefined && estimate.usd < 0.01;
+  const amount = tiny ? t('不到 $0.01', 'under $0.01') : t(`约 ${usd}`, `about ${usd}`);
+  const money = !usd ? '' : estimate.metered ? t(`，${amount}`, `, ${amount}`) : t(`（按 API 价${amount}，用订阅额度时只作参考）`, ` (${amount} at API prices; a reference only on a subscription)`);
   return t(`约 ${tokens(estimate.inputTokens)} 输入 + ${tokens(estimate.outputTokens)} 输出 tokens${money}`, `about ${tokens(estimate.inputTokens)} input + ${tokens(estimate.outputTokens)} output tokens${money}`);
 }
 
@@ -562,9 +565,10 @@ export function SkillsView({ boot, dataVersion, setView, reload = null, browser 
                     <section className="home-card skill-band" data-band="rare">
                       <Fold name="skills-rare" title={t(`更多技能 (${bands.rare.length})`, `More skills (${bands.rare.length})`)} summary={[`低于 ${line}%`, `under ${line}%`]}>
                         <SkillRows skills={bands.rare} order={order} asTable={asTable} picked={picked?.id} onPick={pickSkill} />
+                        {one.modelSingles ? <p className="hint" data-singles={one.modelSingles}>{t(`其余 ${one.modelSingles} 个只在一个岗位里出现（模型读出、词表里没有）`, `${one.modelSingles} more in a single posting each (found by the model, not in the list)`)}</p> : null}
                       </Fold>
                     </section>
-                  ) : null}
+                  ) : one.modelSingles ? <p className="hint" data-singles={one.modelSingles}>{t(`其余 ${one.modelSingles} 个只在一个岗位里出现（模型读出、词表里没有）`, `${one.modelSingles} more in a single posting each (found by the model, not in the list)`)}</p> : null}
                 </>
               ) : compareRows ? (
                 <>
@@ -608,7 +612,9 @@ export function SkillsCard({ version, onOpen }) {
   return (
     <section className="home-card skills-card" role="button" tabIndex={0} onClick={onOpen} aria-label={t('打开技能需求', 'Open Skills in demand')}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(); } }}>
-      <header><h2>{t('技能需求', 'Skills in demand')}<span>{top?.size ? t(`${top.name || '全部岗位'} · ${top.size} 个岗位`, `${top.name || 'All postings'} · ${top.size} ${top.size === 1 ? 'posting' : 'postings'}`) : ''}</span></h2></header>
+      <header><h2>{t('技能需求', 'Skills in demand')}<span>{!top?.size ? '' : top.modelRead
+        ? t(`${top.name || '全部岗位'} · 模型已读 ${top.modelRead.read} / ${top.modelRead.total}`, `${top.name || 'All postings'} · read by the model: ${top.modelRead.read} of ${top.modelRead.total}`)
+        : t(`${top.name || '全部岗位'} · ${top.size} 个岗位`, `${top.name || 'All postings'} · ${top.size} ${top.size === 1 ? 'posting' : 'postings'}`)}</span></h2></header>
       {!top ? <span className="hint">…</span> : !top.skills.length ? (
         <span className="hint">{t('有了带职位描述的岗位后，这里显示它们最常要求的技能。', 'Once postings with descriptions come in, the skills they ask for most show here.')}</span>
       ) : (

@@ -86,6 +86,13 @@ test('K11: the model and the estimate', () => {
   assert.equal(estimate([4000], { provider: 'claude-cli', model: 'claude-haiku-5-5' }).metered, false);
   assert.equal(estimate([], { provider: 'claude-cli', model: 'claude-haiku-5-5' }).usd, 0);
   assert.equal(estimate([100000], { provider: 'claude-cli', model: 'x' }).usd, null, 'no price, no dollars');
+  // Review M1: each posting is priced as its own request, so many postings never take the long-request price.
+  const many = estimate(Array(1378).fill(6000), { provider: 'anthropic-api', model: 'claude-haiku-5-5' });
+  const single = estimate([6000], { provider: 'anthropic-api', model: 'claude-haiku-5-5' });
+  assert.ok(many.inputTokens > 100000);
+  const each = costOf('claude-haiku-5-5', { inputTokens: single.inputTokens, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  assert.equal(many.usd, Math.round(each * 1378 * 10000) / 10000);
+  assert.ok(many.usd < 0.7, `${many.usd}`);
 });
 
 test('K11: a run reads only unread postings, stops and goes on; failures are skipped, counted and tried again', async () => {
@@ -163,6 +170,39 @@ test('K11: names map onto the word list; the shares count only the postings the 
   // The saved source is the default.
   repo.updateSettings({ skills: { ...repo.getSettings().skills, source: 'model' } });
   assert.equal(skills.report({ resumes: [da.id] }).source, 'model');
+});
+
+test('K11 (review M2, M3): names only the model gave and one posting names are summed from 20 read postings; the home card', async () => {
+  const { repo, add, reader, skills, da } = world();
+  turnOn(repo);
+  const ids = [];
+  for (let index = 0; index < 19; index += 1) ids.push(add('SQL', `Rare tool ${index}`, 'Excel'));
+  ids.push(add('SQL', 'Quantexa', 'Excel'), add('SQL', 'Quantexa', 'Excel'));
+  // Fewer than 20 read: every name is listed.
+  reader.start(ids.slice(0, 10));
+  await reader.settled();
+  let group = skills.report({ resumes: [da.id], source: 'model' }).groups[0];
+  assert.equal(group.skills.filter(skill => skill.fromModel).length, 10);
+  assert.equal(group.modelSingles, 0);
+  // The home card counts by the word list while the model has read under half, and says nothing of the model.
+  repo.updateSettings({ skills: { ...repo.getSettings().skills, source: 'model' } });
+  assert.equal(skills.top().modelRead, undefined);
+  assert.equal(skills.top().size, 21);
+  reader.start(ids.slice(10));
+  await reader.settled();
+  const report = skills.report({ resumes: [da.id], source: 'model' });
+  group = report.groups[0];
+  assert.deepEqual(group.skills.filter(skill => skill.fromModel).map(skill => skill.id), ['model:quantexa']);
+  assert.equal(group.modelSingles, 19);
+  assert.deepEqual(report.words.fromModel.map(word => word.id), ['model:quantexa']);
+  assert.equal(report.words.fromModelSingles, 19);
+  // At least half read: the card counts by the model and says so.
+  const top = skills.top();
+  assert.deepEqual(top.modelRead, { read: 21, total: 21 });
+  assert.deepEqual(top.skills.slice(0, 2).map(skill => [skill.id, skill.share]), [['excel', 100], ['sql', 100]]);
+  // The word list as the source: the card is as before.
+  repo.updateSettings({ skills: { ...repo.getSettings().skills, source: 'words' } });
+  assert.equal(skills.top().modelRead, undefined);
 });
 
 test('K11: a newly scored posting is read once, only while the setting is on; no resume text in any request', async () => {
