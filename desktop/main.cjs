@@ -1599,6 +1599,13 @@ const CODE_ROW_PAGE = kind => {
 <p>I verify that the information above is true and complete.</p><button type="button">Save</button></form></body></html>`;
   if (kind === 'verifymail') return `${head('Create your account')}<form><p><label>Email address <input type="email" name="email"></label></p>
 <p><label>Verify email address <input type="text" name="email2"></label></p><p><label>First name <input name="first"></label></p><button type="button">Create account</button></form></body></html>`;
+  if (kind === 'hourstable') return `${head('Your availability')}<form><p><label>First name <input name="first"></label></p><p>Please verify the hours you can work each day.</p>
+<table><tr>${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => `<th>${day}</th>`).join('')}</tr><tr>${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => `<td><input type="number" name="t${day}"></td>`).join('')}</tr></table>
+<button type="button">Save</button></form></body></html>`;
+  if (kind === 'jobcode') return `${head('Application')}<form><p><label>First name <input name="first"></label></p><p><label>Job code <input type="text" name="jobcode"></label></p>
+<p>I verify that the information above is true.</p><button type="button">Send</button></form></body></html>`;
+  if (kind === 'onemail') return `${head('Check your inbox')}<p>We sent a message to your email address.</p><form><p><label>Enter the code we sent to your email <input type="text" name="mailcode"></label></p>
+<button type="button">Continue</button></form></body></html>`;
   if (kind === 'emailcode') return `${head('Create your account')}<form><p>We sent a message to your email address.</p>
 <p><label>Email verification code <input type="text" name="mailcode"></label></p><button type="button">Continue</button></form></body></html>`;
   const cell = (label, more = '') => `<div class="cell"><div><span><input ${more} aria-label="${label}"></span></div></div>`;
@@ -1607,7 +1614,7 @@ const CODE_ROW_PAGE = kind => {
       : kind === 'card' ? [1, 2, 3, 4].map(index => cell(`Card number, group ${index} of 4`, 'maxlength="4" inputmode="numeric" class="wide"'))
         : ['inplace', 'away', 'upper'].includes(kind) ? [1, 2, 3, 4, 5, 6].map(() => `<div class="cell"><div><span><input maxlength="1"></span></div></div>`)
           : [1, 2, 3, 4, 5, 6].map(index => cell(`Verification code digit ${index} of 6`, kind === 'deep' ? 'maxlength="1" inputmode="numeric"' : 'inputmode="numeric"'));
-  const said = kind === 'deep' ? 'Press Send and we will write to your email address.' : 'We sent a message to your email address. Type what it says below.';
+  const said = kind === 'deep' ? 'Press Send and we will write to your email address.' : 'Enter the code we sent to your email address.';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Verify your email · Smoke Co</title><style>
 body{font:16px sans-serif}.cell{display:inline-block;margin-right:8px}input{width:40px;height:44px;font-size:22px;padding:0;text-align:center}input.wide{width:72px}</style></head>
 <body><h1>Verify your email</h1><p id="said">${said}</p>${kind === 'deep' ? '<button type="button" id="send">Send</button>' : ''}
@@ -3048,6 +3055,32 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const seen = { hours, mon: await typeInto('hours', /^Mon/, '8'), again: await typeInto('verifymail', /^Verify email address/, 'smoke@example.com'), code: await typeInto('emailcode', /Email verification code/, '123456') };
       return seen.hours === 'no-field' && seen.mon === 'typed' && seen.again === 'typed' && seen.code === '409' || JSON.stringify(seen);
     })().catch(error => String(error.message || error));
+    // A table of hours under "Please verify the hours ..." and a "Job code" box in a form that says "I verify that ..."
+    // are no code: no box for one, and Claude types in them. One box "Enter the code we sent to your email" is one.
+    steps.codeNotRowTable = await (async () => {
+      await browser.agent('open', { url: rowAt('hourstable') }, byAssistant);
+      const found = (await browser.agent('codebox', {}, handedOver)).status;
+      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /textbox|spinbutton/.test(item.role || '') && !/First name/.test(item.name || ''));
+      const typed = await browser.agent('type', { ref: field?.ref, text: '8' }, byAssistant).then(() => 'typed', error => String(error.status));
+      return found === 'no-field' && typed === 'typed' || JSON.stringify({ found, typed, field: field ? { role: field.role, name: field.name } : null });
+    })().catch(error => String(error.message || error));
+    steps.codeNotCodeBox = await (async () => {
+      await browser.agent('open', { url: rowAt('jobcode') }, byAssistant);
+      const found = (await browser.agent('codebox', {}, handedOver)).status;
+      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Job code/.test(item.name || ''));
+      const typed = await browser.agent('type', { ref: field?.ref, text: 'DS-204' }, byAssistant).then(() => 'typed', error => String(error.status));
+      return found === 'no-field' && typed === 'typed' || JSON.stringify({ found, typed });
+    })().catch(error => String(error.message || error));
+    steps.codeOneByMail = await (async () => {
+      await browser.agent('open', { url: rowAt('onemail') }, byAssistant);
+      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Enter the code/.test(item.name || ''));
+      const refused = await browser.agent('type', { ref: field?.ref, text: '1' }, byAssistant).then(() => 'typed', error => String(error.status));
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '730942' }, handedOver);
+      const held = await pageAt(rowAt('onemail')).executeJavaScript("document.querySelector('input[name=mailcode]').value");
+      return refused === '409' && found.status === 'field' && found.boxes === 1 && filled.status === 'filled' && held === '730942'
+        || JSON.stringify({ refused, found: found.status, filled: filled.status, held: held.length });
+    })().catch(error => String(error.message || error));
     // Rows of boxes that are not a code: a date of birth, a phone number, a card number in groups of four.
     steps.codeNotRow = await (async () => {
       const seen = {};
@@ -4430,6 +4463,7 @@ const SMOKE_REQUIRED = {
     'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
     'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',
+    'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail',
   ],
   lists: [
     'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap',

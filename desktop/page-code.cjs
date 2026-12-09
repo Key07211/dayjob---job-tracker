@@ -17,6 +17,11 @@ function installCode() {
   // One box whose own words say it is for something else (an address, a password, a name, a phone number), unless
   // they also say code ("Email verification code").
   const ONE_OTHER = /e-?mail|password|\bname\b|phone|mobile|address|street|\bcity\b|邮箱|密码|姓名|名字|电话|手机|地址/i;
+  // Words near a box or a row that say a code was sent or is to be verified. Unlike CODE_ABOUT (the page as a whole),
+  // a bare "verify" does not count here: "Please verify the hours ...", "I verify that the above is true".
+  const SENT_NEAR = /verification|verify (your|it'?s you|it is you|this|that it'?s)|one[- ]?time|confirm your|we('ve| have)? (just )?(sent|e-?mailed)|sent (you )?(a|an|the)|check your (e-?mail|inbox)|enter the code|验证码|已发送|发送到|查收/i;
+  // Near words that say a code: a word that says it for sure, or "code" with words about sending or verifying it.
+  const saysCode = words => CODE_SURE.test(words) || (CODE_PLAIN.test(words) && SENT_NEAR.test(words));
   const BY_MAIL = /e-?mail|inbox|邮箱|邮件/i;
   const BY_OTHER = /\bsms\b|text message|texted|\bphone\b|\bmobile\b|authenticator|auth\w* app|短信|手机|验证器/i;
   // A box of a row says what else it is for: a date, a phone number, a card. Its own words only (the page around
@@ -79,20 +84,23 @@ function installCode() {
     if (!run.every(madeForOne)) return false;
     if (run.some(box => ROW_OTHER.test(`${box.said || ''} ${box.keys || ''}`))) return false;
     if (new Set(run.map(plain).filter(Boolean)).size > 1) return false;
+    // Boxes that say "code" themselves are a code's; boxes that say nothing of one need near words that say code
+    // ("verify" alone is never enough).
     const own = run.map(box => box.said || '').join(' ');
-    if (CODE_SURE.test(own) || CODE_ABOUT.test(own)) return true;
-    const words = wordsOf(aroundWords);
-    return CODE_SURE.test(words) || CODE_ABOUT.test(words);
+    if (CODE_SURE.test(own) || CODE_PLAIN.test(own)) return true;
+    return saysCode(`${own} ${wordsOf(aroundWords)}`);
   }
   // Whether a box (not one of a row) is the one box for a code. box.code: its autocomplete says one-time-code;
   // box.email: a box for an email address.
   function oneBox(box, aroundWords = '') {
     if (box.email || madeForOne(box)) return false;
     const says = `${box.keys || ''} ${box.said || ''}`;
-    if (ONE_OTHER.test(box.said || '') && !CODE_SURE.test(box.said || '')) return false;
+    // A one-time-code hint always counts here (browser-page.cjs sets it aside for "secret").
     if (box.code) return true;
+    if (ONE_OTHER.test(box.said || '') && !CODE_SURE.test(box.said || '') && !CODE_PLAIN.test(box.said || '')) return false;
     if (CODE_OTHER.test(says)) return false;
-    return CODE_SURE.test(says) || (CODE_PLAIN.test(says) && CODE_ABOUT.test(wordsOf(aroundWords)));
+    // "Code" or "PIN" alone needs near words about sending or verifying it (aroundWords: see nearWords).
+    return CODE_SURE.test(says) || (CODE_PLAIN.test(says) && SENT_NEAR.test(`${box.said || ''} ${wordsOf(aroundWords)}`));
   }
 
   // ---------- on the page ----------
@@ -129,6 +137,7 @@ function installCode() {
   // the row ("I verify that the above is true" under a table of boxes) or elsewhere in the form do not count.
   const QUIET = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/;
   const textOf = node => (QUIET.test(node.tagName || '') ? '' : clean(node.innerText ?? node.textContent, 300));
+  const nearOf = (input, upOf) => nearWords(upOf(input) || input, upOf);
   function nearWords(holder, upOf) {
     const parts = [textOf(holder)];
     let size = parts[0].length;
@@ -141,9 +150,9 @@ function installCode() {
     return parts.join(' ');
   }
   // The code's box or row on the page, or null. inputs: the boxes a code could be typed in, in the page's order
-  // (usable ones only); around(box): the words of the part of the page it is in; upOf: the box around a node,
-  // through shadow roots; usable(field): whether a field is there to be typed in.
-  function find(inputs, { around, upOf, usable }) {
+  // (usable ones only); upOf: the box around a node, through shadow roots; usable(field): whether a field is there
+  // to be typed in; hints: false sets one-time-code hints aside (browser-page.cjs, for "secret").
+  function find(inputs, { upOf, usable, hints = true }) {
     const described = inputs.map(input => ({ input, ...describe(input) }));
     const byDocument = new Map();
     for (const box of described) {
@@ -158,13 +167,14 @@ function installCode() {
       const holder = holderOf(boxes, upOf);
       if (alone(holder, boxes, usable) && rowOf(run, () => nearWords(holder, upOf))) return { kind: 'row', boxes };
     }
-    // One of several alike on a line is never the one box. around(box) is asked only of a box that says "code".
+    // One of several alike on a line is never the one box. The words near a box are asked only of one that says
+    // "code" (around, the words of its whole form, is not used for this: see nearWords).
     const inRows = new Set(runs.filter(run => run.length >= 3).flat().map(box => box.input));
-    const one = described.find(box => !inRows.has(box.input) && oneBox(box, () => around(box.input)));
+    const one = described.find(box => !inRows.has(box.input) && oneBox(hints ? box : { ...box, code: false }, () => nearOf(box.input, upOf)));
     return one ? { kind: 'one', boxes: [one.input] } : null;
   }
 
-  return { CODE_SURE, CODE_PLAIN, CODE_OTHER, CODE_ABOUT, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, find };
+  return { CODE_SURE, CODE_PLAIN, CODE_OTHER, CODE_ABOUT, SENT_NEAR, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, nearOf, find };
 }
 
 module.exports = { installCode, CODE_SOURCE: installCode.toString() };

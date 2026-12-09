@@ -296,7 +296,7 @@ function installLogin(makeHidden, makeShadow, makeCode) {
   function codeBoxes() {
     const inputs = roots().flatMap(root => [...root.querySelectorAll('input')])
       .filter(input => usable(input) && (CODE_TYPES.includes(input.type) || (input.type === 'password' && (/one-time-code/.test(input.autocomplete || '') || input.maxLength === 1))));
-    return codes.find(inputs, { around, upOf, usable });
+    return codes.find(inputs, { upOf, usable });
   }
   // Whether the page says a code was sent (its words), though no box for it may be on show yet. It reads the first
   // 3000 characters of the page, so a long form that says "verify" somewhere makes codebox wait its few seconds

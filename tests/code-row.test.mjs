@@ -94,7 +94,7 @@ test('the browser types a code key by key, reads it back, and calls a code box s
   assert.ok(pageScript.PAGE_SOURCE.includes('function rowOf('));
   assert.match(loginModule.loginScript('codeHold', { length: 6, digits: true }), /function rowOf\(/);
   assert.match(source('browser-page.cjs'), /return codeBox\(element\);/);
-  assert.match(source('browser-page.cjs'), /codes\.oneBox\(\{ \.\.\.codes\.describe\(box\), code: false \}/);
+  assert.match(source('browser-page.cjs'), /codes\.find\(inputs, \{ upOf, usable, hints: false \}\)/);
   // The tool says not-taken in both languages.
   const tools = readFileSync(new URL('../server/assistant/tools.mjs', import.meta.url), 'utf8');
   assert.match(tools, /'not-taken': \[/);
@@ -116,7 +116,8 @@ test('boxes that each name something else, and boxes that say what else they are
   const wide = more => box(0, { width: 300, chars: 30, ...more });
   for (const said of ['Verify email address', 'Confirm email', 'Verify your password', 'Verify phone number', 'Verification'])
     assert.equal(oneBox(wide({ said }), VERIFY), false, said);
-  assert.equal(oneBox(wide({ said: 'Verify email address', code: true }), VERIFY), false);
+  // A one-time-code hint always counts for the box Dayjob types the code in (not for "secret": see browser-page.cjs).
+  assert.equal(oneBox(wide({ said: 'Enter the code we sent to your email', code: true }), ''), true);
   for (const said of ['Email verification code', 'Verification code', 'One-time passcode', 'Security code', '邮箱验证码'])
     assert.equal(oneBox(wide({ said, code: false }), ''), true, said);
   // The words around are asked for only when a box says no more than "code".
@@ -142,4 +143,21 @@ test('a page that moves on by itself is told apart from one that did not keep th
   const tools = readFileSync(new URL('../server/assistant/tools.mjs', import.meta.url), 'utf8');
   assert.match(tools, /'went-on': \[/);
   assert.match(tools, /'not-cleared': \[/);
+});
+
+test('near words must say code; "verify" alone, or words elsewhere in the form, are not enough', () => {
+  // A table of hours: narrow boxes with no words of their own, after "Please verify the hours ...".
+  assert.ok(!isRow(row(7, () => ({ width: 28, chars: 2.5 })), 'Please verify the hours you can work each day. Mon Tue Wed Thu Fri Sat Sun'));
+  assert.ok(!isRow(row(6), 'We sent a message to your email address.'));
+  assert.ok(isRow(row(6), 'Enter the code we sent to your email address.'));
+  assert.ok(isRow(row(6), 'Enter your verification code'));
+  assert.ok(isRow(row(6, index => ({ said: `Code digit ${index + 1}` })), ''));
+  const wide = more => box(0, { width: 300, chars: 30, ...more });
+  // "Job code" with "I verify that ..." near it is no code box; "Code" after "Enter the code we sent" is one.
+  assert.equal(oneBox(wide({ said: 'Job code' }), 'I verify that the information above is true.'), false);
+  assert.equal(oneBox(wide({ said: 'Code' }), 'Enter the code we sent to your email.'), true);
+  assert.equal(oneBox(wide({ said: 'PIN' }), 'Please verify the hours you can work.'), false);
+  // A box whose own words say email and code is the code's; "Verify email address" stays out.
+  assert.equal(oneBox(wide({ said: 'Enter the code we sent to your email' }), 'We sent a message to your email address.'), true);
+  assert.equal(oneBox(wide({ said: 'Verify email address' }), 'We sent a message to your email address.'), false);
 });

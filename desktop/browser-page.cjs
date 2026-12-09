@@ -266,16 +266,11 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     if (!codeSeen || performance.now() - codeSeen.at > 300) {
       const usable = field => field.isConnected && !field.disabled && !field.readOnly && shown(field);
       const inputs = roots().found.flatMap(root => [...root.querySelectorAll('input')]).filter(input => CODE_TYPES.includes(input.type) && usable(input));
-      const around = box => {
-        const scope = box.form || box.closest('[role="dialog"], [role="form"], section, main') || box.ownerDocument.body;
-        return clean(`${scope?.innerText || ''} ${box.ownerDocument.querySelector('h1')?.innerText || ''} ${box.ownerDocument.title}`, 1500);
-      };
+      // One box counts by what it says, not by its hint (hints: false): a site that marks an ordinary box
+      // one-time-code (seen on application forms) leaves it a box Claude can type in.
       let found = null;
-      try { found = codes.find(inputs, { around, upOf, usable }); } catch { /* read as an ordinary field */ }
-      // One box counts by what it says, not by its hint alone: a site that marks an ordinary box one-time-code
-      // (seen on application forms) leaves it a box Claude can type in.
-      const real = found?.kind === 'one' ? found.boxes.filter(box => codes.oneBox({ ...codes.describe(box), code: false }, () => around(box))) : found?.boxes || [];
-      codeSeen = { at: performance.now(), boxes: new Set(real) };
+      try { found = codes.find(inputs, { upOf, usable, hints: false }); } catch { /* read as an ordinary field */ }
+      codeSeen = { at: performance.now(), boxes: new Set(found?.boxes || []) };
     }
     return codeSeen.boxes.has(element);
   }
