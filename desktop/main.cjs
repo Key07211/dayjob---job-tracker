@@ -1819,6 +1819,11 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         return void response.end(page('Check your email', '<p>We sent a 6-digit verification code to your email.</p><form><label>Verification code <input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></label><button type="button">Verify</button></form>'));
       }
       if (url.pathname === '/ml/verify') return void response.end(page('Email confirmed', '<p>Your email is confirmed. Continue your application.</p>'));
+      if (url.pathname === '/ml/stay') {
+        const back = `/ml/stay2?tok=${encodeURIComponent(url.searchParams.get('tok') || '')}`;
+        return void response.end(page('Email confirmed', `<p>Your email is confirmed.</p><script>setTimeout(() => history.replaceState(null, '', ${JSON.stringify(back)}), 700);</script>`));
+      }
+      if (url.pathname.startsWith('/ml/v/')) return void response.end(page('Email confirmed', '<p>Your email is confirmed. Continue your application.</p>'));
       if (url.pathname === '/ml/script') return void response.end(`<!doctype html><title>One moment</title><script>location.replace(${JSON.stringify(url.searchParams.get('to') || '/')});</script><p>One moment</p>`);
       return void response.end(page('Somewhere else', '<p>Another site.</p>'));
     }
@@ -2949,7 +2954,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     const trackerHits = mailLinkHits.filter(hit => hit.host === 'mtrack.localhost');
     steps.mailLinkTracked = trackerHits.length === 2 && trackerHits.every(hit => hit.cookie === '') && verifyHits().length === 1 && verifyHits()[0].search === `?token=${mlToken}`
       && smokeLinkAsked.length === 2 && smokeLinkAsked.every(item => item.host === 'mtrack.localhost' && item.redirect === 'manual' && item.credentials === 'omit' && item.referrerPolicy === 'no-referrer'
-      && item.cache === 'no-store' && Object.keys(item.headers).every(name => name.toLowerCase() === 'accept'));
+      && item.cache === 'no-store' && Object.keys(item.headers).map(name => name.toLowerCase()).sort().join() === 'accept,user-agent'
+      && /^Mozilla\//.test(item.headers['User-Agent']) && !/Electron|Dayjob/i.test(item.headers['User-Agent']));
     steps.mailLinkOpened = linkOpened.status === 'opened' && linkOpened.site === 'mlink.localhost' && linkOpened.page.url === `${mlAt}/ml/verify` && linkOpened.asking?.id === checkTab
       && browser.state().tabs.length === tabsBefore + 1 && browser.state().activeId === linkOpened.page.id && browser.state().tabs.some(tab => tab.id === checkTab)
       && Boolean(pageAt(mlVerify)) && (await browser.agent('linkopen', { url: mlVerify }, handedOver)).status === 'not-asked';
@@ -2959,6 +2965,25 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     const keptAnywhere = recordFiles(dataDir).filter(file => !/\.(db|sqlite)(-wal|-shm)?$/.test(file)).some(file => fs.readFileSync(file, 'latin1').includes(mlToken));
     steps.mailLinkHidden = linkRead.page.url === `${mlAt}/ml/verify` && /Your email is confirmed/.test(linkRead.text) && !JSON.stringify([linkOpened, linkRead, linkTabs]).includes(mlToken)
       && !keptAnywhere;
+    // The page the link led to puts the token back into its own address a moment later; and a token that is a short
+    // part of the path. Neither reaches a result, a read or the tab list, and no file keeps either.
+    const mlStayToken = 'Stay-27182818284';
+    await browser.agent('open', { url: `${mlAt}/ml/check` }, byAssistant);
+    await browser.agent('linkwait', {}, handedOver);
+    const stayOpened = await browser.agent('linkopen', { url: `${mlAt}/ml/stay?tok=${mlStayToken}` }, handedOver);
+    await until(() => Boolean(pageAt(`${mlAt}/ml/stay2?tok=${mlStayToken}`)), 3000);
+    const stayRead = await browser.agent('read', {}, byAssistant);
+    const stayTabs = await browser.agent('tabs', {}, byAssistant);
+    steps.mailLinkReplaced = stayOpened.status === 'opened' && Boolean(pageAt(`${mlAt}/ml/stay2?tok=${mlStayToken}`)) && stayRead.page.url === `${mlAt}/ml/stay2`
+      && !JSON.stringify([stayOpened, stayRead, stayTabs]).includes(mlStayToken);
+    await browser.agent('open', { url: `${mlAt}/ml/check` }, byAssistant);
+    await browser.agent('linkwait', {}, handedOver);
+    const shortOpened = await browser.agent('linkopen', { url: `${mlAt}/ml/v/ShortTk9q2` }, handedOver);
+    const shortRead = await browser.agent('read', {}, byAssistant);
+    const shortTabs = await browser.agent('tabs', {}, byAssistant);
+    const keptLater = recordFiles(dataDir).filter(file => !/\.(db|sqlite)(-wal|-shm)?$/.test(file)).some(file => /Stay-27182818284|ShortTk9q2/.test(fs.readFileSync(file, 'latin1')));
+    steps.mailLinkShortPath = shortOpened.status === 'opened' && shortOpened.page.url === `${mlAt}/ml/v/…` && shortRead.page.url === `${mlAt}/ml/v/…`
+      && !JSON.stringify([shortOpened, shortRead, shortTabs]).includes('ShortTk9q2') && !keptLater;
     const linkNotOffered = [];
     for (const action of ['linkwait', 'linkopen']) {
       linkNotOffered.push((await post(action, { url: mlVerify })).status, await browser.agent(action, { url: mlVerify }, {}).then(() => 200, error => error.status));
@@ -4598,7 +4623,7 @@ const SMOKE_REQUIRED = {
     'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried',
     'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn',
     'resetNotLogin', 'resetOnlyAssistant', 'mailLinkNotAsked', 'mailLinkCodeBox', 'mailLinkAfterSignUp', 'mailLinkAsks', 'mailLinkElsewhere', 'mailLinkTracked',
-    'mailLinkOpened', 'mailLinkHidden', 'mailLinkOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
+    'mailLinkOpened', 'mailLinkHidden', 'mailLinkReplaced', 'mailLinkShortPath', 'mailLinkOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
     'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
     'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',

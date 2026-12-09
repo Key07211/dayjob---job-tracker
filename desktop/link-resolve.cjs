@@ -53,8 +53,9 @@ const timeout = (ms, outer) => {
 //   { status: 'site', url }        the first address on the site (not requested)
 //   { status: 'elsewhere', why }   not-https, not-public, too-many, no-location, landed (a page on another host),
 //                                  failed, timeout
-// hops: how many requests at most; hopMs, totalMs: time for one, and for all.
-async function resolveLink(link, { onSite, fetch = globalThis.fetch, local = false, hops = HOPS, hopMs = HOP_MS, totalMs = TOTAL_MS, signal = null, now = () => Date.now() } = {}) {
+// hops: how many requests at most; hopMs, totalMs: time for one, and for all. userAgent: the Dayjob browser's own (what
+// a click would have sent), so a tracker that turns other clients away answers as it would to the user.
+async function resolveLink(link, { onSite, fetch = globalThis.fetch, local = false, hops = HOPS, hopMs = HOP_MS, totalMs = TOTAL_MS, signal = null, now = () => Date.now(), userAgent = '' } = {}) {
   let url = linkAddress(String(link || ''), { local });
   if (!url) return { status: 'elsewhere', why: 'not-https' };
   const started = now();
@@ -68,7 +69,7 @@ async function resolveLink(link, { onSite, fetch = globalThis.fetch, local = fal
     try {
       answer = await fetch(url.href, {
         method: 'GET', redirect: 'manual', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
-        headers: { Accept: 'text/html' }, signal: limit.signal,
+        headers: { Accept: 'text/html', ...(userAgent ? { 'User-Agent': userAgent } : {}) }, signal: limit.signal,
       });
     } catch (error) {
       limit.done();
@@ -90,4 +91,39 @@ async function resolveLink(link, { onSite, fetch = globalThis.fetch, local = fal
   }
 }
 
-module.exports = { linkAddress, publicHost, resolveLink, LINK_HOPS: HOPS };
+// The secret parts of a link from a mail (and of every address it led to): each query value and fragment value of
+// 6 or more characters, and each part of the path (or the fragment) of 16 or more characters, or of 6 or more with a
+// digit in it. Shorter parts are left as they are (a token that short guards nothing, and "/v2/" stays readable).
+const SECRET_MIN = 6;
+const decoded = text => { try { return decodeURIComponent(text); } catch { return text; } };
+const secretLooking = part => part.length >= 16 || (part.length >= SECRET_MIN && /\d/.test(part));
+function secretParts(address) {
+  let url;
+  try { url = new URL(address); } catch { return []; }
+  const parts = [];
+  for (const [, value] of url.searchParams) if (value.length >= SECRET_MIN) parts.push(value);
+  for (const part of url.pathname.split('/').map(decoded)) if (secretLooking(part)) parts.push(part);
+  const hash = url.hash.replace(/^#/, '');
+  if (hash) {
+    for (const pair of hash.split(/[&?]/)) {
+      const at = pair.indexOf('=');
+      if (at > 0 && decoded(pair.slice(at + 1)).length >= SECRET_MIN) parts.push(decoded(pair.slice(at + 1)));
+      for (const part of (at > 0 ? pair.slice(0, at) : pair).split('/').map(decoded)) if (secretLooking(part)) parts.push(part);
+    }
+  }
+  return [...new Set(parts)];
+}
+// An address given back without the secrets: when any part after its host holds one, its query and fragment are
+// left out and each part of its path that holds one becomes "…". Any other address is given as it is.
+function hideSecrets(address, secrets) {
+  if (typeof address !== 'string' || !secrets || !secrets.size) return address;
+  let url;
+  try { url = new URL(address); } catch { return address; }
+  const tail = `${url.pathname}${url.search}${url.hash}`;
+  const plain = decoded(tail);
+  const holds = text => [...secrets].some(secret => text.includes(secret) || text.includes(encodeURIComponent(secret)));
+  if (!holds(tail) && !holds(plain)) return address;
+  return `${url.origin}${url.pathname.split('/').map(part => (part && (holds(part) || holds(decoded(part))) ? '…' : part)).join('/')}`;
+}
+
+module.exports = { linkAddress, publicHost, resolveLink, secretParts, hideSecrets, LINK_HOPS: HOPS };

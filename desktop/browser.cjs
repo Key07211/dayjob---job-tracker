@@ -10,7 +10,7 @@ const { acceptsFile, autofillScript, factVerdict, isTrap, SEND_FACT_KEYS, keyFor
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
-const { linkAddress, resolveLink } = require('./link-resolve.cjs');
+const { linkAddress, resolveLink, secretParts, hideSecrets } = require('./link-resolve.cjs');
 const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = require('./vault.cjs');
 const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
 const { createRecorder, CAPS: RECORD_CAPS } = require('./form-records.cjs');
@@ -945,15 +945,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // 重设登录: the address of the page a reset link led to carries the link's secret. Whoever asked gets the
   // address without it: the host and the path, a long part of the path left out.
   const bare = address => { try { const url = new URL(address); return `${url.origin}${url.pathname.split('/').map(part => (part.length > 20 ? '…' : part)).join('/')}`; } catch { return ''; } };
-  // 邮件里的验证链接 too: the link from the mail and the address it landed on. Every page or tab whose address is one
-  // of them (its fragment aside) is given without it, in whatever tab it shows.
-  const sameAddress = (one, other) => {
-    try { const a = new URL(one); const b = new URL(other); return a.origin === b.origin && a.pathname === b.pathname && a.search === b.search; } catch { return false; }
-  };
-  const secretAddresses = () => tabs.flatMap(tab => [tab.reset?.landed, tab.mailLink?.landed, tab.mailLink?.link]).filter(Boolean);
-  const hideAddress = url => (typeof url === 'string' && secretAddresses().some(secret => sameAddress(url, secret)) ? bare(url) : url);
+  // 邮件里的验证链接 too, and the reset link by the same rule: the secret parts of the link from the mail, of the
+  // address it was resolved to and of every address its tab went through until it settled (link-resolve.cjs,
+  // secretParts). They are kept for as long as Dayjob runs, and any address that holds one, in any tab, result,
+  // trail or record, is given without them (hideSecrets): a page that puts the token back into its address later
+  // (history.replaceState) is hidden all the same.
+  const linkSecrets = new Set();
+  const keepSecrets = address => { for (const part of secretParts(address)) linkSecrets.add(part); };
+  const hideAddress = url => hideSecrets(url, linkSecrets);
   function withoutLink(result) {
-    if (!result || typeof result !== 'object' || !secretAddresses().length) return result;
+    if (!result || typeof result !== 'object' || !linkSecrets.size) return result;
     const hide = page => (page && typeof page.url === 'string' ? { ...page, url: hideAddress(page.url) } : page);
     return { ...result, ...(result.page ? { page: hide(result.page) } : {}), ...(Array.isArray(result.tabs) ? { tabs: result.tabs.map(hide) } : {}),
       ...(result.asking ? { asking: hide(result.asking) } : {}) };
@@ -1147,7 +1148,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // A password typed just before the page goes on (Enter, or a sign-in button) is read while the form is still there.
     // So is a form the user just sent, for 自动收录.
     contents.on('did-start-navigation', details => { if (details.isMainFrame) notePortal(tab, details.url); if (details.isMainFrame && !details.isSameDocument) { void keepTyped(tab); void lastLook(tab); } });
-    contents.on('did-redirect-navigation', details => { if (details.isMainFrame) notePortal(tab, details.url); });
+    contents.on('did-redirect-navigation', details => { if (details.isMainFrame) { if (tab.linkSettling) keepSecrets(details.url); notePortal(tab, details.url); } });
     contents.on('before-input-event', (_event, input) => { if (input.type === 'keyDown' && input.key === 'Enter') void keepTyped(tab); });
     // A loaded page is looked at once for 自动收录 (is it a job, is it an application form), which also starts the
     // listening for a form being sent; the page says so itself, in a line only this run of Dayjob knows.
@@ -2521,7 +2522,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   };
   function remember(tab, url) {
     if (!/^https?:/i.test(url)) return;
-    // The trail goes into what is recorded of an application: never a link from a mail.
+    // The trail goes into what is recorded of an application: never a link from a mail. While a tab opened from a
+    // mail's link settles, each address it goes through adds its secret parts.
+    if (tab.linkSettling) keepSecrets(url);
     url = hideAddress(url);
     // Every site the tab has been on, for 定时投递's fence on addresses (open).
     try { (tab.hosts ||= new Set()).add(new URL(url).hostname.toLowerCase()); } catch { /* no host */ }
@@ -3719,7 +3722,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (context.by !== 'assistant') fail(404, 'No such browser action.');
       const tab = mine(context);
       const reset = tab.reset;
-      const done = status => ({ status, site: reset?.site || host(tab.view.webContents.getURL()), page: withoutLink({ page: info(tab) }, tab).page });
+      const done = status => ({ status, site: reset?.site || host(tab.view.webContents.getURL()), page: withoutLink({ page: info(tab) }).page });
       if (!reset) return done('not-asked');
       if (Date.now() - reset.at > RESET_MAIL_MS) return done('expired');
       const target = typeof link === 'string' && link.length <= 2000 ? pageUrl(link) : null;
@@ -3727,12 +3730,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       await reveal(context);
       halt();
       tab.asleep = null;
+      keepSecrets(target);
+      tab.linkSettling = true;
       const loading = tab.view.webContents.loadURL(target);
       engage(tab);
       const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
-      if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) fail(502, `The page of the reset link did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`);
+      if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) { tab.linkSettling = false; fail(502, `The page of the reset link did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`); }
       await settle(tab);
+      tab.linkSettling = false;
       const at = tab.view.webContents.getURL();
+      keepSecrets(at);
       if (!loginSite(at) || !sameSite(loginSite(at), reset.site)) return done('elsewhere');
       reset.opened = Date.now();
       reset.landed = at;
@@ -3788,32 +3795,39 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const given = linkAddress(typeof link === 'string' ? link : '', { local: localLinks });
       if (!given || !pageUrl(given.href)) return done('elsewhere');
       let target = given.href;
+      keepSecrets(target);
       if (!sameSite(given.hostname, ask.site)) {
-        const resolved = await resolveLink(target, { onSite: hostname => sameSite(hostname, ask.site), fetch: linkFetch, local: localLinks, signal: context.signal || null });
+        // Asked as the Dayjob browser would ask (its own User-Agent, without the Electron name), with nothing else of it.
+        const resolved = await resolveLink(target, { onSite: hostname => sameSite(hostname, ask.site), fetch: linkFetch, local: localLinks, signal: context.signal || null,
+          userAgent: browserSession.getUserAgent() });
         if (resolved.status !== 'site' || !pageUrl(resolved.url)) return done('elsewhere');
         target = resolved.url;
+        keepSecrets(target);
       }
       await reveal(context);
       const own = Boolean(context?.run?.own);
       const run = runOf(context);
       const { tab, loading } = openTab(target, { activate: !own, from: asking });
-      tab.mailLink = { site: ask.site, link: target, landed: '' };
+      tab.mailLink = { site: ask.site };
+      tab.linkSettling = true;
       if (run) { run.tabs.push(tab); layout(); }
       engage(tab);
       const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
       if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) {
+        tab.linkSettling = false;
         closeTab(tab.id);
         if (!own && tabs.includes(asking)) switchTab(asking.id);
         fail(502, `The page of the link from the mail did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`);
       }
       await settle(tab);
+      tab.linkSettling = false;
       const at = tab.view.webContents.getURL();
+      keepSecrets(at);
       if (!loginSite(at) || !sameSite(loginSite(at), ask.site)) {
         closeTab(tab.id);
         if (!own && tabs.includes(asking)) switchTab(asking.id);
         return done('elsewhere');
       }
-      tab.mailLink.landed = at;
       tab.trail = tab.trail.map(hideAddress);
       asking.linkAsk = null;
       return done('opened', tab, { asking: { id: asking.id, title: String(asking.view.webContents.getTitle() || '').slice(0, 120), url: asking.view.webContents.getURL() } });

@@ -16,7 +16,7 @@ import loginModule from '../desktop/login.cjs';
 // 邮件里的验证链接: a site mails the user a link to confirm the address or activate the account, and the assistant
 // has Dayjob read it and open it in a new tab, only when it leads to that site. A link on another host (a mailing
 // service's click tracker) is resolved without being rendered. The assistant sees neither the mail nor the link.
-const { linkAddress, publicHost, resolveLink, LINK_HOPS } = resolveModule;
+const { linkAddress, publicHost, resolveLink, secretParts, hideSecrets, LINK_HOPS } = resolveModule;
 const { LINK_SENT } = codeModule.installCode();
 const source = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const SITE = 'careers.northwind.example.com';
@@ -81,6 +81,12 @@ test('a tracked link is followed by its Location headers only, and the first add
   assert.equal(asked.body.read, false);
   assert.equal(asked.body.cancelled, true);
 
+  // Asked as the Dayjob browser would ask, when its User-Agent is given; still nothing else of it.
+  const agent = hops({ [TRACKED]: [302, LINK] });
+  await resolveLink(TRACKED, { onSite, fetch: agent.fetch, userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/142.0.0.0 Safari/537.36' });
+  assert.deepEqual(agent.asked[0].options.headers, { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/142.0.0.0 Safari/537.36' });
+  assert.equal(agent.asked[0].options.credentials, 'omit');
+
   const three = hops({ [TRACKED]: [301, 'https://t2.mailer.example.org/a'], 'https://t2.mailer.example.org/a': [303, '/b'], 'https://t2.mailer.example.org/b': [307, LINK] });
   assert.deepEqual(await resolveLink(TRACKED, { onSite, fetch: three.fetch }), { status: 'site', url: LINK });
   assert.deepEqual(three.asked.map(item => item.address), [TRACKED, 'https://t2.mailer.example.org/a', 'https://t2.mailer.example.org/b']);
@@ -127,15 +133,44 @@ test('a link that leads anywhere but the site, or nowhere plain, is not opened',
 
 test('only words that say a mail with a link was sent count, never a bare "verify"', () => {
   for (const said of ['Check your email', 'Check your inbox to finish signing up.', 'We sent you an email with a link to confirm your email address.', 'We\'ve emailed a link to j***@example.com',
-    'Activate your account', 'Click the link in the email to continue.', 'Confirm your email address by clicking the link we sent.', 'Your activation link is on its way', '请查收邮件', '我们已向你的邮箱发送了一封激活邮件']) {
+    'Activate your account', 'Click the link in the email to continue.', 'Confirm your email address by clicking the link we sent.', 'Your activation link is on its way', '请查收邮件', '我们已向你的邮箱发送了一封激活邮件',
+    'Thanks for signing up! Please confirm your email address to continue.', 'An email has been sent to you. Follow the instructions to activate.', 'Almost done: open the email we just sent and press Confirm.',
+    'We have sent a verification email to you.', '验证邮件已发送']) {
     assert.equal(LINK_SENT.test(said), true, said);
   }
   for (const said of ['Please verify the hours', 'I verify that the above is true and complete', 'Verify email address', 'Verify your email', 'Confirm email address', 'Please check your email address is correct',
-    'Enter the verification code', 'Email', 'Create account']) {
+    'Enter the verification code', 'Email', 'Create account', 'You will receive a confirmation email once you submit your application.', 'We will send you a confirmation email after you apply.',
+    'Confirmation email preferences', 'Your message has been sent', '我们会发送确认邮件', '点击链接查看职位']) {
     assert.equal(LINK_SENT.test(said), false, said);
   }
   assert.match(loginModule.loginScript('linkSent'), /\.linkSent\(\)$/);
   assert.match(source('desktop/login.cjs'), /linkSent, codeHold/);
+});
+
+test('the secret parts of a link are hidden wherever they turn up, not only in the very address', () => {
+  const secrets = new Set();
+  for (const address of [LINK, 'https://careers.northwind.example.com/v/ShortTk9q2', 'https://careers.northwind.example.com/done#access_token=abcdefgh&n=1',
+    'https://careers.northwind.example.com/a/very-long-opaque-path-part-without-digits/x']) for (const part of secretParts(address)) secrets.add(part);
+  assert.deepEqual([...secrets], ['Tok-4815162342-secret', 'ShortTk9q2', 'abcdefgh', 'very-long-opaque-path-part-without-digits']);
+  // Short parts and plain words are no secret: "/v2/", "?u=7", "verify".
+  assert.deepEqual(secretParts('https://careers.northwind.example.com/v2/verify?u=7&lang=en'), []);
+  const cases = [
+    [LINK, 'https://careers.northwind.example.com/verify'],
+    // The page put the token back into its own address later.
+    ['https://careers.northwind.example.com/stay2?tok=Tok-4815162342-secret', 'https://careers.northwind.example.com/stay2'],
+    ['https://careers.northwind.example.com/stay2?tok=Tok-4815162342-secret#x', 'https://careers.northwind.example.com/stay2'],
+    ['https://careers.northwind.example.com/v/ShortTk9q2', 'https://careers.northwind.example.com/v/…'],
+    ['https://careers.northwind.example.com/v/ShortTk9q2/next?step=2', 'https://careers.northwind.example.com/v/…/next'],
+    ['https://careers.northwind.example.com/x?t=Tok%2D4815162342%2Dsecret', 'https://careers.northwind.example.com/x'],
+    ['https://careers.northwind.example.com/done#access_token=abcdefgh', 'https://careers.northwind.example.com/done'],
+    // Anything else is given as it is.
+    ['https://careers.northwind.example.com/jobs/v2/list?page=3', 'https://careers.northwind.example.com/jobs/v2/list?page=3'],
+  ];
+  for (const [address, shown] of cases) assert.equal(hideSecrets(address, secrets), shown, address);
+  assert.equal(hideSecrets(LINK, new Set()), LINK);
+  const browser = source('desktop/browser.cjs');
+  assert.match(browser, /if \(tab\.linkSettling\) keepSecrets\(url\);\n    url = hideAddress\(url\);/);
+  assert.match(browser, /userAgent: browserSession\.getUserAgent\(\)/);
 });
 
 function mailEngine({ answers = [], search = true } = {}) {
