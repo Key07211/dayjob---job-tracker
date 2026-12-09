@@ -274,7 +274,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       try { found = codes.find(inputs, { around, upOf, usable }); } catch { /* read as an ordinary field */ }
       // One box counts by what it says, not by its hint alone: a site that marks an ordinary box one-time-code
       // (seen on application forms) leaves it a box Claude can type in.
-      const real = found?.kind === 'one' ? found.boxes.filter(box => codes.oneBox({ ...codes.describe(box), code: false }, around(box))) : found?.boxes || [];
+      const real = found?.kind === 'one' ? found.boxes.filter(box => codes.oneBox({ ...codes.describe(box), code: false }, () => around(box))) : found?.boxes || [];
       codeSeen = { at: performance.now(), boxes: new Set(real) };
     }
     return codeSeen.boxes.has(element);

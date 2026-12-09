@@ -298,7 +298,9 @@ function installLogin(makeHidden, makeShadow, makeCode) {
       .filter(input => usable(input) && (CODE_TYPES.includes(input.type) || (input.type === 'password' && (/one-time-code/.test(input.autocomplete || '') || input.maxLength === 1))));
     return codes.find(inputs, { around, upOf, usable });
   }
-  // Whether the page says a code was sent (its words), though no box for it may be on show yet.
+  // Whether the page says a code was sent (its words), though no box for it may be on show yet. It reads the first
+  // 3000 characters of the page, so a long form that says "verify" somewhere makes codebox wait its few seconds
+  // before it answers no-field.
   const codeSent = () => ({ sent: CODE_ABOUT.test(clean(`${document.body?.innerText || ''} ${document.title}`, 3000)) });
   // What Dayjob needs to know before it reads the user's mail: is there such a box, how long a code it takes, is
   // it empty, and does the page say the code came by mail (mail) or some other way (other: a phone, an app).
@@ -336,16 +338,19 @@ function installLogin(makeHidden, makeShadow, makeCode) {
     try { box.select(); } catch { /* a number box cannot be selected */ }
     return { ok: box.getRootNode().activeElement === box };
   }
-  // codeCheck: whether the boxes together hold exactly the code (a page that drew the row anew is looked at anew).
+  // codeCheck: whether the boxes together hold the code (a page that drew the row anew is looked at anew), as the
+  // page may write it: in capitals, or with spaces or dashes of its own ("123-456"). gone: no box for the code is
+  // there any more (a page that took the code at its last character and went on by itself).
+  const plainCode = value => String(value || '').replace(/[\s-]+/g, '').toLowerCase();
   function codeCheck({ code: value }) {
     let boxes = held?.boxes.every(box => box.isConnected) ? held.boxes : codeBoxes()?.boxes || [];
     if (held?.kind === 'row' && boxes.length !== held.boxes.length) boxes = [];
-    const ok = boxes.length > 0 && boxes.map(box => box.value).join('') === String(value || '');
+    const ok = boxes.length > 0 && plainCode(boxes.map(box => box.value).join('')) === plainCode(value);
     if (ok) {
       boxes[boxes.length - 1].blur();
       for (const box of boxes) { try { box.animate([{ boxShadow: '0 0 0 3px rgba(18, 130, 94, 0.55)' }, { boxShadow: '0 0 0 3px rgba(18, 130, 94, 0)' }], { duration: 1800 }); } catch { /* cosmetic */ } }
     }
-    return { ok, boxes: boxes.length };
+    return { ok, boxes: boxes.length, gone: boxes.length === 0 };
   }
   // codeEmpty: what Dayjob typed and the page did not take is taken out again; whether every box is empty.
   function codeEmpty() {

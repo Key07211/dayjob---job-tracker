@@ -99,3 +99,47 @@ test('the browser types a code key by key, reads it back, and calls a code box s
   const tools = readFileSync(new URL('../server/assistant/tools.mjs', import.meta.url), 'utf8');
   assert.match(tools, /'not-taken': \[/);
 });
+
+test('boxes that each name something else, and boxes that say what else they are for, are not a code', () => {
+  // Hours per weekday: seven narrow number boxes, each named for its day, in a form that says "I verify that ...".
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  assert.ok(!isRow(row(7, index => ({ said: days[index], width: 28, chars: 2.5 })), 'I verify that the information above is true.'));
+  // Scores or sizes, each its own name.
+  assert.ok(!isRow(row(5, index => ({ said: ['Math', 'Reading', 'Writing', 'Science', 'Art'][index] })), VERIFY));
+  // The same counting words in other places still say the same thing.
+  assert.ok(isRow(row(6, index => ({ said: `第 ${index + 1} 位验证码` }))));
+  assert.ok(isRow(row(6, index => ({ said: index % 2 ? '' : `Digit ${index + 1}` })), VERIFY));
+  // Wider boxes that count themselves (64 px, a small font).
+  assert.ok(isRow(row(6, index => ({ said: `Digit ${index + 1}`, width: 64, chars: 7.3 })), VERIFY));
+  // One box: "verify" alone is not a code; a box for an address, a password, a name or a phone is not one either,
+  // unless its words also say code.
+  const wide = more => box(0, { width: 300, chars: 30, ...more });
+  for (const said of ['Verify email address', 'Confirm email', 'Verify your password', 'Verify phone number', 'Verification'])
+    assert.equal(oneBox(wide({ said }), VERIFY), false, said);
+  assert.equal(oneBox(wide({ said: 'Verify email address', code: true }), VERIFY), false);
+  for (const said of ['Email verification code', 'Verification code', 'One-time passcode', 'Security code', '邮箱验证码'])
+    assert.equal(oneBox(wide({ said, code: false }), ''), true, said);
+  // The words around are asked for only when a box says no more than "code".
+  let asked = 0;
+  const around = () => { asked += 1; return VERIFY; };
+  assert.equal(oneBox(wide({ said: 'First name' }), around), false);
+  assert.equal(oneBox(wide({ said: 'Verification code' }), around), true);
+  assert.equal(asked, 0);
+  assert.equal(oneBox(wide({ said: 'Code' }), around), true);
+  assert.equal(asked, 1);
+});
+
+test('a page that moves on by itself is told apart from one that did not keep the code', () => {
+  const browser = source('browser.cjs');
+  const fill = browser.slice(browser.indexOf('async codefill('), browser.indexOf('// A cover letter the assistant wrote'));
+  assert.match(fill, /check\?\.gone\) return said\('went-on'\)/);
+  assert.match(fill, /backspace\(contents\)/);
+  assert.match(fill, /'not-cleared'/);
+  assert.doesNotMatch(fill, /said\('no-field'\)(?![^\n]*hold)/);
+  const login = source('login.cjs');
+  assert.match(login, /gone: boxes\.length === 0/);
+  assert.match(login, /plainCode\(boxes\.map\(box => box\.value\)\.join\(''\)\) === plainCode\(value\)/);
+  const tools = readFileSync(new URL('../server/assistant/tools.mjs', import.meta.url), 'utf8');
+  assert.match(tools, /'went-on': \[/);
+  assert.match(tools, /'not-cleared': \[/);
+});

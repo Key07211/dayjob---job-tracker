@@ -129,9 +129,17 @@ const keys = (contents, text) => {
     contents.sendInputEvent({ type: 'keyUp', keyCode: character });
   }
 };
-// How long a page that shows its code boxes in place is waited for, and the rest after each key of a code.
+// A key that takes out what is selected in a box, the same way.
+const backspace = contents => {
+  halt();
+  contents.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' });
+  contents.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' });
+};
+// How long a page that shows its code boxes in place is waited for, the rest after each key of a code, and how long
+// a page that may take the code by itself is given before the boxes are looked at again.
 const CODE_WAIT = 3000;
 const CODE_KEY_REST = 60;
+const CODE_SETTLE = 400;
 // The page's own methods (browser-page.cjs, autofill.cjs) that change what is on it.
 const CHANGES = new Set(['fill', 'choose', 'dropFile', 'attach', 'submit']);
 const failChoices = (status, message, choices) => { throw Object.assign(new BrowserError(status, message), { choices }); };
@@ -3809,7 +3817,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     //   no-field   the box is gone (the page moved on while the mail was read)
     //   typed      the box holds something by now
     //   length     the code does not fit the box, so this was not the code the page asked for
-    //   not-taken  the page did not keep what was typed; what was typed is taken out again
+    //   went-on    the keys were typed and the page moved on by itself (the boxes are gone or the address changed):
+    //              whether it took the code, the page says
+    //   not-taken  the boxes are there and do not hold the code; what was typed is taken out again
+    //   not-cleared the same, but a box still holds something after that
     async codefill({ code } = {}, context = {}) {
       if (context.by !== 'assistant') fail(404, 'No such browser action.');
       if (typeof code !== 'string' || !/^[A-Za-z0-9]{4,10}$/.test(code)) fail(400, 'That is not a code.');
@@ -3822,17 +3833,29 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const contents = tab.view.webContents;
       const here = () => tabs.includes(tab) && contents.getURL() === url;
       const parts = hold.kind === 'row' ? [...code] : [code];
-      let typed = true;
+      const ask = (method, args) => (here() ? inLogin(tab, method, args).catch(() => null) : null);
       for (const [index, part] of parts.entries()) {
-        if (!here() || !(await inLogin(tab, 'codeFocus', { index }))?.ok) { typed = false; break; }
+        if (!(await ask('codeFocus', { index }))?.ok) break;
         keys(contents, part);
         await delay(CODE_KEY_REST);
       }
       await delay(CODE_KEY_REST);
-      const check = here() && typed ? await inLogin(tab, 'codeCheck', { code }) : null;
+      // A page that takes the code at its last character may go on a moment later: it is given that moment.
+      let check = await ask('codeCheck', { code });
+      if (here() && !check?.ok && !check?.gone) {
+        await delay(CODE_SETTLE);
+        check = await ask('codeCheck', { code });
+      }
+      if (!here() || check?.gone) return said('went-on');
       if (check?.ok) return said('filled', { boxes: check.boxes });
-      if (here()) await inLogin(tab, 'codeEmpty');
-      return said(here() ? 'not-taken' : 'no-field');
+      // Taken out again as a person would (each box selected, a Backspace), then by script for what is left.
+      for (let index = 0; index < hold.boxes && here(); index += 1) {
+        if ((await ask('codeFocus', { index }))?.ok) backspace(contents);
+        await delay(CODE_KEY_REST / 3);
+      }
+      const emptied = await ask('codeEmpty');
+      if (!here()) return said('went-on');
+      return said(emptied?.empty ? 'not-taken' : 'not-cleared');
     },
     // A cover letter the assistant wrote goes into the form: as a PDF (or a text file) into the form's cover letter
     // upload, else as a PDF through the page's own button for it where the form has no file field until that is
