@@ -35,6 +35,24 @@ function installCode() {
   const ONE_OTHER = /e-?mail|password|\bname\b|phone|mobile|address|street|\bcity\b|邮箱|密码|姓名|名字|电话|手机|地址/i;
   // Words near a box or a row that say a code was sent or is to be verified. Unlike CODE_ABOUT (the page as a whole),
   // a bare "verify" does not count here: "Please verify the hours ...", "I verify that the above is true".
+  // 邮件里的验证链接: the page's words say a mail with a link was sent (to confirm the address, activate the account,
+  // go on). A bare "verify" does not count ("Please verify the hours", a box "Verify email address").
+  const LINK_SENT = new RegExp([
+    'check your (e-?mail|inbox|mailbox|mail)(?! ?(address|is|was|for typos))',
+    // We sent / we've emailed you a mail or a link (a past sending: never "we will send").
+    "we('ve| have)? (just )?(sent|e-?mailed) (you )?(an? |the )?((activation|verification|confirmation) )?(e-?mail|link|message)",
+    'sent (you )?(an? |the )?(e-?mail|link|message)( with a link)? to',
+    // An email has been sent to you; your activation link was sent; a confirmation email is on its way.
+    '(e-?mail|link) (has|have|was|were) (just )?(been )?sent',
+    '(e-?mail|link) (is|are) on (its|their) way',
+    "(open|click|follow|check) the (e-?mail|link|message) we('ve| have)? (just )?sent",
+    '(verify|confirm) your (e-?mail( address)?|account) (by|via|with|using) (clicking|the|a)',
+    'confirm your e-?mail( address)? to (continue|finish|activate|complete|proceed)',
+    'activate your account',
+    'click (on )?the (link|button) in (the|that|your) (e-?mail|message)',
+    '查收', '激活(你的|您的)?(账户|账号)', '点击(邮件中的|邮件里的)链接',
+    '(验证|激活|确认)(邮件|链接)已(经)?(发送|发出)', '已(经)?(向|给)?.{0,12}(发送|发出).{0,8}(邮件|链接)',
+  ].join('|'), 'i');
   const SENT_NEAR = /verification|verify (your|it'?s you|it is you|this|that it'?s)|one[- ]?time|confirm your|we('ve| have)? (just )?(sent|e-?mailed)|sent (you )?(a|an|the)|check your (e-?mail|inbox)|enter the code|验证码|已发送|发送到|查收/i;
   // Near words that say a code: a word that says it for sure, or "code" with words about sending or verifying it.
   const saysCode = words => CODE_SURE.test(words) || (plainCode(words) && SENT_NEAR.test(words));
@@ -199,7 +217,7 @@ function installCode() {
     return one ? { kind: 'one', boxes: [one.input] } : null;
   }
 
-  return { CODE_SURE, CODE_PLAIN, plainCode, misHinted, CODE_OTHER, CODE_ABOUT, SENT_NEAR, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, nearOf, find };
+  return { CODE_SURE, CODE_PLAIN, plainCode, misHinted, CODE_OTHER, CODE_ABOUT, SENT_NEAR, LINK_SENT, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, nearOf, find };
 }
 
 module.exports = { installCode, CODE_SOURCE: installCode.toString() };
