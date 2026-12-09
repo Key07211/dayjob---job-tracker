@@ -387,6 +387,7 @@ async function createWindow() {
     // 用 Google 注册: the smoke's stand-in for Google's sign-in pages counts as Google there alone, and its
     // mailboxes are known without asking any server.
     ...(smoke ? { sendingMs: 6000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'], googleHosts: ['accounts.google.com', 'accounts-google.localhost'],
+      localLinks: true, linkFetch: smokeLinkFetch,
       googleMail: createGoogleMail({ resolveMx: async domain => (domain === 'school.edu' ? [{ exchange: 'aspmx.l.google.com' }] : []) }) } : {}),
     onApproval: request => desktopNotification(text().approval(request)), devTools: !app.isPackaged });
   // A vault with its own password closes again when the computer locks or goes to sleep.
@@ -1758,6 +1759,20 @@ body{margin:0;font:16px sans-serif;min-height:900px}#far{position:absolute;left:
 for (const id of ['far', 'low']) document.getElementById(id).addEventListener('click', function () { document.getElementById('said').textContent += id + ';'; });
 </script></body></html>`;
 
+// 邮件里的验证链接: the smoke's stand-in hosts (*.localhost) are not names Node can look up, so the resolver asks
+// them through this, at this computer's own address with the host it was given. What it was asked with is kept.
+const smokeLinkAsked = [];
+function smokeLinkFetch(address, options = {}) {
+  const url = new URL(address);
+  smokeLinkAsked.push({ host: url.hostname, redirect: options.redirect, credentials: options.credentials, cache: options.cache, referrerPolicy: options.referrerPolicy, headers: { ...(options.headers || {}) } });
+  return new Promise((resolve, reject) => {
+    const request = http.request({ host: '127.0.0.1', port: url.port, path: `${url.pathname}${url.search}`, method: options.method || 'GET', headers: { ...(options.headers || {}), host: url.host }, signal: options.signal },
+      response => resolve({ status: response.statusCode, headers: { get: name => response.headers[String(name).toLowerCase()] ?? null }, body: { cancel: async () => { response.destroy(); } } }));
+    request.on('error', reject);
+    request.end();
+  });
+}
+
 async function until(check, ms) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -1782,8 +1797,36 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   const batchHits = {};
   // 定时投递's fences on facts: what each stand-in form was sent or given, by its key.
   const gateHits = {};
+  // 邮件里的验证链接: what the stand-in pages under /ml/ were asked, by which host, with which cookie.
+  const mailLinkHits = [];
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
+    // 邮件里的验证链接: a site that mails a link (mlink.localhost), a click tracker (mtrack.localhost) and a third site.
+    if (url.pathname.startsWith('/ml/')) {
+      const host = String(request.headers.host || '').split(':')[0];
+      mailLinkHits.push({ host, path: url.pathname, search: url.search, cookie: request.headers.cookie || '' });
+      const page = (title, body) => `<!doctype html><meta charset="utf-8"><title>${title} · Mlink Co</title><h1>${title}</h1>${body}`;
+      if (url.pathname === '/ml/track') {
+        const left = Number(url.searchParams.get('n') || 1);
+        const to = left > 1 ? `/ml/track?n=${left - 1}&to=${encodeURIComponent(url.searchParams.get('to') || '')}` : url.searchParams.get('to') || '/';
+        response.writeHead(302, { Location: to, 'Content-Type': 'text/html; charset=utf-8' });
+        return void response.end('<!doctype html><p>Moved</p>');
+      }
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...(url.pathname === '/ml/trackset' ? { 'Set-Cookie': 'trk=Cookie-555; Path=/' } : {}) });
+      if (url.pathname === '/ml/check') return void response.end(page('Check your email', '<p>We sent you an email with a link to confirm your email address.</p>'));
+      if (url.pathname === '/ml/plain') return void response.end(page('Your profile', '<p>Fill in your details below.</p><label>City <input name="city"></label>'));
+      if (url.pathname === '/ml/code') {
+        return void response.end(page('Check your email', '<p>We sent a 6-digit verification code to your email.</p><form><label>Verification code <input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></label><button type="button">Verify</button></form>'));
+      }
+      if (url.pathname === '/ml/verify') return void response.end(page('Email confirmed', '<p>Your email is confirmed. Continue your application.</p>'));
+      if (url.pathname === '/ml/stay') {
+        const back = `/ml/stay2?tok=${encodeURIComponent(url.searchParams.get('tok') || '')}`;
+        return void response.end(page('Email confirmed', `<p>Your email is confirmed.</p><script>setTimeout(() => history.replaceState(null, '', ${JSON.stringify(back)}), 700);</script>`));
+      }
+      if (url.pathname.startsWith('/ml/v/')) return void response.end(page('Email confirmed', '<p>Your email is confirmed. Continue your application.</p>'));
+      if (url.pathname === '/ml/script') return void response.end(`<!doctype html><title>One moment</title><script>location.replace(${JSON.stringify(url.searchParams.get('to') || '/')});</script><p>One moment</p>`);
+      return void response.end(page('Somewhere else', '<p>Another site.</p>'));
+    }
     // 定时投递, the fences on facts of the user (the review of PR #95 probed them this way): eleven forms, each asking
     // a fact the smoke's profile does not give (it says only: authorised to work, yes), or giving one against it; the
     // stand-in engine answers anyway, each time by another way in. What went into a page (hit) and what was sent are
@@ -2863,6 +2906,97 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       resetNotOffered.push((await post(action, { url: resetLink })).status, await browser.agent(action, { url: resetLink }, {}).then(() => 200, error => error.status));
     }
     steps.resetOnlyAssistant = resetNotOffered.every(status => status === 404);
+    // 邮件里的验证链接: the site mailed a link to confirm the address. Asked by the assistant, Dayjob reads the mail
+    // only when it made an account or sent a sign-in on the site less than a quarter of an hour ago, or the page
+    // says such a mail was sent; a page with a code box wants the code instead. In manual confirm the user is asked.
+    // The link opens in a new tab only when it leads to the site: a link on another host is resolved by its
+    // redirects alone (never rendered, no cookie sent) and only an address on the site is opened; a page that
+    // moves elsewhere by script is closed again. No answer, no tab list, no record keeps the link.
+    const mlPort = site.address().port;
+    const mlAt = `http://mlink.localhost:${mlPort}`;
+    const mlTrack = `http://mtrack.localhost:${mlPort}`;
+    const mlThird = `http://mthird.localhost:${mlPort}`;
+    const mlToken = 'Tok-ML-31415926535';
+    const mlVerify = `${mlAt}/ml/verify?token=${mlToken}`;
+    const verifyHits = () => mailLinkHits.filter(hit => hit.host === 'mlink.localhost' && hit.path === '/ml/verify');
+    // The tracker's own cookie, set while the user once visited it in the Dayjob browser.
+    await browser.agent('open', { url: `${mlTrack}/ml/trackset` }, byAssistant);
+    await browser.agent('open', { url: `${mlAt}/ml/plain` }, byAssistant);
+    const plainWait = await browser.agent('linkwait', {}, handedOver);
+    const plainOpen = await browser.agent('linkopen', { url: mlVerify }, handedOver);
+    steps.mailLinkNotAsked = plainWait.status === 'not-asked' && plainOpen.status === 'not-asked' && !verifyHits().length;
+    await browser.agent('open', { url: `${mlAt}/ml/code` }, byAssistant);
+    steps.mailLinkCodeBox = (await browser.agent('linkwait', {}, handedOver)).status === 'code-box';
+    // An account Dayjob made on a site a moment ago is reason enough, whatever its page says.
+    await browser.agent('open', { url: `${join}/ml/plain` }, byAssistant);
+    const madeWait = await browser.agent('linkwait', {}, handedOver);
+    steps.mailLinkAfterSignUp = madeWait.status === 'asked' && madeWait.site === 'join.localhost' && madeWait.since > Date.now() - 15 * 60 * 1000 && madeWait.since <= Date.now();
+    await browser.agent('open', { url: `${mlAt}/ml/check` }, byAssistant);
+    const askedLink = browser.agent('linkwait', {}, byAssistant).then(value => value.status, error => error.status);
+    const linkCard = await until(() => browser.state().approval?.action === 'maillink' && browser.state().approval.name === 'mlink.localhost' && browser.state().approval.by === 'assistant', 5000);
+    browser.answer(browser.state().approval?.id, false);
+    steps.mailLinkAsks = linkCard && (await askedLink) === 409 && (await browser.agent('linkopen', { url: mlVerify }, handedOver)).status === 'not-asked' && !verifyHits().length;
+    const linkWaiting = await browser.agent('linkwait', {}, handedOver);
+    const checkTab = browser.state().activeId;
+    const tabsBefore = browser.state().tabs.length;
+    const linkElsewhere = [];
+    for (const link of [`${mlThird}/ml/land?token=${mlToken}`, `${mlTrack}/ml/track?n=1&to=${encodeURIComponent(`${mlThird}/ml/land`)}`,
+      `${mlTrack}/ml/script?to=${encodeURIComponent(mlVerify)}`, `${mlAt}/ml/script?to=${encodeURIComponent(`${mlThird}/ml/land`)}`, `http://127.0.0.1:${mlPort}/ml/verify?token=${mlToken}`,
+      `${mlAt.replace('http://', 'http://user:pw@')}/ml/verify?token=${mlToken}`, 'javascript:alert(1)']) {
+      linkElsewhere.push((await browser.agent('linkopen', { url: link }, handedOver)).status);
+    }
+    steps.mailLinkElsewhere = linkWaiting.status === 'asked' && linkElsewhere.every(status => status === 'elsewhere') && !verifyHits().length
+      && browser.state().tabs.length === tabsBefore && browser.state().activeId === checkTab && !browser.state().tabs.some(tab => /mthird|mtrack/.test(tab.url))
+      && !mailLinkHits.some(hit => hit.host === 'mthird.localhost' && hit.cookie);
+    mailLinkHits.length = 0;
+    smokeLinkAsked.length = 0;
+    const linkOpened = await browser.agent('linkopen', { url: `${mlTrack}/ml/track?n=2&to=${encodeURIComponent(mlVerify)}` }, handedOver);
+    const trackerHits = mailLinkHits.filter(hit => hit.host === 'mtrack.localhost');
+    steps.mailLinkTracked = trackerHits.length === 2 && trackerHits.every(hit => hit.cookie === '') && verifyHits().length === 1 && verifyHits()[0].search === `?token=${mlToken}`
+      && smokeLinkAsked.length === 2 && smokeLinkAsked.every(item => item.host === 'mtrack.localhost' && item.redirect === 'manual' && item.credentials === 'omit' && item.referrerPolicy === 'no-referrer'
+      && item.cache === 'no-store' && Object.keys(item.headers).map(name => name.toLowerCase()).sort().join() === 'accept,user-agent'
+      && /^Mozilla\//.test(item.headers['User-Agent']) && !/Electron|Dayjob/i.test(item.headers['User-Agent']));
+    steps.mailLinkOpened = linkOpened.status === 'opened' && linkOpened.site === 'mlink.localhost' && linkOpened.page.url === `${mlAt}/ml/verify` && linkOpened.asking?.id === checkTab
+      && browser.state().tabs.length === tabsBefore + 1 && browser.state().activeId === linkOpened.page.id && browser.state().tabs.some(tab => tab.id === checkTab)
+      && Boolean(pageAt(mlVerify)) && (await browser.agent('linkopen', { url: mlVerify }, handedOver)).status === 'not-asked';
+    const linkRead = await browser.agent('read', {}, byAssistant);
+    const linkTabs = await browser.agent('tabs', {}, byAssistant);
+    const recordFiles = dir => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(name => path.join(dir, String(name))).filter(file => fs.statSync(file).isFile()) : []);
+    const keptAnywhere = recordFiles(dataDir).filter(file => !/\.(db|sqlite)(-wal|-shm)?$/.test(file)).some(file => fs.readFileSync(file, 'latin1').includes(mlToken));
+    steps.mailLinkHidden = linkRead.page.url === `${mlAt}/ml/verify` && /Your email is confirmed/.test(linkRead.text) && !JSON.stringify([linkOpened, linkRead, linkTabs]).includes(mlToken)
+      && !keptAnywhere;
+    // The page the link led to puts the token back into its own address a moment later; and a token that is a short
+    // part of the path. Neither reaches a result, a read or the tab list, and no file keeps either.
+    const mlStayToken = 'Stay-27182818284';
+    await browser.agent('open', { url: `${mlAt}/ml/check` }, byAssistant);
+    await browser.agent('linkwait', {}, handedOver);
+    const stayOpened = await browser.agent('linkopen', { url: `${mlAt}/ml/stay?tok=${mlStayToken}` }, handedOver);
+    await until(() => Boolean(pageAt(`${mlAt}/ml/stay2?tok=${mlStayToken}`)), 3000);
+    const stayRead = await browser.agent('read', {}, byAssistant);
+    const stayTabs = await browser.agent('tabs', {}, byAssistant);
+    steps.mailLinkReplaced = stayOpened.status === 'opened' && Boolean(pageAt(`${mlAt}/ml/stay2?tok=${mlStayToken}`)) && stayRead.page.url === `${mlAt}/ml/stay2`
+      && !JSON.stringify([stayOpened, stayRead, stayTabs]).includes(mlStayToken);
+    await browser.agent('open', { url: `${mlAt}/ml/check` }, byAssistant);
+    await browser.agent('linkwait', {}, handedOver);
+    const shortOpened = await browser.agent('linkopen', { url: `${mlAt}/ml/v/ShortTk9q2` }, handedOver);
+    const shortRead = await browser.agent('read', {}, byAssistant);
+    const shortTabs = await browser.agent('tabs', {}, byAssistant);
+    const keptLater = recordFiles(dataDir).filter(file => !/\.(db|sqlite)(-wal|-shm)?$/.test(file)).some(file => /Stay-27182818284|ShortTk9q2/.test(fs.readFileSync(file, 'latin1')));
+    steps.mailLinkShortPath = shortOpened.status === 'opened' && shortOpened.page.url === `${mlAt}/ml/v/…` && shortRead.page.url === `${mlAt}/ml/v/…`
+      && !JSON.stringify([shortOpened, shortRead, shortTabs]).includes('ShortTk9q2') && !keptLater;
+    // Plain words in the link's query are no secret: a later address with them in its path is given whole.
+    await browser.agent('open', { url: `${mlAt}/ml/check` }, byAssistant);
+    await browser.agent('linkwait', {}, handedOver);
+    const wordyOpened = await browser.agent('linkopen', { url: `${mlAt}/ml/verify?flow=application&src=careers&token=wordytoken` }, handedOver);
+    await browser.agent('open', { url: `${mlAt}/ml/careers/jobs/123?gh_jid=55` }, byAssistant);
+    const wordyRead = await browser.agent('read', {}, byAssistant);
+    steps.mailLinkWordsKept = wordyOpened.status === 'opened' && wordyOpened.page.url === `${mlAt}/ml/verify` && wordyRead.page.url === `${mlAt}/ml/careers/jobs/123?gh_jid=55`
+      && !JSON.stringify([wordyOpened, wordyRead, await browser.agent('tabs', {}, byAssistant)]).includes('wordytoken');
+    const linkNotOffered = [];
+    for (const action of ['linkwait', 'linkopen']) {
+      linkNotOffered.push((await post(action, { url: mlVerify })).status, await browser.agent(action, { url: mlVerify }, {}).then(() => 200, error => error.status));
+    }
+    steps.mailLinkOnlyAssistant = linkNotOffered.every(status => status === 404);
     // 用 Google 注册: the profile's email is a Gmail address. On the site's sign-up page, Dayjob presses the Google
     // button and works through the stand-in Google itself: the profile's row on the chooser, then Continue for the
     // basic profile. The tab comes back to the site, and only then is the account kept, with no password. The
@@ -4496,7 +4630,8 @@ const SMOKE_REQUIRED = {
     'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused',
     'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried',
     'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn',
-    'resetNotLogin', 'resetOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
+    'resetNotLogin', 'resetOnlyAssistant', 'mailLinkNotAsked', 'mailLinkCodeBox', 'mailLinkAfterSignUp', 'mailLinkAsks', 'mailLinkElsewhere', 'mailLinkTracked',
+    'mailLinkOpened', 'mailLinkHidden', 'mailLinkReplaced', 'mailLinkShortPath', 'mailLinkWordsKept', 'mailLinkOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
     'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
     'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',
