@@ -1,0 +1,377 @@
+import { SKILL_GROUPS, SKILL_WORDS } from './skill-words.mjs';
+
+// 技能需求: which skills and requirements the job descriptions of a resume's postings share, and what share of them
+// asks for each. Read only, on this computer: the descriptions are matched against a word list (skill-words.mjs),
+// with no model and no network. See K1 to K7 of the plan.
+
+// ---------- matching (K1) ----------
+// A name stands as a word of its own: no Latin letter or digit (or + # _) right before it, none right after it (a
+// full stop after it is fine, a dot that goes on into a word is not). Chinese spellings need no such edge.
+const EDGE_BEFORE = '(?<![\\p{Script=Latin}\\p{N}_+#\\u0001])';
+const EDGE_AFTER = '(?![\\p{Script=Latin}\\p{N}_+#\\u0001]|\\.[\\p{Script=Latin}\\p{N}])';
+const CJK = /[一-鿿]/;
+const escape = text => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&').replace(/\s+/g, '\\s+');
+// "A/B testing" may be written "A / B testing"; spaces in a name match any run of spaces.
+const pattern = alias => escape(alias).replace(/\\\//g, '\\s*\\/\\s*');
+
+// The words around a short name (R, C, Go) that make it a language: another language beside it in a list, or a
+// word after it that says so. Never the start of a name (an initial), a bullet letter, R&D, C-suite or "Go to".
+const SHORT_AFTER = /^\s*(programming|language|languages|studio|shiny|markdown|scripts?|packages?|libraries|developer)\b/i;
+const NOT_SHORT_AFTER = /^(\s*[&'’:)]|-|\s+(to|ahead|live|and get|for it|with)\b)/i;
+
+function buildMatcher(entries) {
+  const byKey = new Map();
+  const groups = { loose: [], exact: [], cjk: [] };
+  for (const entry of entries) {
+    for (const alias of entry.aliases) {
+      const short = entry.short && alias.length <= 2;
+      const kind = CJK.test(alias) ? 'cjk' : entry.exact || short ? 'exact' : 'loose';
+      const key = kind === 'loose' ? alias.toLowerCase().replace(/\s+/g, ' ') : alias.replace(/\s+/g, ' ');
+      if (byKey.has(`${kind}:${key}`)) continue;
+      byKey.set(`${kind}:${key}`, { id: entry.id, short });
+      groups[kind].push(alias);
+    }
+  }
+  const longestFirst = list => [...list].sort((a, b) => b.length - a.length).map(pattern).join('|');
+  const make = (kind, flags) => (groups[kind].length ? new RegExp(kind === 'cjk' ? `(?:${longestFirst(groups[kind])})` : `${EDGE_BEFORE}(?:${longestFirst(groups[kind])})${EDGE_AFTER}`, flags) : null);
+  const languages = new Set(entries.filter(entry => entry.group === 'languages').map(entry => entry.id));
+  return { byKey, languages, loose: make('loose', 'giu'), exact: make('exact', 'gu'), cjk: make('cjk', 'gu') };
+}
+
+// Every place a name of the list stands in the text: [{ id, at }]. Longer names first: a name inside a longer one
+// counts for the longer one only (SQL in NoSQL, Java in JavaScript), so each match is blanked before the next pass.
+function findAll(text, matcher) {
+  let rest = String(text || '');
+  const found = [];
+  const blank = (start, length) => { rest = rest.slice(0, start) + '\u0001'.repeat(length) + rest.slice(start + length); };
+  for (const kind of ['cjk', 'loose', 'exact']) {
+    const regex = matcher[kind];
+    if (!regex) continue;
+    const hits = [];
+    for (const match of rest.matchAll(regex)) {
+      const key = kind === 'loose' ? match[0].toLowerCase().replace(/\s+/g, ' ') : match[0].replace(/\s+/g, ' ');
+      const known = matcher.byKey.get(`${kind}:${key}`) || matcher.byKey.get(`${kind}:${key.replace(/\s*\/\s*/g, '/')}`);
+      if (!known) continue;
+      hits.push({ id: known.id, at: match.index, length: match[0].length, short: known.short });
+    }
+    for (const hit of hits) blank(hit.at, hit.length);
+    found.push(...hits);
+  }
+  // Short names stand only as a language: before a word that says so, or beside another name of the list with
+  // nothing but a comma, a slash, "and", "or", a bracket or a new bullet between them.
+  const SEPARATOR = /^(?:[\s,/()&]|\band\b|\bor\b|\n\s*[-*•·]\s*)*$/i;
+  return found.filter(hit => {
+    if (!hit.short) return true;
+    const after = text.slice(hit.at + hit.length, hit.at + hit.length + 40);
+    if (NOT_SHORT_AFTER.test(after)) return false;
+    if (SHORT_AFTER.test(after)) return true;
+    return found.some(other => {
+      if (other === hit) return false;
+      const gap = other.at < hit.at ? text.slice(other.at + other.length, hit.at) : text.slice(hit.at + hit.length, other.at);
+      return gap.length > 0 && gap.length <= 12 && /[,/&\n]|\band\b|\bor\b/i.test(gap) && SEPARATOR.test(gap);
+    });
+  });
+}
+
+// ---------- must and nice to have (K4) ----------
+// A line that says preferred, nice to have, bonus, a plus: what stands under it (as a heading) or in it counts as
+// preferred. A heading that says required, minimum, basic, responsibilities ends that.
+const PREFERRED = /\b(preferred|nice[\s-]to[\s-]haves?|bonus|a plus|plus if|desired|desirable|ideally|good to have|great to have|optional)\b|加分|优先/i;
+const REQUIRED_HEAD = /\b(required|requirements|minimum|basic qualifications|must[\s-]haves?|what you('ll| will) need|what we('re| are) looking for|responsibilities|what you('ll| will) do|qualifications|about you|who you are)\b|任职要求|岗位要求|职责|要求/i;
+function lineKinds(text) {
+  // Pieces of the text in order, each { length, kind }: every line, and within a line that is no heading, each
+  // sentence (so "Airflow is a plus. Strong SQL." keeps SQL asked).
+  const kinds = [];
+  let under = 'asked';
+  for (const line of String(text || '').split('\n')) {
+    const words = line.replace(/[#*_`>:-]/g, ' ').trim();
+    const heading = words.length > 0 && words.length <= 80 && (/^#{1,6}\s|^\*\*.*\*\*\s*:?$|:\s*$/.test(line.trim()) || !/[.,;]/.test(words));
+    if (heading) {
+      if (PREFERRED.test(line) && !/\brequired\b/i.test(words)) under = 'preferred';
+      else if (REQUIRED_HEAD.test(words)) under = 'asked';
+      kinds.push({ length: line.length + 1, kind: under });
+      continue;
+    }
+    // Pieces that cover the line exactly, each ending after its full stop (and the spaces after it).
+    const pieces = line.match(/[^.;!?。；]*(?:[.;!?。；]+\s*|$)/g)?.filter(Boolean) || [''];
+    pieces.forEach((piece, index) => kinds.push({ length: piece.length + (index === pieces.length - 1 ? 1 : 0), kind: PREFERRED.test(piece) ? 'preferred' : under }));
+  }
+  return kinds;
+}
+
+// ---------- requirements that are not skills (K2) ----------
+const DEGREES = [
+  ['bachelor', /\b(bachelor'?s?|bachelors|B\.?S\.?c?|B\.A\.|BA\/BS|BS\/BA|undergraduate degree|four[\s-]year degree|4[\s-]year degree)(?![\p{L}\p{N}])|本科|学士/iu],
+  ['master', /\b(master'?s?|masters|M\.S\.?c?|MSc|MBA|M\.A\.|graduate degree|advanced degree)(?![\p{L}\p{N}])|(?<![\p{L}])MS(?!\s*(Excel|Office|Word|SQL|Teams|Access|Azure|Project|PowerPoint|Outlook|Dynamics))(?![\p{L}\p{N}])|硕士|研究生/iu],
+  ['phd', /\b(Ph\.?\s?D\.?s?|doctorate|doctoral degree|doctoral)(?![\p{L}\p{N}])|博士/iu],
+];
+const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15 };
+const YEARS = /(?:\b(?:at least|minimum(?: of)?|min\.?|over|more than)\s+)?\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen)\s*(?:\+|plus)?\s*(?:(?:-|–|to)\s*(?:\d{1,2})\s*\+?\s*)?(?:\(\d{1,2}\)\s*)?(?:years?|yrs?)(?:'|’)?\s*(?:of\s+)?(?:[\p{L}/&,-]+\s+){0,6}?(?:experience|exp\b|work(?:ing)? in|working with)/giu;
+const YEARS_ZH = /(\d{1,2})\s*(?:年以上|\+?\s*年).{0,12}?经验/gu;
+export const YEAR_BANDS = ['0-1', '2-3', '4-5', '6+'];
+const band = years => (years <= 1 ? '0-1' : years <= 3 ? '2-3' : years <= 5 ? '4-5' : '6+');
+const AUTH = [
+  ['no-sponsorship', /\b(unable to (?:provide |offer )?sponsor|(?:will|does|do|can|is|are)\s+not\s+(?:be\s+able\s+to\s+)?(?:provide\s+|offer\s+)?sponsor|cannot (?:provide |offer )?sponsor|no (?:visa )?sponsorship|not (?:eligible|available) for (?:visa )?sponsorship|sponsorship (?:is )?not (?:available|provided|offered)|without (?:the need for |requiring |current or future )?(?:visa )?sponsorship|not (?:require|need) (?:visa )?sponsorship|now or in the future require sponsorship)/i],
+  ['citizen', /\b(U\.?S\.? citizen(?:ship)?|US citizen(?:ship)?|citizenship (?:is )?required|must be a (?:U\.?S\.? )?citizen|permanent resident|green card|lawful permanent)/i],
+  ['clearance', /\b(security clearance|secret clearance|top secret|TS\/SCI|clearance (?:is )?required|public trust|active clearance|DoD clearance)/i],
+];
+
+export function requirementsOf(text) {
+  const plain = String(text || '');
+  const degrees = DEGREES.filter(([, regex]) => regex.test(plain)).map(([id]) => id);
+  let fewest = null;
+  for (const match of plain.matchAll(YEARS)) {
+    const value = NUMBER_WORDS[match[1].toLowerCase()] ?? Number(match[1]);
+    if (Number.isFinite(value) && value <= 30 && (fewest === null || value < fewest)) fewest = value;
+  }
+  for (const match of plain.matchAll(YEARS_ZH)) {
+    const value = Number(match[1]);
+    if (value <= 30 && (fewest === null || value < fewest)) fewest = value;
+  }
+  return {
+    // The lowest degree named is the one asked for.
+    degree: degrees[0] || 'none',
+    years: fewest === null ? 'none' : band(fewest),
+    auth: AUTH.filter(([, regex]) => regex.test(plain)).map(([id]) => id),
+  };
+}
+
+// ---------- the list as the user has it (K3) ----------
+// A word the scores missed often, once spelled the same way: lower case, single spaces, no punctuation at the ends,
+// no plural s.
+export const normalWord = word => {
+  const plain = String(word || '').toLowerCase().replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}+#.]+|[^\p{L}\p{N}+#]+$/gu, '').trim();
+  return plain.length > 4 && plain.endsWith('s') && !plain.endsWith('ss') && !/[+#]$/.test(plain) ? plain.slice(0, -1) : plain;
+};
+export const LEARNED_MIN = 5;
+export const addedId = name => `added:${normalWord(name)}`;
+const NOT_LEARNED = /\b(years?|yrs|degree|bachelor|master|phd|ph\.d|citizen|sponsorship|clearance|experience)\b|\d/i;
+
+// The entries: the built-in list, the user's own (added), words learned from what the scores found missing, minus
+// the learned ones merged into an entry (their spellings join it). words: { added: [{ name, aliases }], merged:
+// [{ from, to }], hidden: [id] }; missing: every score's missing_keywords, one array per score.
+export function wordList({ added = [], merged = [] } = {}, missing = []) {
+  const entries = SKILL_WORDS.map(entry => ({ ...entry, aliases: [...entry.aliases] }));
+  for (const item of added) {
+    const name = String(item?.name || '').trim();
+    if (!name) continue;
+    const id = addedId(name);
+    if (entries.some(entry => entry.id === id)) continue;
+    entries.push({ id, name, group: 'other', aliases: [...new Set([name, ...(item.aliases || []).map(alias => String(alias).trim()).filter(Boolean)])], exact: false, short: false, added: true });
+  }
+  const known = new Set(entries.flatMap(entry => entry.aliases.map(normalWord)));
+  const counts = new Map();
+  for (const words of missing) {
+    for (const key of new Set((Array.isArray(words) ? words : []).map(normalWord).filter(Boolean))) {
+      const spelled = counts.get(key) || { n: 0, spellings: new Map() };
+      spelled.n += 1;
+      counts.set(key, spelled);
+    }
+    for (const word of Array.isArray(words) ? words : []) {
+      const spelled = counts.get(normalWord(word));
+      if (spelled) spelled.spellings.set(String(word).trim(), (spelled.spellings.get(String(word).trim()) || 0) + 1);
+    }
+  }
+  for (const [key, { n, spellings }] of counts) {
+    if (n < LEARNED_MIN || known.has(key) || key.length < 2 || key.length > 40 || NOT_LEARNED.test(key)) continue;
+    const name = [...spellings].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+    entries.push({ id: `learned:${key}`, name, group: 'other', aliases: [...new Set([name, key, ...spellings.keys()])], exact: false, short: false, learned: n });
+  }
+  for (const { from, to } of merged) {
+    const source = entries.find(entry => entry.id === from);
+    const target = entries.find(entry => entry.id === to);
+    if (!source || !target || source === target) continue;
+    target.aliases = [...new Set([...target.aliases, ...source.aliases])];
+    entries.splice(entries.indexOf(source), 1);
+  }
+  return entries;
+}
+
+// What one description asks for: { skills: Map(id -> 'asked' | 'preferred'), degree, years, auth }. A skill that
+// stands anywhere outside a "preferred" part is asked.
+export function extract(text, matcher) {
+  const plain = String(text || '');
+  const kinds = lineKinds(plain);
+  const starts = [];
+  let offset = 0;
+  for (const line of kinds) { starts.push(offset); offset += line.length; }
+  const kindAt = at => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) { const middle = (low + high + 1) >> 1; if (starts[middle] <= at) low = middle; else high = middle - 1; }
+    return kinds[low]?.kind || 'asked';
+  };
+  const skills = new Map();
+  for (const hit of findAll(plain, matcher)) {
+    const kind = kindAt(hit.at);
+    if (skills.get(hit.id) !== 'asked') skills.set(hit.id, kind);
+  }
+  return { skills, ...requirementsOf(plain) };
+}
+
+export function matcherFor(entries) { return buildMatcher(entries); }
+
+// ---------- the report (K5 to K7) ----------
+export const MIN_DESCRIPTION = 200;
+export const SKILL_STATES = ['all', 'new', 'saved', 'dismissed', 'applied', 'closed'];
+export const SKILL_DAYS = [0, 30, 90];
+export const SKILL_SCORES = [0, 65, 85];
+export const SKILL_LINES = [3, 5, 10];
+// The most entries the user can add, merge or hide (each list).
+export const MAX_SKILL_WORDS = 300;
+const DAY = 864e5;
+const hashOf = text => {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+  return `${text.length}:${(hash >>> 0).toString(36)}`;
+};
+const percent = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
+
+export function createSkills({ db, settings = () => ({}), now = () => new Date() }) {
+  const q = sql => db.prepare(sql);
+  // Each posting's reading, by the word list it was read with and its description (in memory: worked out again
+  // after a restart, which takes about a second).
+  const readings = new Map();
+  let built = { key: '', entries: [], matcher: null };
+
+  function words() {
+    const saved = settings().skills || {};
+    const missing = q('SELECT missing_keywords FROM scores').all().map(row => { try { return JSON.parse(row.missing_keywords); } catch { return []; } });
+    const key = hashOf(JSON.stringify([saved.added || [], saved.merged || [], missing]));
+    if (built.key !== key) {
+      const entries = wordList(saved, missing);
+      // The version a reading was made with: the entries and their spellings (not the hidden ones, which only
+      // leave the page).
+      built = { key, entries, matcher: buildMatcher(entries), version: hashOf(JSON.stringify(entries.map(entry => [entry.id, entry.aliases]))) };
+    }
+    return { ...built, hidden: new Set(saved.hidden || []), saved };
+  }
+  function readingOf(id, text, list) {
+    const hash = hashOf(text);
+    const kept = readings.get(id);
+    if (kept && kept.version === list.version && kept.hash === hash) return kept.reading;
+    const reading = extract(text, list.matcher);
+    readings.set(id, { version: list.version, hash, reading });
+    return reading;
+  }
+
+  // The postings of a group: resume (an id, or 'all'), state, days, minScore. Each posting once (duplicates
+  // folded), each description once.
+  function postingsOf({ resume = 'all', state = 'all', days = 0, minScore = 0 } = {}) {
+    const where = ['p.duplicate_of IS NULL'];
+    const params = [];
+    if (resume !== 'all') { where.push('p.resume_id = ?'); params.push(resume); }
+    if (state === 'closed') where.push('p.closed_at IS NOT NULL');
+    else if (state !== 'all') { where.push('p.status = ?'); params.push(state); }
+    if (days) { where.push('p.first_seen_at >= ?'); params.push(new Date(now().getTime() - days * DAY).toISOString()); }
+    if (minScore) { where.push('s.score >= ?'); params.push(minScore); }
+    const rows = q(`SELECT p.id, p.title, p.company, p.status, p.closed_at, p.description, p.resume_id, s.score
+      FROM postings p LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id
+      WHERE ${where.join(' AND ')} ORDER BY p.first_seen_at DESC`).all(...params);
+    const seen = new Set();
+    const counted = [];
+    let short = 0;
+    for (const row of rows) {
+      const text = String(row.description || '');
+      if (text.trim().length < MIN_DESCRIPTION) { short += 1; continue; }
+      const hash = hashOf(text);
+      if (seen.has(hash)) continue;
+      seen.add(hash);
+      counted.push(row);
+    }
+    return { counted, short };
+  }
+
+  function group(filters, list) {
+    const { counted, short } = postingsOf(filters);
+    const tally = new Map();
+    const degree = new Map();
+    const years = new Map();
+    const auth = new Map();
+    const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+    for (const row of counted) {
+      const reading = readingOf(row.id, String(row.description), list);
+      for (const [id, kind] of reading.skills) {
+        const item = tally.get(id) || { count: 0, preferred: 0 };
+        item.count += 1;
+        if (kind === 'preferred') item.preferred += 1;
+        tally.set(id, item);
+      }
+      add(degree, reading.degree);
+      add(years, reading.years);
+      if (!reading.auth.length) add(auth, 'none');
+      for (const id of reading.auth) add(auth, id);
+    }
+    const size = counted.length;
+    const resumeText = filters.resume && filters.resume !== 'all' ? q('SELECT text FROM resumes WHERE id = ?').get(filters.resume)?.text : null;
+    const inResume = resumeText ? new Set(readingOf(`resume:${filters.resume}`, resumeText, list).skills.keys()) : null;
+    const entryOf = new Map(list.entries.map(entry => [entry.id, entry]));
+    const skills = [...tally].filter(([id]) => entryOf.has(id) && !list.hidden.has(id)).map(([id, item]) => ({
+      id, name: entryOf.get(id).name, group: entryOf.get(id).group, count: item.count, share: percent(item.count, size),
+      preferredOnly: item.preferred, ...(inResume ? { inResume: inResume.has(id) } : {}),
+      ...(entryOf.get(id).learned ? { learned: true } : {}), ...(entryOf.get(id).added ? { added: true } : {}),
+    })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    const blocks = (map, order) => order.filter(id => map.has(id)).map(id => ({ id, count: map.get(id), share: percent(map.get(id), size) }));
+    return {
+      size, leftOut: short, skills,
+      requirements: {
+        degree: blocks(degree, ['bachelor', 'master', 'phd', 'none']),
+        years: blocks(years, [...YEAR_BANDS, 'none']),
+        auth: blocks(auth, ['no-sponsorship', 'citizen', 'clearance', 'none']),
+      },
+    };
+  }
+
+  const clean = (filters = {}) => ({
+    state: SKILL_STATES.includes(filters.state) ? filters.state : 'all',
+    days: SKILL_DAYS.includes(Number(filters.days)) ? Number(filters.days) : 0,
+    minScore: SKILL_SCORES.includes(Number(filters.minScore)) ? Number(filters.minScore) : 0,
+  });
+
+  // GET /api/skills. resumes: up to two ids or 'all' (the page's compare asks for two).
+  function report({ resumes = [], ...filters } = {}) {
+    const list = words();
+    // Each resume with how many postings it is matched to; the page opens on the one with the most (Dayjob has
+    // no resume marked as the one in use: each posting is matched to the resume that fits it best).
+    const known = q(`SELECT r.id, r.name, (SELECT COUNT(*) FROM postings p WHERE p.resume_id = r.id AND p.duplicate_of IS NULL) AS postings
+      FROM resumes r ORDER BY r.uploaded_at DESC, r.rowid DESC`).all();
+    const first = [...known].sort((a, b) => b.postings - a.postings)[0];
+    const asked = [...new Set(resumes.length ? resumes : [first?.postings ? first.id : 'all'])].slice(0, 2)
+      .map(id => (id === 'all' || known.some(item => item.id === id) ? id : null)).filter(Boolean);
+    const options = clean(filters);
+    const saved = list.saved;
+    return {
+      filters: options,
+      resumes: known.map(item => ({ id: item.id, name: item.name, postings: item.postings })),
+      groups: (asked.length ? asked : ['all']).map(id => ({ id, name: id === 'all' ? null : known.find(item => item.id === id)?.name || null, ...group({ resume: id, ...options }, list) })),
+      groupsOrder: SKILL_GROUPS,
+      line: SKILL_LINES.includes(Number(saved.line)) ? Number(saved.line) : 5,
+      words: {
+        added: (saved.added || []).map(item => ({ id: addedId(item.name), name: item.name, aliases: item.aliases || [] })),
+        merged: saved.merged || [],
+        hidden: [...list.hidden].map(id => ({ id, name: list.entries.find(entry => entry.id === id)?.name || id })),
+        learned: list.entries.filter(entry => entry.learned).map(entry => ({ id: entry.id, name: entry.name })),
+        entries: list.entries.filter(entry => !entry.learned).map(entry => ({ id: entry.id, name: entry.name, group: entry.group })),
+      },
+    };
+  }
+
+  // GET /api/skills/:id/postings: the postings of the group that name one skill.
+  function postings(id, { resume = 'all', ...filters } = {}) {
+    const list = words();
+    const { counted } = postingsOf({ resume, ...clean(filters) });
+    return counted.filter(row => readingOf(row.id, String(row.description), list).skills.has(id))
+      .map(row => ({ id: row.id, title: row.title, company: row.company, status: row.status, closed: Boolean(row.closed_at), score: row.score ?? null,
+        preferred: readingOf(row.id, String(row.description), list).skills.get(id) === 'preferred' }))
+      .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  }
+
+  // The home card: the five most asked skills of the postings of the resume the page opens on.
+  function top({ count = 5 } = {}) {
+    const result = report({});
+    const first = result.groups[0];
+    return { resume: first.id, name: first.name, size: first.size, skills: first.skills.slice(0, count).map(({ id, name, share, count: n }) => ({ id, name, share, count: n })) };
+  }
+
+  return { report, postings, top, forget: () => readings.clear() };
+}

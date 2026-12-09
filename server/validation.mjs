@@ -11,6 +11,7 @@ import { APPLICANT_FIELDS, EDUCATION_FIELDS, EXPERIENCE_FIELDS, LINK_FIELDS, MAX
 import { EFFORTS, PROVIDER_IDS } from './jobs/scoring/models.mjs';
 import { ADJUST_LIMIT, SCORE_PARTS, WEIGHT_MAX } from './jobs/scoring/formula.mjs';
 import { COUNT_MAX, SHARE_MAX, SOURCE_MODES, TOTAL_MAX } from './jobs/source-quota.mjs';
+import { MAX_SKILL_WORDS, SKILL_LINES } from './jobs/skills.mjs';
 
 export const JOB_TYPES = ['fulltime', 'parttime', 'internship', 'contract', 'temporary'];
 
@@ -196,6 +197,39 @@ export function settingsPatch(input) {
     education: item => profileEntries(item, EDUCATION_FIELDS, MAX_EDUCATION, 'Education'),
     experience: item => profileEntries(item, EXPERIENCE_FIELDS, MAX_EXPERIENCE, 'Work experience'),
     declineEeo: item => boolean(item, 'Decline voluntary self-identification'),
+  }));
+  // 技能需求: the word list as the user keeps it. Each list is replaced whole.
+  const skillRef = (item, label) => {
+    const id = text(item, label, { min: 1, max: 120 });
+    if (/[\u0000-\u001f]/.test(id)) fail(`${label} is not a skill of the list.`);
+    return id;
+  };
+  section('skills', value => pick(value, {
+    added: item => {
+      if (!Array.isArray(item) || item.length > MAX_SKILL_WORDS) fail(`Added skills must be a list of at most ${MAX_SKILL_WORDS}.`);
+      const names = new Set();
+      return item.map(entry => {
+        const name = text(entry?.name, 'Skill name', { min: 1, max: 40 });
+        if (names.has(name.toLowerCase())) fail(`${name} is in the list twice.`);
+        names.add(name.toLowerCase());
+        const aliases = entry?.aliases === undefined ? [] : entry.aliases;
+        if (!Array.isArray(aliases) || aliases.length > 10) fail('A skill has at most 10 other spellings.');
+        return { name, aliases: [...new Set(aliases.map(alias => text(alias, 'Other spelling', { min: 1, max: 40 })))] };
+      });
+    },
+    merged: item => {
+      if (!Array.isArray(item) || item.length > MAX_SKILL_WORDS) fail(`Merged skills must be a list of at most ${MAX_SKILL_WORDS}.`);
+      return item.map(entry => {
+        const pair = { from: skillRef(entry?.from, 'Merged skill'), to: skillRef(entry?.to, 'Skill to merge into') };
+        if (pair.from === pair.to) fail('A skill cannot be merged into itself.');
+        return pair;
+      });
+    },
+    hidden: item => {
+      if (!Array.isArray(item) || item.length > MAX_SKILL_WORDS) fail(`Hidden skills must be a list of at most ${MAX_SKILL_WORDS}.`);
+      return [...new Set(item.map(entry => skillRef(entry, 'Hidden skill')))];
+    },
+    line: item => (SKILL_LINES.includes(item) ? item : fail(`The line for rare skills is one of ${SKILL_LINES.join(', ')} percent.`)),
   }));
   if (has(input, 'language')) patch.language = oneOf(input.language, LANGUAGES, 'Language');
   if (has(input, 'retentionDays')) patch.retentionDays = integer(input.retentionDays, 'Keep postings (days)', 7, 365);

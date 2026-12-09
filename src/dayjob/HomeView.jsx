@@ -10,6 +10,7 @@ import { ViewDate } from './ViewDate.jsx';
 import { ListenWave } from './groove/ListenWave.jsx';
 import { pressThen } from './groove/fx.js';
 import { BeatLoader } from './groove/BrandMark.jsx';
+import { SkillsCard } from './SkillsView.jsx';
 
 const FUNNEL = ['applied', 'oa', 'interview', 'offer'];
 const OPEN = ['applied', 'oa', 'interview', 'offer'];
@@ -349,7 +350,7 @@ function RecentCard({ events, openItem }) {
 function PicksCard({ picks, openItem }) {
   const { t } = useI18n();
   return (
-    <section className="home-card">
+    <section className="home-card picks">
       <header><h2><Sparkles size={15} />{t('高分还没投', 'Best matches to apply to')}</h2></header>
       {!picks.length ? <p className="hint">{t('打过分的新岗位里，匹配度最高的会出现在这里。', 'The best-scoring new jobs show up here once jobs are scored.')}</p> : (
         <ul className="home-list">
@@ -395,6 +396,7 @@ export function HomeView({ dataVersion, setView, openItem }) {
           <Kpis kpis={report.kpis} setView={setView} />
           <GoalsPanel version={dataVersion + reloadKey} />
           <div className="home-grid">
+            <SkillsCard version={dataVersion + reloadKey} onOpen={() => setView('skills')} />
             <TrendChart weeks={report.weeks} />
             <FunnelCard funnel={report.funnel} statuses={report.statuses} />
             <Heatmap days={report.days} />

@@ -1,0 +1,475 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, ChartColumn, Check, EyeOff, Minus, RefreshCw, Table2, X } from 'lucide-react';
+import { api, query } from '../api.js';
+import { useI18n } from '../i18n.jsx';
+import { Select } from './groove/Picker.jsx';
+import { Fold } from './Fold.jsx';
+import { Tip } from './Tip.jsx';
+import { ScoreBadge } from './ScoreBadge.jsx';
+import { PostingDetail } from './PostingDetail.jsx';
+import { BeatLoader } from './groove/BrandMark.jsx';
+
+// 技能需求: which skills and requirements the job descriptions of one resume's postings share, and what share of them
+// asks for each (server/jobs/skills.mjs, read on this computer from a word list). Reached from the home page's card.
+
+const GROUPS = {
+  languages: ['编程语言', 'Languages'],
+  tools: ['数据与云工具', 'Data and cloud tools'],
+  methods: ['统计与机器学习方法', 'Statistics and ML methods'],
+  engineering: ['工程实践', 'Engineering practice'],
+  business: ['业务与沟通', 'Business and people skills'],
+  other: ['其他', 'Other'],
+};
+const STATES = {
+  all: ['全部状态', 'Every state'], new: ['新岗位', 'New'], saved: ['已收藏', 'Saved'], dismissed: ['不感兴趣', 'Not interested'],
+  applied: ['已投递', 'Applied'], closed: ['已关闭', 'Closed'],
+};
+const DAYS = { 0: ['全部时间', 'Any time'], 30: ['近 30 天找到的', 'Found in 30 days'], 90: ['近 90 天找到的', 'Found in 90 days'] };
+const SCORES = { 0: ['全部分数', 'Any score'], 65: ['65 分以上', 'Score 65 and up'], 85: ['85 分以上', 'Score 85 and up'] };
+const REQUIREMENTS = {
+  degree: { title: ['学历', 'Degree'], items: { bachelor: ['本科', "Bachelor's"], master: ['硕士', "Master's"], phd: ['博士', 'PhD'], none: ['未写明', 'Not stated'] } },
+  years: { title: ['工作年限', 'Years of experience'], items: { '0-1': ['0–1 年', '0–1 years'], '2-3': ['2–3 年', '2–3 years'], '4-5': ['4–5 年', '4–5 years'], '6+': ['6 年以上', '6+ years'], none: ['未写明', 'Not stated'] } },
+  auth: { title: ['工作许可', 'Work authorization'], items: { 'no-sponsorship': ['不提供签证担保', 'No visa sponsorship'], citizen: ['需公民或绿卡', 'Citizen or green card'], clearance: ['需安全许可', 'Security clearance'], none: ['未写明', 'Not stated'] } },
+};
+// Shares from here up are "shared by most".
+const SHARED = 50;
+// Under this many postings, a share says little.
+const FEW = 10;
+const LINES = [3, 5, 10];
+
+const groupName = (group, t) => (group.id === 'all' ? t('全部岗位', 'All postings') : group.name || t('简历', 'Resume'));
+const bandsOf = (skills, line) => ({
+  shared: skills.filter(skill => skill.share >= SHARED),
+  common: skills.filter(skill => skill.share >= line && skill.share < SHARED),
+  rare: skills.filter(skill => skill.share < line),
+});
+const byGroup = (skills, order) => order.map(group => [group, skills.filter(skill => skill.group === group)]).filter(([, list]) => list.length);
+
+function InResume({ value }) {
+  const { t } = useI18n();
+  if (value === undefined) return null;
+  return value
+    ? <span className="in-resume yes" title={t('简历里写了', 'Your resume names it')} aria-label={t('简历里写了', 'In your resume')}><Check size={14} /></span>
+    : <span className="in-resume no" title={t('简历里没写', 'Your resume does not name it')} aria-label={t('简历里没写', 'Not in your resume')}><X size={14} /></span>;
+}
+
+function SkillRows({ skills, order, asTable, picked, onPick, tagged = false }) {
+  const { t } = useI18n();
+  if (asTable) {
+    return (
+      <div className="table-scroll">
+        <table className="home-table skills-table">
+          <thead><tr><th>{t('技能', 'Skill')}</th><th>{t('类别', 'Group')}</th><th>{t('占比', 'Share')}</th><th>{t('岗位数', 'Postings')}</th><th>{t('只是加分', 'Only a plus')}</th>
+            {skills.some(skill => skill.inResume !== undefined) ? <th>{t('简历里', 'In resume')}</th> : null}</tr></thead>
+          <tbody>{skills.map(skill => (
+            <tr key={skill.id} data-skill={skill.id} className={picked === skill.id ? 'current' : undefined}>
+              <td><button type="button" className="link-button" onClick={() => onPick(skill)}>{skill.name}</button></td>
+              <td>{t(...GROUPS[skill.group])}</td><td>{skill.share}%</td><td>{skill.count}</td><td>{skill.preferredOnly || '—'}</td>
+              {skill.inResume !== undefined ? <td><InResume value={skill.inResume} /></td> : null}
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    );
+  }
+  const row = skill => (
+    <li key={skill.id} data-skill={skill.id}>
+      <button type="button" className={`skill-row${picked === skill.id ? ' picked' : ''}`} aria-pressed={picked === skill.id} onClick={() => onPick(skill)}>
+        <span className="name">{skill.name}{skill.learned ? <em>{t('学到的', 'learned')}</em> : null}{skill.added ? <em>{t('自己加的', 'yours')}</em> : null}</span>
+        <span className="track"><i style={{ width: `${Math.max(skill.share, 1)}%` }} /></span>
+        <span className="count"><strong>{skill.share}%</strong><small>{skill.count}</small></span>
+        <InResume value={skill.inResume} />
+      </button>
+      {skill.preferredOnly ? <small className="preferred">{t(`其中 ${skill.preferredOnly} 个只算加分`, `${skill.preferredOnly} only as a plus`)}</small> : null}
+    </li>
+  );
+  if (tagged) return <ul className="skill-bars">{skills.map(row)}</ul>;
+  return byGroup(skills, order).map(([group, list]) => (
+    <div key={group} className="skill-group" data-group={group}>
+      <h4>{t(...GROUPS[group])}</h4>
+      <ul className="skill-bars">{list.map(row)}</ul>
+    </div>
+  ));
+}
+
+// Two resumes side by side: each skill with a bar for each, the one the first asks for more first, the ones only
+// the second asks for at the end.
+function CompareRows({ rows, asTable, picked, onPick, names }) {
+  const { t } = useI18n();
+  if (asTable) {
+    return (
+      <div className="table-scroll">
+        <table className="home-table skills-table">
+          <thead><tr><th>{t('技能', 'Skill')}</th><th>{names[0]}</th><th>{names[1]}</th><th>{t('相差', 'Gap')}</th></tr></thead>
+          <tbody>{rows.map(row => (
+            <tr key={row.id} data-skill={row.id} className={picked === row.id ? 'current' : undefined}>
+              <td><button type="button" className="link-button" onClick={() => onPick(row)}>{row.name}</button></td>
+              <td>{row.a}%</td><td>{row.b}%</td><td>{row.a - row.b > 0 ? '+' : ''}{row.a - row.b}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    );
+  }
+  return (
+    <ul className="skill-bars compare">
+      {rows.map(row => (
+        <li key={row.id} data-skill={row.id}>
+          <button type="button" className={`skill-row${picked === row.id ? ' picked' : ''}`} aria-pressed={picked === row.id} onClick={() => onPick(row)}>
+            <span className="name">{row.name}{!row.a || !row.b ? <em>{t('只有一边', 'one side only')}</em> : null}</span>
+            <span className="pair">
+              <span className="track a"><i style={{ width: `${Math.max(row.a, row.a ? 1 : 0)}%` }} /></span>
+              <span className="track b"><i style={{ width: `${Math.max(row.b, row.b ? 1 : 0)}%` }} /></span>
+            </span>
+            <span className="count pair-count"><strong className="a">{row.a}%</strong><strong className="b">{row.b}%</strong></span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Requirements({ group }) {
+  const { t } = useI18n();
+  return (
+    <div className="skill-requirements">
+      {Object.entries(REQUIREMENTS).map(([key, block]) => (
+        <section key={key} className="home-card requirement" data-requirement={key}>
+          <header><h2>{t(...block.title)}</h2></header>
+          <ul className="skill-bars plain">
+            {group.requirements[key].map(item => (
+              <li key={item.id} data-item={item.id}><div className={`skill-row still${item.id === 'none' ? ' unstated' : ''}`}>
+                <span className="name">{t(...block.items[item.id])}</span>
+                <span className="track"><i style={{ width: `${Math.max(item.share, 1)}%` }} /></span>
+                <span className="count"><strong>{item.share}%</strong><small>{item.count}</small></span>
+              </div></li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+// The postings of one skill, and one of them opened in place (a posting marked not interested, applied or closed
+// is in no list of the side keys, so it opens here).
+function SkillPostings({ skill, groups, filters, version, boot, browser, setView, onHide, onClose, onChanged }) {
+  const { t } = useI18n();
+  const [lists, setLists] = useState(null);
+  const [error, setError] = useState('');
+  const [opened, setOpened] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    setLists(null);
+    setOpened(null);
+    Promise.all(groups.map(group => api(`/api/skills/${encodeURIComponent(skill.id)}/postings${query({ resume: group.id, ...filters })}`)))
+      .then(answers => { if (!cancelled) { setLists(answers.map(answer => answer.postings)); setError(''); } })
+      .catch(failure => { if (!cancelled) setError(failure.message); });
+    return () => { cancelled = true; };
+  }, [skill.id, groups.map(group => group.id).join(), filters.state, filters.days, filters.minScore, version]);
+  return (
+    <aside className="skill-postings" aria-label={t(`提到 ${skill.name} 的岗位`, `Postings that name ${skill.name}`)}>
+      <header>
+        <h2>{skill.name}</h2>
+        {!String(skill.id).startsWith('added:') ? (
+          <button type="button" className="button small" onClick={() => onHide(skill)} title={t('不再在这页统计这个技能，可以在“词表”里找回', 'Leave this skill out of the page; the word list brings it back')}>
+            <EyeOff size={14} />{t('隐藏', 'Hide')}
+          </button>
+        ) : null}
+        <button type="button" className="icon-button" onClick={onClose} title={t('关闭', 'Close')}><X size={16} /></button>
+      </header>
+      {error ? <p className="notice error">{error}</p> : null}
+      {opened ? (
+        <div className="skill-posting-open">
+          <button type="button" className="button small" onClick={() => setOpened(null)}><ArrowLeft size={14} />{t('回到列表', 'Back to the list')}</button>
+          <PostingDetail id={opened} onChanged={onChanged} setView={setView} hasResume={boot.resumes.length > 0} mode="all" scoreMode={boot.settings.ai.scoreMode || 'auto'}
+            ai={boot.settings.ai} approvals={browser?.approvals || []} />
+        </div>
+      ) : !lists ? (error ? null : <div className="list-empty"><BeatLoader /></div>) : groups.map((group, index) => (
+        <div key={group.id} className="skill-posting-group">
+          {groups.length > 1 ? <h3>{groupName(group, t)}<span>{lists[index].length}</span></h3>
+            : <p className="hint">{t(`${groupName(group, t)}：${lists[index].length} 个岗位提到 ${skill.name}`, `${groupName(group, t)}: ${lists[index].length} ${lists[index].length === 1 ? 'posting names' : 'postings name'} ${skill.name}`)}</p>}
+          <ul className="home-list">
+            {lists[index].map(item => (
+              <li key={item.id} data-posting={item.id}><button type="button" onClick={() => setOpened(item.id)}>
+                {item.score !== null ? <ScoreBadge score={{ score: item.score }} compact /> : null}
+                <span className="item-main"><strong>{item.title}</strong><small>{item.company}{item.preferred ? t(' · 只算加分', ' · a plus only') : ''}</small></span>
+                <span className="item-side"><span className={`status-pill ${item.closed ? 'closed' : item.status}`}>{t(...STATES[item.closed ? 'closed' : item.status])}</span></span>
+              </button></li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </aside>
+  );
+}
+
+// The word list as the user keeps it: their own entries, words learned from the scores (merge or hide), hidden ones.
+function Words({ words, onSave, saving }) {
+  const { t } = useI18n();
+  const [name, setName] = useState('');
+  const [aliases, setAliases] = useState('');
+  const added = words.added;
+  const save = patch => onSave({ added: added.map(item => ({ name: item.name, aliases: item.aliases })), merged: words.merged, hidden: words.hidden.map(item => item.id), ...patch });
+  const add = event => {
+    event.preventDefault();
+    const clean = name.trim();
+    if (!clean) return;
+    save({ added: [...added.map(item => ({ name: item.name, aliases: item.aliases })), { name: clean, aliases: aliases.split(/[,，;；]/).map(item => item.trim()).filter(Boolean) }] })
+      .then(done => { if (done) { setName(''); setAliases(''); } });
+  };
+  const nameOf = id => words.entries.find(entry => entry.id === id)?.name || words.learned.find(entry => entry.id === id)?.name || id.replace(/^(added|learned):/, '');
+  return (
+    <Fold name="skills-words" title={t('词表', 'Word list')}
+      summary={[`自己加的 ${added.length} · 学到的 ${words.learned.length} · 隐藏 ${words.hidden.length}`, `${added.length} yours · ${words.learned.length} learned · ${words.hidden.length} hidden`]}
+      tip={<Tip>{t('统计用的是 Dayjob 自带的词表，只在这台电脑上比对职位描述，不调用模型。打分时经常被列为“缺少”的词（至少 5 次）会自动加进来，标为“学到的”。',
+        'The page counts by the word list built into Dayjob, matched against the descriptions on this computer, with no model. A word the scores list as missing at least 5 times joins it, marked "learned".')}</Tip>}>
+      <div className="skill-words">
+        <form className="skill-word-add" onSubmit={add}>
+          <label>{t('技能名称', 'Skill name')}<input value={name} onChange={event => setName(event.target.value)} maxLength={40} placeholder="Looker Studio" /></label>
+          <label>{t('其他写法（逗号分开，可不填）', 'Other spellings (commas, optional)')}<input value={aliases} onChange={event => setAliases(event.target.value)} maxLength={300} placeholder="Data Studio" /></label>
+          <button type="submit" className="button primary" disabled={saving || !name.trim()}>{t('加入词表', 'Add to the list')}</button>
+        </form>
+        {added.length ? (
+          <div><h4>{t('自己加的', 'Yours')}</h4>
+            <ul className="word-chips">{added.map(item => (
+              <li key={item.id}>{item.name}{item.aliases.length ? <small>{item.aliases.join(', ')}</small> : null}
+                <button type="button" className="icon-button" title={t('从词表拿掉', 'Take it off the list')} disabled={saving}
+                  onClick={() => save({ added: added.filter(other => other.id !== item.id).map(other => ({ name: other.name, aliases: other.aliases })) })}><X size={13} /></button></li>
+            ))}</ul></div>
+        ) : null}
+        {words.learned.length ? (
+          <div><h4>{t('学到的', 'Learned')}</h4>
+            <ul className="word-rows">{words.learned.map(item => (
+              <li key={item.id}><span>{item.name}</span>
+                <Select value="" onChange={event => event.target.value && save({ merged: [...words.merged, { from: item.id, to: event.target.value }] })} aria-label={t(`把 ${item.name} 合并到`, `Merge ${item.name} into`)} disabled={saving}>
+                  <option value="">{t('合并到…', 'Merge into…')}</option>
+                  {words.entries.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                </Select>
+                <button type="button" className="button small" disabled={saving} onClick={() => save({ hidden: [...words.hidden.map(other => other.id), item.id] })}><EyeOff size={13} />{t('隐藏', 'Hide')}</button>
+              </li>
+            ))}</ul></div>
+        ) : null}
+        {words.merged.length ? (
+          <div><h4>{t('合并过的', 'Merged')}</h4>
+            <ul className="word-chips">{words.merged.map(item => (
+              <li key={`${item.from}>${item.to}`}>{nameOf(item.from)} → {nameOf(item.to)}
+                <button type="button" className="icon-button" title={t('撤销合并', 'Undo the merge')} disabled={saving}
+                  onClick={() => save({ merged: words.merged.filter(other => other !== item) })}><X size={13} /></button></li>
+            ))}</ul></div>
+        ) : null}
+        {words.hidden.length ? (
+          <div><h4>{t('隐藏的', 'Hidden')}</h4>
+            <ul className="word-chips">{words.hidden.map(item => (
+              <li key={item.id}>{nameOf(item.id)}
+                <button type="button" className="icon-button" title={t('重新统计', 'Count it again')} disabled={saving}
+                  onClick={() => save({ hidden: words.hidden.filter(other => other.id !== item.id).map(other => other.id) })}><Minus size={13} /></button></li>
+            ))}</ul></div>
+        ) : null}
+      </div>
+    </Fold>
+  );
+}
+
+export function SkillsView({ boot, dataVersion, setView, browser = null }) {
+  const { t } = useI18n();
+  // Which postings: one resume (the page opens on the one with the most postings), all, or two compared.
+  const [pick, setPick] = useState({ mode: 'one', a: null, b: null });
+  const [filters, setFilters] = useState({ state: 'all', days: 0, minScore: 0 });
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
+  const [asTable, setAsTable] = useState(false);
+  const [picked, setPicked] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  const asked = pick.mode === 'compare' ? [pick.a, pick.b] : [pick.a];
+  useEffect(() => {
+    let cancelled = false;
+    api(`/api/skills${query({ resume: asked.filter(Boolean).join(',') || undefined, ...filters })}`)
+      .then(value => {
+        if (cancelled) return;
+        setReport(value);
+        setError('');
+        if (!pick.a) setPick(current => ({ ...current, a: value.groups[0].id }));
+      })
+      .catch(failure => { if (!cancelled) setError(failure.message); });
+    return () => { cancelled = true; };
+  }, [asked.join(), filters.state, filters.days, filters.minScore, dataVersion, reloadKey]);
+
+  async function saveWords(patch) {
+    setSaving(true);
+    try {
+      await api('/api/settings', { method: 'PATCH', body: { skills: patch } });
+      setReloadKey(key => key + 1);
+      setError('');
+      return true;
+    } catch (failure) { setError(failure.message); return false; } finally { setSaving(false); }
+  }
+  const setLine = line => saveWords({ line });
+
+  const resumes = report?.resumes || [];
+  const options = id => [
+    ...resumes.map(item => <option key={item.id} value={item.id}>{t(`${item.name} · ${item.postings} 个岗位`, `${item.name} · ${item.postings} ${item.postings === 1 ? 'posting' : 'postings'}`)}</option>),
+    <option key="all" value="all">{t('全部岗位', 'All postings')}</option>,
+    ...(id === 'a' && resumes.length >= 1 ? [<option key="compare" value="compare">{t('对比两份…', 'Compare two…')}</option>] : []),
+  ];
+  const choose = value => {
+    setPicked(null);
+    if (value === 'compare') {
+      const first = pick.a || resumes[0]?.id || 'all';
+      setPick({ mode: 'compare', a: first, b: resumes.find(item => item.id !== first)?.id || 'all' });
+    } else setPick({ mode: 'one', a: value, b: null });
+  };
+  const groups = report?.groups || [];
+  const line = report?.line || 5;
+  const order = report?.groupsOrder || Object.keys(GROUPS);
+  const compareRows = useMemo(() => {
+    if (pick.mode !== 'compare' || groups.length < 2) return null;
+    const [a, b] = groups;
+    const shareIn = (group, id) => group.skills.find(skill => skill.id === id)?.share || 0;
+    const ids = [...new Set([...a.skills, ...b.skills].map(skill => skill.id))];
+    const rows = ids.map(id => {
+      const skill = a.skills.find(item => item.id === id) || b.skills.find(item => item.id === id);
+      return { id, name: skill.name, group: skill.group, a: shareIn(a, id), b: shareIn(b, id) };
+    }).sort((x, y) => (y.a - y.b) - (x.a - x.b) || Math.max(y.a, y.b) - Math.max(x.a, x.b) || x.name.localeCompare(y.name));
+    return { shown: rows.filter(row => Math.max(row.a, row.b) >= line), rare: rows.filter(row => Math.max(row.a, row.b) < line) };
+  }, [report, pick.mode, line]);
+  const one = pick.mode === 'one' ? groups[0] : null;
+  const bands = one ? bandsOf(one.skills, line) : null;
+  const pickSkill = skill => setPicked(current => (current?.id === skill.id ? null : { id: skill.id, name: skill.name }));
+
+  return (
+    <section className="skills-page">
+      <header className="view-header">
+        <div className="title-block">
+          <button type="button" className="button small back" onClick={() => setView('home')}><ArrowLeft size={14} />{t('主页', 'Home')}</button>
+          <h1>{t('技能需求', 'Skills in demand')}</h1>
+          <p>{t('按简历分开看：这些岗位的职位描述里，大多数都要求哪些技能和条件。', 'By resume: which skills and requirements most of its postings ask for.')}</p>
+        </div>
+        <div className="header-actions">
+          <button className="icon-button" data-fx="flip" title={asTable ? t('看条形图', 'Show bars') : t('看表格', 'Show table')} aria-pressed={asTable} onClick={() => setAsTable(value => !value)}>
+            {asTable ? <ChartColumn size={16} /> : <Table2 size={16} />}
+          </button>
+          <button className="icon-button" data-fx="refresh" title={t('刷新', 'Refresh')} onClick={() => setReloadKey(key => key + 1)}><RefreshCw size={16} /></button>
+        </div>
+      </header>
+      {error ? <p className="notice error">{error}</p> : null}
+      {!report ? (error ? null : <div className="list-empty"><BeatLoader /></div>) : (
+        <>
+          <div className="filters skills-filters">
+            <Select value={pick.mode === 'compare' ? 'compare' : pick.a || ''} onChange={event => choose(event.target.value)} aria-label={t('简历', 'Resume')} data-pick="resume">{options('a')}</Select>
+            {pick.mode === 'compare' ? (
+              <>
+                <Select value={pick.a || ''} onChange={event => { setPicked(null); setPick(current => ({ ...current, a: event.target.value })); }} aria-label={t('第一份', 'First')} data-pick="first">{options('b')}</Select>
+                <span className="versus">{t('对比', 'vs')}</span>
+                <Select value={pick.b || ''} onChange={event => { setPicked(null); setPick(current => ({ ...current, b: event.target.value })); }} aria-label={t('第二份', 'Second')} data-pick="second">{options('b')}</Select>
+                <button type="button" className="button small" onClick={() => choose(pick.a)}>{t('不对比', 'Stop comparing')}</button>
+              </>
+            ) : null}
+            <Select value={filters.state} onChange={event => setFilters(current => ({ ...current, state: event.target.value }))} aria-label={t('状态', 'State')} data-pick="state">
+              {Object.entries(STATES).map(([id, words]) => <option key={id} value={id}>{t(...words)}</option>)}
+            </Select>
+            <Select value={String(filters.days)} onChange={event => setFilters(current => ({ ...current, days: Number(event.target.value) }))} aria-label={t('时间', 'Time')} data-pick="days">
+              {Object.entries(DAYS).map(([id, words]) => <option key={id} value={id}>{t(...words)}</option>)}
+            </Select>
+            <Select value={String(filters.minScore)} onChange={event => setFilters(current => ({ ...current, minScore: Number(event.target.value) }))} aria-label={t('分数', 'Score')} data-pick="score">
+              {Object.entries(SCORES).map(([id, words]) => <option key={id} value={id}>{t(...words)}</option>)}
+            </Select>
+            <Select value={String(line)} onChange={event => setLine(Number(event.target.value))} aria-label={t('少见技能的分界', 'Line for rare skills')} data-pick="line" disabled={saving}>
+              {LINES.map(value => <option key={value} value={value}>{t(`低于 ${value}% 算少见`, `Rare under ${value}%`)}</option>)}
+            </Select>
+          </div>
+          {!resumes.length ? <p className="hint">{t('还没有简历，下面是全部岗位。上传简历后可以按简历分开看。', 'No resume yet, so this is every posting. Upload resumes to see each one\'s postings.')}
+            <button type="button" className="link-button" onClick={() => setView('resume')}>{t('去上传', 'Upload one')}</button></p> : null}
+          <p className="skills-size">
+            {groups.map(group => (
+              <span key={group.id} data-size={group.size}>{t(`${groupName(group, t)}：${group.size} 个岗位`, `${groupName(group, t)}: ${group.size} ${group.size === 1 ? 'posting' : 'postings'}`)}
+                {group.leftOut ? <small>{t(`（另有 ${group.leftOut} 个没有职位描述，未计入）`, ` (${group.leftOut} without a description left out)`)}</small> : null}</span>
+            ))}
+            <Tip>{t('每个岗位只算一次（同一岗位在不同网站上的副本合并），各种状态都算：新岗位、已收藏、不感兴趣、已投递和已关闭的。占比 = 提到这个技能的岗位 / 有职位描述的岗位。一个技能只出现在“加分项、优先”之类的段落里时，算作“只算加分”，这是按段落标题和句子判断的，不一定准。',
+              'Each posting counts once (copies of one job on several boards fold into one), in every state: new, saved, not interested, applied and closed. Share = postings that name the skill / postings with a description. A skill named only under "nice to have", "a plus" and the like counts as "only a plus"; that is read from the headings and sentences, a rule of thumb.')}</Tip>
+          </p>
+          {groups.some(group => group.size > 0 && group.size < FEW) ? <p className="notice skills-few">{t(`岗位少于 ${FEW} 个时，占比只能粗看。`, `With fewer than ${FEW} postings, the shares say little.`)}</p> : null}
+          <div className={`skills-body${picked ? ' with-postings' : ''}`}>
+            <div className="skills-main">
+              {groups.every(group => !group.size) ? (
+                <div className="list-empty"><p>{t('这里还没有带职位描述的岗位。抓取岗位后再来看。', 'No postings with a description here yet. Come back after a search.')}</p></div>
+              ) : one ? (
+                <>
+                  <Requirements group={one} />
+                  {[['shared', ['共有', 'Shared by most'], [`至少 ${SHARED}% 的岗位要求`, `Asked by ${SHARED}% or more`]], ['common', ['常见', 'Common'], [`${line}% 到 ${SHARED}%`, `${line}% to ${SHARED}%`]]].map(([band, title, note]) => (
+                    <section key={band} className="home-card skill-band" data-band={band}>
+                      <header><h2>{t(...title)}<span>{t(...note)} · {bands[band].length}</span></h2></header>
+                      {bands[band].length ? <SkillRows skills={bands[band]} order={order} asTable={asTable} picked={picked?.id} onPick={pickSkill} />
+                        : <p className="hint">{band === 'shared' ? t('没有一半以上岗位都要求的技能。', 'No skill is asked by half of the postings or more.') : t('这一档没有技能。', 'No skills in this band.')}</p>}
+                    </section>
+                  ))}
+                  {bands.rare.length ? (
+                    <section className="home-card skill-band" data-band="rare">
+                      <Fold name="skills-rare" title={t(`更多技能 (${bands.rare.length})`, `More skills (${bands.rare.length})`)} summary={[`低于 ${line}%`, `under ${line}%`]}>
+                        <SkillRows skills={bands.rare} order={order} asTable={asTable} picked={picked?.id} onPick={pickSkill} />
+                      </Fold>
+                    </section>
+                  ) : null}
+                </>
+              ) : compareRows ? (
+                <>
+                  <p className="chart-legend compare-legend"><i className="a" />{groupName(groups[0], t)}<i className="b" />{groupName(groups[1], t)}</p>
+                  <section className="home-card skill-band" data-band="compare">
+                    <header><h2>{t('两边对比', 'Side by side')}<span>{t('按相差排序：上面是第一份要求得多的，下面是第二份要求得多的', 'By the gap: the first resume\'s postings ask more at the top, the second\'s at the bottom')}</span></h2></header>
+                    <CompareRows rows={compareRows.shown} asTable={asTable} picked={picked?.id} onPick={pickSkill} names={groups.map(group => groupName(group, t))} />
+                  </section>
+                  {compareRows.rare.length ? (
+                    <section className="home-card skill-band" data-band="rare">
+                      <Fold name="skills-rare" title={t(`更多技能 (${compareRows.rare.length})`, `More skills (${compareRows.rare.length})`)} summary={[`两边都低于 ${line}%`, `under ${line}% on both sides`]}>
+                        <CompareRows rows={compareRows.rare} asTable={asTable} picked={picked?.id} onPick={pickSkill} names={groups.map(group => groupName(group, t))} />
+                      </Fold>
+                    </section>
+                  ) : null}
+                </>
+              ) : null}
+              <section className="home-card skill-band" data-band="words"><Words words={report.words} onSave={saveWords} saving={saving} /></section>
+            </div>
+            {picked ? (
+              <SkillPostings skill={picked} groups={groups} filters={filters} version={dataVersion + reloadKey} boot={boot} browser={browser} setView={setView}
+                onHide={skill => { setPicked(null); saveWords({ hidden: [...report.words.hidden.map(item => item.id), skill.id] }); }}
+                onClose={() => setPicked(null)} onChanged={() => setReloadKey(key => key + 1)} />
+            ) : null}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+// The home page's card: the five skills most asked for by the postings of the resume the page opens on.
+export function SkillsCard({ version, onOpen }) {
+  const { t } = useI18n();
+  const [top, setTop] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    api('/api/skills/top').then(value => { if (!cancelled) setTop(value); }).catch(() => { if (!cancelled) setTop({ skills: [], size: 0 }); });
+    return () => { cancelled = true; };
+  }, [version]);
+  return (
+    <section className="home-card skills-card" role="button" tabIndex={0} onClick={onOpen} aria-label={t('打开技能需求', 'Open Skills in demand')}
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(); } }}>
+      <header><h2>{t('技能需求', 'Skills in demand')}<span>{top?.size ? t(`${top.name || '全部岗位'} · ${top.size} 个岗位`, `${top.name || 'All postings'} · ${top.size} ${top.size === 1 ? 'posting' : 'postings'}`) : ''}</span></h2></header>
+      {!top ? <span className="hint">…</span> : !top.skills.length ? (
+        <span className="hint">{t('有了带职位描述的岗位后，这里显示它们最常要求的技能。', 'Once postings with descriptions come in, the skills they ask for most show here.')}</span>
+      ) : (
+        <span className="skill-bars top">
+          {top.skills.map(skill => (
+            <span key={skill.id} className="skill-row still" data-skill={skill.id}>
+              <span className="name">{skill.name}</span>
+              <span className="track"><i style={{ width: `${Math.max(skill.share, 1)}%` }} /></span>
+              <span className="count"><strong>{skill.share}%</strong></span>
+            </span>
+          ))}
+        </span>
+      )}
+      <span className="more">{t('看全部技能和要求', 'See every skill and requirement')} →</span>
+    </section>
+  );
+}

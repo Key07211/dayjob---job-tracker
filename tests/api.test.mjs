@@ -360,6 +360,32 @@ test('monthly goals are validated and saved per month', async () => {
   } finally { await app.close(); }
 });
 
+test('the skills page reads the postings of a resume, read only', async () => {
+  const { app, call } = await start();
+  try {
+    const empty = await call('/api/skills');
+    assert.equal(empty.status, 200);
+    assert.deepEqual([empty.body.groups[0].id, empty.body.groups[0].size, empty.body.line], ['all', 0, 5]);
+    const resume = (await call('/api/resumes', { method: 'POST', body: { name: 'cv.txt', mime: 'text/plain', data: Buffer.from(RESUME).toString('base64') } })).body;
+    const text = `${'We turn data into decisions for the whole company and work with product. '.repeat(3)} You will use SQL, Python and Tableau.`;
+    await call('/api/postings', { method: 'POST', body: { title: 'Data Scientist', company: 'Acme', jobUrl: 'https://acme.example/jobs/ds', description: text } });
+    const report = await call(`/api/skills?resume=${resume.id}&state=all&days=30&minScore=0`);
+    assert.equal(report.body.groups[0].id, resume.id);
+    assert.equal(report.body.groups[0].skills.find(item => item.id === 'sql').share, 100);
+    assert.equal((await call('/api/skills')).body.groups[0].id, resume.id, 'opens on the resume with the most postings');
+    assert.equal((await call(`/api/skills?resume=${resume.id},all`)).body.groups.length, 2);
+    const listed = await call(`/api/skills/sql/postings?resume=${resume.id}`);
+    assert.deepEqual(listed.body.postings.map(item => item.title), ['Data Scientist']);
+    assert.equal((await call('/api/skills/%E0%A4%A/postings')).status, 400);
+    assert.deepEqual((await call('/api/skills/top')).body.skills.slice(0, 1).map(item => item.share), [100]);
+    assert.equal((await call('/api/settings', { method: 'PATCH', body: { skills: { line: 4 } } })).status, 400);
+    assert.equal((await call('/api/settings', { method: 'PATCH', body: { skills: { hidden: ['sql'], line: 10 } } })).status, 200);
+    const after = (await call('/api/skills')).body;
+    assert.equal(after.line, 10);
+    assert.equal(after.groups[0].skills.find(item => item.id === 'sql'), undefined);
+  } finally { await app.close(); }
+});
+
 test('the MCP bridge exposes Dayjob to Claude', async () => {
   assert.throws(() => localBaseUrl('https://example.com'), /local HTTP origin/);
   const { app, url } = await start();
