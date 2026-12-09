@@ -223,6 +223,24 @@ test('the same form read twice is one step; one that changes in place is the nex
   assert.equal(rec.saw('t3', { url: 'https://news.example.test/', items: [{ ref: 'e1', role: 'textbox', name: 'Email', type: 'email' }] }, 'user'), null);
 });
 
+test('a step whose skeleton was not taken when first read gets it at the next reading of the same structure', () => {
+  const rec = recorder(temp());
+  // No password box: a step that gets a skeleton (a sign-in step never does).
+  const { e9, ...facts } = FORM.facts;
+  const form = { ...FORM, items: FORM.items.filter(item => item.ref !== 'e9'), facts };
+  const step = rec.saw('t', form, 'claude');
+  assert.ok(step && rec.wantsSkeleton('t', step));
+  // The page changed its address in place before the skeleton was read: nothing was taken. The next reading of the
+  // same structure gives the step back for its skeleton, and once it has one, it is not given again.
+  assert.equal(rec.saw('t', form, 'claude'), step);
+  rec.skeleton('t', step, { tree: { t: 'form', c: [] }, path: 'form' });
+  assert.ok(step.skeleton);
+  assert.equal(rec.saw('t', form, 'claude'), null);
+  // A sign-in step is never given back.
+  assert.ok(rec.saw('t2', FORM, 'claude'));
+  assert.equal(rec.saw('t2', FORM, 'claude'), null);
+});
+
 test('Google, payment and card pages are never recorded; Handshake keeps controls and the way in only', async () => {
   const dir = temp();
   const rec = recorder(dir);

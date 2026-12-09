@@ -606,7 +606,10 @@ function createRecorder({ dir, enabled = () => true, profile = () => ({}), store
       if (elements.length > caps.elements) { elements = elements.slice(0, caps.elements); cut = true; }
       if (live.prints.has(print)) {
         live.current = live.steps.find(step => step.fingerprint === print) || live.current;
-        return null;
+        // A step whose skeleton was not taken when it was first read (the page moved on, or changed its address in
+        // place, between the reading and the skeleton's) is given to whoever reads it again, for its skeleton only.
+        const again = live.current?.fingerprint === print && !live.current.skeleton && wantsSkeleton(live, live.current);
+        return again ? live.current : null;
       }
       // The upload places the page has: what 自动填写 would give each (from its own picker), by its words.
       for (const spot of Array.isArray(reading.spots) ? reading.spots : []) {

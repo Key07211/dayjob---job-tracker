@@ -14,10 +14,12 @@
 // For 用 Google 注册 it finds the page's "Sign up / in with Google" button.
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
+const { CODE_SOURCE } = require('./page-code.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
-function installLogin(makeHidden, makeShadow) {
+// makeCode: page-code.cjs, which box or row of boxes is the one for a code a site sent.
+function installLogin(makeHidden, makeShadow, makeCode) {
   if (globalThis.dayjobLogin) return globalThis.dayjobLogin;
   const hidden = makeHidden();
   // What Dayjob put into each password box, so that it is not offered back.
@@ -282,65 +284,76 @@ function installLogin(makeHidden, makeShadow) {
   }
   // ---------- 邮箱验证码 ----------
   // The box for a code a site sent (a "verification code", a "one-time code"): one box, or a row of boxes that
-  // take one character each. A box that only says "code" counts when what stands around it is about verifying;
-  // a postal, country or promo code never does.
-  const CODE_SURE = /\botp\b|one[- ]?time|verif|\b2fa\b|\bmfa\b|pass ?code|(security|auth\w*|confirmation|access|login|sign[- ]?in|e-?mail) code|验证码|校验码|动态码|确认码/i;
-  const CODE_PLAIN = /\bcode\b|\bpin\b/i;
-  const CODE_OTHER = /zip|postal|post ?code|country|area|dial|promo|coupon|voucher|discount|referr|invit|邮编|邮政|区号|优惠|邀请|推荐/i;
-  const CODE_ABOUT = /verif|one[- ]?time|confirm your|we('ve| have)? (just )?(sent|e-?mailed)|sent (you )?(a|an|the)|check your (e-?mail|inbox)|enter the code|验证|已发送|发送到|查收/i;
-  const BY_MAIL = /e-?mail|inbox|邮箱|邮件/i;
-  const BY_OTHER = /\bsms\b|text message|texted|\bphone\b|\bmobile\b|authenticator|auth\w* app|短信|手机|验证器/i;
+  // take one character each (page-code.cjs says which). A box that only says "code" counts when what stands
+  // around it is about verifying; a postal, country or promo code never does.
+  const codes = makeCode();
+  const { CODE_ABOUT, BY_MAIL, BY_OTHER } = codes;
   const around = box => {
     const scope = box.form || box.closest('[role="dialog"], [role="form"], section, main') || document.body;
     return clean(`${scope?.innerText || ''} ${document.querySelector('h1')?.innerText || ''} ${document.title}`, 1500);
   };
+  const CODE_TYPES = ['text', 'tel', 'number', '', 'email', 'search'];
   function codeBoxes() {
     const inputs = roots().flatMap(root => [...root.querySelectorAll('input')])
-      .filter(input => usable(input) && (['text', 'tel', 'number', ''].includes(input.type) || (input.type === 'password' && /one-time-code/.test(input.autocomplete || ''))));
-    // A row of one-character boxes: four to eight of them side by side in one form.
-    const ones = inputs.filter(input => input.maxLength === 1);
-    for (const first of ones) {
-      const scope = first.form || first.parentElement?.parentElement || first.parentElement;
-      const row = ones.filter(input => scope?.contains(input));
-      if (row.length >= 4 && row.length <= 8 && (CODE_SURE.test(around(first)) || CODE_ABOUT.test(around(first)))) return { kind: 'row', boxes: row };
-    }
-    const one = inputs.find(input => {
-      if (input.maxLength === 1 || input.type === 'email') return false;
-      const says = describe(input);
-      if (/one-time-code/.test(input.autocomplete || '')) return true;
-      if (CODE_OTHER.test(says)) return false;
-      return CODE_SURE.test(says) || (CODE_PLAIN.test(says) && CODE_ABOUT.test(around(input)));
-    });
-    return one ? { kind: 'one', boxes: [one] } : null;
+      .filter(input => usable(input) && (CODE_TYPES.includes(input.type) || (input.type === 'password' && (/one-time-code/.test(input.autocomplete || '') || input.maxLength === 1))));
+    return codes.find(inputs, { around, upOf, usable });
   }
+  // Whether the page says a code was sent (its words), though no box for it may be on show yet.
+  const codeSent = () => ({ sent: CODE_ABOUT.test(clean(`${document.body?.innerText || ''} ${document.title}`, 3000)) });
   // What Dayjob needs to know before it reads the user's mail: is there such a box, how long a code it takes, is
   // it empty, and does the page say the code came by mail (mail) or some other way (other: a phone, an app).
   function code() {
     const found = codeBoxes();
     if (!found) return { box: false };
-    const about = around(found.boxes[0]);
+    const about = `${around(found.boxes[0])} ${found.boxes.map(codes.describe).map(box => box.said).join(' ')}`;
     const max = found.kind === 'row' ? found.boxes.length : found.boxes[0].maxLength > 0 ? found.boxes[0].maxLength : null;
     return { box: true, kind: found.kind, count: found.boxes.length, length: max, filled: found.boxes.some(box => box.value), mail: BY_MAIL.test(about), other: BY_OTHER.test(about) };
   }
-  // Puts the code in: whole into the one box, or a character into each box of the row. A code that does not fit
-  // the box is not put in at all.
-  function setCode({ code: value }) {
+  // Putting the code in goes as a person types it (browser.cjs, codefill): Dayjob's side presses the keys, a
+  // character into each box of a row or the whole code into the one box, and this side only says where.
+  // codeHold: the boxes are found and held; whether the code fits them (why: no-field, typed, length).
+  let held = null;
+  function codeHold({ length = 0, digits = false }) {
     const found = codeBoxes();
-    const text = String(value || '');
-    if (!found || !text) return { set: false, why: 'no-field' };
-    if (found.boxes.some(box => box.value)) return { set: false, why: 'typed' };
-    if (found.kind === 'row') {
-      if (text.length !== found.boxes.length) return { set: false, why: 'length' };
-      found.boxes.forEach((box, index) => set(box, text[index]));
-      found.boxes[found.boxes.length - 1].blur();
-      return { set: found.boxes.every((box, index) => box.value === text[index]), boxes: found.boxes.length };
+    held = null;
+    if (!found) return { ok: false, why: 'no-field' };
+    if (found.boxes.some(box => box.value)) return { ok: false, why: 'typed' };
+    if (found.kind === 'row' && length !== found.boxes.length) return { ok: false, why: 'length' };
+    if (found.kind === 'one') {
+      const [box] = found.boxes;
+      if (box.maxLength > 0 && length > box.maxLength) return { ok: false, why: 'length' };
+      if (box.type === 'number' && !digits) return { ok: false, why: 'length' };
     }
-    const [box] = found.boxes;
-    if (box.maxLength > 0 && text.length > box.maxLength) return { set: false, why: 'length' };
-    if (box.type === 'number' && !/^\d+$/.test(text)) return { set: false, why: 'length' };
-    set(box, text);
-    box.blur();
-    return { set: box.value === text, boxes: 1 };
+    held = found;
+    return { ok: true, kind: found.kind, boxes: found.boxes.length };
+  }
+  // codeFocus: the box the next characters go into is given the keyboard, with what it holds selected (a page
+  // that moved the focus on by itself has already given it).
+  function codeFocus({ index = 0 }) {
+    const box = held?.boxes[index];
+    if (!box?.isConnected) return { ok: false };
+    if (box.getRootNode().activeElement !== box) box.focus({ preventScroll: true });
+    try { box.select(); } catch { /* a number box cannot be selected */ }
+    return { ok: box.getRootNode().activeElement === box };
+  }
+  // codeCheck: whether the boxes together hold exactly the code (a page that drew the row anew is looked at anew).
+  function codeCheck({ code: value }) {
+    let boxes = held?.boxes.every(box => box.isConnected) ? held.boxes : codeBoxes()?.boxes || [];
+    if (held?.kind === 'row' && boxes.length !== held.boxes.length) boxes = [];
+    const ok = boxes.length > 0 && boxes.map(box => box.value).join('') === String(value || '');
+    if (ok) {
+      boxes[boxes.length - 1].blur();
+      for (const box of boxes) { try { box.animate([{ boxShadow: '0 0 0 3px rgba(18, 130, 94, 0.55)' }, { boxShadow: '0 0 0 3px rgba(18, 130, 94, 0)' }], { duration: 1800 }); } catch { /* cosmetic */ } }
+    }
+    return { ok, boxes: boxes.length };
+  }
+  // codeEmpty: what Dayjob typed and the page did not take is taken out again; whether every box is empty.
+  function codeEmpty() {
+    const boxes = held?.boxes.filter(box => box.isConnected) || [];
+    for (const box of boxes) if (box.value) set(box, '');
+    for (const box of boxes) box.blur();
+    held = null;
+    return { empty: boxes.every(box => !box.value) };
   }
   // 用 Google 注册: the page's button that signs up or in with Google, where the mouse would press it (in the
   // page's own measure, frames added up). It is one of:
@@ -484,10 +497,10 @@ function installLogin(makeHidden, makeShadow) {
     if (outer.length) return { state: 'chooser', rows: outer.map(row => ({ address: row.address, ...spot(row.element) })) };
     return { state: 'waiting' };
   }
-  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, setCode, recover, fillRecover, renewal, googleButton, googlePage });
+  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, codeSent, codeHold, codeFocus, codeCheck, codeEmpty, recover, fillRecover, renewal, googleButton, googlePage });
 }
 
-const LOGIN_SOURCE = `(${installLogin.toString()})(${HIDDEN_SOURCE}, ${SHADOW_SOURCE})`;
+const LOGIN_SOURCE = `(${installLogin.toString()})(${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE})`;
 const loginScript = (method, args) => `${LOGIN_SOURCE}.${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 
 module.exports = { loginScript, installLogin };

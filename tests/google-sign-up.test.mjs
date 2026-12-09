@@ -19,6 +19,7 @@ const { askedOf, basicOnly, googleStep, placeOf, refusedOnGoogle, signinWay, wit
 const { createVault, sameSite } = require('../desktop/vault.cjs');
 const { installLogin } = require('../desktop/login.cjs');
 const { installShadow } = require('../desktop/page-shadow.cjs');
+const { installCode } = require('../desktop/page-code.cjs');
 
 const USAGE = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const PAGE = { url: 'https://careers.northwind.example.com/join', title: 'Create an account' };
@@ -215,7 +216,7 @@ function stand(build) {
   const context = vm.createContext({ document: doc, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, URL });
   context.window = context;
   doc.defaultView = context;
-  vm.runInContext(`(${installLogin.toString()})(() => () => false, ${installShadow.toString()})`, context);
+  vm.runInContext(`(${installLogin.toString()})(() => () => false, ${installShadow.toString()}, ${installCode.toString()})`, context);
   return { login: context.dayjobLogin, all };
 }
 

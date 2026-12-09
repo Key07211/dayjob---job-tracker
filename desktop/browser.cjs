@@ -119,6 +119,19 @@ const halt = () => { if (acting.getStore()?.signal?.aborted) fail(409, 'The user
 const insert = (contents, text) => { halt(); return contents.insertText(text); };
 // Clearing a field changes the page too.
 const clear = contents => { halt(); contents.delete(); };
+// 邮箱验证码: characters typed as from the keyboard, a key at a time (a key down, its character, the key up), so that
+// a page that listens for each key hears one.
+const keys = (contents, text) => {
+  halt();
+  for (const character of String(text)) {
+    contents.sendInputEvent({ type: 'keyDown', keyCode: character });
+    contents.sendInputEvent({ type: 'char', keyCode: character });
+    contents.sendInputEvent({ type: 'keyUp', keyCode: character });
+  }
+};
+// How long a page that shows its code boxes in place is waited for, and the rest after each key of a code.
+const CODE_WAIT = 3000;
+const CODE_KEY_REST = 60;
 // The page's own methods (browser-page.cjs, autofill.cjs) that change what is on it.
 const CHANGES = new Set(['fill', 'choose', 'dropFile', 'attach', 'submit']);
 const failChoices = (status, message, choices) => { throw Object.assign(new BrowserError(status, message), { choices }); };
@@ -3771,7 +3784,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const site = loginSite(url);
       const done = (status, more = {}) => ({ status, site: site || host(url), ...more, page: info(tab) });
       if (!site) return done('unavailable');
-      const seen = await inLogin(tab, 'code');
+      let seen = await inLogin(tab, 'code');
+      // Boxes that come in place a moment after the page says a code went out (the send button's answer) are
+      // waited for, a few seconds at most.
+      if (!seen?.box && (await inLogin(tab, 'codeSent'))?.sent) {
+        for (const until = Date.now() + CODE_WAIT; !seen?.box && Date.now() < until && tabs.includes(tab) && tab.view.webContents.getURL() === url;) {
+          await delay(250);
+          seen = await inLogin(tab, 'code');
+        }
+      }
       if (!seen?.box) return done('no-field');
       if (seen.other && !seen.mail) return done('not-mail');
       if (seen.filled) return done('typed');
@@ -3781,19 +3802,37 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       return done('field', { boxes: seen.count, length: seen.length, title: String(tab.view.webContents.getTitle() || '').slice(0, 120), allowed: auto ? 'auto' : 'user' });
     },
     // codefill: the code Dayjob read from the mail goes into the box. Whoever asked learns how it went, never the code.
-    //   filled    the code is in the box (boxes: how many it was spread over); nothing is sent
-    //   no-field  the box is gone (the page moved on while the mail was read)
-    //   typed     the box holds something by now
-    //   length    the code does not fit the box, so this was not the code the page asked for
+    // It is typed as a person types it: a key for each character, into each box of a row (or the whole code into the
+    // one box), so that a page which keeps one character a key and moves on by itself takes it; then the boxes are
+    // read back.
+    //   filled     the boxes hold exactly the code (boxes: how many it was spread over); nothing is sent
+    //   no-field   the box is gone (the page moved on while the mail was read)
+    //   typed      the box holds something by now
+    //   length     the code does not fit the box, so this was not the code the page asked for
+    //   not-taken  the page did not keep what was typed; what was typed is taken out again
     async codefill({ code } = {}, context = {}) {
       if (context.by !== 'assistant') fail(404, 'No such browser action.');
       if (typeof code !== 'string' || !/^[A-Za-z0-9]{4,10}$/.test(code)) fail(400, 'That is not a code.');
       const tab = mine(context);
       await reveal(context);
       const url = tab.view.webContents.getURL();
-      const put = await inLogin(tab, 'setCode', { code });
-      const status = put?.set ? 'filled' : ['typed', 'length'].includes(put?.why) ? put.why : 'no-field';
-      return { status, site: loginSite(url) || host(url), ...(put?.set ? { boxes: put.boxes } : {}), page: info(tab) };
+      const said = (status, more = {}) => ({ status, site: loginSite(url) || host(url), ...more, page: info(tab) });
+      const hold = await inLogin(tab, 'codeHold', { length: code.length, digits: /^\d+$/.test(code) });
+      if (!hold?.ok) return said(['typed', 'length'].includes(hold?.why) ? hold.why : 'no-field');
+      const contents = tab.view.webContents;
+      const here = () => tabs.includes(tab) && contents.getURL() === url;
+      const parts = hold.kind === 'row' ? [...code] : [code];
+      let typed = true;
+      for (const [index, part] of parts.entries()) {
+        if (!here() || !(await inLogin(tab, 'codeFocus', { index }))?.ok) { typed = false; break; }
+        keys(contents, part);
+        await delay(CODE_KEY_REST);
+      }
+      await delay(CODE_KEY_REST);
+      const check = here() && typed ? await inLogin(tab, 'codeCheck', { code }) : null;
+      if (check?.ok) return said('filled', { boxes: check.boxes });
+      if (here()) await inLogin(tab, 'codeEmpty');
+      return said(here() ? 'not-taken' : 'no-field');
     },
     // A cover letter the assistant wrote goes into the form: as a PDF (or a text file) into the form's cover letter
     // upload, else as a PDF through the page's own button for it where the form has no file field until that is

@@ -6,12 +6,13 @@ const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
 const { PICK_SOURCE } = require('./page-pick.cjs');
 const { OVERLAYS_SOURCE } = require('./page-overlays.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
+const { CODE_SOURCE } = require('./page-code.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // pickOption: page-pick.cjs, which says which row of a list some words mean.
 // makeOverlays: page-overlays.cjs, which says what lies over a spot and how it is cleared.
 // makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
-function install(makeHidden, pickOption, makeOverlays, makeShadow) {
+function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
   if (globalThis.dayjobPage) return globalThis.dayjobPage;
   const hidden = makeHidden();
   const overlays = makeOverlays();
@@ -251,9 +252,32 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
     if (element.type === 'password') return true;
     const given = hints(element);
     if (given.some(hint => hint.startsWith('cc-'))) return true;
-    if (given.includes('one-time-code')) return SECRET_WORDS.test(said(element)) || digitBox(element);
-    if (given.includes('current-password') || given.includes('new-password')) return SECRET_WORDS.test(said(element));
-    return false;
+    if (given.includes('one-time-code') && (SECRET_WORDS.test(said(element)) || digitBox(element))) return true;
+    if ((given.includes('current-password') || given.includes('new-password')) && SECRET_WORDS.test(said(element))) return true;
+    return codeBox(element);
+  }
+  // 邮箱验证码 (page-code.cjs): the box or the row of boxes the page shows for a code it sent is a secret field too,
+  // whatever its hints say. The page's boxes are looked at once in a while, not for each field read.
+  const codes = makeCode();
+  let codeSeen = null;
+  const CODE_TYPES = ['text', 'tel', 'number', '', 'email', 'search', 'password'];
+  function codeBox(element) {
+    if (element.tagName !== 'INPUT' || !CODE_TYPES.includes(element.type)) return false;
+    if (!codeSeen || performance.now() - codeSeen.at > 300) {
+      const usable = field => field.isConnected && !field.disabled && !field.readOnly && shown(field);
+      const inputs = roots().found.flatMap(root => [...root.querySelectorAll('input')]).filter(input => CODE_TYPES.includes(input.type) && usable(input));
+      const around = box => {
+        const scope = box.form || box.closest('[role="dialog"], [role="form"], section, main') || box.ownerDocument.body;
+        return clean(`${scope?.innerText || ''} ${box.ownerDocument.querySelector('h1')?.innerText || ''} ${box.ownerDocument.title}`, 1500);
+      };
+      let found = null;
+      try { found = codes.find(inputs, { around, upOf, usable }); } catch { /* read as an ordinary field */ }
+      // One box counts by what it says, not by its hint alone: a site that marks an ordinary box one-time-code
+      // (seen on application forms) leaves it a box Claude can type in.
+      const real = found?.kind === 'one' ? found.boxes.filter(box => codes.oneBox({ ...codes.describe(box), code: false }, around(box))) : found?.boxes || [];
+      codeSeen = { at: performance.now(), boxes: new Set(real) };
+    }
+    return codeSeen.boxes.has(element);
   }
 
   // Workday's search prompts ("How Did You Hear About Us?", the country's phone code): a box that says nothing of
@@ -2319,4 +2343,4 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow) {
   });
 }
 
-exports.PAGE_SOURCE = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE})`;
+exports.PAGE_SOURCE = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE})`;

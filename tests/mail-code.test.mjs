@@ -293,8 +293,8 @@ test('the code box is the assistant\'s alone: not on the browser API, and the pr
   assert.match(SYSTEM_PROMPT, /call browser_mail_code once: Dayjob reads the code from their mail and types it in/);
   assert.match(SYSTEM_PROMPT, /a verification code sent to their phone or shown by an app, a link sent to their email/);
   // The page script is plain script text with the code quoted.
-  const script = loginModule.loginScript('setCode', { code: '482913' });
-  assert.match(script, /\.setCode\(\{"code":"482913"\}\)$/);
+  const script = loginModule.loginScript('codeCheck', { code: '482913' });
+  assert.match(script, /\.codeCheck\(\{"code":"482913"\}\)$/);
   assert.doesNotThrow(() => new Function(script));
   assert.match(loginModule.loginScript('code'), /\.code\(\)$/);
 });
