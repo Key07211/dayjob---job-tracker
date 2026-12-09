@@ -66,6 +66,45 @@ test('K1: a name inside a longer one counts for the longer one only', () => {
   assert.ok(has('Java and JavaScript', 'java'));
 });
 
+test('K1 (review R1): a short name alone after in, with, using, of counts where the sentence ends or a comma or bracket follows', () => {
+  for (const text of ['Statistical computing in R.', 'Proficiency in R', 'Hands-on experience with R, Tableau and dashboards', 'Analysis using R (tidyverse).',
+    '熟悉R，有建模经验', 'Statistical computing in R. Strong communication skills.']) assert.ok(has(text, 'r'), text);
+  assert.ok(has('Firmware written in C.', 'c'));
+  assert.ok(has('Back-end services in Go, deployed on Kubernetes.', 'go'));
+  for (const text of ['Lead R&D with us.', 'Partner with R&D teams.', 'Work with R. Smith, our director.', 'Contact R. Smith for details.', 'Present to the C-suite.',
+    'Experience with C-suite stakeholders.', 'Go to market with us.', 'A grade of C or better in statistics', 'In R we trust? No.']) {
+    assert.ok(!['r', 'c', 'go'].some(id => has(text, id)), text);
+  }
+});
+
+test('K1 (review R3): a name only as written that starts a sentence as an ordinary word does not count', () => {
+  for (const [text, id] of [['Excel in a fast-paced environment.', 'excel'], ['Spark new ideas across the team.', 'spark'], ['Swift resolution of customer issues.', 'swift'],
+    ['We value ownership. Excel at the details.', 'excel'], ['- Spark the conversation with leaders', 'spark'], ['Excel and grow with us.', 'excel'], ['Rust never sleeps here.', 'rust']]) {
+    assert.ok(!has(text, id), text);
+  }
+  for (const [text, id] of [['Excel, SQL and Tableau', 'excel'], ['Excel (pivot tables)', 'excel'], ['- Excel', 'excel'], ['Excel and SQL', 'excel'], ['Excel skills are a must.', 'excel'],
+    ['Spark or Flink', 'spark'], ['- Swift and Kotlin', 'swift'], ['Swift programming for iOS.', 'swift'], ['We build in Swift daily.', 'swift'], ['Advanced Excel in finance.', 'excel']]) {
+    assert.ok(has(text, id), text);
+  }
+});
+
+test('K1 (review R5): regression, classification, BI, Oracle, Power Query, Streamlit; Excel by pivot tables and VLOOKUP', () => {
+  assert.ok(has('Regression and classification', skillId('Regression analysis')));
+  assert.ok(has('Regression and classification', skillId('Classification models')));
+  assert.ok(has('熟悉回归和聚类', skillId('Regression analysis')));
+  assert.ok(!has('Own regression testing of releases', skillId('Regression analysis')), 'regression testing is its own entry');
+  assert.ok(has('Own regression testing of releases', skillId('Regression testing')));
+  assert.ok(has('Build BI dashboards', skillId('Business intelligence')));
+  assert.ok(has('A business intelligence team', skillId('Business intelligence')));
+  assert.ok(!has('Build Power BI dashboards', skillId('Business intelligence')), 'Power BI is Power BI');
+  assert.ok(!has('We bi-weekly sync; the obi of the team', skillId('Business intelligence')));
+  assert.ok(has('Queries on Oracle and Snowflake', skillId('Oracle Database')));
+  assert.ok(!has('Be the oracle of our metrics', skillId('Oracle Database')));
+  assert.deepEqual(found('Power Query, Streamlit'), ['power-query', 'streamlit']);
+  assert.ok(has('Pivot tables and VLOOKUP', 'excel'));
+  assert.ok(has('build pivot tables weekly', 'excel'));
+});
+
 test('K2: degree, years and work authorization', () => {
   assert.equal(requirementsOf("Bachelor's degree in Statistics; Master's preferred").degree, 'bachelor');
   assert.equal(requirementsOf('MS or PhD in Computer Science').degree, 'master');
@@ -73,6 +112,11 @@ test('K2: degree, years and work authorization', () => {
   assert.equal(requirementsOf('Expert in MS Excel').degree, 'none', 'MS Excel is no degree');
   assert.equal(requirementsOf('本科及以上学历').degree, 'bachelor');
   assert.equal(requirementsOf('No degree named here.').degree, 'none');
+  // Review R2: "master" that is no degree.
+  for (const text of ['Scrum Master certification is a plus', 'Master data management (MDM) experience', 'A master plan for growth', 'Lean Six Sigma Master Black Belt',
+    'Scrum Master in an agile team']) assert.equal(requirementsOf(text).degree, 'none', text);
+  for (const text of ["Master's degree in Statistics", 'Masters in data science', 'Master of Science in Economics', 'A master degree', 'Master in statistics or a related field',
+    'MSc or MBA', 'M.S. in Computer Science', 'Graduate degree in a quantitative field', '硕士及以上学历', '研究生学历']) assert.equal(requirementsOf(text).degree, 'master', text);
 
   assert.equal(requirementsOf('3+ years of experience in analytics').years, '2-3');
   assert.equal(requirementsOf('At least five years of relevant work experience').years, '4-5');
@@ -126,7 +170,7 @@ test('K4: must and nice to have', () => {
   assert.deepEqual(kinds('Experience with Airflow is a plus. Strong SQL. And Python'), { airflow: 'preferred', sql: 'asked', python: 'asked' });
   assert.deepEqual(kinds('Bonus: Kafka\nMust have: Java'), { kafka: 'preferred', java: 'asked' });
   assert.deepEqual(kinds('Preferred qualifications:\n- Looker\nBasic qualifications:\n- Excel'), { looker: 'preferred', excel: 'asked' });
-  assert.deepEqual(kinds('熟悉 Python，有 Spark 经验者优先'), { python: 'preferred', spark: 'preferred' }, 'one Chinese sentence with 优先 is preferred as a whole');
+  assert.deepEqual(kinds('熟悉 Python，有 Spark 经验者优先'), { python: 'asked', spark: 'preferred' }, 'only the Chinese clause with 优先 is preferred (review R4)');
   assert.equal(kinds('Nice to have: SQL\nRequired: SQL').sql, 'asked', 'asked anywhere wins');
 });
 
@@ -151,6 +195,13 @@ function world() {
   };
   return { now, db, repo, da, ds, add, skills: createSkills({ db, settings: () => repo.getSettings(), now }) };
 }
+
+test('K4 (review R4): with Chinese text a comma ends a piece too', () => {
+  assert.deepEqual(kinds('熟练使用SQL和Python，了解机器学习，有数据分析经验，Tableau优先。'),
+    { sql: 'asked', python: 'asked', [skillId('Machine learning')]: 'asked', tableau: 'preferred' });
+  assert.deepEqual(kinds('熟悉SQL，Python，有Spark经验优先'), { sql: 'asked', python: 'asked', spark: 'preferred' });
+  assert.deepEqual(kinds('Strong SQL, Python, and Tableau; Spark is a plus.'), { sql: 'asked', python: 'asked', tableau: 'asked', spark: 'preferred' }, 'an English comma ends nothing');
+});
 
 test('K5 and K6: groups by resume, every state counted, short and twin descriptions left out', () => {
   const { da, ds, add, skills, db, now } = world();

@@ -19,6 +19,21 @@ const pattern = alias => escape(alias).replace(/\\\//g, '\\s*\\/\\s*');
 // word after it that says so. Never the start of a name (an initial), a bullet letter, R&D, C-suite or "Go to".
 const SHORT_AFTER = /^\s*(programming|language|languages|studio|shiny|markdown|scripts?|packages?|libraries|developer)\b/i;
 const NOT_SHORT_AFTER = /^(\s*[&'’:)]|-|\s+(to|ahead|live|and get|for it|with)\b)/i;
+// A short name alone after "in", "with", "using", "of" (使用, 熟悉, 掌握) is a language when the sentence ends there, or
+// a comma or a bracket follows: "Statistical computing in R.", "experience with R, Python". A full stop before what
+// looks like a surname ("with R. Smith") ends nothing.
+const SHORT_LEAD_IN = /(?:\b(?:in|with|using|of)\s+|(?:使用|熟悉|掌握|会用)\s*)$/i;
+const SHORT_ENDS = /^(?:\s*(?:$|[,;:!?)\]，。；：、）】(（])|\.(?:\s*$|\s*\n|\s+(?![A-Z][a-z]+(?:[ \t]*$|[ \t]*[,.;:]|[ \t]+[A-Z]|['’]s\b))))/;
+
+// A name only as written (Excel, Spark, Swift) that starts a sentence, a line or a bullet is an ordinary word when
+// the next word is one of these, or "and" / "or" before a word that is no name of the list: "Excel in a fast-paced
+// environment", "Spark new ideas". "Excel, SQL and Tableau", "Excel (pivot tables)", "- Excel", "Excel and SQL",
+// "Excel skills" and "Spark or Flink" still count.
+const ORDINARY_NEXT = /^(in|at|as|on|under|through|within|beyond|your|our|the|a|an|new)$/i;
+const SENTENCE_START = /(?:^|[.!?。！？]\s+|\n[ \t]*(?:(?:[-*•·]|\d{1,2}[.)])[ \t]*)?)$/;
+// Languages that are also common words: at such a start, only beside another name of the list or before a word
+// that says it is a language ("Swift resolution of issues" is not).
+const WORDLIKE_LANGUAGES = new Set(['swift', 'rust', 'ruby', 'dart', 'julia', 'scala']);
 
 function buildMatcher(entries) {
   const byKey = new Map();
@@ -26,10 +41,11 @@ function buildMatcher(entries) {
   for (const entry of entries) {
     for (const alias of entry.aliases) {
       const short = entry.short && alias.length <= 2;
-      const kind = CJK.test(alias) ? 'cjk' : entry.exact || short ? 'exact' : 'loose';
+      const asWritten = entry.exactAliases?.includes(alias) || (entry.exact && !entry.looseAliases?.includes(alias));
+      const kind = CJK.test(alias) ? 'cjk' : asWritten || short ? 'exact' : 'loose';
       const key = kind === 'loose' ? alias.toLowerCase().replace(/\s+/g, ' ') : alias.replace(/\s+/g, ' ');
       if (byKey.has(`${kind}:${key}`)) continue;
-      byKey.set(`${kind}:${key}`, { id: entry.id, short });
+      byKey.set(`${kind}:${key}`, { id: entry.id, short, capital: kind === 'exact' && !short });
       groups[kind].push(alias);
     }
   }
@@ -53,7 +69,7 @@ function findAll(text, matcher) {
       const key = kind === 'loose' ? match[0].toLowerCase().replace(/\s+/g, ' ') : match[0].replace(/\s+/g, ' ');
       const known = matcher.byKey.get(`${kind}:${key}`) || matcher.byKey.get(`${kind}:${key.replace(/\s*\/\s*/g, '/')}`);
       if (!known) continue;
-      hits.push({ id: known.id, at: match.index, length: match[0].length, short: known.short });
+      hits.push({ id: known.id, at: match.index, length: match[0].length, short: known.short, capital: known.capital });
     }
     for (const hit of hits) blank(hit.at, hit.length);
     found.push(...hits);
@@ -61,16 +77,29 @@ function findAll(text, matcher) {
   // Short names stand only as a language: before a word that says so, or beside another name of the list with
   // nothing but a comma, a slash, "and", "or", a bracket or a new bullet between them.
   const SEPARATOR = /^(?:[\s,/()&]|\band\b|\bor\b|\n\s*[-*•·]\s*)*$/i;
+  const beside = hit => found.some(other => {
+    if (other === hit) return false;
+    const gap = other.at < hit.at ? text.slice(other.at + other.length, hit.at) : text.slice(hit.at + hit.length, other.at);
+    return gap.length > 0 && gap.length <= 12 && /[,/&\n]|\band\b|\bor\b/i.test(gap) && SEPARATOR.test(gap);
+  });
   return found.filter(hit => {
-    if (!hit.short) return true;
     const after = text.slice(hit.at + hit.length, hit.at + hit.length + 40);
+    if (hit.capital) {
+      const before = text.slice(Math.max(0, hit.at - 8), hit.at);
+      const atStart = hit.at <= 8 ? /^\s*(?:(?:[-*•·]|\d{1,2}[.)])\s*)?$/.test(before) || SENTENCE_START.test(before) : SENTENCE_START.test(before);
+      if (!atStart) return true;
+      const next = /^[ \t]+(\p{L}+)/u.exec(after);
+      if (next && ORDINARY_NEXT.test(next[1])) return false;
+      const joined = /^([ \t]+(?:and|or)[ \t]+)/i.exec(after);
+      if (joined && !found.some(other => other.at === hit.at + hit.length + joined[1].length)) return false;
+      if (WORDLIKE_LANGUAGES.has(hit.id)) return beside(hit) || SHORT_AFTER.test(after);
+      return true;
+    }
+    if (!hit.short) return true;
     if (NOT_SHORT_AFTER.test(after)) return false;
     if (SHORT_AFTER.test(after)) return true;
-    return found.some(other => {
-      if (other === hit) return false;
-      const gap = other.at < hit.at ? text.slice(other.at + other.length, hit.at) : text.slice(hit.at + hit.length, other.at);
-      return gap.length > 0 && gap.length <= 12 && /[,/&\n]|\band\b|\bor\b/i.test(gap) && SEPARATOR.test(gap);
-    });
+    if (SHORT_LEAD_IN.test(text.slice(Math.max(0, hit.at - 8), hit.at)) && SHORT_ENDS.test(after)) return true;
+    return beside(hit);
   });
 }
 
@@ -86,15 +115,16 @@ function lineKinds(text) {
   let under = 'asked';
   for (const line of String(text || '').split('\n')) {
     const words = line.replace(/[#*_`>:-]/g, ' ').trim();
-    const heading = words.length > 0 && words.length <= 80 && (/^#{1,6}\s|^\*\*.*\*\*\s*:?$|:\s*$/.test(line.trim()) || !/[.,;]/.test(words));
+    const heading = words.length > 0 && words.length <= 80 && (/^#{1,6}\s|^\*\*.*\*\*\s*:?$|:\s*$/.test(line.trim()) || !/[.,;，。；、]/.test(words));
     if (heading) {
       if (PREFERRED.test(line) && !/\brequired\b/i.test(words)) under = 'preferred';
       else if (REQUIRED_HEAD.test(words)) under = 'asked';
       kinds.push({ length: line.length + 1, kind: under });
       continue;
     }
-    // Pieces that cover the line exactly, each ending after its full stop (and the spaces after it).
-    const pieces = line.match(/[^.;!?。；]*(?:[.;!?。；]+\s*|$)/g)?.filter(Boolean) || [''];
+    // Pieces that cover the line exactly, each ending after its full stop (and the spaces after it); with Chinese
+    // text, at a comma too ("熟悉SQL，有Spark经验优先" keeps SQL asked).
+    const pieces = (CJK.test(line) ? line.match(/[^.;!?。；，]*(?:[.;!?。；，]+\s*|$)/g) : line.match(/[^.;!?。；]*(?:[.;!?。；]+\s*|$)/g))?.filter(Boolean) || [''];
     pieces.forEach((piece, index) => kinds.push({ length: piece.length + (index === pieces.length - 1 ? 1 : 0), kind: PREFERRED.test(piece) ? 'preferred' : under }));
   }
   return kinds;
@@ -103,7 +133,9 @@ function lineKinds(text) {
 // ---------- requirements that are not skills (K2) ----------
 const DEGREES = [
   ['bachelor', /\b(bachelor'?s?|bachelors|B\.?S\.?c?|B\.A\.|BA\/BS|BS\/BA|undergraduate degree|four[\s-]year degree|4[\s-]year degree)(?![\p{L}\p{N}])|本科|学士/iu],
-  ['master', /\b(master'?s?|masters|M\.S\.?c?|MSc|MBA|M\.A\.|graduate degree|advanced degree)(?![\p{L}\p{N}])|(?<![\p{L}])MS(?!\s*(Excel|Office|Word|SQL|Teams|Access|Azure|Project|PowerPoint|Outlook|Dynamics))(?![\p{L}\p{N}])|硕士|研究生/iu],
+  // "Master" alone is no degree ("Scrum Master", "Master data management", "a master plan", "Master Black Belt"):
+  // only Master's, Masters, Master of <Capital>, master degree, Master in <field>, and the short forms.
+  ['master', /\b(?:[Mm]aster|MASTER)['’]?[Ss]\b|\b(?:[Mm]aster|MASTER)\s+of\s+(?:the\s+)?[A-Z]|\b(?:[Mm]aster|MASTER)\s+in\s+(?!(?:a|an|the|our|your|this|that|their|its|order|charge)\b)\p{L}|\b(?:[Mm]aster|MASTER)(?:['’]?s)?\s+[Dd]egree|\b(?:M\.S\.?c?|MSc|MBA|M\.A\.)(?![\p{L}\p{N}])|\b(?:[Gg]raduate|[Aa]dvanced)\s+[Dd]egree|(?<![\p{L}])MS(?!\s*(Excel|Office|Word|SQL|Teams|Access|Azure|Project|PowerPoint|Outlook|Dynamics))(?![\p{L}\p{N}])|硕士|研究生/u],
   ['phd', /\b(Ph\.?\s?D\.?s?|doctorate|doctoral degree|doctoral)(?![\p{L}\p{N}])|博士/iu],
 ];
 const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15 };
