@@ -16,12 +16,15 @@ function installCode() {
   // or a kind of code a site sends. "Job code", "Program code", "Employer code", "School code" never count,
   // whatever stands near them.
   const BEFORE_CODE = /^(the|a|an|your|this|that|my|enter|type|input|new|digit|digits|character|characters|numeric|\d+-?digits?|\d+|verification|validation|verify|security|secure|auth\w*|confirmation|confirm|access|login|log-?in|sign-?in|e-?mail|mail|sms|text|activation|activate|registration|reset|recovery|temporary|one-?time|otp|2fa|mfa|passcode|this-?time|six|four|five|seven|eight)$/i;
-  function plainCode(text) {
+  // keys: a box's name and id, where whatever joins two words ("program.code", "program:code") still makes the
+  // word before "code" name it.
+  function plainCode(text, { keys = false } = {}) {
     for (const match of String(text || '').matchAll(/\b(code|pin)\b/gi)) {
-      const before = /([\p{L}\d][\p{L}\d-]*)[^\p{L}\d]*$/u.exec(String(text).slice(0, match.index).trimEnd());
+      const head = String(text).slice(0, match.index);
+      const before = /([\p{L}\d][\p{L}\d-]*)[^\p{L}\d]*$/u.exec(head.trimEnd());
       if (!before || BEFORE_CODE.test(before[1])) return true;
-      // Words separated from it by a stop ("We sent you an email. Code") do not name it.
-      if (/[.:;!?|]\s*$/.test(String(text).slice(0, match.index))) return true;
+      // In words, a word before a stop and a space ("We sent you an email. Code") does not name it.
+      if (!keys && /[.:;!?|]\s+$/.test(head)) return true;
     }
     return false;
   }
@@ -35,7 +38,10 @@ function installCode() {
   const SENT_NEAR = /verification|verify (your|it'?s you|it is you|this|that it'?s)|one[- ]?time|confirm your|we('ve| have)? (just )?(sent|e-?mailed)|sent (you )?(a|an|the)|check your (e-?mail|inbox)|enter the code|验证码|已发送|发送到|查收/i;
   // Near words that say a code: a word that says it for sure, or "code" with words about sending or verifying it.
   const saysCode = words => CODE_SURE.test(words) || (plainCode(words) && SENT_NEAR.test(words));
-  const HINT_OTHER = new RegExp(`${ONE_OTHER.source}|profile|link|url|website|portfolio|github|linkedin`, 'i');
+  // A box a site marked one-time-code by mistake: its words name a profile, a link, a name, an address or a password
+  // (and say nothing about a code being sent or its digits: "Enter the 6 digits we sent to your email address").
+  const HINT_OTHER = /profile|link|\burl\b|website|portfolio|github|linkedin|\bname\b|address|password/i;
+  const misHinted = said => HINT_OTHER.test(said || '') && !SENT_NEAR.test(said || '') && !/\bdigits?\b/i.test(said || '');
   const BY_MAIL = /e-?mail|inbox|邮箱|邮件/i;
   const BY_OTHER = /\bsms\b|text message|texted|\bphone\b|\bmobile\b|authenticator|auth\w* app|短信|手机|验证器/i;
   // A box of a row says what else it is for: a date, a phone number, a card. Its own words only (the page around
@@ -114,7 +120,7 @@ function installCode() {
     if (ONE_OTHER.test(box.said || '') && !CODE_SURE.test(box.said || '') && !plainCode(box.said)) return false;
     if (CODE_OTHER.test(says)) return false;
     // "Code" or "PIN" alone needs near words about sending or verifying it (aroundWords: see nearWords).
-    return CODE_SURE.test(says) || ((plainCode(box.said) || plainCode(box.keys)) && SENT_NEAR.test(`${box.said || ''} ${wordsOf(aroundWords)}`));
+    return CODE_SURE.test(says) || ((plainCode(box.said) || plainCode(box.keys, { keys: true })) && SENT_NEAR.test(`${box.said || ''} ${wordsOf(aroundWords)}`));
   }
 
   // ---------- on the page ----------
@@ -189,11 +195,11 @@ function installCode() {
     const free = described.filter(box => !inRows.has(box.input));
     const near = box => () => nearOf(box.input, upOf);
     const one = free.find(box => oneBox({ ...box, code: false }, near(box)))
-      || (hints ? free.find(box => box.code && !HINT_OTHER.test(box.said || '') && oneBox(box, near(box))) : null);
+      || (hints ? free.find(box => box.code && !misHinted(box.said) && oneBox(box, near(box))) : null);
     return one ? { kind: 'one', boxes: [one.input] } : null;
   }
 
-  return { CODE_SURE, CODE_PLAIN, plainCode, CODE_OTHER, CODE_ABOUT, SENT_NEAR, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, nearOf, find };
+  return { CODE_SURE, CODE_PLAIN, plainCode, misHinted, CODE_OTHER, CODE_ABOUT, SENT_NEAR, ONE_OTHER, BY_MAIL, BY_OTHER, madeForOne, runsOf, rowOf, oneBox, describe, nearOf, find };
 }
 
 module.exports = { installCode, CODE_SOURCE: installCode.toString() };

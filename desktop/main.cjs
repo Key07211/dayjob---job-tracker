@@ -1608,6 +1608,10 @@ const CODE_ROW_PAGE = kind => {
 <button type="button">Continue</button></form></body></html>`;
   if (kind === 'programcode') return `${head('Your details')}<form><p>Please confirm your details below.</p><p><label>Program code <input type="text" name="program"></label></p>
 <button type="button">Save</button></form></body></html>`;
+  if (kind === 'dotkey') return `${head('Your details')}<form><p>Please confirm your details below.</p><p><label>Program <input type="text" name="program.code" id="program:code"></label></p>
+<button type="button">Save</button></form></body></html>`;
+  if (kind === 'hintmail') return `${head('Check your inbox')}<p>We sent a message to your email address.</p><form><p><label>Enter the 6 digits we sent to your email <input type="text" name="digits" autocomplete="one-time-code"></label></p>
+<button type="button">Continue</button></form></body></html>`;
   if (kind === 'hintfirst') return `${head('Check your inbox')}<p>We sent a code to your email address.</p><form><p><label>LinkedIn profile <input type="text" name="linkedin" autocomplete="one-time-code"></label></p>
 <p><label>Verification code <input type="text" name="mailcode"></label></p><button type="button">Continue</button></form></body></html>`;
   if (kind === 'emailcode') return `${head('Create your account')}<form><p>We sent a message to your email address.</p>
@@ -3088,11 +3092,24 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     // A box named for another kind of code ("Program code" after "Please confirm your details") is no code box; and
     // a box for a profile link a site marked one-time-code does not take the code when a "Verification code" box is there.
     steps.codeNotOtherCode = await (async () => {
-      await browser.agent('open', { url: rowAt('programcode') }, byAssistant);
-      const found = (await browser.agent('codebox', {}, handedOver)).status;
-      const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Program code/.test(item.name || ''));
-      const typed = await browser.agent('type', { ref: field?.ref, text: 'DS-7' }, byAssistant).then(() => 'typed', error => String(error.status));
-      return found === 'no-field' && typed === 'typed' || JSON.stringify({ found, typed });
+      const seen = {};
+      // "Program code" in words; "Program" with the name program.code and the id program:code.
+      for (const kind of ['programcode', 'dotkey']) {
+        await browser.agent('open', { url: rowAt(kind) }, byAssistant);
+        const found = (await browser.agent('codebox', {}, handedOver)).status;
+        const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Program/.test(item.name || ''));
+        const typed = await browser.agent('type', { ref: field?.ref, text: 'DS-7' }, byAssistant).then(() => 'typed', error => String(error.status));
+        seen[kind] = { found, typed };
+      }
+      return Object.values(seen).every(one => one.found === 'no-field' && one.typed === 'typed') || JSON.stringify(seen);
+    })().catch(error => String(error.message || error));
+    // A box marked one-time-code whose words speak of the digits sent to the email is the code's.
+    steps.codeHintByMail = await (async () => {
+      await browser.agent('open', { url: rowAt('hintmail') }, byAssistant);
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { code: '582731' }, handedOver);
+      const held = await pageAt(rowAt('hintmail')).executeJavaScript("document.querySelector('input[name=digits]').value");
+      return found.status === 'field' && filled.status === 'filled' && held === '582731' || JSON.stringify({ found: found.status, filled: filled.status, held: held.length });
     })().catch(error => String(error.message || error));
     steps.codeHintNotFirst = await (async () => {
       await browser.agent('open', { url: rowAt('hintfirst') }, byAssistant);
@@ -4483,7 +4500,7 @@ const SMOKE_REQUIRED = {
     'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
     'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',
-    'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail', 'codeNotOtherCode', 'codeHintNotFirst',
+    'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail', 'codeNotOtherCode', 'codeHintNotFirst', 'codeHintByMail',
   ],
   lists: [
     'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap',

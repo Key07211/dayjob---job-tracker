@@ -177,5 +177,23 @@ test('"code" counts only when the word before it is no other kind of code, and a
   assert.ok(isRow(row(6, index => ({ said: `Code digit ${index + 1}` })), ''));
   // In find, a box that says code comes before a box that only has the hint (see the smoke step codeHintNotFirst).
   const page = source('page-code.cjs');
-  assert.match(page, /free\.find\(box => oneBox\(\{ \.\.\.box, code: false \}, near\(box\)\)\)\n\s*\|\| \(hints \? free\.find\(box => box\.code && !HINT_OTHER\.test/);
+  assert.match(page, /free\.find\(box => oneBox\(\{ \.\.\.box, code: false \}, near\(box\)\)\)\n\s*\|\| \(hints \? free\.find\(box => box\.code && !misHinted\(box\.said\)/);
+});
+
+test('a hinted box that speaks of the code sent is no mis-hint; a name and id joined by a dot name another code', () => {
+  const { plainCode, misHinted } = codeModule.installCode();
+  // G: the words of a box marked one-time-code that say it is for something else, unless they speak of the code sent.
+  assert.equal(misHinted('LinkedIn profile'), true);
+  assert.equal(misHinted('Portfolio URL'), true);
+  assert.equal(misHinted('Enter the 6 digits we sent to your email'), false);
+  assert.equal(misHinted('Enter the 6 digits we sent to your email address'), false);
+  assert.equal(misHinted('Code sent to your mobile'), false);
+  // H: in a name or an id, the word before "code" names it whatever joins them; in words, only a stop and a space part them.
+  assert.equal(plainCode('program.code program:code', { keys: true }), false);
+  assert.equal(plainCode('otp.code otp:code', { keys: true }), true);
+  assert.equal(plainCode('code', { keys: true }), true);
+  assert.equal(plainCode('Program.code'), false);
+  assert.equal(plainCode('We sent you an email. Code'), true);
+  const wide = more => box(0, { width: 300, chars: 30, ...more });
+  assert.equal(oneBox(wide({ said: 'Program', keys: 'program.code program:code' }), 'Please confirm your details below.'), false);
 });
