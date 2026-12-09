@@ -68,7 +68,7 @@ const TASK_ASK_MS = 30 * 60 * 1000;
 // here (tests/assistant-schedules.test.mjs names every tool as one or the other). Refused: what sends or signs up,
 // what changes schedules, and what steers every later conversation and application (the memory, the profile, the
 // score formula), since a page or a mail read with nobody watching could talk the model into it.
-export const TASK_REFUSED = new Set(['browser_sign_up', 'browser_reset_sign_in', 'start_applications', ...SCHEDULE_CHANGERS,
+export const TASK_REFUSED = new Set(['browser_sign_up', 'browser_reset_sign_in', 'browser_mail_link', 'start_applications', ...SCHEDULE_CHANGERS,
   'remember', 'forget', 'update_profile', 'set_score_formula']);
 export const TASK_OFFERED = new Set([
   'get_status', 'list_postings', 'get_posting', 'list_applications', 'get_application', 'list_searches', 'list_resumes', 'get_resume', 'get_dashboard',
@@ -109,7 +109,7 @@ export const BATCH_OFFERED = new Set([
   'get_status', 'get_posting', 'list_resumes', 'get_resume', 'get_profile', 'get_cover_letter_samples',
   'open_application', 'browser_open', 'browser_read', 'browser_look', 'browser_click', 'browser_hover', 'browser_type', 'browser_select', 'browser_options',
   'browser_answers', 'browser_press_key', 'browser_scroll', 'browser_navigate', 'browser_tabs', 'browser_autofill', 'browser_upload_resume',
-  'list_transcripts', 'browser_upload_transcript', 'browser_sign_in', 'browser_sign_up', 'browser_mail_code', 'browser_cover_letter', 'browser_fill_plan',
+  'list_transcripts', 'browser_upload_transcript', 'browser_sign_in', 'browser_sign_up', 'browser_mail_code', 'browser_mail_link', 'browser_cover_letter', 'browser_fill_plan',
   'browser_check_plan', 'report_application',
 ]);
 // signUp: whether the schedule lets it create accounts (browser_sign_up is offered only then).
@@ -170,7 +170,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
-    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input) },
+    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
     planner: { enabled: () => settings().helper !== 'off', fill: (plan, context) => fillPlan(plan, context) }, schedules });
   const store = createConversationStore(db);
   const getSettings = () => repo.getSettings();

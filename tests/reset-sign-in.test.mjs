@@ -305,7 +305,7 @@ test('the steps of a reset are the assistant\'s alone, and its tool takes no sec
   assert.match(SYSTEM_PROMPT, /have the site reset it with browser_reset_sign_in/);
   assert.match(SYSTEM_PROMPT, /do not create another/);
   assert.match(SYSTEM_PROMPT, /never when the site wants a captcha/);
-  assert.match(SYSTEM_PROMPT, /All four tell you only how it went/);
+  assert.match(SYSTEM_PROMPT, /All five tell you only how it went/);
   // The page scripts are plain script text with their arguments quoted.
   assert.match(loginModule.loginScript('recover'), /\.recover\(\)$/);
   assert.match(loginModule.loginScript('renewal'), /\.renewal\(\)$/);

@@ -10,6 +10,7 @@ const { acceptsFile, autofillScript, factVerdict, isTrap, SEND_FACT_KEYS, keyFor
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
+const { linkAddress, resolveLink } = require('./link-resolve.cjs');
 const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = require('./vault.cjs');
 const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
 const { createRecorder, CAPS: RECORD_CAPS } = require('./form-records.cjs');
@@ -78,6 +79,9 @@ const MADE_NOTE_MS = 8000;
 // 重设登录: how long after a site was asked for a reset its mail is waited for, and how long after that the form
 // that sets the new password may still be filled.
 const RESET_MAIL_MS = 15 * 60 * 1000;
+// 邮件里的验证链接: how recent a sign-up or a sign-in on the site must be for its mail to be read, and how long the
+// question stands before the link must be opened.
+const LINK_MAIL_MS = 15 * 60 * 1000;
 const RESET_SET_MS = 30 * 60 * 1000;
 // 用 Google 注册: Google's own sign-in pages are on accounts.google.com alone (google-way.cjs); the smoke stands
 // a *.localhost page of its own in for it, under the smoke flag alone.
@@ -175,7 +179,7 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
   const browserSession = session.fromPartition(PARTITION);
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
@@ -941,11 +945,18 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // 重设登录: the address of the page a reset link led to carries the link's secret. Whoever asked gets the
   // address without it: the host and the path, a long part of the path left out.
   const bare = address => { try { const url = new URL(address); return `${url.origin}${url.pathname.split('/').map(part => (part.length > 20 ? '…' : part)).join('/')}`; } catch { return ''; } };
-  function withoutLink(result, tab) {
-    const landed = tab?.reset?.landed;
-    if (!landed || !result || typeof result !== 'object') return result;
-    const hide = page => (page && page.url === landed ? { ...page, url: bare(landed) } : page);
-    return { ...result, ...(result.page ? { page: hide(result.page) } : {}), ...(Array.isArray(result.tabs) ? { tabs: result.tabs.map(hide) } : {}) };
+  // 邮件里的验证链接 too: the link from the mail and the address it landed on. Every page or tab whose address is one
+  // of them (its fragment aside) is given without it, in whatever tab it shows.
+  const sameAddress = (one, other) => {
+    try { const a = new URL(one); const b = new URL(other); return a.origin === b.origin && a.pathname === b.pathname && a.search === b.search; } catch { return false; }
+  };
+  const secretAddresses = () => tabs.flatMap(tab => [tab.reset?.landed, tab.mailLink?.landed, tab.mailLink?.link]).filter(Boolean);
+  const hideAddress = url => (typeof url === 'string' && secretAddresses().some(secret => sameAddress(url, secret)) ? bare(url) : url);
+  function withoutLink(result) {
+    if (!result || typeof result !== 'object' || !secretAddresses().length) return result;
+    const hide = page => (page && typeof page.url === 'string' ? { ...page, url: hideAddress(page.url) } : page);
+    return { ...result, ...(result.page ? { page: hide(result.page) } : {}), ...(Array.isArray(result.tabs) ? { tabs: result.tabs.map(hide) } : {}),
+      ...(result.asking ? { asking: hide(result.asking) } : {}) };
   }
   // A typed password becomes an offer once the page moves on or its form goes
   // away, so a half-typed or mistyped one is not offered.
@@ -990,6 +1001,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (done?.enter) press(tab.view.webContents, 'Enter');
       if (done?.sent || done?.enter) {
         sent.set(sentKey(site, scopeIn(tab)), { at: Date.now(), step, username: entry.username, id: entry.id, loose: !entry.scope });
+        if (step !== 'user') tab.signedIn = { site, at: Date.now() };
         setAuto(step === 'user' ? null : { site, username: entry.username, state: 'sent' });
         return true;
       }
@@ -1510,6 +1522,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // reached with it off, and the application ends there). Nobody is there to answer a card: a batch shows none.
     if (context.batch) {
       if (action === 'reset') endsHere('Nothing happened: an application a schedule sends never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
+      if (action === 'maillink' && !context.batch.signUp) {
+        endsHere('Nothing happened: this schedule may not create accounts, so it does not follow a link from the mail either. The application ends here, for the user to finish.', 'The site mailed a link to follow, and this schedule may not create accounts.');
+      }
       if (action === 'account' && !context.batch.signUp) {
         endsHere('Nothing happened: this schedule may not create accounts. The application ends here, for the user to finish.', 'The site wants a new account, and this schedule may not create one.');
       }
@@ -2303,7 +2318,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!read || !tabs.includes(tab) || tab.view.webContents.getURL() !== url) return null;
     if (Number.isFinite(read.ms)) timed('page', read.ms);
     const began = performance.now();
-    const step = recorder.saw(tab.id, { ...read, items: items || read.items, watched: Boolean(tab.form && tab.form.url === url), posting: postingOf(tab) }, by);
+    const step = recorder.saw(tab.id, { ...read, url: hideAddress(read.url), items: items || read.items, watched: Boolean(tab.form && tab.form.url === url), posting: postingOf(tab) }, by);
     timed('main', Math.round((performance.now() - began) * 10) / 10);
     // PR B: a step of a structure new to the visit gets its skeleton, from the same reading's elements.
     if (step && recorder.wantsSkeleton(tab.id, step)) {
@@ -2326,7 +2341,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // 自动填写's own reading of the form: its fields join the record, each with its ref there.
   function recordScan(tab, fields) {
     if (!recordable(tab)) return null;
-    const refs = recorder.scanned(tab.id, { url: tab.view.webContents.getURL(), fields, title: tab.view.webContents.getTitle(), posting: postingOf(tab) });
+    const refs = recorder.scanned(tab.id, { url: hideAddress(tab.view.webContents.getURL()), fields, title: tab.view.webContents.getTitle(), posting: postingOf(tab) });
     if (!Array.isArray(refs)) return null;
     return new Map(fields.map((field, at) => [`${field.frame}:${field.index}`, refs[at] || null]));
   }
@@ -2506,6 +2521,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   };
   function remember(tab, url) {
     if (!/^https?:/i.test(url)) return;
+    // The trail goes into what is recorded of an application: never a link from a mail.
+    url = hideAddress(url);
     // Every site the tab has been on, for 定时投递's fence on addresses (open).
     try { (tab.hosts ||= new Set()).add(new URL(url).hostname.toLowerCase()); } catch { /* no host */ }
     if (tab.trail[0] === url) return;
@@ -3629,7 +3646,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           await inLogin(tab, 'setNew', { password: '' });
           fail(409, `Dayjob could not keep the new password (${error.message}), so it took it out of the form again.`);
         }
-        made.set(key, { id: entry.id, run: context.run?.key || null });
+        made.set(key, { id: entry.id, run: context.run?.key || null, site, at: Date.now() });
         setAuto({ site, username, state: 'made' });
         return done('set', { username, boxes: put.boxes, length: size, symbols: /[^A-Za-z0-9]/.test(password), allowed: auto ? 'auto' : 'user' });
       });
@@ -3720,6 +3737,86 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       reset.opened = Date.now();
       reset.landed = at;
       return done('opened');
+    },
+    // 邮件里的验证链接 (the in-app assistant only, browser_mail_link): a site sent the user a mail with a link to
+    // confirm the address, activate the account, or go on, and waits for it to be followed.
+    // linkwait: before the mail is read. May it be read for this tab? Yes when Dayjob made an account on this site
+    // in this conversation, or sent a sign-in here from this tab, less than a quarter of an hour ago; or when the
+    // page's own words say such a mail was sent. A page with a box for a code wants browser_mail_code instead.
+    //   asked        yes: site, since (from when a mail counts), title; in manual confirm the user said yes
+    //   code-box     the page shows a box for a code
+    //   not-asked    neither
+    //   unavailable  not an https page
+    async linkwait(_input, context = {}) {
+      if (context.by !== 'assistant') fail(404, 'No such browser action.');
+      const tab = mine(context);
+      await reveal(context);
+      await settle(tab, 0);
+      const url = tab.view.webContents.getURL();
+      const site = loginSite(url);
+      const done = (status, more = {}) => ({ status, site: site || host(url), ...more, page: info(tab) });
+      if (!site) return done('unavailable');
+      if ((await inLogin(tab, 'code'))?.box) return done('code-box');
+      const fresh = at => Number.isFinite(at) && Date.now() - at < LINK_MAIL_MS;
+      const run = context.run?.key || null;
+      const ours = [...made.values()].filter(item => item.site && sameSite(item.site, site) && item.run === run && fresh(item.at)).map(item => item.at);
+      if (tab.signedIn && sameSite(tab.signedIn.site, site) && fresh(tab.signedIn.at)) ours.push(tab.signedIn.at);
+      const said = ours.length ? null : await inLogin(tab, 'linkSent');
+      if (!ours.length && !said?.sent) return done('not-asked');
+      const since = ours.length ? Math.min(...ours) : Date.now() - LINK_MAIL_MS;
+      // Reading the user's mail is theirs to allow, unless they handed applications over.
+      const auto = await approve(tab, 'maillink', site, context);
+      if (!tabs.includes(tab) || tab.view.webContents.getURL() !== url) fail(409, 'The page changed while Dayjob was waiting for the user. Call dayjob_browser_read again.');
+      tab.linkAsk = { site, since, at: Date.now() };
+      return done('asked', { since, title: String(tab.view.webContents.getTitle() || '').slice(0, 120), allowed: auto ? 'auto' : 'user' });
+    },
+    // linkopen: the link Dayjob read from the mail. On the site that sent it, it opens in a new tab of the
+    // assistant's (the tab that asked stays as it is: an application started there is not lost). On another host it
+    // is resolved first, without rendering (link-resolve.cjs), and only an address on the site is opened. The page
+    // it lands on must be on the site too, else the tab is closed again.
+    //   opened       the page is open in the new tab (asking: the tab that asked, still open)
+    //   elsewhere    the link, or where it led, is not on the site: nothing of it is opened
+    //   not-asked    no mail was asked for in this tab, or that was more than a quarter of an hour ago
+    async linkopen({ url: link } = {}, context = {}) {
+      if (context.by !== 'assistant') fail(404, 'No such browser action.');
+      const asking = mine(context);
+      const ask = asking.linkAsk;
+      const done = (status, tab = asking, more = {}) => ({ status, site: ask?.site || host(asking.view.webContents.getURL()), ...more, page: info(tab) });
+      // The question stands for the site it was asked on: a tab that has gone to another site since asks nothing.
+      const now = loginSite(asking.view.webContents.getURL());
+      if (!ask || Date.now() - ask.at > LINK_MAIL_MS || !now || !sameSite(now, ask.site)) return done('not-asked');
+      const given = linkAddress(typeof link === 'string' ? link : '', { local: localLinks });
+      if (!given || !pageUrl(given.href)) return done('elsewhere');
+      let target = given.href;
+      if (!sameSite(given.hostname, ask.site)) {
+        const resolved = await resolveLink(target, { onSite: hostname => sameSite(hostname, ask.site), fetch: linkFetch, local: localLinks, signal: context.signal || null });
+        if (resolved.status !== 'site' || !pageUrl(resolved.url)) return done('elsewhere');
+        target = resolved.url;
+      }
+      await reveal(context);
+      const own = Boolean(context?.run?.own);
+      const run = runOf(context);
+      const { tab, loading } = openTab(target, { activate: !own, from: asking });
+      tab.mailLink = { site: ask.site, link: target, landed: '' };
+      if (run) { run.tabs.push(tab); layout(); }
+      engage(tab);
+      const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
+      if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) {
+        closeTab(tab.id);
+        if (!own && tabs.includes(asking)) switchTab(asking.id);
+        fail(502, `The page of the link from the mail did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`);
+      }
+      await settle(tab);
+      const at = tab.view.webContents.getURL();
+      if (!loginSite(at) || !sameSite(loginSite(at), ask.site)) {
+        closeTab(tab.id);
+        if (!own && tabs.includes(asking)) switchTab(asking.id);
+        return done('elsewhere');
+      }
+      tab.mailLink.landed = at;
+      tab.trail = tab.trail.map(hideAddress);
+      asking.linkAsk = null;
+      return done('opened', tab, { asking: { id: asking.id, title: String(asking.view.webContents.getTitle() || '').slice(0, 120), url: asking.view.webContents.getURL() } });
     },
     // resetset: on the form that sets the new password, Dayjob makes one up, puts it into the form's password box
     // (and the box that asks for it again) and keeps it in the vault as this account's sign-in. Nothing is sent:
@@ -4115,9 +4212,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (acted) acted.agentAt = Date.now();
       const result = await own(() => acting.run(call, () => actions[action](input, call)));
       if (context.batch) await stopSigns(standing(call));
-      // 重设登录: the address of the page a reset link led to goes back without the link's secret.
-      const shown = tabs.find(tab => tab.reset?.landed && result?.page?.id === tab.id);
-      return withoutGoogle(shown ? withoutLink(result, shown) : result);
+      // 重设登录, 邮件里的验证链接: the address of the page a link from a mail led to goes back without its secret.
+      return withoutGoogle(withoutLink(result));
     } finally {
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.

@@ -88,6 +88,9 @@ function Approval({ approval, elsewhere = false }) {
           : approval.action === 'reset'
             ? t(`${site} 拒绝了保存的登录，而账号是存在的。Dayjob 在“忘记密码”里填上账号，用 Claude Code 里的 Gmail 连接器读重置邮件、自己打开里面的链接，再生成一个新密码填进网页并存进密码保管。助手看不到邮件、链接和密码。`,
               `${site} refused the saved sign-in of an account that is there. Dayjob fills the account into the “Forgot password” form, reads the reset mail through the Gmail connector in Claude Code, opens its link itself, then makes a new password up, types it into the page and keeps it in the vault. The assistant sees neither the mail, the link nor the password.`)
+          : approval.action === 'maillink'
+            ? t(`${site} 发了一封带链接的邮件，要你确认邮箱或激活账户。Dayjob 用 Claude Code 里的 Gmail 连接器读最近的那封邮件，只在链接通向 ${site} 时在新标签页打开它（跳转链接先只解析地址、不打开）；你现在的标签页保持不动。助手看不到邮件和链接。`,
+              `${site} mailed you a link to confirm your email or activate the account. Dayjob reads that recent mail through the Gmail connector in Claude Code and opens the link in a new tab only when it leads to ${site} (a tracking link is only resolved first, never opened); the tab you are on stays as it is. The assistant sees neither the mail nor the link.`)
           : approval.action === 'mailcode'
             ? t(`${site} 把验证码发到了你的邮箱。Dayjob 用 Claude Code 里的 Gmail 连接器读最近 15 分钟内的那封邮件，把验证码填进网页；只读，助手看不到验证码。`,
               `${site} sent a verification code to your email. Dayjob reads that mail among the last 15 minutes through the Gmail connector in Claude Code and types the code into the page. It only reads, and the assistant never sees the code.`)

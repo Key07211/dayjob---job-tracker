@@ -262,8 +262,8 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
               <Tip>{t(`${BATCH_OPTIONS.budget.least} 到 ${BATCH_OPTIONS.budget.most}。正在填的申请花的也算；到了就不再开始新的。一个申请大约花 0.3 到 1 美元。用 Claude Code 引擎时也按 API 价格算进预算。`,
                 `${BATCH_OPTIONS.budget.least} to ${BATCH_OPTIONS.budget.most}. What the ones under way spend counts too; once it is reached no new one starts. One application costs roughly 0.3 to 1 dollar. With the Claude Code engine the cost counts too, at API prices.`)}</Tip></label>
             <label className="check-line"><input type="checkbox" name="signUp" checked={batch.signUp} onChange={event => setBatchPart('signUp', event.target.checked)} />{t('网站要求时可以注册账号', 'May create an account where a site asks for one')}
-              <Tip>{t('关掉时，要先注册的网站就停下留给你。重置密码从不自动做。网站把验证码发到邮箱时：“设置 → 助手 → 邮箱验证码”开着就直接去取，不弹卡片；关着就停下留给你。',
-                'Off: a site that needs an account first is left for you. A password reset is never done by itself. A code a site mails: read with no card when Settings → Assistant → Codes by mail is on; left for you when it is off.')}</Tip></label>
+              <Tip>{t('关掉时，要先注册的网站就停下留给你。重置密码从不自动做。网站把验证码发到邮箱时：“设置 → 助手 → 邮箱验证码”开着就直接去取，不弹卡片；关着就停下留给你。网站发来要点的验证链接时：这一项和“邮箱验证码”都开着才去读、在新标签页打开；否则停下留给你。',
+                'Off: a site that needs an account first is left for you. A password reset is never done by itself. A code a site mails: read with no card when Settings → Assistant → Codes by mail is on; left for you when it is off. A link a site mails to confirm the email: followed in a new tab only when this and Codes by mail are both on; otherwise left for you.')}</Tip></label>
           </>
         ) : null}
       </div>
