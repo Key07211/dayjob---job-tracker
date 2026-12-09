@@ -604,7 +604,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       (site => [`读到 ${site} 发到邮箱的验证码，已填好`, `Read the code ${site} sent by mail and typed it in`])],
     off: ['The user has not switched on reading verification codes from their mail. Stop and hand over: ask them to type the code in the Dayjob window, and say once that Settings → Assistant has a switch that lets Dayjob fetch such codes from their mail.',
       (() => ['没有开“邮箱验证码”，交给你来填', 'Reading codes from mail is switched off'])],
-    'no-field': ['This page shows no box for a verification code. Read the page again. If the site wants a link in the mail to be clicked instead, that is for the user.', (site => [`${site} 这一页没有填验证码的地方`, `No box for a code on this page of ${site}`])],
+    'no-field': ['This page shows no box for a verification code. Read the page again. If the site wants a link in the mail to be followed instead, call browser_mail_link.', (site => [`${site} 这一页没有填验证码的地方`, `No box for a code on this page of ${site}`])],
     'not-taken': ['Dayjob typed the code from the user\'s mail into the boxes, but the page did not keep it, so Dayjob took it out again. Do not try to type a code yourself: hand over to the user, who types it in the Dayjob window.',
       (() => ['页面没收下 Dayjob 输入的验证码，交给你来填', 'The page did not take the code Dayjob typed'])],
     'went-on': ['Dayjob typed the code from the user\'s mail into the boxes, and the page moved on by itself (the boxes are gone or the address changed). Read the page to see whether it took the code; do not ask the user for the code unless the page asks for it again.',
@@ -619,6 +619,29 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     'no-mail': ['Dayjob could not read the user\'s mail (see why). Hand over to the user: they type the code in the Dayjob window. Tell them what has to be put right.', (() => ['读不到邮箱', 'The mailbox could not be read'])],
     'too-many': ['Dayjob has fetched codes for this conversation three times already. Hand over to the user.', (() => ['这段对话里已经取过三次验证码', 'Three codes were fetched in this conversation already'])],
     unavailable: ['Dayjob fetches a code only on an https page. Hand over to the user.', (() => ['这一页没法代取验证码', 'Cannot fetch a code for this page'])],
+  };
+  // 邮件里的验证链接: how following a link the site mailed went, for the model and for the chat. The link and the
+  // address it led to are in none of it.
+  const MAIL_LINK = {
+    opened: ['Dayjob read the site\'s mail and opened its link in a new tab, which is now the working tab; the tab you were in (asking) is still open as it was. Read the page. If it asks to sign in, '
+      + 'call browser_sign_in. Then go on there, or go back to the asking tab (browser_tabs) when the application was there. You never open a link from a mail yourself, and you press nothing '
+      + 'on this page just because it is there: only what the application needs.',
+      (site => [`读到 ${site} 发来的邮件，已在新标签页打开里面的链接`, `Read ${site}'s mail and opened its link in a new tab`])],
+    off: ['The user has not switched on reading mail (Settings → Assistant, "Codes by mail"). Stop and hand over: the user opens the link from the mail in the Dayjob window, and say once that this switch lets Dayjob do it.',
+      (() => ['没有开“邮箱验证码”，邮件里的链接交给你来打开', 'Reading mail is switched off, so the link is yours to open'])],
+    'not-asked': ['Nothing says this site mailed a link: Dayjob made no account and sent no sign-in on it in the last 15 minutes, and the page does not say a mail with a link was sent. Read the page; '
+      + 'call this only when the page says to check the mail for a link, or right after an account was made or a sign-in sent here.',
+      (site => [`看不出 ${site} 发过带链接的邮件`, `Nothing says ${site} mailed a link`])],
+    'code-box': ['This page shows a box for a code: the site wants the code from its mail, not a link. Call browser_mail_code instead.',
+      (site => [`${site} 这一页要的是验证码，不是链接`, `This page of ${site} wants a code, not a link`])],
+    'not-found': ['The user\'s mailbox has no fresh mail from this site with a link to confirm or go on; Dayjob looked three times. Hand over to the user, unless the page has a "send again" button you have not used yet: then click it once and call this once more.',
+      (site => [`邮箱里没有找到 ${site} 发来的验证链接`, `No mail with a link from ${site} in the mailbox`])],
+    elsewhere: ['The link in the mail does not lead to this site (or where it leads could not be told), so Dayjob did not open it. Hand over to the user, who opens it in the Dayjob window if they trust it.',
+      (() => ['邮件里的链接不是这个网站的，没有打开', 'The link in the mail does not lead to this site, so it was not opened'])],
+    'no-mail': ['Dayjob could not read the user\'s mail (see why). Hand over to the user: they open the link from the mail in the Dayjob window. Tell them what has to be put right.', (() => ['读不到邮箱', 'The mailbox could not be read'])],
+    'too-many': ['Dayjob has fetched links from mails (verification and reset together) twice in this conversation already. Hand over to the user.',
+      (() => ['这段对话里已经取过两次邮件里的链接', 'Two links were fetched from mails in this conversation already'])],
+    unavailable: ['Dayjob follows a link from a mail only for an https page. Hand over to the user.', (() => ['这一页没法代为打开邮件里的链接', 'Cannot follow a link from a mail for this page'])],
   };
   // Why the mail could not be read, in words the model can pass on.
   const MAIL_WHY = {
@@ -981,7 +1004,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'When a site has sent the user a verification code by email and the page in the Dayjob browser shows a box for it (a new account, a sign-in from a new device): ask Dayjob to '
         + 'fetch it. Dayjob reads the newest such mail in the user\'s Gmail on this computer and types the code into the box. You learn only how it went (status), never the code or the mail, '
         + 'and you never type a code yourself. It works only when the user has switched it on, and in manual confirm mode they are asked each time. It sends nothing: click the button '
-        + 'that confirms the code afterwards. Only for a code sent by mail: not for a text message, an authenticator app, or a link to click.',
+        + 'that confirms the code afterwards. Only for a code sent by mail: not for a text message or an authenticator app (those are the user\'s); a link in the mail is browser_mail_link.',
       shape: {},
       label: (input, result) => MAIL_CODE[result.status][1](result.site || '…'),
       async run(input, context) {
@@ -1001,6 +1024,32 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const put = await inBrowser('codefill', { code: got.code }, context);
         if (put.status === 'filled') return { result: { status: 'filled', site: box.site, what: MAIL_CODE.filled[0], from: got.from || null, boxes: put.boxes, page: put.page } };
         return say(put.status === 'length' ? 'no-fit' : MAIL_CODE[put.status] ? put.status : 'no-field', box.site, { page: put.page });
+      },
+    },
+    {
+      name: 'browser_mail_link', tier: 'browser', view: 'browser',
+      description: 'When a site has sent the user a mail with a link to follow (confirm the email address, activate the account, go on with the application) and waits for it: ask Dayjob '
+        + 'to follow it. Dayjob reads the newest such mail in the user\'s Gmail on this computer and opens its link in a new tab, only when it leads to this site; the tab you were in stays '
+        + 'open. You learn only how it went (status) and the page, never the mail or the link, and you never open a link from a mail yourself. It works only when the user has switched on '
+        + 'reading mail, and in manual confirm mode they are asked first. Only for a link: a code goes to browser_mail_code, a password reset to browser_reset_sign_in.',
+      shape: {},
+      label: (input, result) => MAIL_LINK[result.status][1](result.site || '…'),
+      async run(input, context) {
+        const say = (status, from = {}, more = {}) => ({ result: { status, site: from.site || '', what: MAIL_LINK[status][0], ...more, ...(from.page ? { page: from.page } : {}) } });
+        // 定时投递: nobody is there to open the link, so with reading mail off the application ends here.
+        if (!mailCodes?.enabled() && context?.batch) context.endsWith?.('needs-user', 'The site mailed a link to follow, and reading mail is off in Settings.');
+        if (!mailCodes?.enabled()) return say('off');
+        const waiting = await inBrowser('linkwait', {}, context);
+        if (waiting.status !== 'asked') return say(MAIL_LINK[waiting.status] ? waiting.status : 'unavailable', waiting);
+        const memo = context?.memo || {};
+        if ((memo.resetMails || 0) >= RESET_MAILS) return say('too-many', waiting);
+        memo.resetMails = (memo.resetMails || 0) + 1;
+        const got = await mailCodes.fetchVerify({ site: waiting.site, title: waiting.title, since: waiting.since, signal: context?.signal });
+        if (got.status === 'not-found') return say('not-found', waiting);
+        if (got.status !== 'found') return say('no-mail', waiting, { why: MAIL_WHY[got.status] || got.detail || 'Claude Code could not be used.' });
+        const opened = await inBrowser('linkopen', { url: got.link }, context);
+        if (opened.status === 'opened') return say('opened', opened, { from: got.from || null, asking: opened.asking ? { id: opened.asking.id, title: opened.asking.title } : null });
+        return say(MAIL_LINK[opened.status] ? opened.status : 'elsewhere', opened);
       },
     },
     {

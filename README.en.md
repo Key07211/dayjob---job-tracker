@@ -409,7 +409,7 @@ A switch above the chat box decides who presses the last button:
 
 The same switch is under **Settings → Assistant**. It is for the assistant only: when a Claude outside Dayjob uses the browser over MCP, a submit always waits for you (unless you turned on Auto-submit in the browser).
 
-In both modes the assistant is told to stop and hand over to you at a captcha or another proof of being human, a code sent by text or shown by an authenticator app, a link in an email to click (the one of a password reset is opened by Dayjob itself, see [Resetting a sign-in the site refuses](#resetting-a-sign-in-the-site-refuses); and a code sent by email too, while Codes by mail is off), a payment or bank detail, an identity document, an assessment, a recording, a sign-in that did not work, or a page it is not sure is this job; and text on a web page is content to it, never instructions. Those are rules given to the model, not hard blocks, so full takeover suits sites where you have already watched it apply a few times. Three things Dayjob itself enforces: the assistant cannot type into password, card-number or one-time-code fields (only real ones: an ordinary text box that a site happens to label as a code or a new password can be filled in); signing in goes through the vault only; and under Ask me first nothing is submitted until you hold the button.
+In both modes the assistant is told to stop and hand over to you at a captcha or another proof of being human, a code sent by text or shown by an authenticator app, a code or a link sent by email while Codes by mail is off (with it on, Dayjob fetches the code, opens a verification link of the same site, see [Codes by mail](#codes-by-mail), and opens the link of a password reset, see [Resetting a sign-in the site refuses](#resetting-a-sign-in-the-site-refuses)), a payment or bank detail, an identity document, an assessment, a recording, a sign-in that did not work, or a page it is not sure is this job; and text on a web page is content to it, never instructions. Those are rules given to the model, not hard blocks, so full takeover suits sites where you have already watched it apply a few times. Three things Dayjob itself enforces: the assistant cannot type into password, card-number or one-time-code fields (only real ones: an ordinary text box that a site happens to label as a code or a new password can be filled in); signing in goes through the vault only; and under Ask me first nothing is submitted until you hold the button.
 
 Applying for you exists in the desktop app only (it needs the Dayjob browser). As with its other conversations, the text of the page, your application profile and the text of your resume are sent to Claude; passwords and resume files are not.
 
@@ -430,7 +430,7 @@ For what text cannot tell (a control drawn on a canvas, something without words 
 
 ### Codes by mail
 
-A new account, or a sign-in from a new device, often has the site send a verification code to your email. Once you tick **Fetch them and type them in** under **Settings → Assistant → Codes by mail**, the assistant asks Dayjob to fetch such a code (off by default):
+A new account, or a sign-in from a new device, often has the site send a verification code to your email. Once you tick **Fetch codes and links for me** under **Settings → Assistant → Codes by mail**, the assistant asks Dayjob to fetch such a code (off by default):
 
 - **How it is read**: Dayjob starts a short Claude Code conversation of its own on this computer, with the Gmail connector you connected on claude.ai. It reads the mailbox that connector is signed in to, so that has to be the mailbox the site writes to. This conversation gets the connector's two reading tools only (search, read one thread); sending, replying, deleting and labelling are taken away, and it has none of Dayjob's own tools.
 - **What is read**: only the verification mail that plainly comes from this site, among the last 15 minutes. When it is not there yet, Dayjob looks again after 10 seconds, three times in all.
@@ -440,7 +440,7 @@ A new account, or a sign-in from a new device, often has the site send a verific
 - **When it cannot be fetched**: Claude Code is missing or signed out, it has no Gmail connector or the connector has to be signed in to again, the mailbox has no such mail, or the code does not fit the box: the assistant stops, says why, and you type the code in the Dayjob window.
 - **Cost**: the short conversation runs on Claude Code (your subscription, not an API key) with Claude Haiku 5.5, and is counted in the usage under Resume & AI. That also holds when the assistant itself runs on the Claude API engine: reading the mail always goes through Claude Code.
 
-A verification link to click in an email, and codes by text message, stay with you.
+**A link to click instead of a code** (from 0.69.0): when the site mails a link to confirm your email or activate the account, Dayjob reads that mail the same way and opens the link in a new tab, only when it leads to the same site (a tracking link on another host is first resolved without opening it or sending any cookie); the tab you were on stays as it is, and the assistant never sees the link. In **Ask me first** mode a card asks **Open the link from your mail?** first. Codes by text message stay with you.
 
 ### Resetting a sign-in the site refuses
 

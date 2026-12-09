@@ -287,7 +287,7 @@ function installLogin(makeHidden, makeShadow, makeCode) {
   // take one character each (page-code.cjs says which). A box that only says "code" counts when what stands
   // around it is about verifying; a postal, country or promo code never does.
   const codes = makeCode();
-  const { CODE_ABOUT, BY_MAIL, BY_OTHER } = codes;
+  const { CODE_ABOUT, BY_MAIL, BY_OTHER, LINK_SENT } = codes;
   const around = box => {
     const scope = box.form || box.closest('[role="dialog"], [role="form"], section, main') || document.body;
     return clean(`${scope?.innerText || ''} ${document.querySelector('h1')?.innerText || ''} ${document.title}`, 1500);
@@ -302,6 +302,8 @@ function installLogin(makeHidden, makeShadow, makeCode) {
   // 3000 characters of the page, so a long form that says "verify" somewhere makes codebox wait its few seconds
   // before it answers no-field.
   const codeSent = () => ({ sent: CODE_ABOUT.test(clean(`${document.body?.innerText || ''} ${document.title}`, 3000)) });
+  // 邮件里的验证链接: whether the page's words say a mail with a link was sent (LINK_SENT, page-code.cjs).
+  const linkSent = () => ({ sent: LINK_SENT.test(clean(`${document.body?.innerText || ''} ${document.title}`, 3000)) });
   // What Dayjob needs to know before it reads the user's mail: is there such a box, how long a code it takes, is
   // it empty, and does the page say the code came by mail (mail) or some other way (other: a phone, an app).
   function code() {
@@ -502,7 +504,7 @@ function installLogin(makeHidden, makeShadow, makeCode) {
     if (outer.length) return { state: 'chooser', rows: outer.map(row => ({ address: row.address, ...spot(row.element) })) };
     return { state: 'waiting' };
   }
-  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, codeSent, codeHold, codeFocus, codeCheck, codeEmpty, recover, fillRecover, renewal, googleButton, googlePage });
+  return (globalThis.dayjobLogin = { probe, fill, submit, fillUser, sendUser, signup, setNew, code, codeSent, linkSent, codeHold, codeFocus, codeCheck, codeEmpty, recover, fillRecover, renewal, googleButton, googlePage });
 }
 
 const LOGIN_SOURCE = `(${installLogin.toString()})(${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE})`;
