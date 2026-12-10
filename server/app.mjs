@@ -26,6 +26,7 @@ import { recommend } from './jobs/recommend.mjs';
 import { createGoals } from './jobs/goals.mjs';
 import { createDashboard, DASHBOARD_WEEKS } from './jobs/dashboard.mjs';
 import { createSkills } from './jobs/skills.mjs';
+import { createSkillReader, estimate as skillsEstimate } from './jobs/skill-model.mjs';
 import { contactFromResume, extractProfile } from './jobs/applicant.mjs';
 import { extractResumeText, MAX_RESUME_BYTES, resumeFileType, sameResume } from './jobs/resume.mjs';
 import { COVER_LETTER_FOLDER, createCoverLetters, MAX_SAMPLES, SAMPLE_MAX } from './jobs/cover-letters.mjs';
@@ -108,6 +109,11 @@ export async function createApp(options = {}) {
   const bridge = () => (options.createBridge || createJobspyBridge)({ command: jobspyCommand(), builtIn: usesBuiltIn() });
   const runner = createSearchRunner({ repo, http: httpClient, bridge, now, log });
   const scorer = options.scorer || createScorer({ repo, providers: options.providers, log });
+  // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
+  // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
+  const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
+    helper: () => repo.getMeta('assistant')?.helper });
+  repo.onScore(postingId => { skillReader.afterScore(postingId); });
   const tracker = createTracker({ repo, http: httpClient, now, notify, log });
   const scheduler = createScheduler({ repo, runner, scorer, tracker, notify, now, log });
   // 定时 (jobs/schedules.mjs): made once the assistant is, since the status check is one of its jobs.
@@ -134,6 +140,18 @@ export async function createApp(options = {}) {
   async function status() {
     return { version: VERSION, serverTime: now().toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       stats: repo.stats(), scheduler: schedulerState(), scoring: await scorer.status(), runs: repo.listRuns(5) };
+  }
+  // 技能需求, read by the model, for one group (resume, state, days, minScore): on, the model, the unread count, the
+  // estimate for them and for one posting of average length, and the run. ids stay on the server.
+  function skillsModel(params) {
+    const filters = { resume: params.get('resume') || 'all', state: params.get('state') || 'all', days: number(params.get('days')) || 0, minScore: number(params.get('minScore')) || 0 };
+    const unread = skills.unread(filters);
+    const choice = skillReader.choice();
+    const lengths = unread.map(item => item.length);
+    const average = lengths.length ? Math.round(lengths.reduce((sum, value) => sum + value, 0) / lengths.length) : 3000;
+    const result = { on: skillReader.on(), provider: choice.provider, model: choice.model, unread: unread.length, estimate: skillsEstimate(lengths, choice),
+      perPosting: skillsEstimate([average], choice), run: skillReader.status(), paused: scorer.paused };
+    return Object.defineProperty(result, 'ids', { value: unread.map(item => item.id), enumerable: false });
   }
   function startScoring(ids, limit) {
     if (!scoringBatch) {
@@ -301,8 +319,11 @@ export async function createApp(options = {}) {
       return dashboard.report({ weeks: Math.min(DASHBOARD_WEEKS.max, Math.max(DASHBOARD_WEEKS.min, Math.round(weeks))) });
     }
     // 技能需求: ?resume= one id, 'all', or two ids split by a comma (compare); state, days, minScore.
+    // 技能需求, read by the model: whether it is on, what reading the group's unread postings would take, the run.
+    if (pathname === '/api/skills/model') return skillsModel(params);
     if (pathname === '/api/skills' || pathname === '/api/skills/top' || /^\/api\/skills\/[^/]+\/postings$/.test(pathname)) {
-      const filters = { state: params.get('state') || 'all', days: number(params.get('days')) || 0, minScore: number(params.get('minScore')) || 0 };
+      const filters = { state: params.get('state') || 'all', days: number(params.get('days')) || 0, minScore: number(params.get('minScore')) || 0,
+        source: params.get('source') || undefined };
       const resumes = (params.get('resume') || '').split(',').map(item => item.trim()).filter(Boolean).slice(0, 2);
       if (pathname === '/api/skills') return skills.report({ resumes, ...filters });
       if (pathname === '/api/skills/top') return skills.top({ count: 5 });
@@ -372,6 +393,17 @@ export async function createApp(options = {}) {
       }
       if (!match[2] && method === 'DELETE') return keyList(repo.deleteApiKey(entry.id));
     }
+    // 技能需求: read a group's unread postings with the model. count is the number the page showed (with its cost):
+    // when it is no longer the number unread, nothing is sent and the page shows the new one.
+    if (pathname === '/api/skills/model/run' && method === 'POST') {
+      const params = new URLSearchParams(Object.entries({ resume: input.resume || 'all', state: input.state || 'all', days: input.days || 0, minScore: input.minScore || 0 }).map(([key, value]) => [key, String(value)]));
+      const current = skillsModel(params);
+      if (!Number.isInteger(input.count) || input.count !== current.unread) throw new HttpError(409, 'The number of postings to read has changed. Look at it again before starting.');
+      if (!current.unread) throw new HttpError(409, 'Every posting of this group has been read.');
+      try { skillReader.start(current.ids, { resume: input.resume || 'all' }); } catch (error) { throw new HttpError(error.status || 400, error.message); }
+      return [202, skillsModel(params)];
+    }
+    if (pathname === '/api/skills/model/stop' && method === 'POST') { skillReader.stop(); await Promise.race([skillReader.settled(), new Promise(resolve => setTimeout(resolve, 3000))]); return { run: skillReader.status() }; }
     if (pathname === '/api/searches' && method === 'POST') return [201, repo.saveSearch(searchInput(input))];
     match = pathname.match(/^\/api\/searches\/([^/]+)$/);
     if (match) {
@@ -832,7 +864,7 @@ export async function createApp(options = {}) {
   server.headersTimeout = 15000;
   let listening = false;
   return {
-    server, db, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts,
+    server, db, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts, skillReader,
     // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
     jobspy: (refresh = false) => jobspyStatus(refresh),
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {
@@ -844,6 +876,7 @@ export async function createApp(options = {}) {
     },
     async close() {
       schedules.close();
+      skillReader.stop();
       // A search still going is stopped, as "click again to stop" does: what it found stays, and the Python that
       // JobSpy runs in ends now instead of minutes later (it would keep an update from replacing Dayjob's files).
       scheduler.cancel();

@@ -11,6 +11,13 @@ const EXACT = {
   'A skill has at most 10 other spellings.': '一个技能最多 10 种其他写法。',
   'A skill cannot be merged into itself.': '不能把一个技能合并到它自己。',
   'The line for rare skills is one of 3, 5, 10 percent.': '少见技能的分界只能是 3%、5% 或 10%。',
+  // 技能需求 read by the model
+  'Turn on reading with the model first.': '先打开“允许用模型读职位描述”。',
+  'The number of postings to read has changed. Look at it again before starting.': '要读的岗位数变了，请看一下新的数量和费用再开始。',
+  'Every posting of this group has been read.': '这一组的岗位都读过了。',
+  'The API key in use has spent its allowance.': '正在用的 API key 额度已经用完。',
+  'Reading with the model must be true or false.': '“用模型读职位描述”只能是开或关。',
+  'Skills source must be one of: words, model.': '统计来源只能是词表或模型。',
   'Requests must use this local Dayjob server.': '请通过本机的 Dayjob 访问。',
   'This request origin is not allowed.': '不接受来自其他网站的请求。',
   'Cross-site requests are not allowed.': '不接受来自其他网站的请求。',

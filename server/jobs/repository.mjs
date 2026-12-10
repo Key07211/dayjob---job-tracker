@@ -46,7 +46,9 @@ export const DEFAULT_SETTINGS = {
   retentionDays: 45,
   // 技能需求 (skills.mjs): entries the user added ({ name, aliases }), learned words merged into an entry
   // ({ from, to }), entries hidden from the page (ids), and the share under which a skill goes into the fold.
-  skills: { added: [], merged: [], hidden: [], line: 5 },
+  // model: whether the model reads descriptions for this page (off: nothing here calls a model); source: what the
+  // page counts by ('words' or 'model').
+  skills: { added: [], merged: [], hidden: [], line: 5, model: false, source: 'words' },
 };
 
 const json = (value, fallback) => {
@@ -566,6 +568,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   const scoreRow = row => row && ({ postingId: row.posting_id, resumeId: row.resume_id, score: row.score, verdict: row.verdict,
     summary: row.summary, strengths: json(row.strengths, []), gaps: json(row.gaps, []), missingKeywords: json(row.missing_keywords, []),
     ...partsOf(row), provider: row.provider, model: row.model, effort: row.effort || null, createdAt: row.created_at });
+  // Told of every score saved (the scorer's, Claude's through MCP, one written by hand): 技能需求 reads a newly
+  // scored posting with the model when the user turned that on.
+  const scoreListeners = new Set();
+  function onScore(listener) { scoreListeners.add(listener); return () => scoreListeners.delete(listener); }
   function saveScore(postingIdValue, resumeId, result) {
     const parts = cleanParts(result.parts);
     q(`INSERT INTO scores (posting_id, resume_id, score, verdict, summary, strengths, gaps, missing_keywords, parts, provider, model, effort, created_at)
@@ -575,6 +581,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       postingIdValue, resumeId, result.score, result.verdict, result.summary, JSON.stringify(result.strengths || []),
       JSON.stringify(result.gaps || []), JSON.stringify(result.missingKeywords || []), parts ? JSON.stringify({ ...parts, blocker: result.blocker === true, ...(cleanAdjust(result.adjust) ? { adjust: cleanAdjust(result.adjust), adjustReason: String(result.adjustReason || '').slice(0, 300) } : {}) }) : null,
       result.provider, result.model || null, result.effort || null, iso());
+    for (const listener of scoreListeners) { try { listener(postingIdValue); } catch { /* a listener never fails a score */ } }
     return getScore(postingIdValue, resumeId);
   }
   // 评分公式 changed: every score that has parts gets its total and verdict from them again. -> how many changed.
@@ -850,7 +857,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     upsertPosting, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, dismissBelowScore, restoreDismissed, markChecked, markUnseenCompanyJobsClosed, purgeOldPostings,
     startRun, finishRun, updateRunScoring, listRuns, abandonRunningRuns,
     addResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
-    saveScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,
+    saveScore, onScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,
     createApplication, getApplication, applicationForPosting, listApplications, updateApplication, setApplicationFlags, deleteApplication, addEvent,
     addNotification, listNotifications, markNotificationsRead, stats,
   };

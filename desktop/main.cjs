@@ -4228,6 +4228,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const resumes = { a: 'smoke-skills-da', b: 'smoke-skills-ds' };
       const made = [];
       const lineBefore = service.repo.getSettings().skills.line;
+      const modelBefore = { model: service.repo.getSettings().skills.model, source: service.repo.getSettings().skills.source };
       // Written straight into the tables, so that adding them matches no other family's postings to them.
       const addResume = service.db.prepare("INSERT INTO resumes (id, name, mime, size, text, uploaded_at, active) VALUES (?, ?, 'text/plain', 1, ?, ?, 0)");
       addResume.run(resumes.a, 'Smoke DA.pdf', 'Smoke DA resume. SQL, Excel and Looker every day.', new Date(Date.now() - 2000).toISOString());
@@ -4328,16 +4329,105 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         }
         steps.skillsEnglish = english;
 
-        // Left alone, nothing on the page moves.
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        const moving = await ui("document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.skills-page')?.contains(item.effect?.target)).length");
-        const before = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
+        // Left alone, nothing on the page moves. First the page settles: the language switch above plays the page's
+        // entrance again (the title types in, the rest rises 12 px), and the hidden smoke window may draw no frames
+        // for a while, so those animations can sit pending; Dayjob is asked to draw (invalidate) until none of the
+        // page's animations is pending or running, for at most 8 s. Then, over two looks 600 ms apart, no animation
+        // advances or repeats without end, and no row shifts. One that stays pending (a picker's transition left
+        // over from a choice, seen in the cloud with the timeline standing still) moves nothing.
+        const sample = "JSON.stringify(document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.skills-page')?.contains(item.effect?.target)).map(item => [item.effect.target.dataset?.pick || item.effect.target.getAttribute?.('class') || item.effect.target.tagName, item.animationName || item.transitionProperty || '', item.startTime === null ? null : item.currentTime, item.effect?.getComputedTiming?.().iterations === Infinity]))";
+        const settleBy = Date.now() + 8000;
+        let settling = [];
+        while (Date.now() < settleBy) {
+          window.webContents.invalidate();
+          settling = JSON.parse(await ui(sample));
+          if (!settling.length) break;
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const rows = "JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))";
+        const before = await ui(rows);
+        const first = JSON.parse(await ui(sample));
         await new Promise(resolve => setTimeout(resolve, 600));
-        const after = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
-        steps.skillsStill = moving === 0 && before === after && before.length > 2 || JSON.stringify({ moving, same: before === after });
+        const after = await ui(rows);
+        const second = JSON.parse(await ui(sample));
+        const moving = second.filter(([target, property, time, endless]) => endless || (time !== null && !first.some(([was, wasProperty, wasTime]) => was === target && wasProperty === property && wasTime === time)));
+        steps.skillsStill = moving.length === 0 && before === after && before.length > 2
+          || JSON.stringify({ moving: moving.slice(0, 6), same: before === after, settling: settling.slice(0, 4), pending: second.filter(item => item[2] === null).length });
+
+        // Read by the model (the stand-in above): with the setting off, choosing it as the source sends nothing, not
+        // even for a posting scored meanwhile; the count and the cost come before anything is read, and cancel sends
+        // nothing; a run shows k of n and stops in the middle, keeping what was read; the rest is read and counted;
+        // a posting scored later is read once, and no request carries the resume.
+        smokeSkills.calls.length = 0;
+        smokeSkills.delay = 0;
+        const skillsOf = route => service.db.prepare('SELECT COUNT(*) AS n FROM posting_skills WHERE posting_id IN (SELECT id FROM postings WHERE resume_id = ?)').get(route).n;
+        await choose('source', ['模型读取', 'read by the model']);
+        const offPanel = await until(() => ui("Boolean(document.querySelector('.skills-model [data-skills-model=switch]')) && !document.querySelector('.skills-model [data-skills-model=switch]').checked && !document.querySelector('[data-skills-model=read]')"), 5000);
+        const offEmpty = await ui("/模型还没读过|has not read/.test(document.querySelector('.skills-page .list-empty')?.textContent || '')");
+        const offSaved = service.repo.getSettings().skills.source === 'model' && service.repo.getSettings().skills.model === false;
+        service.repo.saveScore(made[0], resumes.a, { score: 70, verdict: 'good', summary: 'Smoke.', strengths: [], gaps: [], missingKeywords: [], provider: 'manual', model: null });
+        await service.skillReader.settled();
+        steps.skillsModelOff = offPanel && offEmpty && offSaved && smokeSkills.calls.length === 0 && skillsOf(resumes.a) === 0
+          || JSON.stringify({ offPanel, offEmpty, offSaved, calls: smokeSkills.calls.length });
+
+        await ui("document.querySelector('.skills-model [data-skills-model=switch]').click(); true");
+        const onNow = await until(() => ui("Boolean(document.querySelector('[data-skills-model=read]'))"), 5000);
+        const readText = onNow ? await ui("document.querySelector('[data-skills-model=read]').textContent") : '';
+        await ui("document.querySelector('[data-skills-model=read]').click(); true");
+        const asked = await until(() => ui("Boolean(document.querySelector('[data-skills-model=ask]'))"), 3000);
+        const askText = asked ? await ui("document.querySelector('[data-skills-model=ask]').textContent") : '';
+        await ui("document.querySelector('[data-skills-model=cancel]').click(); true");
+        const cancelled = await until(() => ui("!document.querySelector('[data-skills-model=ask]') && Boolean(document.querySelector('[data-skills-model=read]'))"), 3000);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        steps.skillsModelAsk = /\b25\b/.test(readText) && /\b25\b/.test(askText) && /tokens/.test(askText) && /\$/.test(askText) && cancelled
+          && smokeSkills.calls.length === 0 && service.repo.getSettings().skills.model === true || JSON.stringify({ readText, askText, cancelled, calls: smokeSkills.calls.length });
+
+        smokeSkills.delay = 250;
+        await ui("document.querySelector('[data-skills-model=read]').click(); true");
+        await until(() => ui("Boolean(document.querySelector('[data-skills-model=start]'))"), 3000);
+        await ui("document.querySelector('[data-skills-model=start]').click(); true");
+        const running = await until(() => ui("document.querySelector('.skills-model')?.dataset.run === 'running' && /\\/ 25|of 25/.test(document.querySelector('.skills-model-run')?.textContent || '')"), 5000);
+        await until(() => (service.skillReader.status()?.done || 0) >= 2, 8000);
+        await ui("document.querySelector('[data-skills-model=stop]').click(); true");
+        const stopped = await until(() => ui("document.querySelector('.skills-model')?.dataset.run === 'stopped' && Boolean(document.querySelector('[data-skills-model=ended]'))"), 8000);
+        const kept = skillsOf(resumes.a);
+        const run = service.skillReader.status();
+        steps.skillsModelStop = running && stopped && run.state === 'stopped' && run.why === 'user' && kept === run.done && kept >= 2 && kept < 25
+          || JSON.stringify({ running, stopped, run, kept });
+
+        smokeSkills.delay = 0;
+        await until(() => ui("Boolean(document.querySelector('[data-skills-model=read]'))"), 5000);
+        const restText = await ui("document.querySelector('[data-skills-model=read]')?.textContent || ''");
+        await ui("document.querySelector('[data-skills-model=read]').click(); true");
+        await until(() => ui("Boolean(document.querySelector('[data-skills-model=start]'))"), 3000);
+        await ui("document.querySelector('[data-skills-model=start]').click(); true");
+        const allRead = await until(() => ui("Boolean(document.querySelector('[data-skills-model=all-read]'))"), 15000);
+        const counted = await until(async () => (await rowText('sql')) === '100%25' && (await rowText('excel')) === '52%13', 8000);
+        const readLine = await ui("document.querySelector('.skills-size').textContent");
+        steps.skillsModelRun = new RegExp(`\\b${25 - kept}\\b`).test(String(restText)) && allRead && counted && /25 \/ 25|25 of 25/.test(readLine) && skillsOf(resumes.a) === 25
+          && smokeSkills.calls.length >= 25 && smokeSkills.calls.every(call => call.kind === 'skills')
+          || JSON.stringify({ restText, kept, allRead, counted, readLine, read: skillsOf(resumes.a), calls: smokeSkills.calls.length });
+
+        const callsBefore = smokeSkills.calls.length;
+        const fresh = add(resumes.a, 30, ['SQL', 'Python']);
+        service.repo.saveScore(fresh, resumes.a, { score: 72, verdict: 'good', summary: 'Smoke.', strengths: [], gaps: [], missingKeywords: [], provider: 'manual', model: null });
+        service.repo.saveScore(fresh, resumes.a, { score: 73, verdict: 'good', summary: 'Smoke.', strengths: [], gaps: [], missingKeywords: [], provider: 'manual', model: null });
+        await service.skillReader.settled();
+        await service.skillReader.settled();
+        const afterNew = await api(`/api/skills?resume=${resumes.a}&source=model`);
+        steps.skillsModelNew = smokeSkills.calls.length - callsBefore === 1 && smokeSkills.calls.at(-1).postingId === fresh
+          && afterNew.groups[0].modelRead.read === 26 && afterNew.groups[0].modelRead.total === 26
+          && smokeSkills.calls.every(call => !/Smoke DA resume|Smoke DS resume/.test(`${call.system}\n${call.prompt}`))
+          || JSON.stringify({ calls: smokeSkills.calls.length - callsBefore, modelRead: afterNew.groups?.[0]?.modelRead });
+        await choose('source', ['来源：词表', 'Source: word list']);
+        await until(async () => (await rowText('sql')) === '100%26', 5000);
         await ui("document.querySelector('.pkey[data-view=home]').click(); true");
       } finally {
-        service.repo.updateSettings({ skills: { ...service.repo.getSettings().skills, line: lineBefore } });
+        service.skillReader.stop();
+        await service.skillReader.settled();
+        smokeSkills.delay = 0;
+        service.repo.updateSettings({ skills: { ...service.repo.getSettings().skills, line: lineBefore, ...modelBefore } });
         for (const id of made) service.repo.removePosting(id);
         service.db.prepare('DELETE FROM resumes WHERE id IN (?, ?)').run(resumes.a, resumes.b);
       }
@@ -4785,7 +4875,8 @@ const SMOKE_REQUIRED = {
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
     'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced',
-    'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill'],
+    'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill',
+    'skillsModelOff', 'skillsModelAsk', 'skillsModelStop', 'skillsModelRun', 'skillsModelNew'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
 };
 
@@ -4869,6 +4960,19 @@ async function smokeFrame() {
 const smokePlanSeen = { calls: [], helper: [] };
 // 定时投递 in the smoke: each tool call of a batch's applications, by posting.
 const smokeBatchSeen = [];
+// 技能需求 read by the model, in the smoke: a stand-in for the provider that lists the made-up postings' words (never a
+// real model). delay holds each answer back, so that a run can be stopped in the middle; a stop ends the one waiting.
+const smokeSkills = { calls: [], delay: 0 };
+function smokeSkillsAsk(request) {
+  smokeSkills.calls.push({ kind: request.kind, postingId: request.postingId, system: request.system, prompt: request.prompt });
+  const found = ['SQL', 'Excel', 'Python', 'Looker', 'Tableau'].filter(word => new RegExp(`\\b${word}\\b`).test(request.prompt));
+  const value = { requirements: found.map(name => ({ name, kind: 'must' })), degree: 'master', years: 'none', auth: [] };
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve({ value, model: 'smoke-stand-in' }), smokeSkills.delay);
+    request.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Stopped.')); }, { once: true });
+  });
+}
+
 function smokeAssistantEngines() {
   const stand = id => ({
     id, status: async () => ({ available: true, detail: 'smoke' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
@@ -5268,7 +5372,7 @@ async function boot() {
   await app.whenReady();
   const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
   service = await createApp({ dataDir, distDir: path.join(app.getAppPath(), 'dist'), notify: desktopNotification,
-    allowedOrigins: [], startScheduler: !smoke, ...(smoke ? { assistantEngines: smokeAssistantEngines() } : {}), onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
+    allowedOrigins: [], startScheduler: !smoke, ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk } : {}), onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
     // 求职信: a letter saved to the cover letter folder is laid out as a PDF here.
     letterPdf,
     // The Python with JobSpy that the installed app carries beside app.asar (scripts/build-jobspy.mjs).

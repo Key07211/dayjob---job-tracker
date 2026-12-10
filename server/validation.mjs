@@ -230,6 +230,8 @@ export function settingsPatch(input) {
       return [...new Set(item.map(entry => skillRef(entry, 'Hidden skill')))];
     },
     line: item => (SKILL_LINES.includes(item) ? item : fail(`The line for rare skills is one of ${SKILL_LINES.join(', ')} percent.`)),
+    model: item => boolean(item, 'Reading with the model'),
+    source: item => oneOf(item, ['words', 'model'], 'Skills source'),
   }));
   if (has(input, 'language')) patch.language = oneOf(input.language, LANGUAGES, 'Language');
   if (has(input, 'retentionDays')) patch.retentionDays = integer(input.retentionDays, 'Keep postings (days)', 7, 365);
