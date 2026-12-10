@@ -1939,6 +1939,18 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       }
       return void response.end(head('Nothing here'));
     }
+    // 助手的状态: a job page that says the job is gone (and names a date only below its description), one still
+    // open, and a plain form.
+    if (url.pathname === '/states/closed') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return void response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
+        + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>');
+    }
+    if (url.pathname === '/states/live' || url.pathname === '/states/form') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return void response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Analyst · State Co</title></head><body><main><h1>State Analyst</h1>'
+        + '<p>This posting closes on December 31.</p><button type="button">Apply now</button><label>Full name <input name="name"></label></main></body></html>');
+    }
     // 定时: a job the site has taken down.
     if (url.pathname === '/posting/gone') {
       response.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -3861,7 +3873,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       return (seen.minimized && seen.hidden && presses === 2) || JSON.stringify({ seen, presses });
     })().catch(error => String(error.message || error));
     // With the bring-back turned off, the hidden window's application ends at its first action that needs the page,
-    // as needs-user with the fixed reason, after that one tool call.
+    // as window (未完成) with the fixed reason, after that one tool call.
     steps.runWindowNone = await (async () => {
       const windowJob = service.repo.upsertPosting(billPosting({ site: 'manual', externalId: 'smoke-window', title: 'Window Analyst', company: 'Window Co', jobUrl: `${base}/pop/press`, description: 'A job for the window steps.' }));
       browser.setBringBack(false);
@@ -3873,7 +3885,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       window.showInactive();
       const { run } = windowConversation;
       const calls = smokeWindowSeen.map(item => `${item.name}:${item.ok}`);
-      const ended = over && run.outcome === 'needs-user' && /Dayjob 的窗口没有显示/.test(run.reason) && /window is not shown/.test(run.reason)
+      const ended = over && run.outcome === 'window' && /Dayjob 的窗口没有显示/.test(run.reason) && /window is not shown/.test(run.reason)
         && calls.join(',') === 'open_application:true,browser_click:false' && /minimized or hidden/.test(smokeWindowSeen[1]?.error || '');
       await fetch(`${origin}/api/assistant/runs/${windowConversation.id}`, { method: 'DELETE', headers: { 'X-Dayjob-Token': token } });
       return ended || JSON.stringify({ over, outcome: run?.outcome, reason: run?.reason, calls });
@@ -4369,6 +4381,159 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     steps.cardClosesOnStop = cardAsked && /declined/.test(cardStopSaid) && cardGone || JSON.stringify({ cardAsked, cardStopSaid, cardGone });
     steps.cardClosesOnSay = cardAskedAgain && /^Not done yet: the user wrote to you/.test(cardHeardSaid) && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
     steps.unreadNotSent = /have not read it yet/.test(cardUnread) && cardStill || JSON.stringify({ cardUnread, cardStill });
+
+    // 助手的状态, 一键恢复 and 工作已不在, with the stand-in engine ("State <Kind> Analyst" in smokeAssistantEngines) and
+    // the site's /states pages: a job page that says it is gone ends as 工作已不在 (its posting closed, every tab of it
+    // closed, the one on show too, and 撤销 opens the posting again); a page that answers 404 at open_application ends
+    // there; the model's word on a live page, or with an empty tab, is 申请失败 and drops nothing; 恢复 goes on in the
+    // same conversation and tab, reading first; 全部恢复; the five statuses in both languages; and the list at rest.
+    {
+      const { posting: statePosting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const ui = code => window.webContents.executeJavaScript(code);
+      const wideKey = key => ui(`document.querySelector('.pkey[data-view=${key}]').click(); true`);
+      const wideForm = nth => ui(`document.querySelector('.assistant-card-forms button:nth-child(${nth})').click(); true`);
+      const wideChat = () => ui("(document.querySelector('.assistant-pane') || {}).className || ''");
+      // The list in the pane asks the server again only while something it knows of is at work: a page that lists jobs
+      // asks it at once.
+      const relist = async () => { await wideKey('home'); await new Promise(resolve => setTimeout(resolve, 150)); await wideKey('saved'); };
+      const statePost = async pathname => {
+        const answer = await fetch(`${origin}${pathname}`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } });
+        return { status: answer.status, body: await answer.json().catch(() => null) };
+      };
+      const stateRuns = async () => (await (await fetch(`${origin}/api/assistant/runs`)).json()).runs;
+      const ids = {};
+      for (const [kind, page] of [['Resume', '/states/form?k=resume'], ['Closed', '/states/closed'], ['Live', '/states/live'], ['Blank', '/pop/opener'], ['Gone', '/posting/gone'],
+        ['Fail', '/states/form?k=fail'], ['AllA', '/states/form?k=a'], ['AllB', '/states/form?k=b'], ['Wait', '/states/form?k=wait']]) {
+        ids[kind] = service.repo.upsertPosting(statePosting({ site: 'manual', externalId: `smoke-state-${kind.toLowerCase()}`, title: `State ${kind} Analyst`, company: 'State Co',
+          jobUrl: `${base}${page}`, description: 'A job for the state steps.' })).id;
+      }
+      browser.command('closeAll');
+      smokeStates.seen.length = 0;
+      smokeStates.opened.clear();
+      const talks = {};
+      const begin = kind => { talks[kind] = service.assistant.startApplication(ids[kind]).conversation; return talks[kind]; };
+      const done = kinds => until(() => kinds.every(kind => talks[kind]?.run?.state === 'done'), 30000);
+      const seenOf = kind => smokeStates.seen.filter(item => item.talk === talks[kind]?.id);
+      const tabsAt = words => browser.state().tabs.filter(tab => tab.url.includes(words));
+
+      // Six at once (three work, three wait their turn). Closed waits until its tab is on show.
+      for (const kind of ['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail']) begin(kind);
+      let closedTab = null;
+      await until(() => (closedTab = browser.state().runs.find(run => run.key === talks.Closed.id)?.tabId || null), 15000);
+      if (closedTab) browser.command('switch', closedTab);
+      const closedShown = browser.state().activeId === closedTab;
+      smokeStates.open('closed');
+      const allOver = await done(['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail']);
+      const runs = Object.fromEntries((await stateRuns()).filter(run => Object.values(ids).includes(run.postingId)).map(run => [Object.keys(ids).find(kind => ids[kind] === run.postingId), run]));
+
+      steps.runGoneDrops = await (async () => {
+        const closed = runs.Closed;
+        const gone = runs.Gone;
+        const closedNow = Boolean(service.repo.getPosting(ids.Closed).closedAt) && Boolean(service.repo.getPosting(ids.Gone).closedAt);
+        const tabsGone = !tabsAt('/states/closed').length && !tabsAt('/posting/gone').length && browser.state().activeId !== closedTab;
+        // 404 at open_application: one model step, nothing after the open.
+        const goneAtOnce = gone?.status === 'gone' && /answered 404/.test(gone.reason) && seenOf('Gone').map(item => item.name).join() === 'open_application';
+        const undo = await statePost(`/api/assistant/runs/${closed?.id}/reopen`);
+        const reopened = undo.status === 200 && service.repo.getPosting(ids.Closed).closedAt === null && undo.body.run.status === 'gone' && undo.body.run.dropped === false;
+        return allOver && closedShown && closed?.status === 'gone' && closed.dropped === true && /no longer available/.test(closed.reason) && closedNow && tabsGone && goneAtOnce && reopened
+          || JSON.stringify({ allOver, closedShown, closed, gone, closedNow, tabsGone, goneAtOnce, undo: undo.status, tabs: browser.state().tabs.map(tab => tab.url) });
+      })().catch(error => String(error.message || error));
+      // The model says gone on a page that is still open: 申请失败, the posting stays open, its tab stays.
+      steps.runGoneTwoKeys = (runs.Live?.status === 'failed' && /^(助手认为岗位已不在，Dayjob 没能确认：|The assistant thinks the job is gone; Dayjob could not confirm it: )/.test(runs.Live.reason)
+        && service.repo.getPosting(ids.Live).closedAt === null && tabsAt('/states/live').length === 1) || JSON.stringify({ live: runs.Live, tabs: browser.state().tabs.map(tab => tab.url) });
+      // With a window the site left empty: no sign, so no gone.
+      steps.runBlankNotGone = (runs.Blank?.status === 'failed' && service.repo.getPosting(ids.Blank).closedAt === null && seenOf('Blank').some(item => item.name === 'browser_click' && /left it empty/.test(item.value.emptyTab || '')))
+        || JSON.stringify({ blank: runs.Blank, seen: seenOf('Blank').map(item => [item.name, item.ok, item.value.emptyTab || item.value.error || '']) });
+
+      // 恢复, pressed in the list of the pane: the same conversation and tab, its first tool a read, and it ends sent.
+      await relist();
+      if (!(await wideChat())) await wideForm(1);
+      await until(async () => Boolean(await wideChat()), 5000);
+      const resumeButton = `.asst-runs li[data-status=unfinished] .run-resume`;
+      const listed = await until(() => ui(`[...document.querySelectorAll('.asst-runs li[data-status=unfinished]')].some(item => item.textContent.includes('State Resume Analyst'))`), 8000);
+      steps.runResume = await (async () => {
+        const firstTab = seenOf('Resume').find(item => item.name === 'open_application')?.value.page?.id;
+        const pressed = await ui(`(() => { const row = [...document.querySelectorAll('.asst-runs li[data-status=unfinished]')].find(item => item.textContent.includes('State Resume Analyst')); const button = row?.querySelector('.run-resume'); if (button) button.click(); return Boolean(button); })()`);
+        const over = await until(() => talks.Resume.run.state === 'done' && talks.Resume.run.resumed === 1, 15000);
+        const again = seenOf('Resume').filter(item => item.again);
+        const sent = (await stateRuns()).find(run => run.id === talks.Resume.id);
+        const application = service.repo.applicationForPosting(ids.Resume);
+        if (application) service.repo.deleteApplication(application.id);
+        return listed && pressed && over && again[0]?.name === 'browser_read' && again[0].value.page?.id === firstTab && sent?.status === 'sent' && Boolean(application)
+          || JSON.stringify({ listed, pressed, over, firstTab, again: again.map(item => [item.name, item.ok, item.value.page?.id]), sent, button: resumeButton });
+      })().catch(error => String(error.message || error));
+
+      // 全部恢复 (2): both unfinished ones go on, each in its own conversation, and end unfinished again.
+      for (const kind of ['AllA', 'AllB']) begin(kind);
+      await done(['AllA', 'AllB']);
+      await relist();
+      steps.runResumeAll = await (async () => {
+        const shown = await until(() => ui("/全部恢复 \\(2\\)|Resume all \\(2\\)/.test(document.querySelector('.asst-runs .run-resume-all')?.textContent || '')"), 8000);
+        if (shown) await ui("document.querySelector('.asst-runs .run-resume-all').click(); true");
+        const over = await until(() => ['AllA', 'AllB'].every(kind => talks[kind].run.resumed === 1 && talks[kind].run.state === 'done'), 15000);
+        const reads = ['AllA', 'AllB'].map(kind => seenOf(kind).filter(item => item.again).map(item => item.name).join());
+        return shown && over && reads.every(names => names === 'browser_read,report_application')
+          && ['AllA', 'AllB'].every(kind => talks[kind].run.outcome === 'needs-user') || JSON.stringify({ shown, over, reads });
+      })().catch(error => String(error.message || error));
+
+      // The five statuses, in both languages: Wait at work, AllA and AllB unfinished, Closed and Gone gone, Live, Blank
+      // and Fail failed, Resume sent.
+      begin('Wait');
+      await until(() => talks.Wait.run.state === 'working', 5000);
+      await relist();
+      steps.runStatesShown = await (async () => {
+        const rowWords = () => ui("JSON.stringify([...document.querySelectorAll('.asst-runs li[data-status]')].filter(item => item.textContent.includes('State ')).map(item => [item.dataset.status, item.querySelector('small').textContent]))");
+        const want = { zh: { working: '工作中', unfinished: '未完成', gone: '工作已不在', failed: '申请失败', sent: '已投递' }, en: { working: 'Working', unfinished: 'Unfinished', gone: 'Job gone', failed: 'Failed', sent: 'Sent' } };
+        const shows = lang => async () => {
+          const rows = JSON.parse(await rowWords());
+          const statuses = new Set(rows.map(([status]) => status));
+          return ['working', 'unfinished', 'gone', 'failed', 'sent'].every(status => statuses.has(status)) && rows.every(([status, small]) => small.startsWith(want[lang][status]));
+        };
+        const startLang = await ui('document.documentElement.lang');
+        const first = startLang === 'en' ? 'en' : 'zh';
+        const one = await until(shows(first), 10000);
+        const oneRows = await rowWords();
+        await ui("document.querySelector('.language-toggle').click(); true");
+        const other = first === 'en' ? 'zh' : 'en';
+        const two = await until(shows(other), 5000);
+        const twoRows = await rowWords();
+        await ui("document.querySelector('.language-toggle').click(); true");
+        await until(() => ui(`document.documentElement.lang === ${JSON.stringify(startLang)}`), 5000);
+        const head = await ui("document.querySelector('.asst-runs-head small')?.textContent || ''");
+        return one && two && /工作中|working/.test(head) && /未完成|unfinished/.test(head) || JSON.stringify({ one, oneRows, two, twoRows, head });
+      })().catch(error => String(error.message || error));
+
+      // Left alone (nothing at work), nothing in the list moves: no endless animation, and no row shifts.
+      await statePost(`/api/assistant/conversations/${talks.Wait.id}/stop`);
+      await done(['Wait']);
+      await until(() => ui("!document.querySelector('.asst-runs .asst-dots')"), 8000);
+      steps.runStatesStill = await (async () => {
+        const settleBy = Date.now() + 5000;
+        const moving = "JSON.stringify(document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.asst-runs')?.contains(item.effect?.target)).map(item => [item.effect.target.getAttribute?.('class') || item.effect.target.tagName, item.animationName || item.transitionProperty || '', item.currentTime, item.effect?.getComputedTiming?.().iterations === Infinity]))";
+        let first = [];
+        while (Date.now() < settleBy) {
+          window.webContents.invalidate();
+          first = JSON.parse(await ui(moving));
+          if (!first.length) break;
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        const rows = "JSON.stringify([...document.querySelectorAll('.asst-runs li')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))";
+        const before = await ui(rows);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        const after = await ui(rows);
+        const second = JSON.parse(await ui(moving));
+        const endless = second.filter(item => item[3]);
+        return endless.length === 0 && second.length === 0 && before === after && JSON.parse(before).length >= 9 || JSON.stringify({ first, second, same: before === after, rows: JSON.parse(before).length });
+      })().catch(error => String(error.message || error));
+
+      // Put back: the list emptied of these, their postings gone, the chat closed.
+      for (const conversation of Object.values(talks)) await fetch(`${origin}/api/assistant/runs/${conversation.id}`, { method: 'DELETE', headers: { 'X-Dayjob-Token': token } });
+      for (const id of Object.values(ids)) { try { service.repo.removePosting(id); } catch { /* gone */ } }
+      await wideForm(1);
+      await until(async () => !(await wideChat()), 5000);
+      await wideKey('home');
+      browser.command('closeAll');
+    }
   }
 
   // ── family: schedules ── the 定时 page, reached from the 搜索与公司 key: a posting check made with the picker and
@@ -5102,7 +5267,8 @@ const SMOKE_REQUIRED = {
     'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows',
     'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady',
     'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
-    'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',
+    'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runResume', 'runResumeAll',
+    'runStatesShown', 'runStatesStill',
   ],
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
@@ -5194,6 +5360,12 @@ const smokePlanSeen = { calls: [], helper: [] };
 const smokeBatchSeen = [];
 // An application whose window cannot be drawn, in the smoke: each tool call of the "Window Analyst" job.
 const smokeWindowSeen = [];
+// 助手的状态 in the smoke: each tool call of the "State <Kind> Analyst" jobs (again: in a resumed reply), and gates
+// the smoke opens for the stand-in to go on.
+// A gate opened before the stand-in comes to it lets it straight through.
+const smokeStates = { seen: [], gates: new Map(), opened: new Set(),
+  gate(name) { if (this.opened.delete(name)) return Promise.resolve(); return new Promise(resolve => { this.gates.set(name, resolve); }); },
+  open(name) { const waiting = this.gates.get(name); if (waiting) { waiting(); this.gates.delete(name); } else this.opened.add(name); } };
 // 技能需求 read by the model, in the smoke: a stand-in for the provider that lists the made-up postings' words (never a
 // real model). delay holds each answer back, so that a run can be stopped in the middle; a stop ends the one waiting.
 const smokeSkills = { calls: [], delay: 0 };
@@ -5258,6 +5430,40 @@ function smokeAssistantEngines() {
         return { usage: used(400, 300), model: 'claude-opus-5-5', rounds: 2 };
       }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
+      // 助手的状态: "State <Kind> Analyst". At first it opens its job and reports what its kind says (Wait waits until it
+      // is stopped; Closed waits for the smoke to put its tab on show; Blank opens a window that stays empty);
+      // resumed ("继续这个申请"), it reads the page first, and Resume then records the application.
+      const stateKind = /State (\w+) Analyst/.exec(text)?.[1];
+      if (postingId && stateKind) {
+        const again = /^(继续这个申请|Continue this application)$/.test(text.split('</dayjob_note>').at(-1).trim());
+        const use = async (name, input) => {
+          const outcome = await callTool(name, input);
+          const value = JSON.parse(outcome.content);
+          smokeStates.seen.push({ talk, kind: stateKind, again, name, ok: outcome.ok, value });
+          stopped();
+          return value;
+        };
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+        if (again) {
+          await use('browser_read', {});
+          if (stateKind === 'Resume') { await use('mark_applied', { id: postingId }); await use('report_application', { outcome: 'submitted' }); }
+          else await use('report_application', { outcome: 'needs-user', reason: 'The stand-in still needs you.' });
+        } else {
+          await use('open_application', { id: postingId });
+          if (stateKind === 'Wait') { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
+          if (stateKind === 'Closed') { await smokeStates.gate('closed'); stopped(); }
+          if (stateKind === 'Blank') {
+            const read = await use('browser_read', {});
+            const ref = Array.isArray(read.elements) ? read.elements.find(item => item.name === 'empty for good')?.ref
+              : /^(e\d+) /.exec(String(read.elements || '').split('\n').find(item => item.includes('"empty for good"')) || '')?.[1];
+            await use('browser_click', { ref: ref || 'e0' });
+          }
+          const outcome = { Closed: 'gone', Live: 'gone', Blank: 'gone', Gone: 'gone', Fail: 'failed' }[stateKind] || 'needs-user';
+          await use('report_application', { outcome, reason: `The stand-in says ${outcome}.` });
+        }
+        onText('Done.');
+        return { usage: used(300, 300), model: 'claude-opus-5-5', rounds: 1 };
+      }
       // An application whose window cannot be drawn: it opens its job and presses, and is stopped there.
       if (postingId && /Window Analyst/.test(text)) {
         const use = async (name, input) => {
@@ -5631,6 +5837,9 @@ async function boot() {
       endRun: (key, options) => browser?.endRun(key, options),
       // 定时投递: the tabs of a batch's applications that did not go through, asleep at the end of its run.
       restRuns: (keys, keep) => browser?.restRuns(keys, keep),
+      // 工作已不在: what an application's tabs show, for Dayjob to see whether the job is gone; and where its tab is.
+      runPages: key => (browser ? browser.runPages(key) : Promise.resolve([])),
+      runAddress: key => browser?.runAddress(key) || '',
       // The browser's size and the factor its pages are shown at, for the feedback file.
       view: () => browser?.view() || null },
     // 定时投递: while a batch runs, Windows is asked not to suspend Dayjob; the returned function lets go of that.

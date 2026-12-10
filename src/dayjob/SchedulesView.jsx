@@ -6,6 +6,7 @@ import { formatDay } from './format.js';
 import { serverText } from './server-text.js';
 import { BATCH_SCOPE_NAMES, KIND_NAMES, SCOPE_NAMES, batchCounts, batchLimitsText, batchText, resultText, ruleText, scheduleName, taskLimitsText } from './schedule-text.js';
 import { BATCH_DEFAULTS, BATCH_OPTIONS, BATCH_RULE_KINDS } from '../../server/jobs/schedule-rules.mjs';
+import { STATUS_WORDS } from '../../server/assistant/run-status.mjs';
 import { cue } from './groove/sound.js';
 import { leave } from './groove/fx.js';
 import { ListenWave } from './groove/ListenWave.jsx';
@@ -62,7 +63,15 @@ const batchOptionsOf = draft => ({ count: Number(draft.count), scope: draft.scop
   budget: Number(draft.budget), signUp: Boolean(draft.signUp) });
 // The words of a try's outcome on a run's list.
 const OUTCOME_WORDS = { submitted: ['投出', 'Sent'], unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你', 'Needs you'], failed: ['没成', 'Did not go through'],
-  closed: ['已关闭', 'Closed'], stopped: ['已停止', 'Stopped'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], skipped: ['跳过', 'Skipped'], unclear: ['没成', 'Did not go through'] };
+  closed: ['已关闭', 'Closed'], stopped: ['已停止', 'Stopped'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], skipped: ['跳过', 'Skipped'], unclear: ['没成', 'Did not go through'],
+  gone: ['岗位已不在', 'Job gone'], window: ['窗口没显示', 'Window not shown'], interrupted: ['被关闭打断', 'Interrupted'] };
+// 助手的状态 (run-status.mjs), with the outcome beside it where the status alone does not say it.
+const tryWords = (item, t) => {
+  if (!item.outcome) return t(...STATUS_WORDS.working);
+  const status = STATUS_WORDS[item.status] || STATUS_WORDS.unfinished;
+  const outcome = OUTCOME_WORDS[item.outcome] || [item.outcome, item.outcome];
+  return item.status === 'unfinished' || item.status === 'failed' ? `${t(...status)} · ${t(...outcome)}` : t(...status);
+};
 
 // 定时投递: the second yes, in the page, before a batch is saved or may do more (B14). What it will do, that it sends
 // without asking, and its limits.
@@ -117,7 +126,7 @@ function BatchRuns({ schedule }) {
                 {mine.length ? mine.map(item => (
                   <li key={item.id} data-outcome={item.outcome || 'running'}>
                     <span className="batch-try-job">{item.job || item.site}</span>
-                    <em className={`batch-try-outcome ${item.outcome || 'running'}`}>{item.outcome ? t(...(OUTCOME_WORDS[item.outcome] || [item.outcome, item.outcome])) : t('进行中', 'Under way')}</em>
+                    <em className={`batch-try-outcome ${item.outcome || 'running'} ${item.status || ''}`}>{tryWords(item, t)}</em>
                     {item.reason ? <small>{item.reason}</small> : null}
                     <span className="batch-try-actions">
                       {item.conversationId && item.outcome !== 'closed' ? <button className="icon-button" title={t('打开这个申请', 'Open this application')} onClick={() => openConversation(item.conversationId)}><MessageSquare size={14} /></button> : null}

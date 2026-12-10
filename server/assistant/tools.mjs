@@ -7,6 +7,7 @@ import { APPLICANT_FIELDS } from '../jobs/applicant.mjs';
 import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSER_OPTIONS_MAX, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
 import { SCHEDULE_TOOLS, scheduleTools } from './schedule-tools.mjs';
+import { goneSign } from './gone.mjs';
 import { checkResult, closest, compare, exactOption, planProblem, planShape } from './fill-plan.mjs';
 import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
@@ -669,9 +670,14 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const url = posting.applyUrl || posting.jobUrl;
         if (!url) throw new HttpError(409, 'This posting has no link to open.');
         const outcome = await inBrowser('open', browserInput('open', { url }), context);
+        // 工作已不在: the job's own page answered 404 or 410 (and was no sign-in page): an application of its own ends
+        // here, with no further model step, and Dayjob closes the posting (index.mjs).
+        const gone = goneSign({ url: outcome.page?.url, status: outcome.status, requested: url })?.kind === 'status' ? `The job's page answered ${outcome.status}.` : '';
+        if (gone && context?.endsWith) context.endsWith('gone', gone);
         const resume = posting.resumeId ? repo.listResumes().find(item => item.id === posting.resumeId) : null;
         if (context?.memo) context.memo.posting = { id: posting.id, resumeId: posting.resumeId || null };
-        return { result: { ...outcome, posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: posting.closedAt },
+        return { result: { ...outcome, ...(gone && context?.endsWith ? { ended: `The job is gone (${gone}) Dayjob has ended this application and closed the posting: say so in one line and stop.` } : {}),
+          posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: posting.closedAt },
           resume: resume ? { id: resume.id, name: resume.name, hasFile: Boolean(resume.hasFile) } : null,
           ...(posting.closedAt ? { warning: 'Dayjob saw this posting closed. Check the page before going on.' } : {}) },
           step: 'open', facts: { job: named(posting), postingId: posting.id } };
@@ -1131,19 +1137,20 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'list_application_runs', tier: 'read', view: null,
       description: 'The applications that have a conversation of their own (started from the Today list, or with start_applications): each one\'s job, whether it waits, is being worked on or is over, '
-        + 'how it ended and why, and what it has used.',
+        + 'how it ended and why, and what it has used. status: working, unfinished (it can be taken up again), gone (the job is), failed or sent.',
       shape: {},
       label: () => ['看了各个申请的进度', 'Looked at the applications under way'],
-      run: () => ({ result: { applications: applications.list().map(run => ({ postingId: run.postingId, job: run.job, state: run.state, outcome: run.outcome, reason: run.reason || undefined, steps: run.steps, tokens: run.tokens })) } }),
+      run: () => ({ result: { applications: applications.list().map(run => ({ postingId: run.postingId, job: run.job, status: run.status, state: run.state, outcome: run.outcome, reason: run.reason || undefined, steps: run.steps, tokens: run.tokens })) } }),
     },
     {
       name: 'report_application', tier: 'read', view: null,
       description: 'Note how an application went, for the feedback file Dayjob keeps for the user. Call it once when you stop working on an application, sent or not, just before your last '
         + 'words to the user. outcome: submitted (the page confirmed it), needs-user (the user has to do something first: a captcha, a code, a question only they can answer, a confirmation '
-        + 'they declined), failed (the site or the form would not let it through), skipped (not this job after all: closed, the wrong page, applied already). stoppedAt: the step it ended at. '
+        + 'they declined), failed (the site or the form would not let it through), gone (the page says the job is closed, filled, removed or not found; Dayjob checks that itself, '
+        + 'and an empty tab or a sign-in page is no such sign), skipped (not this job after all: the wrong page, applied already). stoppedAt: the step it ended at. '
         + 'reason: one sentence on why it was not sent. problems: what got in the way, also when it was sent in the end (a field that would not take its value, a sign-in that failed, a page that '
         + 'kept changing), each with what happened and, when you know it, why. Keep it short and factual. Never put a password, a code, or what was typed into a field here.',
-      shape: { outcome: z.enum(['submitted', 'needs-user', 'failed', 'skipped']), stoppedAt: z.enum(APPLY_STEPS).optional(), reason: z.string().max(300).optional(),
+      shape: { outcome: z.enum(['submitted', 'needs-user', 'failed', 'gone', 'skipped']), stoppedAt: z.enum(APPLY_STEPS).optional(), reason: z.string().max(300).optional(),
         problems: z.array(z.strictObject({ at: z.enum(APPLY_STEPS).optional(), what: z.string().min(1).max(200), why: z.string().max(300).optional() })).max(8).optional() },
       label: () => ['记下了这次申请的情况', 'Noted how this application went'],
       run(input, context) {

@@ -334,7 +334,7 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   assert.equal(run.reason, 'The site sent a code to [email] and asked for it: [number].');
   let text = fs.readFileSync(file, 'utf8');
   assert.match(text, /^# Dayjob 申请问题反馈\n\n助手每做完一次申请/);
-  assert.match(text, /\n## \d{4}-\d\d-\d\d \d\d:\d\d · Company f1 · Data Analyst f1\n\n- 结果: 没投出去：需要你来处理\n- 停在: 登录\n- 原因: The site sent a code to \[email\] and asked for it: \[number\]\.\n- 网站: www\.linkedin\.com\n- 引擎和模型: Claude Code · claude-opus-5-5\n- 用时: \d+ 秒，共 4 步\n/);
+  assert.match(text, /\n## \d{4}-\d\d-\d\d \d\d:\d\d · Company f1 · Data Analyst f1\n\n- 状态: 未完成\n- 结果: 没投出去：需要你来处理\n- 停在: 登录\n- 原因: The site sent a code to \[email\] and asked for it: \[number\]\.\n- 网站: www\.linkedin\.com\n- 引擎和模型: Claude Code · claude-opus-5-5\n- 用时: \d+ 秒，共 4 步\n/);
   assert.match(text, /- Token: 输入 91,570（其中读缓存 88,500，写缓存 2,500），输出 150；约 \$0\.0\d+（Claude Code 走订阅，这是按 API 价格折算的参考数）\n/);
   assert.match(text, /- 用得最多的几步: 第 1 步（open_application）输入 22,300、输出 40，\$0\.0\d+；第 2 步（browser_click, browser_click）/);
   assert.match(text, /遇到的问题：\n\n1\. \[登录\] Sign-in asked for a one-time code：The account at \[number\] has two-step sign-in\n2\. The Next button moved after the page changed\n3\. browser_click 没做成 2 次：e1 is no longer on the page\. Read the page again\.（Dayjob 记录）\n/);
@@ -348,7 +348,7 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   run = (await runs()).at(-1);
   assert.deepEqual([run.outcome, run.reason], ['error', 'The Claude API is rate limiting requests. Try again in a moment.']);
   text = fs.readFileSync(file, 'utf8');
-  assert.match(text, /## [^\n]* · Company f2 · Data Analyst f2\n\n- 结果: 没投出去：助手出错了\n- 停在: 填写表单\n- 原因: The Claude API is rate limiting requests\. Try again in a moment\.\n/);
+  assert.match(text, /## [^\n]* · Company f2 · Data Analyst f2\n\n- 状态: 未完成\n- 结果: 没投出去：助手出错了\n- 停在: 填写表单\n- 原因: The Claude API is rate limiting requests\. Try again in a moment\.\n/);
 
   // 3. In English when the window is in English; one that was stopped says so.
   app.repo.updateSettings({ language: 'en' });
@@ -359,14 +359,14 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   await call(`/api/assistant/conversations/${stopped.id}/stop`, { method: 'POST' });
   await until(async () => (await runs()).at(-1).state === 'done', 'the third ending');
   text = fs.readFileSync(file, 'utf8');
-  assert.match(text, /## [^\n]* · Company f3 · Data Analyst f3\n\n- Result: Not sent: you stopped it\n- Stopped at: Opening the page\n- Site: www\.linkedin\.com\n- Engine and model: Claude Code · claude-opus-5-5\n- Time: \d+ s, 1 step\n- Token: input 10 \(0 read from the cache, 0 written to it\), output 5; about \$0\.0\d+ \(Claude Code runs on a subscription[^\n]*\n\nNo problems were noted\.\n/);
+  assert.match(text, /## [^\n]* · Company f3 · Data Analyst f3\n\n- Status: Unfinished\n- Result: Not sent: you stopped it\n- Stopped at: Opening the page\n- Site: www\.linkedin\.com\n- Engine and model: Claude Code · claude-opus-5-5\n- Time: \d+ s, 1 step\n- Token: input 10 \(0 read from the cache, 0 written to it\), output 5; about \$0\.0\d+ \(Claude Code runs on a subscription[^\n]*\n\nNo problems were noted\.\n/);
 
   // 4. An application done in an ordinary conversation is noted too; a chat about something else is not.
   engine.plan = () => [{ step: step(10, 5) }, { call: ['open_application', { id: fourth.id }] }, { call: ['report_application', { outcome: 'skipped', reason: 'The posting is closed.' }] }, { say: 'Closed.' }];
   const talked = await chat('apply to the fourth one');
   assert.equal(talked.conversation.run, null);
   assert.equal((await call('/api/assistant/feedback')).body.entries, 4);
-  assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4\n\n- Result: Not sent: skipped\n- Stopped at: Opening the page\n- Why: The posting is closed\.\n/);
+  assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4\n\n- Status: Failed\n- Result: Not sent: skipped\n- Stopped at: Opening the page\n- Why: The posting is closed\.\n/);
   engine.plan = () => [{ step: step(10, 5) }, { call: ['get_status'] }, { say: 'All quiet.' }];
   await chat('anything new?', talked.id);
   const read = (await call('/api/assistant/feedback')).body;
@@ -375,7 +375,7 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   // What the model says was sent, without the page confirming it, is written as just that.
   engine.plan = () => [{ step: step(10, 5) }, { call: ['browser_read', {}] }, { call: ['report_application', { outcome: 'submitted' }] }, { say: 'Sent, I think.' }];
   await chat('go on', talked.id);
-  assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4 \(continued\)\n\n- Result: The assistant says it was sent, but Dayjob saw no confirmation page\n/);
+  assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4 \(continued\)\n\n- Status: Unfinished\n- Result: The assistant says it was sent, but Dayjob saw no confirmation page\n/);
 });
 
 test('what Dayjob cleared from over a field is told to the model in words, and only its kinds and counts go into the feedback file, with the size of the browser and its factor', async t => {
@@ -413,9 +413,9 @@ test('the feedback file: its entries, what is taken out of them, and a long file
   assert.equal(sumSteps([{ inputTokens: 1 }]).cost, null);
   const entry = { at: new Date(2026, 10, 16, 9, 5), job: 'Acme | Analyst 2026-2027', site: 'jobs.acme.example', outcome: 'submitted', stoppedAt: 'record', reason: 'not shown', problems: [], failures: [],
     engine: 'anthropic-api', model: 'claude-opus-5-5', durationMs: 125000, steps: [{ n: 1, tools: ['browser_read'], inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 1.25 }] };
-  assert.equal(entryText(entry), '## 2026-11-16 09:05 · Acme / Analyst 2026-2027\n\n- 结果: 已投递\n- 原因: not shown\n- 网站: jobs.acme.example\n- 引擎和模型: Claude API · claude-opus-5-5\n- 用时: 2 分 5 秒，共 1 步\n'
+  assert.equal(entryText(entry), '## 2026-11-16 09:05 · Acme / Analyst 2026-2027\n\n- 状态: 已投递\n- 结果: 已投递\n- 原因: not shown\n- 网站: jobs.acme.example\n- 引擎和模型: Claude API · claude-opus-5-5\n- 用时: 2 分 5 秒，共 1 步\n'
     + '- Token: 输入 1,000（其中读缓存 0，写缓存 0），输出 100；约 $1.25\n\n没有记录到问题。\n');
-  assert.match(entryText({ ...entry, outcome: 'nonsense', model: null, steps: [] }, true), /- Result: Not sent, and the assistant gave no reason\n- Stopped at: Recording\n[^]*- Engine and model: Claude API\n- Time: 2 min 5 s, 0 steps\n- Token: input 0 [^\n]*output 0\n\nNo problems/);
+  assert.match(entryText({ ...entry, outcome: 'nonsense', model: null, steps: [] }, true), /- Status: Unfinished\n- Result: Not sent, and the assistant gave no reason\n- Stopped at: Recording\n[^]*- Engine and model: Claude API\n- Time: 2 min 5 s, 0 steps\n- Token: input 0 [^\n]*output 0\n\nNo problems/);
 
   // In memory when there is no folder; on disk a file that has grown long is put aside and a new one begun.
   const held = createFeedback({ now: () => new Date(2026, 10, 16, 9, 5) });

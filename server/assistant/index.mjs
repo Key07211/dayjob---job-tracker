@@ -20,6 +20,9 @@ import { allMatch } from './fill-plan.mjs';
 import { localDay } from '../jobs/scheduler.mjs';
 import { BATCH_LIMITS, TASK_LIMITS } from '../jobs/schedule-rules.mjs';
 import { createBatches } from './batch.mjs';
+import { runStatus } from './run-status.mjs';
+import { bareAddress, createRunStore, tokensOf } from './run-store.mjs';
+import { goneOn } from './gone.mjs';
 import { message } from '../messages.mjs';
 
 export const ENGINES = ['claude-cli', 'anthropic-api'];
@@ -173,6 +176,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
     planner: { enabled: () => settings().helper !== 'off', fill: (plan, context) => fillPlan(plan, context) }, schedules });
   const store = createConversationStore(db);
+  const runStore = createRunStore(db);
   const getSettings = () => repo.getSettings();
   const available = engines || {
     'claude-cli': createCliEngine({ getSettings, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
@@ -283,11 +287,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // 同时申请: an application with a conversation of its own, as the list in the window shows it.
   // state: queued (waiting its turn) | working | done. outcome: how its last reply ended (the names in feedback.mjs),
   // reason: a line on why it was not sent. steps, tokens, cost: what it has used so far, every reply together.
+  // status (run-status.mjs): working | unfinished | gone | failed | sent, the one the window and the tools show.
+  // dropped: 工作已不在, Dayjob closed the posting (撤销 opens it again). resumed: how often the user took it up again.
   const runView = conversation => {
     const run = conversation.run;
     if (!run) return null;
-    return { id: conversation.id, postingId: run.postingId, job: run.job, state: run.state, outcome: run.outcome, reason: run.reason, at: run.at, startedAt: run.startedAt, endedAt: run.endedAt,
-      parent: run.parent, steps: run.used.steps, tokens: run.used.inputTokens + run.used.cacheReadTokens + run.used.cacheWriteTokens + run.used.outputTokens, cost: run.used.cost };
+    return { id: conversation.id, postingId: run.postingId, job: run.job, status: runStatus(run), state: run.state, outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt || null,
+      at: run.at, startedAt: run.startedAt, endedAt: run.endedAt, parent: run.parent, steps: run.used.steps, tokens: tokensOf(run.used), cost: run.used.cost,
+      dropped: Boolean(run.dropped), resumed: run.resumed || 0, scheduled: Boolean(run.batch || run.scheduleId) };
   };
   const runList = () => [...conversations.values()].filter(item => item.run);
   // context: how large the engine's copy was at its last reply ({ tokens, limit }, limit being the size it is
@@ -638,9 +645,11 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     + 'When it is sent, or when you cannot go on, call report_application, then say in a few lines how it went and what, if anything, the user has to do.';
   const ENDED = { submitted: 'it was sent, and Dayjob tracks it now', unconfirmed: 'the assistant there says it was sent, but Dayjob saw no confirmation', 'needs-user': 'it was not sent: it needs the user',
     failed: 'it was not sent: it failed', skipped: 'it was not sent: it was skipped', stopped: 'the user stopped it', error: 'it broke off with an error', unclear: 'it was not sent',
-    limit: 'it was not sent: it reached its limit' };
+    limit: 'it was not sent: it reached its limit', window: 'it was not sent: the Dayjob window was not shown', interrupted: 'it was not sent: Dayjob was closed during it',
+    gone: 'the job is gone (closed, filled or removed), so Dayjob closed the posting' };
   // Takes an application off the list. One whose conversation the user keeps stays as an ordinary conversation.
   function dismiss(conversation) {
+    try { runStore.remove(conversation.id); } catch (error) { log(`[dayjob] assistant: could not take the application off the list: ${error.message}`); }
     if (conversation.kept && !conversation.flight) {
       conversation.run = null;
       try { browser?.endRun?.(conversation.id, { forgotten: true }); } catch { /* the browser is gone */ }
@@ -649,6 +658,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
   // Starts the applications that are waiting, as far as there is room for them.
   function pump() {
+    // Dayjob is closing: nothing starts any more (the database may be gone already).
+    if (shut) return;
     const limit = settings().parallel;
     let working = runList().filter(item => item.flight).length;
     for (const conversation of runList()) {
@@ -668,12 +679,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       log(`[dayjob] assistant: ${error.stack || error.message}`);
       // Never leave a place in the line taken by something that is not running.
       if (conversation.flight === controller) conversation.flight = null;
-      if (conversation.run) Object.assign(conversation.run, { state: 'done', outcome: 'error', endedAt: iso() });
+      if (conversation.run) { Object.assign(conversation.run, { state: 'done', outcome: 'error', endedAt: iso() }); saveRun(conversation); }
       pump();
       ended(conversation);
     }).finally(() => clearTimeout(timer));
   }
-  // Dayjob ends an application (outcome: 'needs-user' or 'limit'), saying why: one a schedule sends on what is the
+  // Dayjob ends an application (outcome: 'needs-user', 'limit', 'window' or 'gone'), saying why: one a schedule sends on what is the
   // user's alone or a limit, any one on a window that cannot be drawn. The first reason given is the one kept; one
   // that is over already is left as it ended. It holds for the reply under way only (see outcomeOf).
   function endRun(conversation, outcome, reason) {
@@ -682,8 +693,111 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     run.forced = { outcome, reason: scrub(String(reason || ''), 200) };
     conversation.flight?.abort();
   }
+  // 助手的状态: the list outlives a restart (run-store.mjs). Written at every change; never the conversation's text.
+  function saveRun(conversation) {
+    if (!conversation.run) return;
+    try { runStore.save(conversation.id, conversation.run); } catch (error) { log(`[dayjob] assistant: could not save the application's state: ${error.message}`); }
+  }
+
+  // ---------- 工作已不在 (gone.mjs) ----------
+  // The model reported gone: Dayjob looks itself, at the application's own pages (a 404 or 410, or a headline that
+  // says so with no way to apply left), and else asks the job's site. With neither, the application failed and
+  // nothing is dropped: the model's word alone never closes a posting.
+  const UNCONFIRMED_GONE = ['助手认为岗位已不在，Dayjob 没能确认：', 'The assistant thinks the job is gone; Dayjob could not confirm it: '];
+  async function confirmGone(conversation, report) {
+    const posting = repo.getPosting(conversation.run.postingId);
+    let why = null;
+    if (posting && !repo.applicationForPosting(posting.id)) {
+      let facts = [];
+      try { facts = (await browser?.runPages?.(conversation.id)) || []; } catch { /* the browser is gone */ }
+      why = goneOn(facts, posting)?.why || null;
+      if (!why) {
+        let open = null;
+        try { open = await checkOne(posting, { freshDays: 0 }); } catch { /* the site could not be asked */ }
+        if (open === false) why = 'The job\'s site says it is closed.';
+      }
+    }
+    if (why) report.reason = [report.reason, why].filter(Boolean).join(' ');
+    else Object.assign(report, { outcome: 'failed', reason: `${UNCONFIRMED_GONE[english() ? 1 : 0]}${report.reason || ''}`.trim() });
+  }
+  // The job is gone: its posting is closed (it leaves 今日岗位, and comes back by itself if a later fetch lists it),
+  // never one tracked as applied, and every tab of the application is closed, the one on show too.
+  function dropGone(conversation) {
+    const run = conversation.run;
+    if (!repo.applicationForPosting(run.postingId) && repo.getPosting(run.postingId)) {
+      try { repo.markChecked(run.postingId, false); run.dropped = true; } catch (error) { log(`[dayjob] assistant: could not close the posting: ${error.message}`); }
+    }
+    try { browser?.endRun?.(conversation.id, { all: true }); } catch { /* the browser is gone */ }
+  }
+  // 撤销: the posting Dayjob closed is open again (the tabs are not opened again). The row stays as it is.
+  function reopenGone(conversation) {
+    const run = conversation.run;
+    if (!run || run.outcome !== 'gone' || !run.dropped) throw new HttpError(409, 'Dayjob closed no posting for this application.');
+    repo.reopenPosting(run.postingId);
+    run.dropped = false;
+    saveRun(conversation);
+  }
+
+  // ---------- 一键恢复 ----------
+  // An unfinished application is taken up again where it stood: in the same conversation, queued like any other
+  // (the limit of applications at once holds), with a note on how it ended and what to look out for. After a restart
+  // the conversation is new (only the row was left) and the note says where its tab was. One a schedule sent is the
+  // user's own from then on: their apply mode holds, and the schedule's fences and limits no longer apply.
+  const RESUME_TEXT = ['继续这个申请', 'Continue this application'];
+  const STEP_NAMES = { open: 'opening the page', login: 'signing in', fill: 'filling in the form', resume: 'attaching the resume', questions: 'answering questions', confirm: 'confirming', record: 'recording' };
+  const RESUME_NOTE = (run, last, { address, scheduled }) => 'The user pressed Resume (恢复) to take this application up again. '
+    + `Last time it ended as ${last.outcome || 'unclear'}${last.reason ? ` (${last.reason})` : ''}${last.stoppedAt ? `, at ${STEP_NAMES[last.stoppedAt] || last.stoppedAt}` : ''}. `
+    + (scheduled ? 'A schedule had started it; the user has taken it over, so the apply mode below holds now and the schedule\'s limits no longer do. ' : '')
+    + 'Before doing anything, read the page as it stands (browser_read): its tab may still be open. '
+    + (address ? `If it is not, the page it was last on was ${address}: start with open_application, and open that address with browser_open if it was a step further. ` : 'If it is not, start with open_application. ')
+    + 'What was filled in may still be there: check a field before typing into it again. If the page shows the application was sent, do not send it again: report submitted. '
+    + (last.outcome === 'unconfirmed' ? 'Last time it was said to be sent with no confirmation seen: first find out whether it went through (the page, a confirmation, the site\'s list of applications), and send it a second time only if the site clearly shows it was not. ' : '')
+    + 'If what stopped it last time still stands, stop at once and report it. Call report_application at the end, as before.';
+  const RESUME_REFUSED = { working: 'This application is under way already.', sent: 'This application was sent already.',
+    gone: 'This job is gone, so the application cannot go on. 撤销 opens the posting again; then start a new application.', failed: 'This application failed. Take it off the list and start it again.' };
+  function resume(conversation) {
+    const run = conversation.run;
+    if (!run) throw new HttpError(404, 'Application not found.');
+    const status = runStatus(run);
+    if (status !== 'unfinished') throw new HttpError(409, RESUME_REFUSED[status] || 'This application cannot be resumed.');
+    if (conversation.flight) throw new HttpError(409, 'The assistant is still answering in this application.');
+    const posting = repo.getPosting(run.postingId);
+    if (!posting) throw new HttpError(404, 'This job is no longer in Dayjob.');
+    if (repo.applicationForPosting(posting.id)) {
+      Object.assign(run, { outcome: 'submitted', reason: '' });
+      saveRun(conversation);
+      throw new HttpError(409, 'This job is tracked as applied already, so the application counts as sent.');
+    }
+    if (posting.closedAt) {
+      Object.assign(run, { outcome: 'gone', reason: 'Dayjob has this job as closed.' });
+      try { browser?.endRun?.(conversation.id, { all: true }); } catch { /* the browser is gone */ }
+      saveRun(conversation);
+      throw new HttpError(409, 'Dayjob has this job as closed, so the application cannot go on.');
+    }
+    const last = { outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt };
+    const scheduled = Boolean(run.batch);
+    if (run.batch) { run.scheduleId = run.batch.scheduleId; delete run.batch; }
+    const text = RESUME_TEXT[english() ? 1 : 0];
+    Object.assign(run, { state: 'queued', outcome: null, reason: '', endedAt: null, forced: null, text, resumed: (run.resumed || 0) + 1, resumedNow: true, restored: false });
+    let address = '';
+    try { address = browser?.runAddress?.(conversation.id) || ''; } catch { /* the browser is gone */ }
+    conversation.notes.push(RUN_NOTE(posting), RESUME_NOTE(run, last, { address: bareAddress(address || run.lastUrl), scheduled }));
+    saveRun(conversation);
+    pump();
+  }
+  // 全部恢复: every unfinished application, in the list's order. -> how many were queued.
+  function resumeAll() {
+    let count = 0;
+    for (const conversation of runList()) {
+      if (runStatus(conversation.run) !== 'unfinished') continue;
+      try { resume(conversation); count += 1; } catch (error) { if (!(error instanceof HttpError)) throw error; }
+    }
+    return count;
+  }
+
   // Whoever waits for applications to end (the batch).
   const enders = new Set();
+  let shut = false;
   function ended(conversation) { for (const listener of [...enders]) { try { listener(conversation.id); } catch (error) { log(`[dayjob] assistant: ${error.message}`); } } }
   // parent: the conversation whose assistant started it, which is told how it ended.
   // batch: 定时投递's { id, scheduleId, signUp }, given by the batch alone (never by a request: see http below).
@@ -709,6 +823,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ...(batch ? { batch: { id: String(batch.id), scheduleId: String(batch.scheduleId), signUp: batch.signUp === true } } : {}) };
     conversation.title = titleOf(text);
     conversation.notes.push(RUN_NOTE(posting));
+    saveRun(conversation);
     pump();
     return { conversation, already: false };
   }
@@ -728,7 +843,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // 停止: the one way every conversation is stopped (the pane, an application in the list, the status check). Whoever
   // looks on hears `stopping` at once; `end` follows as soon as the reply has let go, within about a second.
   function stop(conversation) {
-    if (conversation.run?.state === 'queued') { Object.assign(conversation.run, { state: 'done', outcome: 'stopped', endedAt: iso() }); ended(conversation); return; }
+    if (conversation.run?.state === 'queued') { Object.assign(conversation.run, { state: 'done', outcome: 'stopped', endedAt: iso() }); saveRun(conversation); ended(conversation); return; }
     if (!conversation.flight || conversation.flight.signal.aborted) return;
     conversation.flight.abort();
     cast(conversation, { type: 'stopping' });
@@ -775,10 +890,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     let site = '';
     try { site = new URL(posting?.applyUrl || posting?.jobUrl || '').host; } catch { /* no link */ }
     const key = postingId || '';
-    feedback.add({ at: now(), job: run?.job || (posting ? jobName(posting) : ''), site, outcome, stoppedAt: report?.stoppedAt || APPLY_STEPS[reached] || null, reason, problems: report?.problems || [], failures: failed,
+    feedback.add({ at: now(), job: run?.job || (posting ? jobName(posting) : ''), site, outcome, resumed: Boolean(run?.resumedNow), stoppedAt: report?.stoppedAt || APPLY_STEPS[reached] || null, reason, problems: report?.problems || [], failures: failed,
       engine: engineId, model: turn.model || turn.steps.at(-1)?.model || null, durationMs: Date.now() - started, steps: turn.steps, again: Boolean(memo.entries?.has(key)), cleared, view: browserView() });
     memo.entries = (memo.entries || new Set()).add(key);
-    if (run) Object.assign(run, { outcome, reason: scrub(reason, 200), forced: null });
+    if (run) Object.assign(run, { outcome, reason: scrub(reason, 200), forced: null, stoppedAt: outcome === 'submitted' ? null : report?.stoppedAt || APPLY_STEPS[reached] || run.stoppedAt || null });
     // The bill is beside the point of how the application went: it never takes the outcome with it.
     try { billFor(conversation, turn, { engineId, outcome, posting, site, held, job: run?.job || '' }); } catch (error) { log(`[dayjob] assistant: could not write the token bill: ${error.message}`); }
     return outcome;
@@ -805,7 +920,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const { engineId, engine, model, apply } = engage(conversation);
     const at = iso();
     const run = conversation.run;
-    if (run) Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null });
+    if (run) { Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null }); saveRun(conversation); }
     const earlier = conversation.turns.length;
     conversation.turns.push({ role: 'user', text, at });
     if (!conversation.title) conversation.title = titleOf(text);
@@ -836,6 +951,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         run.used.steps += 1;
         for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) run.used[key] += step[key];
         if (typeof step.cost === 'number') run.used.cost = (run.used.cost || 0) + step.cost;
+        saveRun(conversation);
       }
       writeSteps(turn.steps.length - 1);
       emit({ type: 'step', step });
@@ -970,11 +1086,20 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: turn.model, usage: turn.usage, turns: turn.steps.length, durationMs: Date.now() - started }); } catch { /* optional */ }
       }
       let outcome = null;
+      // 工作已不在: the model says the job is gone. That holds only when Dayjob sees it too (gone.mjs).
+      if (run && !run.forced && conversation.memo.report?.outcome === 'gone') {
+        try { await confirmGone(conversation, conversation.memo.report); } catch (error) { log(`[dayjob] assistant: could not check whether the job is gone: ${error.message}`); }
+      }
       try { outcome = wrapUp(conversation, turn, { engineId, started, held: counting?.held }); } catch (error) { log(`[dayjob] assistant: could not note how the application went: ${error.stack || error.message}`); }
       if (run) {
         Object.assign(run, { state: 'done', endedAt: iso(), outcome: outcome || run.outcome || 'unclear' });
+        delete run.resumedNow;
+        try { run.lastUrl = browser?.runAddress?.(conversation.id) || run.lastUrl || ''; } catch { /* the browser is gone */ }
         // Its tab is given back: closed when the application went through, left for the user when it did not.
-        try { browser?.endRun?.(conversation.id, { close: run.outcome === 'submitted' }); } catch { /* the browser is gone */ }
+        // 工作已不在: the posting is closed and every tab of it goes.
+        if (run.outcome === 'gone') dropGone(conversation);
+        else try { browser?.endRun?.(conversation.id, { close: run.outcome === 'submitted' }); } catch { /* the browser is gone */ }
+        saveRun(conversation);
         const parent = run.parent ? conversations.get(run.parent) : null;
         if (parent) parent.notes.push(`The application you started for ${run.job} has ended: ${ENDED[run.outcome] || run.outcome}${run.reason ? ` (${run.reason})` : ''}.`);
       }
@@ -1174,13 +1299,27 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         if (already) throw new HttpError(409, 'An application for this job is under way already.');
         return conversation.id;
       },
-      info: id => { const run = conversations.get(id)?.run; return run ? { state: run.state, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost } : null; },
+      // One the user took over (恢复) is no longer the batch's: the batch has put down how its try ended.
+      info: id => { const run = conversations.get(id)?.run; return run?.batch ? { state: run.state, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost } : null; },
       stop: id => { const conversation = conversations.get(id); if (conversation) stop(conversation); },
       parallel: () => settings().parallel,
       busy: () => runList().filter(item => item.run.state !== 'done').map(item => item.run.postingId),
       onEnded: listener => { enders.add(listener); return () => enders.delete(listener); },
       rest: ids => { try { browser?.restRuns?.(ids, BATCH_LIMITS.keptTabs); } catch { /* the browser is gone */ } },
     } });
+
+  // 助手的状态: the list as it was when Dayjob was last closed, each application with an empty conversation unless the
+  // user kept it. What waited or was at work then is unfinished now, and says why.
+  try {
+    runStore.interrupt(english() ? 'Dayjob was closed before it finished.' : 'Dayjob 关闭时还没做完。', iso());
+    for (const { id, run } of runStore.list(MAX_RUNS)) {
+      if (conversations.has(id)) continue;
+      const row = store.get(id);
+      const conversation = row ? revive(row) : { ...revive({ id, title: titleOf(english() ? `Apply to this job: ${run.job}` : `申请这个岗位：${run.job}`), createdAt: run.at, updatedAt: run.endedAt || run.at, archivedAt: null, turns: [] }), kept: false };
+      conversation.run = run;
+      conversations.set(id, conversation);
+    }
+  } catch (error) { log(`[dayjob] assistant: could not read the applications kept from before: ${error.message}`); }
 
   // ---------- HTTP ----------
   async function state() {
@@ -1264,6 +1403,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (request.headers['x-dayjob-client'] === 'mcp') throw new HttpError(403, 'The in-app assistant is used from the Dayjob window only.');
     const match = pathname.match(/^\/api\/assistant\/conversations\/([^/]+)(\/undo|\/keep|\/archive|\/close|\/compact|\/live|\/stop|\/say|\/answer)?$/);
     const listed = pathname.match(/^\/api\/assistant\/runs\/([^/]+)$/);
+    const acted = pathname.match(/^\/api\/assistant\/runs\/([^/]+)\/(resume|reopen)$/);
     const runs = () => ({ runs: runList().map(runView), parallel: settings().parallel });
     if (method === 'GET') {
       if (pathname === '/api/assistant') return respond(response, 200, await state());
@@ -1285,6 +1425,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (pathname === '/api/assistant/applications' && method === 'POST') {
       const { conversation, already } = startApplication(input.postingId);
       return respond(response, already ? 200 : 201, { run: runView(conversation), ...runs() });
+    }
+    // 一键恢复: one unfinished application, or all of them; 撤销 on one whose job was found gone.
+    if (pathname === '/api/assistant/runs/resume' && method === 'POST') return respond(response, 200, { queued: resumeAll(), ...runs() });
+    if (acted && method === 'POST') {
+      const conversation = conversations.get(acted[1]);
+      if (!conversation?.run) throw new HttpError(404, 'Application not found.');
+      if (acted[2] === 'resume') resume(conversation); else reopenGone(conversation);
+      return respond(response, 200, { run: runView(conversation), ...runs() });
     }
     if (listed && method === 'DELETE') {
       const conversation = conversations.get(listed[1]);
@@ -1349,6 +1497,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       const conversation = conversations.get(match[1]);
       // A reply that is still being written ends here; marked as not kept, it is not saved again as it stops.
       if (conversation) conversation.kept = false;
+      if (conversation?.run) { try { runStore.remove(conversation.id); } catch { /* gone already */ } }
       if (conversation) release(conversation);
       const removed = store.remove(match[1]);
       return respond(response, 200, { ok: Boolean(conversation) || removed, kept: store.list() });
@@ -1368,6 +1517,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // For tests and the desktop shell.
     conversations,
     close() {
+      // 助手的状态: what waits or is at work as Dayjob closes is unfinished, and says why (it can be resumed later).
+      let why = 'Dayjob 关闭时还没做完。';
+      try { if (english()) why = 'Dayjob was closed before it finished.'; } catch { /* the database is gone */ }
+      shut = true;
+      for (const conversation of runList().filter(item => item.run.state !== 'done')) {
+        try { runStore.save(conversation.id, { ...conversation.run, state: 'done', outcome: 'interrupted', reason: why, endedAt: iso() }); } catch { /* the database is gone */ }
+        endRun(conversation, 'interrupted', why);
+      }
       for (const conversation of [...conversations.values()]) release(conversation);
       for (const engine of Object.values(available)) engine.closeAll?.();
     },
