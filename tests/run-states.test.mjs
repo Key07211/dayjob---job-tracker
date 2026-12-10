@@ -179,7 +179,6 @@ test('the applications table is the last migration and holds no word of a conver
 
 test('what waited or was at work when Dayjob closed is unfinished after a restart, and is taken up again in a new conversation with a note', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-runs-'));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const first = await start(t, { dataDir });
   const job = first.add('restart');
   const waiting = first.add('waiting');
@@ -192,6 +191,8 @@ test('what waited or was at work when Dayjob closed is unfinished after a restar
   await first.app.close();
 
   const second = await start(t, { dataDir, browser: fakeBrowser({ address: () => '' }) });
+  // After both apps are closed (the hooks run in the order they were added): Windows keeps an open database's file.
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   const after = await second.runs();
   assert.deepEqual(after.map(run => [run.postingId, run.state, run.outcome, run.status]), [[job.id, 'done', 'interrupted', 'unfinished'], [waiting.id, 'done', 'interrupted', 'unfinished']]);
   assert.match(after[0].reason, /Dayjob 关闭时还没做完/);
