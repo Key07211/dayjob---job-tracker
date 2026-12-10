@@ -132,8 +132,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     } catch (error) {
       if (error instanceof HttpError) throw error;
       // 定时投递: the browser met what is the user's alone (a human check, a fact the profile does not answer, a
-      // single sign-on, ...): the application ends as soon as this call is answered.
-      if (error.ends && context?.batch) context.endsWith?.(error.ends, error.why || error.message);
+      // single sign-on, ...): the application ends as soon as this call is answered. always: so does any
+      // application's (a window that cannot be drawn).
+      if (error.ends && (context?.batch || error.always)) context.endsWith?.(error.ends, error.why || error.message);
       const said = error.status && error.choices ? withClosest(error.message, error.choices) : error.message;
       throw new HttpError(error.status || 502, (error.status ? said : `The Dayjob browser failed: ${error.message}`).replace(/dayjob_browser_/g, 'browser_'));
     }

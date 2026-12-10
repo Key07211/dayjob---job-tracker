@@ -11,7 +11,12 @@ const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 // under a name chosen for each run so the page cannot stand in for it.
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
-function installAutofill(name, makeHidden, makeShadow) {
+// A control that leads out to the employer's own site, or to what was sent before, is never a send, whatever its
+// words ("Apply externally" says apply, and Handshake then says "Application submitted!" for its own click-through).
+const WAY_OUT = /\bapply\s+(externally|(on|at|via|through)\s+(the\s+)?(company|employer|external)(['’]?s)?(\s+(career\s+|careers\s+)?(site|website|page|portal))?)\b|\bexternal\s+application\b|\bview\s+(the\s+|your\s+|my\s+)?application\b|\bcontinue\s+to\b|外部申请|前往申请|跳转申请/i;
+const isWayOut = text => WAY_OUT.test(String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
+
+function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
   if (globalThis[name]) return globalThis[name];
   const hidden = makeHidden();
   let registry = [];
@@ -234,7 +239,7 @@ function installAutofill(name, makeHidden, makeShadow) {
         if (!visible(button) || disabled(button)) continue;
         const name = clean(button.innerText || button.value || button.getAttribute('aria-label') || '', 80);
         const submits = (button.tagName === 'BUTTON' && (button.type || 'submit') === 'submit') || button.tagName === 'INPUT';
-        const score = (form && button.form === form ? 4 : 0) + (submits ? 2 : 0) + (SUBMIT.test(name) ? 3 : 0);
+        const score = (form && button.form === form ? 4 : 0) + (submits ? 2 : 0) + (SUBMIT.test(name) && !WAY_OUT.test(name) ? 3 : 0);
         if (score >= 3) candidates.push({ button, name, score });
       }
     }
@@ -381,7 +386,9 @@ function installAutofill(name, makeHidden, makeShadow) {
     root.addEventListener('click', event => {
       const button = event.target?.closest?.('button, input[type="submit"], input[type="image"], [role="button"], a');
       if (!button) return;
-      if ((button.type === 'submit' && button.form) || SENDS.test(clean(button.innerText || button.value || button.getAttribute('aria-label') || '', 80))) sent();
+      const words = clean(button.innerText || button.value || button.getAttribute('aria-label') || '', 80);
+      if (WAY_OUT.test(words)) return;
+      if ((button.type === 'submit' && button.form) || SENDS.test(words)) sent();
     }, true);
   }
   // say: give the page's words whatever it looks like; forget: what was sent has been dealt with; take: hand over
@@ -1169,7 +1176,7 @@ function acceptsFile(accept, { name = '', mime = '' }) {
 
 // The code that runs one step in a frame.
 function autofillScript(name, method, args) {
-  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
+  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, isWayOut, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };

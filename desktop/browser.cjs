@@ -63,6 +63,12 @@ const RECORD_MS = 4000;
 const UPLOAD_HOLD = 'dayjob-upload';
 // How long a click that sent a form waits for a page that is still sending it.
 const SENDING_MS = 60 * 1000;
+const EMPTY_TAB = 'The site opened a new tab and left it empty (about:blank): it has not sent it to any page yet. Read that tab once more after a moment; '
+  + 'if it is still empty, go back to the page it came from and look there for a direct link to the application. An empty tab is no sign that the job is gone.';
+// A tab a click opened is waited for this long to get an address of its own and load it (as settle waits on a page).
+const NEW_TAB_MS = 15 * 1000;
+// A press that opened a tab or a window this long after (or before) the page heard a send is not one (see takeBack).
+const OPENED_SEND_MS = 1500;
 // How long of that when the page is waiting for a check that the visitor is a person, which most pass by themselves
 // in a few seconds and the rest only the user can answer.
 const HUMAN_MS = 15 * 1000;
@@ -105,6 +111,12 @@ const fail = (status, message) => { throw new BrowserError(status, message); };
 const YES_NO_FACTS = ['needsSponsorship', 'workAuthorized', 'willingToRelocate', 'authorizedWithoutSponsorship'];
 const CHOICE_KEYS = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space', 'Home', 'End', 'PageUp', 'PageDown'];
 const GOES_ON = /\b(next|continue|proceed|forward|apply|review|submit|send|finish)\b|下一步|下一页|继续|申请|提交|发送/i;
+// An application's action that needs the page drawn, while the Dayjob window is minimized or hidden and could not be
+// brought back (see drawn): the run ends there, whoever started it, with no further step spent on it.
+const UNDRAWN = 'The Dayjob window is minimized or hidden and could not be brought back, so the page has no size and cannot be worked on. Stop here and report needs-user.';
+const UNDRAWN_WHY = 'Dayjob 的窗口没有显示，页面无法操作 / The Dayjob window is not shown, so the page cannot be worked on';
+// The actions that work without the page drawn: they read lists, wait on mail or only load a page.
+const UNDRAWN_OK = new Set(['tabs', 'jobs', 'handshake', 'resetwait', 'open', 'navigate']);
 const endsHere = (message, why) => { throw Object.assign(new BrowserError(409, message), { ends: 'needs-user', why: String(why || message).slice(0, 200) }); };
 // 定时投递: the stop signs of a page (stop-signs.cjs), as the model and the run's list are told them.
 const SIGN_SAID = {
@@ -179,13 +191,17 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, newTabMs = NEW_TAB_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
   const browserSession = session.fromPartition(PARTITION);
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
   browserSession.setPermissionRequestHandler((_contents, permission, callback) => callback(PERMISSIONS.has(permission)));
   browserSession.setPermissionCheckHandler((_contents, permission) => PERMISSIONS.has(permission));
   const appPort = new URL(appOrigin).port;
+  // Every tab's page, also a window a page opened that is taken in as a tab (see takeIn): no preload, no Node. A new
+  // object each time: Electron writes into what it is given for a window a page opens (the window's own contents
+  // among it), and a view made later from that same object would be given that window again.
+  const tabPreferences = () => ({ partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false, devTools });
 
   const tabs = [];
   let active = null;
@@ -623,27 +639,60 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     event.preventDefault();
     if (/^mailto:/i.test(url)) shell.openExternal(url).catch(() => {});
   }
-  function popup({ url, disposition }, opener) {
-    if (!pageUrl(url)) {
-      if (/^mailto:/i.test(url)) shell.openExternal(url).catch(() => {});
-      return { action: 'deny' };
-    }
+  function popup({ url, disposition, postBody }, opener) {
+    if (/^mailto:/i.test(url)) { shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
+    // A tab the page opens empty (and sends somewhere a moment later from its own script, as Handshake's "Apply
+    // externally" does on the first press), or one a form sends a POST into, is the page's own window taken in as a
+    // Dayjob tab. Opened by Dayjob at its address, the first would stay empty for good (the page has no handle to it)
+    // and the second would come as a GET without the form's body. Where the page sends it later is checked as any
+    // page of a tab is (secure).
+    const blank = !url || url === 'about:blank';
+    const tabLike = disposition === 'foreground-tab' || disposition === 'background-tab';
+    if (tabLike && (blank || postBody) && (blank || pageUrl(url))) return takeIn(disposition, opener);
+    if (!pageUrl(url)) return { action: 'deny' };
     // Sign-in popups need their opener, so they stay real windows.
     if (disposition === 'new-window') {
       return { action: 'allow', overrideBrowserWindowOptions: { width: 560, height: 720, parent: window, autoHideMenuBar: true,
         webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, devTools } } };
     }
+    adopt(disposition, opener, from => openTab(url, from).tab);
+    return { action: 'deny' };
+  }
+  // The tab a page opened, and what goes with it: a link that opens a new tab from an application's own tab takes
+  // the application along, and what the user is looking at changes only when it was that tab.
+  function adopt(disposition, opener, make) {
     const from = tabs.find(tab => tab.view.webContents === opener);
-    // A link that opens a new tab from an application's own tab takes the application along. What the user is
-    // looking at changes only when it was that tab.
     const run = from && disposition !== 'background-tab' ? [...runs.values()].find(item => tabOf(item) === from) : null;
     try {
-      const { tab } = openTab(url, { activate: disposition !== 'background-tab' && (!run || from === active), from });
+      const tab = make({ activate: disposition !== 'background-tab' && (!run || from === active), from });
       if (run) { run.tabs.push(tab); layout(); }
       // 用 Google 注册: a tab a site's Google button opens is worked in by Dayjob too (see withGoogle).
       opened = { at: Date.now(), from: opener, tab };
-    } catch { /* too many tabs */ }
-    return { action: 'deny' };
+      takeBack(from);
+      return tab;
+    } catch { return null; /* too many tabs */ }
+  }
+  // A press that opened a tab or a window is not a send for the page it was made on (Handshake's "Apply externally"
+  // then says "Application submitted!" for its own click-through): what that press set is taken back, here and in
+  // the page, and a word of it the page sends a moment later is not heard (see markSent).
+  function takeBack(from) {
+    if (!from) return;
+    from.openedAt = Date.now();
+    if (!from.sentAt || Date.now() - from.sentAt > OPENED_SEND_MS) return;
+    from.sentAt = 0;
+    from.sentBy = '';
+    for (const root of formRoots(from)) void inFrame(from, root, watchName, 'watch', { forget: true }).catch(() => {});
+  }
+  // outlivesOpener: the tab stays when the page that opened it goes on to another site or its tab is closed.
+  function takeIn(disposition, opener) {
+    if (!room()) return { action: 'deny' };
+    return { action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { webPreferences: tabPreferences() },
+      createWindow: options => {
+        const tab = adopt(disposition, opener, from => openTab(null, { ...from, webContents: options.webContents }).tab);
+        // Only when a tab could not be made after all; the page's window is then closed again.
+        if (!tab) setImmediate(() => { if (!options.webContents.isDestroyed()) options.webContents.close(); });
+        return options.webContents;
+      } };
   }
   function contextMenu(contents, params) {
     const text = copy();
@@ -685,6 +734,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       secure(child.webContents);
       // 用 Google 注册: the window a site's Google button opens is worked in by Dayjob too (see withGoogle).
       opened = { at: Date.now(), from: contents, window: child };
+      takeBack(tabs.find(tab => tab.view.webContents === contents));
     });
     contents.on('context-menu', (_event, params) => contextMenu(contents, params));
     contents.on('before-input-event', (event, input) => shortcut(event, input, contents));
@@ -1119,17 +1169,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // 定时投递: the tabs batches left asleep for the user, oldest first (restRuns).
   const resting = [];
   const waitingOn = tab => [...approvals.values()].some(item => item.tab === tab);
-  function openTab(url, { activate = true, from = null, asleep = null } = {}) {
-    halt();
-    // A full browser lets go of the oldest tab a batch left asleep for the user before it refuses a new one: a run of
-    // twenty would otherwise stop opening jobs once a dozen had not gone through.
+  // A full browser lets go of the oldest tab a batch left asleep for the user before it refuses a new one: a run of
+  // twenty would otherwise stop opening jobs once a dozen had not gone through.
+  function room() {
     if (tabs.length >= MAX_TABS) {
       const oldest = resting.find(tab => tabs.includes(tab) && tab !== active && !waitingOn(tab));
       if (oldest) { resting.splice(resting.indexOf(oldest), 1); closeTab(oldest.id); }
     }
-    if (tabs.length >= MAX_TABS) fail(409, `The Dayjob browser already has ${MAX_TABS} tabs open. Close one first (dayjob_browser_tabs).`);
-    const view = new WebContentsView({ webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
-      webSecurity: true, backgroundThrottling: false, devTools } });
+    return tabs.length < MAX_TABS;
+  }
+  // webContents: a window the page opened itself (see popup), taken in as the tab as it is: the page keeps its handle
+  // to it and sends it where it likes, so nothing is loaded here.
+  function openTab(url, { activate = true, from = null, asleep = null, webContents = null } = {}) {
+    halt();
+    if (!room()) fail(409, `The Dayjob browser already has ${MAX_TABS} tabs open. Close one first (dayjob_browser_tabs).`);
+    const view = new WebContentsView({ ...(webContents ? { webContents } : {}), webPreferences: tabPreferences() });
     view.setBackgroundColor('#ffffff');
     counter += 1;
     // 自动收录 keeps, for each tab: the pages it went through (trail), what a job page there said about the job
@@ -1162,7 +1216,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (activate || !active) active = tab;
     layout();
     broadcast();
-    if (tab.asleep) return { tab, loading: Promise.resolve() };
+    if (tab.asleep || webContents) return { tab, loading: Promise.resolve() };
     const loading = contents.loadURL(url);
     loading.catch(() => { /* the tab shows the failure */ });
     return { tab, loading };
@@ -1272,6 +1326,23 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (after) await fs.promises.writeFile(path.join(folder, 'after-send.pdf'), after);
       return folder;
     } catch { return null; }
+  }
+  // The tab a click opened, given time to become a page: a site that opens an empty tab (about:blank) often sends it
+  // on a moment later from its own script, once it has counted the click. A page that writes into its empty tab
+  // instead of sending it anywhere is read as it stands. Resolves to whether it is still empty.
+  async function arrived(tab) {
+    const contents = tab.view.webContents;
+    const empty = () => !contents.getURL() || contents.getURL() === 'about:blank';
+    const written = async () => {
+      try { return await contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: 'Boolean(document.body && document.body.innerText.trim())' }]); } catch { return false; }
+    };
+    const until = Date.now() + newTabMs;
+    while (tabs.includes(tab) && Date.now() < until) {
+      if (!empty() && !contents.isLoading()) return false;
+      if (empty() && !contents.isLoading() && await written()) return false;
+      await delay(150);
+    }
+    return tabs.includes(tab) && empty() && !await written();
   }
   async function settle(tab, wait = 250) {
     await delay(wait);
@@ -1410,6 +1481,31 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return result;
   }
 
+  // An application acts only in a window that is drawn: a minimized or hidden Dayjob window gives its pages no size,
+  // so nothing can be scrolled into view, pressed or pictured. It is brought back without taking the keyboard
+  // (showInactive: on Windows that restores a minimized window without making it the active one); where the system
+  // leaves it minimized all the same, it is restored. bringBack: off only in the smoke test, to see the run end.
+  let bringBack = true;
+  async function drawn(action, context) {
+    if (window.isDestroyed() || !context?.run?.own || context.check || UNDRAWN_OK.has(action)) return;
+    const hidden = () => window.isMinimized() || !window.isVisible();
+    if (hidden() && bringBack) {
+      window.showInactive();
+      for (let attempt = 0; attempt < 10 && hidden(); attempt += 1) await delay(50);
+      if (window.isMinimized()) window.restore();
+      for (let attempt = 0; attempt < 20 && hidden(); attempt += 1) await delay(50);
+    }
+    const tab = standing(context);
+    let height = 1;
+    if (tab && !tab.asleep && !hidden()) {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        try { height = await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: 'window.innerHeight' }]); } catch { height = 1; }
+        if (height > 0) break;
+        await delay(50);
+      }
+    }
+    if (hidden() || !(height > 0)) throw Object.assign(new BrowserError(409, UNDRAWN), { ends: 'needs-user', why: UNDRAWN_WHY, always: true });
+  }
   // Shows the browser (without taking focus) so the user sees what Claude does. An application in a tab of its own
   // does not: the user started it and went on with something else, and looks in when they want to. Nor does a
   // browser out of sight behind another page: its key in the sidebar says Claude is at work, and the user goes there to look.
@@ -2566,6 +2662,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // (sending), what the page reports is that send; otherwise a report clearly newer than the last is the user's own.
   const sendingNow = () => (sending && Date.now() < sending.until ? sending : null);
   function markSent(tab, by, at = Date.now()) {
+    if (!by && tab.openedAt && Math.abs(at - tab.openedAt) < OPENED_SEND_MS) return;
     const who = by || (sendingNow()?.tab === tab ? sending.by : '');
     if (who) tab.sentBy = who;
     else if (at > tab.sentAt + 1000) tab.sentBy = '';
@@ -2868,13 +2965,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const net = sends ? await requests(tab, { writes: true }) : null;
       const address = tab.view.webContents.getURL();
       const others = tabs.length;
+      const had = new Set(tabs);
       let twice = false;
+      let empty = false;
       if (!target.coveredBy) {
         const dialog = await noDialog(tab);
         let asked = false;
         try {
           const went = await mouse(tab, target);
           await settle(tab);
+          const fresh = tabs.filter(item => !had.has(item)).at(-1);
+          if (fresh) empty = await arrived(fresh);
           // A link the page moved from under the press is pressed once more (see pressedOff).
           if (!sends && tabs.length === others) twice = await pressedOff(tab, target, went, { documents, address });
         } finally { asked = await dialog(); }
@@ -2938,6 +3039,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         && tab.view.webContents.getURL() === address && !after.appeared && state?.expanded === target.expanded;
       return result(tab, before, { clicked: { ref, role: target.role, name: target.name, ...state, ...(set === undefined ? {} : { checked: set }), ...(twice ? { pressedTwice: true } : {}) }, ...after, ...clearedOf(cleared),
         ...(idle ? { unchanged: 'Nothing on the page changed after this click, as far as Dayjob can see. If it should have opened something, click it once more, then read the page.' } : {}),
+        ...(empty ? { emptyTab: EMPTY_TAB } : {}),
         ...(asked ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked, ...(auto ? { note: autoNote(context) } : {}) }, context);
     },
     // The mouse moved over something without pressing, for a menu that opens that way.
@@ -4219,6 +4321,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (onGoogle) fail(403, onGoogle);
       // 定时投递: a page that is the user's alone ends the application before anything is done on it, and after.
       if (context.batch) await stopSigns(standing(call));
+      await drawn(action, call);
       const run = runOf(call);
       if (run && !run.busy) { run.busy = true; layout(); }
       broadcast();
@@ -4300,7 +4403,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
+  return { setBringBack: value => { bringBack = Boolean(value); }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack, setFormRecords,
     // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.
     formRecordTimes: () => Object.fromEntries(Object.entries(recordTimes).map(([kind, list]) => [kind, list.slice()])), flushFormRecords: () => recorder?.flush(),
