@@ -3,6 +3,14 @@ import { currentLanguage } from '../i18n.jsx';
 // The local API, the scrapers and the MCP server speak English, since Claude
 // reads the same messages. The interface shows the ones a user meets in Chinese.
 const EXACT = {
+  // 技能需求 (the skills page's word list)
+  'Unknown skill.': '词表里没有这个技能。',
+  'Skill name is required.': '请填写技能名称。',
+  'Skill name must be 40 characters or fewer.': '技能名称最多 40 个字符。',
+  'Other spelling must be 40 characters or fewer.': '每种其他写法最多 40 个字符。',
+  'A skill has at most 10 other spellings.': '一个技能最多 10 种其他写法。',
+  'A skill cannot be merged into itself.': '不能把一个技能合并到它自己。',
+  'The line for rare skills is one of 3, 5, 10 percent.': '少见技能的分界只能是 3%、5% 或 10%。',
   'Requests must use this local Dayjob server.': '请通过本机的 Dayjob 访问。',
   'This request origin is not allowed.': '不接受来自其他网站的请求。',
   'Cross-site requests are not allowed.': '不接受来自其他网站的请求。',
@@ -197,6 +205,9 @@ const RULE_TEXT = {
 };
 
 const PATTERNS = [
+  [/^(Added|Merged|Hidden) skills must be a list of at most (\d+)\.$/, (all, kind, count) => `${{ Added: '自己加的', Merged: '合并的', Hidden: '隐藏的' }[kind]}技能最多 ${count} 个。`],
+  [/^(.+) is in the list twice\.$/s, (all, name) => `“${name}”在词表里出现了两次。`],
+  [/^(?:Merged skill|Skill to merge into|Hidden skill) is not a skill of the list\.$/, () => '词表里没有这个技能。'],
   [/^Dayjob does not let Claude type passwords, card numbers or one-time codes, and e\d+ \(“(.*)”\) is such a field\. Ask the user to fill it in the Dayjob window\.$/s,
     (all, field) => `密码、卡号和验证码不让助手输入${field ? `，“${field}”这一栏被认作这一类` : ''}，请你在浏览器里自己填。`],
   [/^e\d+ \(“(.*)”\) is covered by (.*)\. Close or scroll past it first\.$/s, (all, field) => `“${field}”被页面上别的东西挡住了，助手点不到。关掉挡住它的弹窗或提示后再试。`],

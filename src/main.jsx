@@ -10,6 +10,7 @@ import { FeedView } from './dayjob/FeedView.jsx';
 import { ApplicationsView } from './dayjob/ApplicationsView.jsx';
 import { SearchesView } from './dayjob/SearchesView.jsx';
 import { SchedulesView } from './dayjob/SchedulesView.jsx';
+import { SkillsView } from './dayjob/SkillsView.jsx';
 import { ResumeView } from './dayjob/ResumeView.jsx';
 import { SettingsView } from './dayjob/SettingsView.jsx';
 import { paneLimits, panesFor } from './dayjob/panes.js';
@@ -57,8 +58,9 @@ const VIEWS = [
   { id: 'resume', label: ['简历与 AI', 'Resume & AI'], icon: FileUser, note: 6 },
   { id: 'settings', label: ['设置', 'Settings'], icon: Settings, note: 7 },
 ];
-// Pages without a key of their own, and the key that brings them up (定时 is reached from 搜索与公司's page).
-const UNDER = { schedules: 'searches' };
+// Pages without a key of their own, and the key that brings them up (定时 is reached from 搜索与公司's page, 技能需求
+// from the home page's card).
+const UNDER = { schedules: 'searches', skills: 'home' };
 const read = (storage, key) => { try { return storage.getItem(key); } catch { return null; } };
 const keep = (storage, key, value) => { try { storage.setItem(key, value); } catch { /* optional */ } };
 
@@ -528,6 +530,7 @@ function App() {
               {view === 'applications' ? <ApplicationsView key={`applications-${focusFor('applications')}`} focus={focusFor('applications')} {...shared} /> : null}
               {view === 'searches' ? <SearchesView {...shared} status={status} /> : null}
               {view === 'schedules' ? <SchedulesView {...shared} /> : null}
+              {view === 'skills' ? <SkillsView {...shared} browser={browser} /> : null}
               {view === 'resume' ? <ResumeView key={`resume-${focusFor('resume')}`} focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} status={status} openItem={openItem} /> : null}
               {view === 'settings' ? <SettingsView key={`settings-${focusFor('settings')}`} focus={focusFor('settings')} focusAt={focusAt('settings')} {...shared} update={update} /> : null}
             </>

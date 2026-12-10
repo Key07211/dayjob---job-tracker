@@ -53,9 +53,11 @@ export function guideSteps({ browser = true } = {}) {
       say: [
         { text: ['这是总览：这周和这个月投了多少、回复率、每份投递走到了哪一步，还有分数高却还没投的岗位。', 'This is the overview: how many you applied to this week and this month, your reply rate, where each application stands, and strong matches you have not applied to yet.'] },
         { text: ['那排数字下面是当月目标。定一个每月的数，Dayjob 把它分成每周的任务。', 'Under the row of numbers are this month\'s goals. Set a monthly number and Dayjob splits it into weekly tasks.'] },
+        { text: ['“技能需求”卡片按简历分开统计：岗位描述里最常要求哪些技能、学历和年限，各占多少。点开看全部。', 'The “Skills in demand” card counts by resume which skills, degrees and years the postings ask for most, and what share. Open it to see them all.'] },
       ],
       where: [
         { what: ['目标', 'Goals'], at: ['就在本页的目标卡片里添加和修改', 'add and edit them in the goals card on this page'] },
+        { what: ['技能统计用的词表', 'The word list skills are counted by'], at: ['主页 → 技能需求 → 词表', 'Home → Skills in demand → Word list'], in: 'skills' },
       ],
     },
     {

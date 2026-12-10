@@ -4215,6 +4215,133 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       for (const id of made) service.repo.removePosting(id);
     }
     await batchSteps();
+    await skillsSteps();
+
+    // 技能需求: two made-up resumes, each with postings of its own (in every state), counted on the page reached from
+    // the home card. Exact shares (A: 25 postings; SQL 25, Excel 13, Python 5, Looker 2, Tableau 1 = 100, 52, 20, 8,
+    // 4%; B: 4 postings, Python 4, SQL 2), the fold under the line, the resume picker and compare, the postings of a
+    // skill, the table, English, and a page that stands still when nothing is clicked.
+    async function skillsSteps() {
+      const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const ui = code => window.webContents.executeJavaScript(code);
+      const api = async route => (await fetch(`${origin}${route}`)).json();
+      const resumes = { a: 'smoke-skills-da', b: 'smoke-skills-ds' };
+      const made = [];
+      const lineBefore = service.repo.getSettings().skills.line;
+      // Written straight into the tables, so that adding them matches no other family's postings to them.
+      const addResume = service.db.prepare("INSERT INTO resumes (id, name, mime, size, text, uploaded_at, active) VALUES (?, ?, 'text/plain', 1, ?, ?, 0)");
+      addResume.run(resumes.a, 'Smoke DA.pdf', 'Smoke DA resume. SQL, Excel and Looker every day.', new Date(Date.now() - 2000).toISOString());
+      addResume.run(resumes.b, 'Smoke DS.pdf', 'Smoke DS resume. Python and statistics.', new Date(Date.now() - 1000).toISOString());
+      const filler = n => `About the role. Smoke posting ${n} is made up for a check of the skills page and names only the words listed below. It is long enough to count as a description on that page, and nothing in it is a real job.\nWhat you will use: `;
+      const add = (resume, n, words, status = null) => {
+        const id = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-skills-${n}`, title: `Skills smoke role ${n}`, company: `Skills Smoke Co ${n}`,
+          jobUrl: `${base}/skills/${n}`, description: `${filler(n)}${words.join(', ')}.` })).id;
+        service.db.prepare('UPDATE postings SET resume_id = ?, resume_manual = 1 WHERE id = ?').run(resume, id);
+        if (status) service.repo.setPostingStatus(id, status);
+        made.push(id);
+        return id;
+      };
+      for (let n = 1; n <= 25; n += 1) {
+        add(resumes.a, n, ['SQL', ...(n <= 13 ? ['Excel'] : []), ...(n >= 21 ? ['Python'] : []), ...(n === 14 || n === 15 ? ['Looker'] : []), ...(n === 16 ? ['Tableau'] : [])],
+          n === 16 ? 'dismissed' : n === 15 ? 'applied' : null);
+      }
+      for (let n = 26; n <= 29; n += 1) add(resumes.b, n, ['Python', ...(n <= 27 ? ['SQL'] : [])]);
+      const row = id => `document.querySelector('.skills-page li[data-skill="${id}"]')`;
+      const rowText = id => ui(`(${row(id)}?.querySelector('.count')?.textContent || '').replace(/\\s+/g, ' ').trim()`);
+      const choose = async (pick, text) => {
+        await ui(`document.querySelector('.skills-page [data-pick=${pick}]').click(); true`);
+        await until(() => ui("document.querySelectorAll('.picker-list [role=option]').length > 0"), 3000);
+        return ui(`(() => { const option = [...document.querySelectorAll('.picker-list [role=option]')].find(item => ${JSON.stringify([text].flat())}.some(words => item.textContent.includes(words))); option?.click(); return Boolean(option); })()`);
+      };
+      try {
+        // The home card: five skills of the resume with the most postings; the whole card opens the page.
+        await ui("document.querySelector('.pkey[data-view=home]').click(); true");
+        const card = await until(() => ui("document.querySelectorAll('.skills-card .skill-row').length === 5 && /Smoke DA/.test(document.querySelector('.skills-card').textContent)"), 8000);
+        const cardText = card ? await ui("document.querySelector('.skills-card').textContent") : '';
+        if (card) await ui("document.querySelector('.skills-card').click(); true");
+        const opened = await until(() => ui("Boolean(document.querySelector('.skills-page li[data-skill=sql]')) && Boolean(document.querySelector('.pkey[data-view=home].on'))"), 8000);
+        steps.skillsCard = card && /SQL\s*100%/.test(cardText) && /Excel\s*52%/.test(cardText) && opened || JSON.stringify({ card, cardText: cardText.slice(0, 200), opened });
+
+        const shares = { sql: await rowText('sql'), excel: await rowText('excel'), python: await rowText('python'), looker: await rowText('looker') };
+        const bands = await ui("JSON.stringify(Object.fromEntries([...document.querySelectorAll('.skills-page .skill-band[data-band]')].map(band => [band.dataset.band, [...band.querySelectorAll('li[data-skill]')].map(li => li.dataset.skill).join()])))");
+        steps.skillsShares = shares.sql === '100%25' && shares.excel === '52%13' && shares.python === '20%5' && shares.looker === '8%2'
+          && JSON.parse(bands).shared === 'sql,excel' && /\b(25 个岗位|25 postings)/.test(await ui("document.querySelector('.skills-size').textContent")) || JSON.stringify({ shares, bands });
+
+        // The fold: rare ones shut at first, open on a click; the line moves rows in and out and is kept.
+        const shut = await ui(`!${row('tableau')} && Boolean(document.querySelector('.skill-band[data-band=rare]'))`);
+        await ui("document.querySelector('.skill-band[data-band=rare] .fold-toggle').click(); true");
+        const rareOpen = await until(async () => (await rowText('tableau')) === '4%1', 3000);
+        await choose('line', '10%');
+        const tenRare = await until(() => ui(`Boolean(document.querySelector('.skill-band[data-band=rare] li[data-skill=looker]'))`), 5000);
+        const tenKept = service.repo.getSettings().skills.line === 10;
+        await choose('line', '3%');
+        const threeNone = await until(() => ui(`!document.querySelector('.skill-band[data-band=rare]') && Boolean(document.querySelector('.skill-band[data-band=common] li[data-skill=tableau]'))`), 5000);
+        await choose('line', '5%');
+        const fiveBack = await until(() => ui(`Boolean(document.querySelector('.skill-band[data-band=rare]')) && !document.querySelector('.skill-band[data-band=common] li[data-skill=tableau]')`), 5000);
+        steps.skillsFold = shut && rareOpen && tenRare && tenKept && threeNone && fiveBack || JSON.stringify({ shut, rareOpen, tenRare, tenKept, threeNone, fiveBack });
+
+        // The resume picker, then compare: two bars a skill.
+        await choose('resume', 'Smoke DS');
+        const other = await until(async () => (await rowText('python')) === '100%4' && (await rowText('sql')) === '50%2', 5000);
+        const tick = await ui(`Boolean(${row('python')}?.querySelector('.in-resume.yes')) && Boolean(${row('sql')}?.querySelector('.in-resume.no'))`);
+        await choose('resume', 'Smoke DA');
+        await until(async () => (await rowText('sql')) === '100%25', 5000);
+        await choose('resume', ['对比两份', 'Compare two']);
+        const compared = await until(() => ui(`document.querySelectorAll('.skill-bars.compare li[data-skill=sql] .track').length === 2`), 5000);
+        const pair = compared ? await ui(`document.querySelector('.skill-bars.compare li[data-skill=sql] .pair-count').textContent`) : '';
+        const order = compared ? await ui(`[...document.querySelectorAll('.skill-bars.compare li[data-skill]')].map(li => li.dataset.skill).join()`) : '';
+        await ui("[...document.querySelectorAll('.skills-filters .button')].find(button => /不对比|Stop comparing/.test(button.textContent))?.click(); true");
+        const single = await until(() => ui("!document.querySelector('.skill-bars.compare') && Boolean(document.querySelector('.skills-page li[data-skill=sql]'))"), 5000);
+        steps.skillsResume = other && tick && compared && pair === '100%50%' && order.startsWith('excel,') && order.endsWith(',python') && single
+          || JSON.stringify({ other, tick, compared, pair, order, single });
+
+        // A skill lists its postings; one opens beside them.
+        await ui(`${row('excel')}.querySelector('button').click(); true`);
+        const listed = await until(() => ui("document.querySelectorAll('.skill-postings li[data-posting]').length === 13"), 5000);
+        await ui("document.querySelector('.skill-postings li[data-posting] button').click(); true");
+        const detail = await until(() => ui("/Skills smoke role/.test(document.querySelector('.skill-posting-open')?.textContent || '')"), 8000);
+        await ui("document.querySelector('.skill-postings > header .icon-button').click(); true");
+        const closed = await until(() => ui("!document.querySelector('.skill-postings')"), 3000);
+        steps.skillsPostings = listed && detail && closed || JSON.stringify({ listed, detail, closed });
+
+        // Not interested and applied postings count: Tableau's one posting is not interested, one of Looker's two applied.
+        const dismissed = await api(`/api/skills?resume=${resumes.a}&state=dismissed`);
+        const applied = await api(`/api/skills?resume=${resumes.a}&state=applied`);
+        steps.skillsAllStates = (await rowText('looker')) === '8%2' && dismissed.groups[0].size === 1 && dismissed.groups[0].skills.some(skill => skill.id === 'tableau')
+          && applied.groups[0].size === 1 && applied.groups[0].skills.some(skill => skill.id === 'looker')
+          || JSON.stringify({ looker: await rowText('looker'), dismissed: dismissed.groups?.[0]?.size, applied: applied.groups?.[0]?.size });
+
+        // The table switch, and back to bars.
+        await ui("document.querySelector('.skills-page .header-actions [data-fx=flip]').click(); true");
+        const table = await until(() => ui("/100%/.test(document.querySelector('.skills-table tr[data-skill=sql]')?.textContent || '') && !document.querySelector('.skills-page li[data-skill=sql]')"), 3000);
+        await ui("document.querySelector('.skills-page .header-actions [data-fx=flip]').click(); true");
+        const bars = await until(() => ui("Boolean(document.querySelector('.skills-page li[data-skill=sql]')) && !document.querySelector('.skills-table')"), 3000);
+        steps.skillsTable = table && bars || JSON.stringify({ table, bars });
+
+        // In English after the language switch (and back to the language it had).
+        const startLang = await ui('document.documentElement.lang');
+        if (startLang !== 'en') await ui("document.querySelector('.language-toggle').click(); true");
+        const english = await until(() => ui("['Skills in demand', 'Shared by most', 'Degree', 'Years of experience', 'Work authorization', 'More skills'].every(words => document.querySelector('.skills-page').innerText.includes(words))"), 5000);
+        if (startLang !== 'en') {
+          await ui("document.querySelector('.language-toggle').click(); true");
+          await until(() => ui(`document.documentElement.lang === ${JSON.stringify(startLang)}`), 5000);
+        }
+        steps.skillsEnglish = english;
+
+        // Left alone, nothing on the page moves.
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        const moving = await ui("document.getAnimations().filter(item => item.playState === 'running' && document.querySelector('.skills-page')?.contains(item.effect?.target)).length");
+        const before = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
+        await new Promise(resolve => setTimeout(resolve, 600));
+        const after = await ui("JSON.stringify([...document.querySelectorAll('.skills-page .skill-row')].map(item => { const box = item.getBoundingClientRect(); return [box.x, box.y, box.width]; }))");
+        steps.skillsStill = moving === 0 && before === after && before.length > 2 || JSON.stringify({ moving, same: before === after });
+        await ui("document.querySelector('.pkey[data-view=home]').click(); true");
+      } finally {
+        service.repo.updateSettings({ skills: { ...service.repo.getSettings().skills, line: lineBefore } });
+        for (const id of made) service.repo.removePosting(id);
+        service.db.prepare('DELETE FROM resumes WHERE id IN (?, ?)').run(resumes.a, resumes.b);
+      }
+    }
 
     // The fences on facts, each way in (the review of PR #95 probed them so; these are its cases): an application a
     // schedule sends answers a fact of the user only as the profile does, whatever way the answer would go in, and
@@ -4657,7 +4784,8 @@ const SMOKE_REQUIRED = {
   ],
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
-    'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced'],
+    'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced',
+    'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
 };
 

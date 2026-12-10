@@ -25,6 +25,7 @@ import { MAX_SCHEDULES, batchWidens } from './jobs/schedule-rules.mjs';
 import { recommend } from './jobs/recommend.mjs';
 import { createGoals } from './jobs/goals.mjs';
 import { createDashboard, DASHBOARD_WEEKS } from './jobs/dashboard.mjs';
+import { createSkills } from './jobs/skills.mjs';
 import { contactFromResume, extractProfile } from './jobs/applicant.mjs';
 import { extractResumeText, MAX_RESUME_BYTES, resumeFileType, sameResume } from './jobs/resume.mjs';
 import { COVER_LETTER_FOLDER, createCoverLetters, MAX_SAMPLES, SAMPLE_MAX } from './jobs/cover-letters.mjs';
@@ -65,6 +66,8 @@ export async function createApp(options = {}) {
   // 成绩单: PDF files in a folder beside the database.
   const transcripts = createTranscripts({ db, now, dir: dataDir === ':memory:' ? null : path.join(dataDir, TRANSCRIPT_FOLDER) });
   const dashboard = createDashboard({ db, now });
+  // 技能需求: read only, from the word list, nothing leaves the computer.
+  const skills = createSkills({ db, settings: () => repo.getSettings(), now });
   repo.abandonRunningRuns();
   // Databases from before multiple resumes have postings with no matched resume.
   if (repo.countResumes()) repo.rematchPostings({ missingOnly: true });
@@ -296,6 +299,16 @@ export async function createApp(options = {}) {
     if (pathname === '/api/dashboard') {
       const weeks = number(params.get('weeks')) || DASHBOARD_WEEKS.default;
       return dashboard.report({ weeks: Math.min(DASHBOARD_WEEKS.max, Math.max(DASHBOARD_WEEKS.min, Math.round(weeks))) });
+    }
+    // 技能需求: ?resume= one id, 'all', or two ids split by a comma (compare); state, days, minScore.
+    if (pathname === '/api/skills' || pathname === '/api/skills/top' || /^\/api\/skills\/[^/]+\/postings$/.test(pathname)) {
+      const filters = { state: params.get('state') || 'all', days: number(params.get('days')) || 0, minScore: number(params.get('minScore')) || 0 };
+      const resumes = (params.get('resume') || '').split(',').map(item => item.trim()).filter(Boolean).slice(0, 2);
+      if (pathname === '/api/skills') return skills.report({ resumes, ...filters });
+      if (pathname === '/api/skills/top') return skills.top({ count: 5 });
+      let id;
+      try { id = decodeURIComponent(pathname.split('/')[3]); } catch { throw new HttpError(400, 'Unknown skill.'); }
+      return { postings: skills.postings(id, { resume: resumes[0] || 'all', ...filters }) };
     }
     if (pathname === '/api/runs') return repo.listRuns(Math.min(number(params.get('limit')) || 20, 100), params.get('before') || null);
     match = pathname.match(/^\/api\/runs\/([^/]+)$/);

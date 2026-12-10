@@ -44,6 +44,9 @@ export const DEFAULT_SETTINGS = {
   // allowance { kind: 'balance' | 'monthly', amount, at }: what the user says the key may spend, in US dollars.
   apiKeys: [],
   retentionDays: 45,
+  // 技能需求 (skills.mjs): entries the user added ({ name, aliases }), learned words merged into an entry
+  // ({ from, to }), entries hidden from the page (ids), and the share under which a skill goes into the fold.
+  skills: { added: [], merged: [], hidden: [], line: 5 },
 };
 
 const json = (value, fallback) => {

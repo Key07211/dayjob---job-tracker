@@ -268,6 +268,11 @@ Dayjob opens on **Home**, which puts applications, tracking and goals on one pag
 | Where they stand | How many applications are active or closed, and in which status. |
 | By job board | How many you applied to through LinkedIn, Indeed, company boards and so on, how many reached an OA or interview, and the offers. Applications added by hand get their own row. |
 | Needs a follow-up / Recent changes / Best matches | Click a row to open that application or job. |
+| Skills in demand | The five skills a resume's postings ask for most, with their shares; click the card for the page below. |
+
+### Skills in demand
+
+The **Skills in demand** card on Home opens a page that counts, for each resume (say a data analyst one and a data scientist one), which skills most of its postings' descriptions ask for, and what share of them. Postings marked not interested, applied or closed count too, each posting once. Skills come in three bands: **Shared by most** (half of the postings or more), **Common**, and **More skills**, folded, under a line you pick (3, 5 or 10%, remembered). A tick says your resume names the skill, and a note says how many postings ask for it only as a plus. Degree, years of experience and work authorization (no visa sponsorship, citizen or green card, security clearance) each have a block of their own. Compare two resumes, switch to a table, or filter by state, time and score; click a skill to list the postings that name it, and one of those to open it beside. The page counts with the word list built into Dayjob, on this computer, with no model; words the scores often list as missing join the list by themselves, and you can add, merge or hide words.
 
 ## Monthly goals
 
