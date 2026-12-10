@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { STATUS_WORDS, runStatus } from './run-status.mjs';
 
 // 问题反馈文件: one file on this computer that gathers how each application the assistant worked on went. After a
 // reply that worked on an application is over, Dayjob adds an entry: the job, how it ended, where it stopped and
@@ -22,6 +23,10 @@ const OUTCOMES = {
   stopped: ['没投出去：被你停止了', 'Not sent: you stopped it'],
   error: ['没投出去：助手出错了', 'Not sent: the assistant ran into an error'],
   unclear: ['没有投出去，助手也没有说明原因', 'Not sent, and the assistant gave no reason'],
+  limit: ['没投出去：到了上限', 'Not sent: it reached its limit'],
+  window: ['没投出去：Dayjob 的窗口没有显示', 'Not sent: the Dayjob window was not shown'],
+  interrupted: ['没投出去：Dayjob 关闭时还没做完', 'Not sent: Dayjob was closed before it finished'],
+  gone: ['工作已不在：岗位已关闭或撤下，Dayjob 把它标为已关闭', 'Job gone: it is closed or removed, and Dayjob marked the posting closed'],
 };
 const STEPS = { open: ['打开页面', 'Opening the page'], login: ['登录', 'Signing in'], fill: ['填写表单', 'Filling in the form'], resume: ['附简历', 'Attaching the resume'],
   questions: ['回答问题', 'Answering questions'], confirm: ['确认提交', 'Confirming'], record: ['记录', 'Recording'] };
@@ -64,8 +69,9 @@ export function entryText(entry, english = false) {
   const input = total.inputTokens + total.cacheReadTokens + total.cacheWriteTokens;
   const cost = money(total.cost);
   const lines = [
-    `## ${stamp(entry.at)} · ${plain(entry.job || t('（没有岗位名）', '(no job name)'), 160)}${entry.again ? t('（接着上一次）', ' (continued)') : ''}`,
+    `## ${stamp(entry.at)} · ${plain(entry.job || t('（没有岗位名）', '(no job name)'), 160)}${entry.again || entry.resumed ? t('（接着上一次）', ' (continued)') : ''}`,
     '',
+    `- ${t('状态', 'Status')}: ${pair(STATUS_WORDS[runStatus({ state: 'done', outcome: entry.outcome })])}`,
     `- ${t('结果', 'Result')}: ${pair(OUTCOMES[entry.outcome] || OUTCOMES.unclear)}`,
     ...(entry.stoppedAt && entry.outcome !== 'submitted' ? [`- ${t('停在', 'Stopped at')}: ${pair(STEPS[entry.stoppedAt]) || entry.stoppedAt}`] : []),
     ...(entry.reason ? [`- ${t('原因', 'Why')}: ${scrub(entry.reason)}`] : []),

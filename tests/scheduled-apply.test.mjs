@@ -905,7 +905,7 @@ test('a window that cannot be drawn ends the user\'s own application at once; an
   const why = 'Dayjob 的窗口没有显示，页面无法操作 / The Dayjob window is not shown, so the page cannot be worked on';
   const browser = fakeBrowser({
     click: input => {
-      if (input.ref === 'e1') throw Object.assign(new Error('The Dayjob window is minimized or hidden and could not be brought back.'), { status: 409, ends: 'needs-user', why, always: true });
+      if (input.ref === 'e1') throw Object.assign(new Error('The Dayjob window is minimized or hidden and could not be brought back.'), { status: 409, ends: 'window', why, always: true });
       throw Object.assign(new Error('A check that the visitor is a person.'), { status: 409, ends: 'needs-user', why: 'A human check.' });
     },
   });
@@ -931,7 +931,7 @@ test('a window that cannot be drawn ends the user\'s own application at once; an
   for (const item of [hidden, human]) assert.equal((await call('/api/assistant/applications', { method: 'POST', body: { postingId: item.id } })).status, 201);
   await until(() => [hidden, human].every(item => conversationOf(item.id)?.run.state === 'done'), 'both applications to end');
   const hiddenRun = conversationOf(hidden.id).run;
-  assert.equal(hiddenRun.outcome, 'needs-user');
+  assert.equal(hiddenRun.outcome, 'window');
   assert.equal(hiddenRun.reason, why);
   assert.deepEqual(after, ['human-went-on']);
   assert.deepEqual([conversationOf(human.id).run.outcome, conversationOf(human.id).run.reason], ['failed', 'The model gave up.']);

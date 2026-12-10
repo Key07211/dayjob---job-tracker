@@ -85,7 +85,7 @@ test('a database from before files were kept gains the column and keeps its resu
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-db-'));
   try {
     const first = openDatabase(directory);
-    // As an older Dayjob left it: no file column (and nothing that came after it), and the schema eleven steps back.
+    // As an older Dayjob left it: no file column (and nothing that came after it), and the schema thirteen steps back.
     const version = first.db.prepare('PRAGMA user_version').get().user_version;
     first.db.exec('ALTER TABLE resumes DROP COLUMN file');
     first.db.exec('DROP TABLE assistant_steps');
@@ -98,7 +98,8 @@ test('a database from before files were kept gains the column and keeps its resu
     first.db.exec('DROP TABLE schedule_runs; DROP TABLE schedules; ALTER TABLE postings DROP COLUMN open_confirmed_at');
     first.db.exec('DROP TABLE batch_tries');
     first.db.exec('DROP TABLE posting_skills');
-    first.db.exec(`PRAGMA user_version = ${version - 12}`);
+    first.db.exec('DROP TABLE assistant_runs');
+    first.db.exec(`PRAGMA user_version = ${version - 13}`);
     first.db.prepare('INSERT INTO resumes (id, name, mime, size, text, uploaded_at) VALUES (?, ?, ?, ?, ?, ?)').run('r1', 'old.pdf', 'application/pdf', 3, DATA, '2026-10-01T00:00:00.000Z');
     first.db.close();
     const again = openDatabase(directory);

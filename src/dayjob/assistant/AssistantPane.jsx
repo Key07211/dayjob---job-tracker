@@ -9,7 +9,7 @@ import { cue, reducedMotion } from '../groove/sound.js';
 import { APPLY_STEPS, applyRun, stepStates } from './apply.js';
 import { Gramophone } from './Gramophone.jsx';
 import { guide } from '../guide/store.js';
-import { RunsStrip, StepUsage } from './Runs.jsx';
+import { ResumeLine, RunsStrip, StepUsage } from './Runs.jsx';
 import { ScheduleCard } from './ScheduleCard.jsx';
 import { assistant, useAssistant } from './store.js';
 
@@ -468,7 +468,8 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
               <Gramophone key={short ? 'short' : 'tall'} scale={short ? 2 : 3} label={t('助手留声机', 'Assistant gramophone')} />
               <p><strong>{conversation.run.job}</strong></p>
               <p>{queued ? t('这个申请在排队。前面的做完一个，它就自己开始。', 'This application is waiting in line. It starts by itself when one before it is done.')
-                : conversation.run.state === 'done' ? t('这个申请没有开始就停下了。', 'This application was stopped before it started.') : t('马上开始…', 'Starting…')}</p>
+                : conversation.run.state === 'done' ? (conversation.run.outcome === 'interrupted' ? t('Dayjob 关闭时这个申请还没做完。按“恢复”，助手接着申请。', 'Dayjob was closed before this application was done. Press Resume and the assistant goes on with it.')
+                  : t('这个申请没有开始就停下了。', 'This application was stopped before it started.')) : t('马上开始…', 'Starting…')}</p>
             </div>
           ) : (
             <div className="asst-empty">
@@ -505,6 +506,8 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
             <button type="button" className="asst-link" onClick={() => compact()}>{t('现在压缩', 'Compact now')}</button>
           </p>
         ) : null}
+        {/* 一键恢复: the application this conversation is, as the list has it now, when it is unfinished. */}
+        {conversation?.id && !busy ? <ResumeLine run={runs.find(item => item.id === conversation.id)} /> : null}
         {info?.browser ? <ApplySwitch mode={info.settings.apply} /> : null}
         <form className="asst-compose" onSubmit={event => { event.preventDefault(); send(); }}>
           <textarea ref={field} rows={1} value={draft} maxLength={8000} disabled={queued} placeholder={queued ? t('轮到这个申请后才能说话', 'You can write once this application has started') : t('问点什么，或让它帮你做', 'Ask something, or hand it a job')} title={t('输入 /compact 可以压缩上文', 'Type /compact to compact the conversation')} aria-label={t('给助手的消息', 'Message to the assistant')}

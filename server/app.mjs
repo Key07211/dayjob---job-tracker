@@ -674,7 +674,7 @@ export async function createApp(options = {}) {
   }
 
   // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
-  const assistant = createAssistant({ schedules: () => schedules, checkOne: posting => tracker.checkOne(posting), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
+  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
     companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },

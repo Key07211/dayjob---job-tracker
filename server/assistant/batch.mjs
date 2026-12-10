@@ -1,6 +1,7 @@
 import { BATCH_LIMITS } from '../jobs/schedule-rules.mjs';
 import { batchCandidates, companyKey, siteOf } from '../jobs/batch-pick.mjs';
 import { scrub } from './feedback.mjs';
+import { runStatus } from './run-status.mjs';
 
 // 定时投递 (apply_batch): a schedule's run that applies to postings Dayjob picks with no model (batch-pick.mjs),
 // each one an ordinary application of the list (index.mjs startApplication: its own conversation and tab, the
@@ -21,7 +22,7 @@ import { scrub } from './feedback.mjs';
 // - Each try is a row in batch_tries; the user is told once, when the run ends.
 //
 // applications (index.mjs): start(postingId, batch) -> conversation id; info(id) -> { state, outcome, reason, steps,
-// cost } or null; stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) -> unsubscribe;
+// cost } or null (gone, or taken over by the user with 恢复); stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) -> unsubscribe;
 // rest(ids) (the tabs of the ones that did not go through are put to sleep, at most keptTabs kept).
 // checkOne(posting) -> true | false | null (tracker.mjs). notify({ kind, title, body, refId }). say(key, params).
 // keepAwake() -> a function that lets go (Electron's powerSaveBlocker in the desktop app).
@@ -91,6 +92,10 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (cost) tally.cost += cost;
         if (outcome === 'submitted') tally.sent += 1;
         else if (outcome === 'unconfirmed') tally.unconfirmed += 1;
+        // 工作已不在: the job was found gone on the way (its posting is closed now), as one found closed before it started.
+        else if (outcome === 'gone') tally.closed += 1;
+        // A window that could not be drawn is no fault of the site's: no pause for it.
+        else if (outcome === 'window') tally.needsUser += 1;
         else if (outcome === 'needs-user') {
           tally.needsUser += 1;
           const count = (siteNeeds.get(item.site) || 0) + 1;
@@ -178,7 +183,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       try { letGo(); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     }
     // The tabs of the ones that did not go through stay for the user, asleep (those that ended in the run already are).
-    const left = [...mine.keys()].filter(id => !mine.get(id).rested && !SENT.includes(applications.info(id)?.outcome));
+    // One the user took over (info: null) is theirs, and its tabs with it.
+    const left = [...mine.keys()].filter(id => { const info = applications.info(id); return info && !mine.get(id).rested && !SENT.includes(info.outcome); });
     try { if (left.length) applications.rest(left); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     const cost = Math.round(tally.cost * 100) / 100;
     const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
@@ -196,6 +202,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     const rows = q(`SELECT t.*, p.title, p.company FROM batch_tries t LEFT JOIN postings p ON p.id = t.posting_id
       WHERE t.schedule_id = ? ${runId !== null ? 'AND t.run_id = ?' : ''} ORDER BY t.id DESC LIMIT ?`).all(...[scheduleId, ...(runId !== null ? [runId] : []), limit]);
     return rows.map(row => ({ id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
+      // status (run-status.mjs): one found closed before it started is gone too.
+      status: row.outcome === 'closed' ? 'gone' : row.outcome ? runStatus({ state: 'done', outcome: row.outcome }) : 'working',
       site: row.site, outcome: row.outcome, reason: row.reason, steps: row.steps, cost: row.cost, startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at) }));
   }
   // The user lets a batch try that posting again (the button on a run's list).

@@ -2320,6 +2320,31 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       return { pressed: true };
     },
 
+    // 工作已不在 (server/assistant/gone.mjs): what the top of the page says (its headings, alerts and status lines, and
+    // the main text up to where the description begins, at most 1500 characters of it), whether an enabled control on
+    // it applies, and whether it asks for a password. Never the description below: it may say anything.
+    headline() {
+      const main = document.querySelector('main, [role="main"], article') || document.body;
+      const lines = [];
+      for (const node of document.querySelectorAll('h1, h2, h3, [role="alert"], [role="status"], [aria-live="assertive"], [aria-live="polite"]')) {
+        if (lines.length >= 30) break;
+        if (!shown(node)) continue;
+        const text = clean(node.innerText, 300);
+        if (text && !lines.includes(text)) lines.push(text);
+      }
+      let top = String(main?.innerText || '').slice(0, 1500);
+      const description = /(^|\n)\s*(job description|description|about (the|this) (job|role|position)|responsibilities|what you('ll| will) do|职位描述|岗位职责|工作职责|职位详情)\s*(\n|$)/i.exec(top);
+      if (description) top = top.slice(0, description.index);
+      const APPLY = /\bapply\b|申请|投递/i;
+      const NOT_APPLY = /\bapplied\b|how to apply|\bclosed\b|已关闭|已截止|已申请|已投递/i;
+      const applyOpen = [...document.querySelectorAll('button, a[href], [role="button"], input[type="submit"], input[type="button"]')].slice(0, 2000).some(element => {
+        const label = clean(name(element), 80);
+        return Boolean(label) && APPLY.test(label) && !NOT_APPLY.test(label) && !element.disabled && element.getAttribute('aria-disabled') !== 'true' && shown(element);
+      });
+      const gate = [...document.querySelectorAll('input[type="password"]')].some(shown);
+      return { headline: [...lines, top].join('\n').slice(0, 6000), applyOpen, gate };
+    },
+
     // What the "Add to Dayjob" button saves.
     extract() {
       const job = jobPosting();

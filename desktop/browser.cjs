@@ -113,7 +113,7 @@ const CHOICE_KEYS = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space',
 const GOES_ON = /\b(next|continue|proceed|forward|apply|review|submit|send|finish)\b|下一步|下一页|继续|申请|提交|发送/i;
 // An application's action that needs the page drawn, while the Dayjob window is minimized or hidden and could not be
 // brought back (see drawn): the run ends there, whoever started it, with no further step spent on it.
-const UNDRAWN = 'The Dayjob window is minimized or hidden and could not be brought back, so the page has no size and cannot be worked on. Stop here and report needs-user.';
+const UNDRAWN = 'The Dayjob window is minimized or hidden and could not be brought back, so the page has no size and cannot be worked on. Dayjob ends this application here.';
 const UNDRAWN_WHY = 'Dayjob 的窗口没有显示，页面无法操作 / The Dayjob window is not shown, so the page cannot be worked on';
 // The actions that work without the page drawn: they read lists, wait on mail or only load a page.
 const UNDRAWN_OK = new Set(['tabs', 'jobs', 'handshake', 'resetwait', 'open', 'navigate']);
@@ -1195,7 +1195,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     secure(contents);
     for (const name of ['did-start-loading', 'did-stop-loading', 'page-title-updated', 'did-navigate-in-page', 'render-process-gone']) contents.on(name, broadcast);
     // A new document starts a fresh isolated world, so refs read before it are gone.
-    contents.on('did-navigate', (_event, address) => { tab.documents += 1; fit(tab); remember(tab, address); broadcast(); });
+    // status: what the server answered for the page now in the tab (工作已不在: a 404 or 410 there is a sign).
+    contents.on('did-navigate', (_event, address, code) => { tab.documents += 1; tab.status = Number(code) || 0; fit(tab); remember(tab, address); broadcast(); });
     // Once more when the page is there: the factor Chromium keeps for a site is put back as the page goes to it.
     contents.on('dom-ready', () => fit(tab));
     contents.on('did-navigate-in-page', (_event, address, isMainFrame) => { if (isMainFrame) remember(tab, address); });
@@ -1423,15 +1424,46 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   // An application's reply is over (close: it was sent and recorded, so its tabs can go, unless one is on show), or
   // its conversation is gone (forgotten). The tabs of one that did not go through stay for the user to carry on in.
-  function endRun(key, { close = false, forgotten = false } = {}) {
+  // all: 工作已不在, the job is gone, so every tab of it goes, the one on show too (the next one takes its place).
+  function endRun(key, { close = false, forgotten = false, all = false } = {}) {
     const run = runs.get(String(key));
     if (!run) return;
     run.busy = false;
     for (const item of approvals.values()) if (item.run === run.key) item.resolve(false);
-    if (close) for (const tab of run.tabs.filter(tab => tabs.includes(tab) && tab !== active)) closeTab(tab.id);
+    if (close || all) for (const tab of run.tabs.filter(tab => tabs.includes(tab) && (all || tab !== active))) closeTab(tab.id);
+    if (all) { runs.delete(run.key); layout(); broadcast(); return; }
     if (close || forgotten || !tabOf(run)) runs.delete(run.key);
     layout();
     broadcast();
+  }
+  // 工作已不在 (server/assistant/gone.mjs): what each open tab of an application shows, for Dayjob to see for itself
+  // whether the job is gone. Nothing is changed on the pages; a tab put to sleep is not woken.
+  async function runPages(key) {
+    const run = runs.get(String(key));
+    const facts = [];
+    for (const tab of run?.tabs || []) {
+      if (!tabs.includes(tab) || tab.asleep || facts.some(fact => fact.id === tab.id)) continue;
+      facts.push(await pageFacts(tab));
+    }
+    return facts;
+  }
+  // One tab's facts for gone.mjs: read is false when the page could not be read (then it is no sign).
+  async function pageFacts(tab) {
+    const contents = tab.view.webContents;
+    const fact = { id: tab.id, url: contents.getURL(), status: tab.status || 0, trail: tab.trail.slice(), title: String(contents.getTitle() || '').slice(0, 300), loading: contents.isLoading(), read: false };
+    fact.human = contents.mainFrame.framesInSubtree.some(frame => !frame.detached && HUMAN_FRAMES.some(([address]) => address.test(frame.url)));
+    if (/^https?:/i.test(fact.url) && !fact.loading) {
+      const read = await page(tab, 'headline').catch(() => null);
+      if (read) Object.assign(fact, { read: true, headline: String(read.headline || ''), applyOpen: Boolean(read.applyOpen), gate: Boolean(read.gate) });
+      if (humanWords(fact.headline) || humanWords(fact.title)) fact.human = true;
+    }
+    return fact;
+  }
+  // The address the application's tab is on now ('' when it has none), for taking it up again after a restart.
+  function runAddress(key) {
+    const run = runs.get(String(key));
+    const tab = run ? tabOf(run) : null;
+    return tab ? (tab.asleep ? tab.asleep.url : tab.view.webContents.getURL()) : '';
   }
   // 定时投递: the tabs of a batch's applications that did not go through, put to sleep as each ends (the page
   // is let go of; its address and title stay, and it loads again when shown or used), and at most `keep` such tabs
@@ -1504,7 +1536,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         await delay(50);
       }
     }
-    if (hidden() || !(height > 0)) throw Object.assign(new BrowserError(409, UNDRAWN), { ends: 'needs-user', why: UNDRAWN_WHY, always: true });
+    if (hidden() || !(height > 0)) throw Object.assign(new BrowserError(409, UNDRAWN), { ends: 'window', why: UNDRAWN_WHY, always: true });
   }
   // Shows the browser (without taking focus) so the user sees what Claude does. An application in a tab of its own
   // does not: the user started it and went on with something else, and looks in when they want to. Nor does a
@@ -2864,12 +2896,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       } else { halt(); tab.asleep = null; loading = tab.view.webContents.loadURL(target); }
       engage(tab);
       remember(tab, target);
+      // 工作已不在: the status is told only for a page this open loaded, never one the tab had before.
+      const documents = tab.documents;
       const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
       if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) {
         fail(502, `The page did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || outcome.message}).`);
       }
       await settle(tab);
-      return { page: info(tab), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
+      const status = tab.documents !== documents && tab.status >= 400 ? tab.status : 0;
+      // A page that answered 404 or 410: what it shows (a way to apply, a sign-in, a person check), for gone.mjs.
+      let facts = null;
+      if (status === 404 || status === 410) {
+        const fact = await pageFacts(tab).catch(() => null);
+        if (fact?.read) facts = { applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline.slice(0, 1500) };
+      }
+      return { page: info(tab), ...(status ? { status } : {}), ...(facts ? { facts } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
     },
     async read({ query, maxChars }, context) {
       const tab = mine(context);
@@ -4403,7 +4444,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { setBringBack: value => { bringBack = Boolean(value); }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
+  return { setBringBack: value => { bringBack = Boolean(value); }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, runPages, runAddress, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack, setFormRecords,
     // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.
     formRecordTimes: () => Object.fromEntries(Object.entries(recordTimes).map(([kind, list]) => [kind, list.slice()])), flushFormRecords: () => recorder?.flush(),

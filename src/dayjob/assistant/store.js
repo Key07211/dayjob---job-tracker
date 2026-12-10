@@ -260,6 +260,17 @@ export const assistant = {
     try { await api(`/api/assistant/conversations/${id}/stop`, { method: 'POST' }); } catch (failure) { set({ failure: failure.message }); }
     void assistant.refreshRuns();
   },
+  // 一键恢复: an unfinished application is taken up again where it stood (it waits its turn like any other); all of
+  // them at once. 撤销 on one whose job was found gone: the posting is open again.
+  async resumeRun(id) {
+    try { takeRuns((await api(`/api/assistant/runs/${id}/resume`, { method: 'POST' })).runs); } catch (failure) { set({ failure: failure.message }); void assistant.refreshRuns(); }
+  },
+  async resumeAll() {
+    try { takeRuns((await api('/api/assistant/runs/resume', { method: 'POST' })).runs); } catch (failure) { set({ failure: failure.message }); }
+  },
+  async reopenRun(id) {
+    try { takeRuns((await api(`/api/assistant/runs/${id}/reopen`, { method: 'POST' })).runs); effect({ changed: true }); } catch (failure) { set({ failure: failure.message }); }
+  },
   // Takes an application off the list. One that is at work is stopped; its conversation is forgotten unless kept.
   async dismissRun(id) {
     try {

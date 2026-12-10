@@ -374,6 +374,30 @@ const migrations = [
     read_at TEXT NOT NULL
   );
   `,
+  // 助手的状态: the applications of the assistant's list, so that they outlive a restart (assistant/run-store.mjs).
+  // Never the conversation's text: that is kept only while the user keeps the conversation.
+  `
+  CREATE TABLE assistant_runs (
+    id TEXT PRIMARY KEY,
+    posting_id TEXT NOT NULL,
+    job TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    outcome TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    stopped_at TEXT,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    ended_at TEXT,
+    schedule_id TEXT,
+    batch_id TEXT,
+    last_url TEXT,
+    steps INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    cost REAL,
+    dropped INTEGER NOT NULL DEFAULT 0,
+    resumed INTEGER NOT NULL DEFAULT 0
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

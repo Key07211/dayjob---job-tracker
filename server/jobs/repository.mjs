@@ -405,6 +405,11 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     else q('UPDATE postings SET last_checked_at = ? WHERE id = ?').run(at, id);
     return { changed: false };
   }
+  // 工作已不在 → 撤销: a posting the assistant's application closed is open again. That says nothing of the site, so
+  // when it was last found open stays as it was.
+  function reopenPosting(id) {
+    return q('UPDATE postings SET closed_at = NULL WHERE id = ? AND closed_at IS NOT NULL').run(id).changes > 0;
+  }
   function markUnseenCompanyJobsClosed(site, slug, seenIds) {
     const at = iso();
     const seen = new Set(seenIds);
@@ -854,7 +859,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     getSettings, updateSettings, saveSettings, languageChosen, getMeta, setMeta, getApiKey, addApiKey, updateApiKey, deleteApiKey,
     listSearches, getSearch, saveSearch, deleteSearch, touchSearch,
     listCompanies, addCompany, setCompanyEnabled, deleteCompany,
-    upsertPosting, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, dismissBelowScore, restoreDismissed, markChecked, markUnseenCompanyJobsClosed, purgeOldPostings,
+    upsertPosting, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, dismissBelowScore, restoreDismissed, markChecked, reopenPosting, markUnseenCompanyJobsClosed, purgeOldPostings,
     startRun, finishRun, updateRunScoring, listRuns, abandonRunningRuns,
     addResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
     saveScore, onScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,

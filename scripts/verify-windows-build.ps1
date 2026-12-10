@@ -55,7 +55,9 @@ function Invoke-SmokePart([string]$Name, [string]$Exe, [string]$Part) {
       $report.english, $report.languageSaved, $report.guide.ok, $report.update.ok,
       $(if ($report.jobspy.builtIn -and $report.jobspy.available) { "built in $($report.jobspy.version)" } else { 'missing' }), $report.closeKeepsRunning, $report.version, $report.executable, $report.folds.ok)
   } else {
-    Write-Output ("{0} {1}: ok={2} in {3} s rendererLoaded={4} browser={5} version={6}" -f $Name, $Part, $report.ok, $seconds, $report.rendererLoaded, $report.browser.ok, $report.version)
+    # The assistant part says whether this machine really minimized the window (the cloud's screen cannot).
+    $minimized = if ($Part -eq 'assistant') { " runWindowMinimized=$($report.browser.runWindowMinimized | ConvertTo-Json -Compress)" } else { '' }
+    Write-Output ("{0} {1}: ok={2} in {3} s rendererLoaded={4} browser={5} version={6}{7}" -f $Name, $Part, $report.ok, $seconds, $report.rendererLoaded, $report.browser.ok, $report.version, $minimized)
   }
   Write-TcpState "$Name $Part"
   if ($report.timings) { Write-Output "${Name} ${Part} timings (ms since the window loaded; a family's own length under its name): $($report.timings | ConvertTo-Json -Compress)" }

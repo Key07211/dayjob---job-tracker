@@ -36,6 +36,7 @@ export const COUNT = { requests: 6, timeoutMs: 8000, holdChars: 200000 };
 export const OUTCOME_WORDS = {
   submitted: ['已投递', 'Sent'], unconfirmed: ['待核实', 'Unconfirmed'], 'needs-user': ['需要你处理', 'Needs you'], stopped: ['被停止', 'Stopped'],
   error: ['出错', 'Error'], failed: ['出错', 'Error'], skipped: ['已跳过', 'Skipped'], unclear: ['未说明', 'Unclear'],
+  limit: ['到了上限', 'Limit'], window: ['窗口没显示', 'Window not shown'], interrupted: ['被关闭打断', 'Interrupted'], gone: ['工作已不在', 'Job gone'],
 };
 const ENGINE_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API' };
 
