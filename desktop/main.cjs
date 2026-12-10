@@ -1946,8 +1946,9 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       return void response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
         + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>');
     }
-    if (url.pathname === '/states/live' || url.pathname === '/states/form') {
-      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    // live404: a live job page the site serves through its not-found page (status 404, a way to apply on it).
+    if (url.pathname === '/states/live' || url.pathname === '/states/form' || url.pathname === '/states/live404') {
+      response.writeHead(url.pathname === '/states/live404' ? 404 : 200, { 'Content-Type': 'text/html; charset=utf-8' });
       return void response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Analyst · State Co</title></head><body><main><h1>State Analyst</h1>'
         + '<p>This posting closes on December 31.</p><button type="button">Apply now</button><label>Full name <input name="name"></label></main></body></html>');
     }
@@ -3887,7 +3888,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const calls = smokeWindowSeen.map(item => `${item.name}:${item.ok}`);
       const ended = over && run.outcome === 'window' && /Dayjob 的窗口没有显示/.test(run.reason) && /window is not shown/.test(run.reason)
         && calls.join(',') === 'open_application:true,browser_click:false' && /minimized or hidden/.test(smokeWindowSeen[1]?.error || '');
-      await fetch(`${origin}/api/assistant/runs/${windowConversation.id}`, { method: 'DELETE', headers: { 'X-Dayjob-Token': token } });
+      await fetch(`${origin}/api/assistant/runs/${windowConversation.id}`, { method: 'DELETE', body: '{}', headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } });
       return ended || JSON.stringify({ over, outcome: run?.outcome, reason: run?.reason, calls });
     })().catch(error => String(error.message || error));
 
@@ -4401,9 +4402,13 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         return { status: answer.status, body: await answer.json().catch(() => null) };
       };
       const stateRuns = async () => (await (await fetch(`${origin}/api/assistant/runs`)).json()).runs;
+      // Takes an application off the list (the server wants every write as JSON).
+      const dropRun = id => fetch(`${origin}/api/assistant/runs/${id}`, { method: 'DELETE', body: '{}', headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } });
+      // The applications of the steps before that are over leave the list, so that it holds only these.
+      for (const run of await stateRuns()) if (run.state === 'done') await dropRun(run.id);
       const ids = {};
       for (const [kind, page] of [['Resume', '/states/form?k=resume'], ['Closed', '/states/closed'], ['Live', '/states/live'], ['Blank', '/pop/opener'], ['Gone', '/posting/gone'],
-        ['Fail', '/states/form?k=fail'], ['AllA', '/states/form?k=a'], ['AllB', '/states/form?k=b'], ['Wait', '/states/form?k=wait']]) {
+        ['Fail', '/states/form?k=fail'], ['AllA', '/states/form?k=a'], ['AllB', '/states/form?k=b'], ['Wait', '/states/form?k=wait'], ['Live404', '/states/live404']]) {
         ids[kind] = service.repo.upsertPosting(statePosting({ site: 'manual', externalId: `smoke-state-${kind.toLowerCase()}`, title: `State ${kind} Analyst`, company: 'State Co',
           jobUrl: `${base}${page}`, description: 'A job for the state steps.' })).id;
       }
@@ -4417,13 +4422,13 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const tabsAt = words => browser.state().tabs.filter(tab => tab.url.includes(words));
 
       // Six at once (three work, three wait their turn). Closed waits until its tab is on show.
-      for (const kind of ['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail']) begin(kind);
+      for (const kind of ['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail', 'Live404']) begin(kind);
       let closedTab = null;
       await until(() => (closedTab = browser.state().runs.find(run => run.key === talks.Closed.id)?.tabId || null), 15000);
       if (closedTab) browser.command('switch', closedTab);
       const closedShown = browser.state().activeId === closedTab;
       smokeStates.open('closed');
-      const allOver = await done(['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail']);
+      const allOver = await done(['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail', 'Live404']);
       const runs = Object.fromEntries((await stateRuns()).filter(run => Object.values(ids).includes(run.postingId)).map(run => [Object.keys(ids).find(kind => ids[kind] === run.postingId), run]));
 
       steps.runGoneDrops = await (async () => {
@@ -4440,7 +4445,14 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       })().catch(error => String(error.message || error));
       // The model says gone on a page that is still open: 申请失败, the posting stays open, its tab stays.
       steps.runGoneTwoKeys = (runs.Live?.status === 'failed' && /^(助手认为岗位已不在，Dayjob 没能确认：|The assistant thinks the job is gone; Dayjob could not confirm it: )/.test(runs.Live.reason)
-        && service.repo.getPosting(ids.Live).closedAt === null && tabsAt('/states/live').length === 1) || JSON.stringify({ live: runs.Live, tabs: browser.state().tabs.map(tab => tab.url) });
+        && service.repo.getPosting(ids.Live).closedAt === null && browser.state().tabs.filter(tab => tab.url.endsWith('/states/live')).length === 1) || JSON.stringify({ live: runs.Live, tabs: browser.state().tabs.map(tab => tab.url) });
+      // A live page behind a 404 (an enabled way to apply on it): no sign at open, the model goes on, nothing dropped.
+      steps.runLive404NotGone = (runs.Live404?.status === 'unfinished' && service.repo.getPosting(ids.Live404).closedAt === null && tabsAt('/states/live404').length === 1
+        && seenOf('Live404').some(item => item.name === 'open_application' && item.value.status === 404 && !item.value.ended) && seenOf('Live404').some(item => item.name === 'browser_read'))
+        || JSON.stringify({ live404: runs.Live404, seen: seenOf('Live404').map(item => [item.name, item.ok, item.value.status || '', item.value.ended || '']), tabs: browser.state().tabs.map(tab => tab.url) });
+      // Off the list again, so that 全部恢复 below counts only its own two.
+      await dropRun(talks.Live404.id);
+      delete talks.Live404;
       // With a window the site left empty: no sign, so no gone.
       steps.runBlankNotGone = (runs.Blank?.status === 'failed' && service.repo.getPosting(ids.Blank).closedAt === null && seenOf('Blank').some(item => item.name === 'browser_click' && /left it empty/.test(item.value.emptyTab || '')))
         || JSON.stringify({ blank: runs.Blank, seen: seenOf('Blank').map(item => [item.name, item.ok, item.value.emptyTab || item.value.error || '']) });
@@ -4473,7 +4485,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         const over = await until(() => ['AllA', 'AllB'].every(kind => talks[kind].run.resumed === 1 && talks[kind].run.state === 'done'), 15000);
         const reads = ['AllA', 'AllB'].map(kind => seenOf(kind).filter(item => item.again).map(item => item.name).join());
         return shown && over && reads.every(names => names === 'browser_read,report_application')
-          && ['AllA', 'AllB'].every(kind => talks[kind].run.outcome === 'needs-user') || JSON.stringify({ shown, over, reads });
+          && ['AllA', 'AllB'].every(kind => talks[kind].run.outcome === 'needs-user') || JSON.stringify({ shown, over, reads, top: await ui("document.querySelector('.asst-runs-top')?.textContent || ''"),
+          runs: (await stateRuns()).map(run => [run.job.slice(-16), run.status, run.outcome]) });
       })().catch(error => String(error.message || error));
 
       // The five statuses, in both languages: Wait at work, AllA and AllB unfinished, Closed and Gone gone, Live, Blank
@@ -4487,7 +4500,10 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         const shows = lang => async () => {
           const rows = JSON.parse(await rowWords());
           const statuses = new Set(rows.map(([status]) => status));
-          return ['working', 'unfinished', 'gone', 'failed', 'sent'].every(status => statuses.has(status)) && rows.every(([status, small]) => small.startsWith(want[lang][status]));
+          // An unfinished one says which after its status (AllA and AllB need the user).
+          const needs = { zh: '未完成 · 需要你处理', en: 'Unfinished · Needs you' }[lang];
+          return ['working', 'unfinished', 'gone', 'failed', 'sent'].every(status => statuses.has(status)) && rows.every(([status, small]) => small.startsWith(want[lang][status]))
+            && rows.filter(([status]) => status === 'unfinished').every(([, small]) => small.startsWith(needs));
         };
         const startLang = await ui('document.documentElement.lang');
         const first = startLang === 'en' ? 'en' : 'zh';
@@ -4527,7 +4543,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       })().catch(error => String(error.message || error));
 
       // Put back: the list emptied of these, their postings gone, the chat closed.
-      for (const conversation of Object.values(talks)) await fetch(`${origin}/api/assistant/runs/${conversation.id}`, { method: 'DELETE', headers: { 'X-Dayjob-Token': token } });
+      for (const conversation of Object.values(talks)) await dropRun(conversation.id);
       for (const id of Object.values(ids)) { try { service.repo.removePosting(id); } catch { /* gone */ } }
       await wideForm(1);
       await until(async () => !(await wideChat()), 5000);
@@ -5267,7 +5283,7 @@ const SMOKE_REQUIRED = {
     'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows',
     'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady',
     'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
-    'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runResume', 'runResumeAll',
+    'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runLive404NotGone', 'runResume', 'runResumeAll',
     'runStatesShown', 'runStatesStill',
   ],
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
@@ -5452,6 +5468,7 @@ function smokeAssistantEngines() {
           await use('open_application', { id: postingId });
           if (stateKind === 'Wait') { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
           if (stateKind === 'Closed') { await smokeStates.gate('closed'); stopped(); }
+          if (stateKind === 'Live404') await use('browser_read', {});
           if (stateKind === 'Blank') {
             const read = await use('browser_read', {});
             const ref = Array.isArray(read.elements) ? read.elements.find(item => item.name === 'empty for good')?.ref

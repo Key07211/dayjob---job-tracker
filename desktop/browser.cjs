@@ -1443,17 +1443,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const facts = [];
     for (const tab of run?.tabs || []) {
       if (!tabs.includes(tab) || tab.asleep || facts.some(fact => fact.id === tab.id)) continue;
-      const contents = tab.view.webContents;
-      const fact = { id: tab.id, url: contents.getURL(), status: tab.status || 0, trail: tab.trail.slice(), title: String(contents.getTitle() || '').slice(0, 300), loading: contents.isLoading() };
-      fact.human = contents.mainFrame.framesInSubtree.some(frame => !frame.detached && HUMAN_FRAMES.some(([address]) => address.test(frame.url)));
-      if (/^https?:/i.test(fact.url) && !fact.loading) {
-        const read = await page(tab, 'headline').catch(() => null);
-        if (read) Object.assign(fact, { headline: String(read.headline || ''), applyOpen: Boolean(read.applyOpen), gate: Boolean(read.gate) });
-        if (humanWords(fact.headline) || humanWords(fact.title)) fact.human = true;
-      }
-      facts.push(fact);
+      facts.push(await pageFacts(tab));
     }
     return facts;
+  }
+  // One tab's facts for gone.mjs: read is false when the page could not be read (then it is no sign).
+  async function pageFacts(tab) {
+    const contents = tab.view.webContents;
+    const fact = { id: tab.id, url: contents.getURL(), status: tab.status || 0, trail: tab.trail.slice(), title: String(contents.getTitle() || '').slice(0, 300), loading: contents.isLoading(), read: false };
+    fact.human = contents.mainFrame.framesInSubtree.some(frame => !frame.detached && HUMAN_FRAMES.some(([address]) => address.test(frame.url)));
+    if (/^https?:/i.test(fact.url) && !fact.loading) {
+      const read = await page(tab, 'headline').catch(() => null);
+      if (read) Object.assign(fact, { read: true, headline: String(read.headline || ''), applyOpen: Boolean(read.applyOpen), gate: Boolean(read.gate) });
+      if (humanWords(fact.headline) || humanWords(fact.title)) fact.human = true;
+    }
+    return fact;
   }
   // The address the application's tab is on now ('' when it has none), for taking it up again after a restart.
   function runAddress(key) {
@@ -2892,12 +2896,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       } else { halt(); tab.asleep = null; loading = tab.view.webContents.loadURL(target); }
       engage(tab);
       remember(tab, target);
+      // 工作已不在: the status is told only for a page this open loaded, never one the tab had before.
+      const documents = tab.documents;
       const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
       if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) {
         fail(502, `The page did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || outcome.message}).`);
       }
       await settle(tab);
-      return { page: info(tab), ...(tab.status >= 400 ? { status: tab.status } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
+      const status = tab.documents !== documents && tab.status >= 400 ? tab.status : 0;
+      // A page that answered 404 or 410: what it shows (a way to apply, a sign-in, a person check), for gone.mjs.
+      let facts = null;
+      if (status === 404 || status === 410) {
+        const fact = await pageFacts(tab).catch(() => null);
+        if (fact?.read) facts = { applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline.slice(0, 1500) };
+      }
+      return { page: info(tab), ...(status ? { status } : {}), ...(facts ? { facts } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
     },
     async read({ query, maxChars }, context) {
       const tab = mine(context);

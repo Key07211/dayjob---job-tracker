@@ -17,7 +17,6 @@ const GONE_WORDS = [
   /\b(is|are) no longer accepting (applications|applicants|candidates)\b/i,
   /\bno longer accepting (applications|applicants|candidates)\b/i,
   /\b(job|position|posting|role|vacancy|listing|opportunity) (is |was )?no longer (available|active|open|exists?|listed)\b/i,
-  /\bno longer (available|active|open)\b/i,
   /\b(this |the )?(job|position|posting|listing|vacancy|requisition|opportunity) (has )?expired\b/i,
   /\b(job|position|posting|page|listing|requisition|opportunity) (was )?not found\b/i,
   /\b(posting|job|listing) has been (removed|taken down|deleted|closed|filled)\b/i,
@@ -26,8 +25,12 @@ const GONE_WORDS = [
   /\bposition (has been|is) filled\b/i,
   /职位已(关闭|下线|过期|失效|删除|撤销|招满)|岗位已(关闭|下线|过期|失效|删除|撤销|招满)|已停止招聘|停止招聘|已下线|岗位不存在|职位不存在|该职位已|招聘已结束|已结束招聘|不再接受(申请|投递)/,
 ];
+// A bare "no longer available": a sign only in a short line, or in a sentence that names the job (one job, not the
+// jobs a list hides, nor a feature of the site).
+const BARE = /\bno longer (available|active|open)\b/i;
+const NAMES_JOB = /\b(job|position|posting|role|vacancy|opening|listing|opportunity|requisition)\b/i;
 // Words about a date to come: the job is open until then, so the sentence they stand in is no sign.
-const FUTURE = /\b(closes|closing|will close|will be closed|close[sd]? on|apply by|deadline|until|expires on|will expire|expiring)\b|截止|之前申请/i;
+const FUTURE = /\b(closes|closing|will close|will be closed|close[sd]? on|apply by|deadline|until|after|expires on|will expire|expiring)\b|截止|之前申请/i;
 // What a page that is no job page at all says: a sign-in, a person check, refused access.
 const NOT_A_SIGN = /\b(access denied|forbidden|too many requests|rate limit|sign in|log in|login|verify you are human|are you a robot|captcha|unauthori[sz]ed|session (has )?expired|server error|bad gateway|service unavailable)\b|请登录|访问被拒绝/i;
 
@@ -41,6 +44,8 @@ export function goneWords(text) {
       const found = pattern.exec(line);
       if (found) return found[0].trim();
     }
+    const bare = BARE.exec(line);
+    if (bare && (line.length <= 40 || NAMES_JOB.test(line))) return bare[0].trim();
   }
   return '';
 }
@@ -56,12 +61,14 @@ export function goneSign(fact) {
   if (fact.human || fact.gate) return null;
   // A page the request was sent on to for a sign-in says nothing about the job, whatever it answered.
   if (wentToSignIn(fact.requested || 'about:blank', url) || wentToSignIn('about:blank', url)) return null;
+  // A page that still shows an enabled way to apply is live, whatever it answered (some sites serve every page
+  // through their not-found page).
+  if (fact.applyOpen) return null;
   const status = Number(fact.status) || 0;
   if (status === 404 || status === 410) return { kind: 'status', why: `The job's page answered ${status}.` };
   if (status >= 400) return null;
   const headline = [fact.title, fact.headline].filter(Boolean).join('\n');
   if (NOT_A_SIGN.test(String(fact.title || ''))) return null;
-  if (fact.applyOpen) return null;
   const words = goneWords(headline);
   return words ? { kind: 'words', why: `The page says: "${words.slice(0, 120)}".` } : null;
 }

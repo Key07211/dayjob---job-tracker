@@ -123,21 +123,26 @@ test('every way an application can end has one status, with its words in both la
 
 // ---------- G1, G3: Dayjob's own sign that a job is gone ----------
 test('a headline that says the job is gone is a sign; a description that names a date, and a page that is no job page, never are', () => {
-  for (const words of ['This job is no longer available', 'No longer accepting applications', 'This position has been filled.', 'Job not found', 'The posting has been removed',
+  for (const words of ['This job is no longer available', 'No longer accepting applications', 'Oops! No longer available', 'Sorry, this opportunity is no longer open', 'This position has been filled.', 'Job not found', 'The posting has been removed',
     'This job has expired', 'Sorry, this job is closed.', 'Applications are now closed', '职位已关闭', '该岗位已停止招聘', '岗位不存在', '职位已下线']) {
     assert.ok(goneWords(words), words);
   }
   for (const words of ['Applications close on January 5', 'Apply by Dec 20, 2026', 'This posting closes on 12/31; the role is not closed yet', 'Deadline: the position will be closed when filled',
-    'We are hiring a Data Analyst', 'Write reports no longer than two pages', 'Open until filled', '申请截止：12月20日之前申请', '']) {
+    'We are hiring a Data Analyst', 'Write reports no longer than two pages', 'Open until filled', '申请截止：12月20日之前申请', '',
+    // A bare "no longer available" not about the job, and a date to come with "after".
+    'This feature is no longer available in your region.', 'Jobs you saved that are no longer available are hidden.', 'Apply by December 31. Applications are closed after that date.']) {
     assert.equal(goneWords(words), '', words);
   }
   const page = { url: 'https://jobs.example.com/jobs/1', status: 200, title: 'Data Analyst', headline: 'Data Analyst\nThis job is no longer available', applyOpen: false };
   assert.equal(goneSign(page)?.kind, 'words');
   // An enabled way to apply left on the page: no sign.
   assert.equal(goneSign({ ...page, applyOpen: true }), null);
-  // 404 and 410 are signs, wherever the words are.
+  // 404 and 410 are signs, wherever the words are, unless the page still shows a way to apply (a site that serves its
+  // pages through the not-found page).
   assert.equal(goneSign({ url: page.url, status: 404 })?.kind, 'status');
-  assert.equal(goneSign({ url: page.url, status: 410, applyOpen: true })?.kind, 'status');
+  assert.equal(goneSign({ url: page.url, status: 410, applyOpen: false })?.kind, 'status');
+  assert.equal(goneSign({ url: page.url, status: 404, applyOpen: true }), null);
+  assert.equal(goneSign({ url: page.url, status: 410, applyOpen: true }), null);
   // Never a sign (G3): an empty or unloaded tab, a sign-in page, a person check, a password field, 403, 429, 5xx, access denied.
   const never = [
     { url: 'about:blank', status: 0, headline: 'This job is no longer available' },
@@ -396,12 +401,14 @@ test('the site saying closed is the second key; a sign without the model\'s word
   assert.equal(app.repo.getPosting(applied.id).closedAt, null);
 });
 
-test('a job page that answers 404 at open_application ends the application at once as gone, with no further model step; a sign-in page or 403 does not', async t => {
-  const status = new Map([['/jobs/gone404', 404], ['/jobs/gone410', 410], ['/jobs/locked', 403]]);
+test('a job page that answers 404 at open_application ends the application at once as gone, with no further model step; a sign-in page, 403, a live page or one not read does not', async t => {
+  const status = new Map([['/jobs/gone404', 404], ['/jobs/gone410', 410], ['/jobs/locked', 403], ['/jobs/live404', 404], ['/jobs/unread404', 404]]);
+  // What the browser read of a page that answered 404 or 410 (none when it could not be read).
+  const facts = { '/jobs/gone404': { applyOpen: false }, '/jobs/gone410': { applyOpen: false }, '/jobs/live404': { applyOpen: true }, '/jobs/signin': { applyOpen: false } };
   const browser = fakeBrowser({ answers: { open: input => {
     const at = new URL(input.url).pathname;
-    if (at === '/jobs/signin') return { page: { url: 'https://jobs.example.com/login?next=x', title: 'Sign in' }, status: 404 };
-    return { page: { url: input.url, title: 'Job' }, ...(status.has(at) ? { status: status.get(at) } : {}) };
+    if (at === '/jobs/signin') return { page: { url: 'https://jobs.example.com/login?next=x', title: 'Sign in' }, status: 404, facts: facts[at] };
+    return { page: { url: input.url, title: 'Job' }, ...(status.has(at) ? { status: status.get(at) } : {}), ...(facts[at] ? { facts: facts[at] } : {}) };
   } } });
   const { app, add, apply, runOf, over, engine } = await start(t, { browser, site: 200 });
   engine.plan = ({ text }) => {
@@ -419,13 +426,18 @@ test('a job page that answers 404 at open_application ends the application at on
     assert.ok(app.repo.getPosting(job.id).closedAt, key);
     assert.ok(!engine.results.some(item => item.conversation === run.id && item.tool === 'browser_read'), key);
   }
-  for (const key of ['signin', 'locked']) {
+  for (const key of ['signin', 'locked', 'live404', 'unread404']) {
     const job = add(key);
     await apply(job);
     await over(job);
-    assert.equal((await runOf(job)).status, 'failed', key);
+    const run = await runOf(job);
+    assert.equal(run.status, 'failed', key);
     assert.equal(app.repo.getPosting(job.id).closedAt, null, key);
+    // The model went on past the open.
+    assert.ok(engine.results.some(item => item.conversation === run.id && item.tool === 'browser_read'), key);
   }
+  // What the page shows is Dayjob's own business: the model is not handed it.
+  assert.ok(!engine.results.some(item => item.tool === 'open_application' && "facts" in item.value));
 });
 
 // ---------- the schedule's rows ----------
@@ -440,4 +452,17 @@ test('a schedule counts an application found gone as closed, and its rows carry 
   assert.deepEqual(app.assistant.batches.tries('s1').map(item => item.status), ['working', 'unfinished', 'gone', 'gone']);
   const source = fs.readFileSync(new URL('../server/assistant/batch.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(source, /else if \(outcome === 'gone'\) tally\.closed \+= 1;/);
+});
+
+// ---------- K3: the refusals of 恢复 and 撤销 in a Chinese window ----------
+test('every refusal of resume and undo has its Chinese words', () => {
+  const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const text = fs.readFileSync(new URL('../src/dayjob/server-text.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = index.indexOf('const RESUME_REFUSED');
+  const end = index.indexOf('function resumeAll');
+  const block = index.slice(start, end) + index.slice(index.indexOf('function reopenGone'), index.indexOf('// ---------- 一键恢复'));
+  const refused = block.slice(0, block.indexOf('};'));
+  const said = [...refused.matchAll(/: '([^']*)'/g), ...block.matchAll(/HttpError\(\d+, (?:RESUME_REFUSED\[status\] \|\| )?'([^']*)'\)/g)].map(found => found[1]);
+  assert.ok(said.length >= 9, said.join(' | '));
+  for (const line of said) assert.ok(text.includes(`'${line}':`), line);
 });

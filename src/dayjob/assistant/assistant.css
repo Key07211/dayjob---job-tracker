@@ -289,9 +289,11 @@
 /* In the pane: the applications under way, above the conversation. */
 .asst-runs { flex: none; border-top: 1px solid var(--line); background: var(--surface); font-size: 12.5px; }
 .assistant-pane.full .asst-main > .asst-runs { margin: 0 12px 8px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.asst-runs-top { display: flex; align-items: center; gap: 6px; padding-right: 8px; }
-.asst-runs-top .run-resume-all { flex: none; height: 24px; padding: 0 9px; font-size: 12px; gap: 4px; }
-.asst-runs-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 12px 7px 10px; text-align: left; color: var(--text); }
+/* The title never wraps; where the head and 全部恢复 do not both fit, 全部恢复 goes under the head. */
+.asst-runs-top { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; padding-right: 8px; }
+.asst-runs-top .run-resume-all { flex: none; height: 24px; margin: 0 0 4px auto; padding: 0 9px; font-size: 12px; gap: 4px; }
+.asst-runs-head { flex: 1 1 18em; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 7px 12px 7px 10px; text-align: left; color: var(--text); }
+.asst-runs-head strong { flex: none; white-space: nowrap; }
 .asst-runs-head svg { flex: none; color: var(--muted); transition: transform 156ms; }
 .asst-runs-head.open svg { transform: rotate(90deg); }
 .asst-runs-head small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }

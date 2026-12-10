@@ -672,7 +672,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const outcome = await inBrowser('open', browserInput('open', { url }), context);
         // 工作已不在: the job's own page answered 404 or 410 (and was no sign-in page): an application of its own ends
         // here, with no further model step, and Dayjob closes the posting (index.mjs).
-        const gone = goneSign({ url: outcome.page?.url, status: outcome.status, requested: url })?.kind === 'status' ? `The job's page answered ${outcome.status}.` : '';
+        // Only on a page that could be read: one that still shows a way to apply is no sign, whatever it answered.
+        const gone = outcome.facts && goneSign({ url: outcome.page?.url, status: outcome.status, requested: url, ...outcome.facts })?.kind === 'status' ? `The job's page answered ${outcome.status}.` : '';
+        delete outcome.facts;
         if (gone && context?.endsWith) context.endsWith('gone', gone);
         const resume = posting.resumeId ? repo.listResumes().find(item => item.id === posting.resumeId) : null;
         if (context?.memo) context.memo.posting = { id: posting.id, resumeId: posting.resumeId || null };

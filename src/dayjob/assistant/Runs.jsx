@@ -39,8 +39,15 @@ export const RUN_STATUS = { ...STATUS_WORDS, ...PHASES };
 const OUTCOMES = { unconfirmed: ['助手说已提交，但没有看到确认页（待核实）', 'It says it was sent, but no confirmation page was seen (to check)'], 'needs-user': ['需要你来处理', 'It needs you'], failed: ['失败了', 'It failed'], skipped: ['跳过了', 'Skipped'],
   stopped: ['你停止了它', 'You stopped it'], error: ['助手出错了', 'The assistant ran into an error'], unclear: ['没有投出去', 'It was not sent'], limit: ['到了上限', 'It reached its limit'],
   window: ['Dayjob 的窗口没有显示', 'The Dayjob window was not shown'], interrupted: ['Dayjob 关闭时还没做完', 'Dayjob was closed before it finished'], gone: ['岗位已关闭或撤下', 'The job is closed or removed'] };
-// The reason, as the title of what shows the status: how it ended, and why.
-const whyOf = (run, t) => (run.state === 'done' && run.outcome !== 'submitted' ? [t(...(OUTCOMES[run.outcome] || OUTCOMES.unclear)), run.reason].filter(Boolean).join(t('：', ': ')) : '');
+// The reason, as the title of what shows the status: how it ended, and why. Dayjob's own reasons of interrupted and
+// window only say the outcome again, so those show the outcome's words alone.
+const OWN_WORDS = new Set(['interrupted', 'window']);
+const whyOf = (run, t) => (run.state === 'done' && run.outcome !== 'submitted'
+  ? [t(...(OUTCOMES[run.outcome] || OUTCOMES.unclear)), OWN_WORDS.has(run.outcome) ? '' : run.reason].filter(Boolean).join(t('：', ': ')) : '');
+// Which unfinished (or skipped) it is, after the status in a row's small print, as the schedule's rows say it.
+const SHORT = { unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你处理', 'Needs you'], stopped: ['已停止', 'Stopped'], interrupted: ['被关闭打断', 'Interrupted'],
+  window: ['窗口没显示', 'Window not shown'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], unclear: ['没投出去', 'Not sent'], skipped: ['已跳过', 'Skipped'] };
+const shortOf = (run, status) => (run.state === 'done' && (status === 'unfinished' || (status === 'failed' && run.outcome === 'skipped')) ? SHORT[run.outcome] || SHORT.unclear : null);
 const StatusIcon = ({ look, size = 13 }) => (look === 'queued' ? <Hourglass size={size} /> : look === 'working' ? <i className="asst-dots" aria-hidden="true"><b /><b /><b /></i>
   : look === 'asking' || look === 'unfinished' ? <ShieldAlert size={size} /> : look === 'sent' ? <CircleCheck size={size} /> : look === 'gone' ? <CircleSlash size={size} /> : <TriangleAlert size={size} />);
 
@@ -155,7 +162,8 @@ export function RunsStrip({ approvals = [], currentId = null }) {
           {looks.map(({ run, status, look, words }) => {
             const used = run.steps ? t(`${run.steps} 步 · ${compact(run.tokens)}`, `${run.steps} ${run.steps === 1 ? 'step' : 'steps'} · ${compact(run.tokens)}`) + (dollars(run.cost) ? ` · ${dollars(run.cost)}` : '') : '';
             const over = run.state === 'done';
-            const small = status === 'working' ? `${t(...STATUS_WORDS.working)} · ${t(...words)}` : t(...words);
+            const short = shortOf(run, status);
+            const small = status === 'working' ? `${t(...STATUS_WORDS.working)} · ${t(...words)}` : short ? `${t(...words)} · ${t(...short)}` : t(...words);
             return (
               <li key={run.id} className={`${look}${run.id === currentId ? ' current' : ''}`} data-status={status}>
                 <button type="button" className="asst-run-open" onClick={() => assistant.openRun(run.id)} title={whyOf(run, t) || run.job}>
