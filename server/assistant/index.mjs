@@ -386,7 +386,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ...(conversation.task ? { scheduled: true, waitMs: TASK_ASK_MS, unanswered: () => endTask(conversation, 'needs-you') } : {}),
       // 定时投递: given here, from the run Dayjob started, and from nothing a request or the model says.
       // home: the host of the job's link, the one address the model may open before a click has led elsewhere.
-      ...(conversation.run?.batch ? { batch: { signUp: conversation.run.batch.signUp === true, postingId: conversation.run.postingId, home: batchHome(conversation.run.postingId) }, endsWith: (outcome, why) => endBatchRun(conversation, outcome, why) } : {}),
+      ...(conversation.run?.batch ? { batch: { signUp: conversation.run.batch.signUp === true, postingId: conversation.run.postingId, home: batchHome(conversation.run.postingId) } } : {}),
+      ...(conversation.run ? { endsWith: (outcome, why) => endRun(conversation, outcome, why) } : {}),
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : '') } };
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
@@ -661,7 +662,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const controller = new AbortController();
     conversation.flight = controller;
     // 定时投递: an application a schedule sends stops at its limit of minutes.
-    const timer = conversation.run.batch ? setTimeout(() => endBatchRun(conversation, 'limit', BATCH_ENDS.minutes), BATCH_LIMITS.minutes * 60e3) : null;
+    const timer = conversation.run.batch ? setTimeout(() => endRun(conversation, 'limit', BATCH_ENDS.minutes), BATCH_LIMITS.minutes * 60e3) : null;
     timer?.unref?.();
     reply(conversation, conversation.run.text, event => cast(conversation, event), controller).catch(error => {
       log(`[dayjob] assistant: ${error.stack || error.message}`);
@@ -672,11 +673,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ended(conversation);
     }).finally(() => clearTimeout(timer));
   }
-  // 定时投递: Dayjob ends an application a schedule sends (outcome: 'needs-user' or 'limit'), saying why. The first
-  // reason given is the one kept; one that is over already is left as it ended.
-  function endBatchRun(conversation, outcome, reason) {
+  // Dayjob ends an application (outcome: 'needs-user' or 'limit'), saying why: one a schedule sends on what is the
+  // user's alone or a limit, any one on a window that cannot be drawn. The first reason given is the one kept; one
+  // that is over already is left as it ended. It holds for the reply under way only (see outcomeOf).
+  function endRun(conversation, outcome, reason) {
     const run = conversation.run;
-    if (!run?.batch || run.forced || run.state === 'done') return;
+    if (!run || run.forced || run.state === 'done') return;
     run.forced = { outcome, reason: scrub(String(reason || ''), 200) };
     conversation.flight?.abort();
   }
@@ -776,7 +778,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     feedback.add({ at: now(), job: run?.job || (posting ? jobName(posting) : ''), site, outcome, stoppedAt: report?.stoppedAt || APPLY_STEPS[reached] || null, reason, problems: report?.problems || [], failures: failed,
       engine: engineId, model: turn.model || turn.steps.at(-1)?.model || null, durationMs: Date.now() - started, steps: turn.steps, again: Boolean(memo.entries?.has(key)), cleared, view: browserView() });
     memo.entries = (memo.entries || new Set()).add(key);
-    if (run) Object.assign(run, { outcome, reason: scrub(reason, 200) });
+    if (run) Object.assign(run, { outcome, reason: scrub(reason, 200), forced: null });
     // The bill is beside the point of how the application went: it never takes the outcome with it.
     try { billFor(conversation, turn, { engineId, outcome, posting, site, held, job: run?.job || '' }); } catch (error) { log(`[dayjob] assistant: could not write the token bill: ${error.message}`); }
     return outcome;
@@ -839,8 +841,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       emit({ type: 'step', step });
       // 定时投递: an application a schedule sends stops at its limit of steps (the main model's) or of cost (every step's).
       if (run?.batch) {
-        if (turn.steps.filter(item => !item.kind).length >= BATCH_LIMITS.steps) endBatchRun(conversation, 'limit', BATCH_ENDS.steps);
-        else if (typeof run.used.cost === 'number' && run.used.cost >= BATCH_LIMITS.cost) endBatchRun(conversation, 'limit', BATCH_ENDS.cost);
+        if (turn.steps.filter(item => !item.kind).length >= BATCH_LIMITS.steps) endRun(conversation, 'limit', BATCH_ENDS.steps);
+        else if (typeof run.used.cost === 'number' && run.used.cost >= BATCH_LIMITS.cost) endRun(conversation, 'limit', BATCH_ENDS.cost);
       }
       // 定时任务: it stops at its limit of steps or of cost.
       if (conversation.task) {

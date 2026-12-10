@@ -386,7 +386,7 @@ async function createWindow() {
     // And a stand-in for Handshake, whose job pages are read in a way of their own.
     // 用 Google 注册: the smoke's stand-in for Google's sign-in pages counts as Google there alone, and its
     // mailboxes are known without asking any server.
-    ...(smoke ? { sendingMs: 6000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'], googleHosts: ['accounts.google.com', 'accounts-google.localhost'],
+    ...(smoke ? { sendingMs: 6000, newTabMs: 3000, handshakeHosts: ['joinhandshake.com', 'handshake.localhost'], googleHosts: ['accounts.google.com', 'accounts-google.localhost'],
       localLinks: true, linkFetch: smokeLinkFetch,
       googleMail: createGoogleMail({ resolveMx: async domain => (domain === 'school.edu' ? [{ exchange: 'aspmx.l.google.com' }] : []) }) } : {}),
     onApproval: request => desktopNotification(text().approval(request)), devTools: !app.isPackaged });
@@ -1421,6 +1421,36 @@ const DIALOG_JOB_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf
 <script>document.getElementById('apply').onclick = () => { document.getElementById('box').hidden = false; };
 document.getElementById('send').onclick = () => setTimeout(() => { document.getElementById('done').hidden = false; }, 400);</script></body></html>`;
 
+// 页面自己开的标签页: windows a page opens. One opened empty and sent somewhere after a fetch (as Handshake's "Apply
+// externally" does on the first press), a form sent with POST into a new tab, a window opened at its address and a
+// link with target _blank (as before), one opened empty and never sent anywhere, one written into, and ones sent
+// where a tab may not go (Dayjob's own address, a file). app: Dayjob's own origin.
+const POP_PAGE = app => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Opener · Pop Co</title></head><body><h1>Pop Co openings</h1>
+<p><button id="late" type="button">blank then go</button> <button id="direct" type="button">direct window</button> <a id="anchor" href="/pop/target?via=anchor" target="_blank">anchor link</a></p>
+<form method="post" action="/pop/posted" target="_blank"><input type="hidden" name="a" value="1"><input type="hidden" name="b" value="two"><button type="submit">post into tab</button></form>
+<p><button id="never" type="button">empty for good</button> <button id="written" type="button">written into</button> <button id="own" type="button">to Dayjob</button> <button id="file" type="button">to a file</button></p>
+<script>window.log = [];
+const later = (w, to) => fetch('/pop/slow').then(() => { try { w.location.href = to; } catch (error) { log.push(error.message); } });
+document.getElementById('late').onclick = () => { const w = window.open('about:blank'); log.push(w ? 'handle' : 'null'); later(w, '/pop/target?via=late'); };
+document.getElementById('direct').onclick = () => { window.open('/pop/target?via=direct'); };
+document.getElementById('never').onclick = () => { window.open('about:blank'); };
+document.getElementById('written').onclick = () => { const w = window.open(''); w.document.write('<title>Written · Pop Co</title><p>Written words, as they stand.</p>'); w.document.close(); };
+document.getElementById('own').onclick = () => { later(window.open('about:blank'), ${JSON.stringify(`${app}/`)}); };
+document.getElementById('file').onclick = () => { later(window.open('about:blank'), 'file:///etc/hostname'); };</script></body></html>`;
+const POP_TARGET_PAGE = via => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Target ${via} · Pop Co</title></head><body><h1>Target words</h1><p id="o"></p>
+<script>document.getElementById('o').textContent = 'opener=' + (window.opener ? 'yes' : 'no');</script></body></html>`;
+// A job page Dayjob holds a posting for, whose way out to the employer's site opens a tab and then says, for its own
+// click-through, that the application went through (as Handshake does); "Apply" opens the employer's page directly.
+const WAY_OUT_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Data Intern | Wayout Co</title></head>
+<body><h1>Data Intern</h1><p>Wayout Co · Remote</p><button id="out" type="button">Apply externally</button> <button id="go" type="button">Apply</button>
+<div id="done" role="dialog" hidden><h2>Application submitted!</h2><p>Did you apply?</p></div>
+<script>const done = () => setTimeout(() => { document.getElementById('done').hidden = false; }, 400);
+document.getElementById('out').onclick = () => { const w = window.open('about:blank'); fetch('/pop/slow').then(() => { w.location.href = '/pop/employer'; }); done(); };
+document.getElementById('go').onclick = () => { window.open('/pop/employer'); done(); };</script></body></html>`;
+// An application's page for the window steps: a button that counts its presses.
+const PRESS_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Window Analyst · Window Co</title></head>
+<body><h1>Window Analyst</h1><button type="button" onclick="window.presses = (window.presses || 0) + 1">Press me</button></body></html>`;
+
 // A list of jobs as a board shows it, a job whose page says a good deal about it, and one whose page puts its text
 // up after it has loaded: for Dayjob reading several jobs' own pages in one go.
 const BOARD_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Jobs · Smoke Board</title></head>
@@ -1920,6 +1950,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       request.on('data', chunk => { body += chunk; });
       request.on('end', () => {
         const form = new URLSearchParams(body);
+        if (url.pathname === '/pop/posted') return void response.end(`<!doctype html><title>Posted · Pop Co</title><p>method=POST body=${escape(body)}</p>`);
         if (url.pathname === '/portal-signin' && form.get('password') === 'Other-pass!') return void response.end(SHARED_LOGIN_PAGE);
         if (url.pathname === '/reset-signin' && form.get('password') !== resetSecret) return void response.end(RESET_LOGIN_PAGE);
         if (url.pathname === '/forgot-sent') return void response.end(`<!doctype html><title>Check your email · Reset Co</title><h1>Check your email</h1><p>We sent a link to ${escape(form.get('email'))}.</p>`);
@@ -1964,6 +1995,14 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     // 申请页面记录, PR B: a step of a fixture built again (desktop/form-replay.cjs).
     if (url.pathname.startsWith('/replay/')) return response.end(replayPages.get(url.pathname.slice('/replay/'.length)) || 'none');
     if (url.pathname === '/blank') return response.end('<!doctype html><title>Other site</title><p>Another site</p>');
+    if (url.pathname === '/pop/opener') return response.end(POP_PAGE(origin));
+    if (url.pathname === '/pop/slow') return void setTimeout(() => response.end('ok'), 700).unref();
+    if (url.pathname === '/pop/target') return response.end(POP_TARGET_PAGE(escape(url.searchParams.get('via'))));
+    // (Sent with POST, it is answered above, with what it was sent.)
+    if (url.pathname === '/pop/posted') return response.end(`<!doctype html><title>Posted · Pop Co</title><p>method=${escape(request.method)} body=</p>`);
+    if (url.pathname === '/pop/employer') return response.end('<!doctype html><title>Careers · Wayout Co</title><h1>Apply at Wayout Co</h1><label>Full name <input name="n"></label>');
+    if (url.pathname === '/pop/hs/41') return response.end(WAY_OUT_PAGE);
+    if (url.pathname === '/pop/press') return response.end(PRESS_PAGE);
     if (url.pathname === '/marked-hidden') return response.end(MARKED_HIDDEN_PAGE);
     if (url.pathname === '/widgets') return response.end(WIDGET_PAGE);
     if (url.pathname === '/workday') return response.end(WORKDAY_PAGE);
@@ -2127,6 +2166,39 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     const dialogJob = () => tracked().find(item => item.title === 'Insights Intern');
     steps.dialogRecorded = await until(() => browser.state().applied?.state === 'recorded' && browser.state().applied.title === 'Insights Intern', 9000)
       && tracked().length === 4 && dialogJob()?.company === 'Dialog Co' && service.repo.getApplication(dialogJob().id).events.at(-1).source === 'auto';
+    await browser.answerApplied(null);
+    // A way out to the employer's site is no send: Handshake's "Apply externally" opens a tab and then says
+    // "Application submitted!" for its own click-through. Pressed by the user's hand and by the assistant, and an
+    // "Apply" that opens the employer's page in a tab, nothing is recorded and the posting stays as it was.
+    steps.handshakeWayOut = await (async () => {
+      const wayAt = `${base}/pop/hs/41`;
+      const made = await (await fetch(`${origin}/api/postings`, { method: 'POST', body: JSON.stringify({ title: 'Data Intern', company: 'Wayout Co', jobUrl: wayAt }),
+        headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } })).json();
+      const count = tracked().length;
+      const wayPage = () => window.contentView.children.find(child => child.webContents?.getURL() === wayAt)?.webContents;
+      const byHand = async selector => {
+        const contents = wayPage();
+        // In the window's measure: the page is drawn at its zoom.
+      const zoom = contents.getZoomFactor();
+      const box = await contents.executeJavaScript(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`).then(at => ({ x: Math.round(at.x * zoom), y: Math.round(at.y * zoom) }));
+        contents.sendInputEvent({ type: 'mouseMove', ...box });
+        contents.sendInputEvent({ type: 'mouseDown', ...box, button: 'left', clickCount: 1 });
+        contents.sendInputEvent({ type: 'mouseUp', ...box, button: 'left', clickCount: 1 });
+      };
+      const seen = {};
+      for (const [name, press] of [['hand', () => byHand('#out')], ['assistant', async () => browser.agent('click', { ref: (await browser.agent('read', {}, byAssistant)).elements.find(item => item.name === 'Apply externally')?.ref }, byAssistant)], ['opensTab', () => byHand('#go')]]) {
+        await call('open', { url: wayAt });
+        await press();
+        const said = await until(() => wayPage()?.executeJavaScript("!document.getElementById('done').hidden"), 4000);
+        const recorded = await until(() => browser.state().applied?.title === 'Data Intern', 6500);
+        seen[name] = said && !recorded;
+        for (const tab of browser.state().tabs.filter(tab => tab.url.startsWith(`${base}/pop/employer`))) browser.command('close', tab.id);
+      }
+      const posting = made?.id ? service.repo.getPosting(made.id) : null;
+      const held = Boolean(posting) && !posting.closedAt && !service.repo.applicationForPosting(posting.id) && tracked().length === count;
+      if (posting) service.repo.removePosting(posting.id);
+      return (seen.hand && seen.assistant && seen.opensTab && held) || JSON.stringify({ seen, held });
+    })().catch(error => String(error.message || error));
     await browser.answerApplied(null);
     // Sending the same job's form again records nothing new; switched off, nothing is recorded at all.
     steps.autoTrackSwitch = browser.setAutoTrack(false).autoTrack === false && JSON.parse(fs.readFileSync(path.join(profileDir, 'browser.json'), 'utf8')).autoTrack === false
@@ -3270,6 +3342,127 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
 
     // 全部删除: every saved password goes, the vault password stays.
     steps.vaultCleared = vault.clear().count === 0 && vault.list().lock && !fs.readFileSync(path.join(profileDir, 'vault.json'), 'utf8').includes('two@example.com');
+
+    // 页面自己开的标签页: a window a page opens empty and sends somewhere a moment later, or sends a form into with
+    // POST, is the page's own window taken in as a Dayjob tab; the rest opens as before.
+    const popAt = `${base}/pop/opener`;
+    const popTabs = () => browser.state().tabs;
+    const windowsNow = () => BrowserWindow.getAllWindows().length;
+    const tabAt = start => window.contentView.children.find(child => child.webContents?.getURL().startsWith(start))?.webContents;
+    const pressByHand = async (contents, selector) => {
+      // In the window's measure: the page is drawn at its zoom.
+      const zoom = contents.getZoomFactor();
+      const box = await contents.executeJavaScript(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`).then(at => ({ x: Math.round(at.x * zoom), y: Math.round(at.y * zoom) }));
+      contents.sendInputEvent({ type: 'mouseMove', ...box });
+      contents.sendInputEvent({ type: 'mouseDown', ...box, button: 'left', clickCount: 1 });
+      contents.sendInputEvent({ type: 'mouseUp', ...box, button: 'left', clickCount: 1 });
+    };
+    const popWindows = windowsNow();
+    // Each step starts from the opener alone, so that the tab limit is never in the way but where it is the point.
+    browser.command('closeAll');
+    const tidy = async () => {
+      for (const tab of popTabs().filter(item => item.url !== popAt)) { try { browser.command('close', tab.id); } catch { /* gone */ } }
+      if (!popTabs().some(item => item.url === popAt)) await browser.agent('open', { url: popAt }, byAssistant);
+      await browser.agent('tabs', { action: 'switch', tabId: popTabs().find(tab => tab.url === popAt)?.id }, byAssistant);
+    };
+    // A click by the words on the thing, after a read as the model makes it.
+    const clickOn = async (words, context) => {
+      const ref = (await browser.agent('read', {}, context)).elements.find(item => item.name === words)?.ref;
+      return browser.agent('click', { ref }, context);
+    };
+    steps.tabBlankThenGoes = await (async () => {
+      // The assistant's click, in an application's own tab: the run stands in the new tab, which the page sent on.
+      const popRun = { by: 'assistant', run: { key: 'run-pop', own: true, job: 'Pop Co · Analyst' } };
+      await browser.agent('open', { url: popAt }, popRun);
+      const before = popTabs().length;
+      const clicked = await clickOn('blank then go', popRun);
+      const read = await browser.agent('read', {}, popRun);
+      const counts = [before, popTabs().length];
+      const byRun = clicked.page?.url === `${base}/pop/target?via=late` && clicked.page.title === 'Target late · Pop Co' && popTabs().length === before + 1
+        && /Target words/.test(JSON.stringify(read)) && /opener=yes/.test(JSON.stringify(read)) && !clicked.emptyTab;
+      browser.endRun('run-pop', { close: true });
+      // The same press by the user's own hand, in a tab of their own.
+      await browser.agent('open', { url: popAt }, byAssistant);
+      const handBefore = popTabs().length;
+      await pressByHand(tabAt(popAt), '#late');
+      const arrived = await until(() => popTabs().some(tab => tab.url === `${base}/pop/target?via=late` && !tab.loading), 6000);
+      const handText = arrived ? await tabAt(`${base}/pop/target?via=late`).executeJavaScript('document.body.innerText') : '';
+      const byHand = arrived && popTabs().length === handBefore + 1 && /opener=yes/.test(handText);
+      return (byRun && byHand && windowsNow() === popWindows) || JSON.stringify({ byRun, byHand, clicked: clicked.page, windows: windowsNow() - popWindows, tabs: counts, text: JSON.stringify(read.text || read).slice(0, 200), handText, note: clicked.note, emptyTab: clicked.emptyTab || "" });
+    })().catch(error => String(error.message || error));
+    steps.tabPostArrives = await (async () => {
+      await tidy();
+      await browser.agent('open', { url: popAt }, byAssistant);
+      const clicked = await clickOn('post into tab', handedOver);
+      const text = await tabAt(`${base}/pop/posted`)?.executeJavaScript('document.body.innerText');
+      return (clicked.page?.url === `${base}/pop/posted` && /method=POST body=a=1&b=two/.test(text || '') && windowsNow() === popWindows) || JSON.stringify({ page: clicked.page, text });
+    })().catch(error => String(error.message || error));
+    steps.tabDirectAsBefore = await (async () => {
+      await tidy();
+      await browser.agent('open', { url: popAt }, byAssistant);
+      const seen = {};
+      for (const [words, via] of [['direct window', 'direct'], ['anchor link', 'anchor']]) {
+        const before = popTabs().length;
+        const clicked = await clickOn(words, byAssistant);
+        seen[via] = clicked.page?.url === `${base}/pop/target?via=${via}` && popTabs().length === before + 1;
+        await browser.agent('tabs', { action: 'switch', tabId: popTabs().find(tab => tab.url === popAt)?.id }, byAssistant);
+      }
+      return (seen.direct && seen.anchor && windowsNow() === popWindows) || JSON.stringify(seen);
+    })().catch(error => String(error.message || error));
+    steps.tabTakenInSafe = await (async () => {
+      await tidy();
+      // The window taken in is the browser's own kind of tab: its session, sandboxed, isolated, no Node, no preload.
+      await browser.agent('open', { url: popAt }, byAssistant);
+      const opener = tabAt(popAt);
+      await clickOn('blank then go', byAssistant);
+      const taken = tabAt(`${base}/pop/target?via=late`);
+      const prefs = taken?.getLastWebPreferences?.() || {};
+      const kind = Boolean(taken) && taken.session === opener.session && prefs.sandbox === true && prefs.contextIsolation === true && prefs.nodeIntegration === false && !prefs.preload;
+      // Sent to Dayjob's own address or to a file, it goes nowhere and stays empty.
+      const goesNowhere = {};
+      for (const [words, name] of [['to Dayjob', 'own'], ['to a file', 'file']]) {
+        await browser.agent('tabs', { action: 'switch', tabId: popTabs().find(tab => tab.url === popAt)?.id }, byAssistant);
+        const before = popTabs().length;
+        const clicked = await clickOn(words, byAssistant);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        const fresh = popTabs().at(-1);
+        goesNowhere[name] = popTabs().length === before + 1 && ['', 'about:blank'].includes(fresh.url) && Boolean(clicked.emptyTab);
+        browser.command('close', fresh.id);
+      }
+      // With the tab limit reached, the page's window is refused and nothing breaks.
+      await browser.agent('tabs', { action: 'switch', tabId: popTabs().find(tab => tab.url === popAt)?.id }, byAssistant);
+      const filler = [];
+      while (popTabs().length < 12) filler.push(browser.show(`${base}/blank?fill=${filler.length}`).id);
+      const full = popTabs().length;
+      // Each a page of its own: a view made after a window was taken in is not given that window again.
+      const ownPages = await until(() => popTabs().filter(tab => tab.url.includes('/blank?fill=')).length === filler.length, 5000)
+        && new Set(window.contentView.children.map(child => child.webContents?.id).filter(Boolean)).size === window.contentView.children.filter(child => child.webContents).length;
+      await browser.agent('tabs', { action: 'switch', tabId: popTabs().find(tab => tab.url === popAt)?.id }, byAssistant);
+      const atLimit = await clickOn('blank then go', byAssistant).then(value => value, error => ({ error: error.message }));
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      const limited = ownPages && !atLimit.error && popTabs().length === full && windowsNow() === popWindows;
+      for (const id of filler) { try { browser.command('close', id); } catch { /* gone */ } }
+      return (kind && goesNowhere.own && goesNowhere.file && limited) || JSON.stringify({ kind, prefs: { sandbox: prefs.sandbox, contextIsolation: prefs.contextIsolation, nodeIntegration: prefs.nodeIntegration, preload: Boolean(prefs.preload) }, goesNowhere, limited, ownPages, atLimit: atLimit.error || '' });
+    })().catch(error => String(error.message || error));
+    steps.tabEmptySaid = await (async () => {
+      await tidy();
+      await browser.agent('tabs', { action: 'switch', tabId: popTabs().find(tab => tab.url === popAt)?.id }, byAssistant);
+      const from = Date.now();
+      const clicked = await clickOn('empty for good', byAssistant);
+      const took = Date.now() - from;
+      return (/left it empty/.test(clicked.emptyTab || '') && /no sign that the job is gone/.test(clicked.emptyTab) && took >= 3000 && took < 8000) || JSON.stringify({ emptyTab: clicked.emptyTab || '', took });
+    })().catch(error => String(error.message || error));
+    // A page that writes into its empty window is read as it stands, without the wait.
+    steps.tabWrittenRead = await (async () => {
+      await tidy();
+      await browser.agent('tabs', { action: 'switch', tabId: popTabs().find(tab => tab.url === popAt)?.id }, byAssistant);
+      const from = Date.now();
+      const clicked = await clickOn('written into', byAssistant);
+      const took = Date.now() - from;
+      const read = await browser.agent('read', {}, byAssistant);
+      return (!clicked.emptyTab && took < 2500 && /Written words, as they stand/.test(JSON.stringify(read))) || JSON.stringify({ emptyTab: Boolean(clicked.emptyTab), took, page: read.page, text: JSON.stringify(read.text || read.error || '').slice(0, 200) });
+    })().catch(error => String(error.message || error));
+    for (const tab of popTabs().filter(item => item.url.includes('/pop/') || ['', 'about:blank'].includes(item.url))) { try { browser.command('close', tab.id); } catch { /* gone */ } }
   }
 
   // ── family: lists ── dropdowns, Workday's lists, boxed lists and what lies over a page (covers).
@@ -3647,6 +3840,44 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     steps.billWritten = billOver && billRows.length === 2 && billRows[0].startsWith('\uFEFFrun_id,started_at,') && billRows[1].includes(',Northwind Bill,Bill Analyst,')
       && billFolders.length === 1 && billFolders[0].includes('_Northwind Bill_') && ['steps.csv', 'tools.csv'].every(name => fs.existsSync(path.join(billDir, 'runs', billFolders[0], name)))
       && Boolean(billRun.turns.at(-1)?.bill);
+    // An application acts only in a window that is drawn: minimized, then hidden, the Dayjob window is brought back
+    // (without the keyboard) before the application's click, and the click lands. (A window with no window manager,
+    // as in the cloud's, may not minimize at all: runWindowMinimized says whether it did.)
+    steps.runWindowBack = await (async () => {
+      const windowRun = { by: 'assistant', run: { key: 'run-window', own: true, job: 'Window Co · Analyst' } };
+      await browser.agent('open', { url: `${base}/pop/press` }, windowRun);
+      const pressRef = (await browser.agent('read', {}, windowRun)).elements.find(item => item.name === 'Press me')?.ref;
+      const seen = {};
+      for (const [how, put] of [['minimized', () => window.minimize()], ['hidden', () => window.hide()]]) {
+        put();
+        const away = await until(() => (how === 'minimized' ? window.isMinimized() : !window.isVisible()), 1500);
+        if (how === 'minimized') steps.runWindowMinimized = away ? 'minimized' : 'did not minimize here';
+        await browser.agent('click', { ref: pressRef }, windowRun);
+        const height = await pageAt(`${base}/pop/press`).executeJavaScript('window.innerHeight');
+        seen[how] = window.isVisible() && !window.isMinimized() && height > 0;
+      }
+      const presses = await pageAt(`${base}/pop/press`).executeJavaScript('window.presses || 0');
+      browser.endRun('run-window', { close: true });
+      return (seen.minimized && seen.hidden && presses === 2) || JSON.stringify({ seen, presses });
+    })().catch(error => String(error.message || error));
+    // With the bring-back turned off, the hidden window's application ends at its first action that needs the page,
+    // as needs-user with the fixed reason, after that one tool call.
+    steps.runWindowNone = await (async () => {
+      const windowJob = service.repo.upsertPosting(billPosting({ site: 'manual', externalId: 'smoke-window', title: 'Window Analyst', company: 'Window Co', jobUrl: `${base}/pop/press`, description: 'A job for the window steps.' }));
+      browser.setBringBack(false);
+      window.hide();
+      smokeWindowSeen.splice(0);
+      const windowConversation = service.assistant.startApplication(windowJob.id).conversation;
+      const over = await until(() => windowConversation.run?.state === 'done', 15000);
+      browser.setBringBack(true);
+      window.showInactive();
+      const { run } = windowConversation;
+      const calls = smokeWindowSeen.map(item => `${item.name}:${item.ok}`);
+      const ended = over && run.outcome === 'needs-user' && /Dayjob 的窗口没有显示/.test(run.reason) && /window is not shown/.test(run.reason)
+        && calls.join(',') === 'open_application:true,browser_click:false' && /minimized or hidden/.test(smokeWindowSeen[1]?.error || '');
+      await fetch(`${origin}/api/assistant/runs/${windowConversation.id}`, { method: 'DELETE', headers: { 'X-Dayjob-Token': token } });
+      return ended || JSON.stringify({ over, outcome: run?.outcome, reason: run?.reason, calls });
+    })().catch(error => String(error.message || error));
 
     // 跑腿: the stand-in for the conversation's model writes a plan, a stand-in helper carries it out in the Dayjob
     // browser (no model anywhere), and Dayjob checks the form itself and goes on to the next page. Lists of 250:
@@ -4826,7 +5057,7 @@ const SMOKE_REQUIRED = {
     'tabsBack', 'tabWoke', 'tabsKept', 'tabsClosed', 'refusesDayjob', 'opened', 'jobPosting', 'typed', 'redrawn',
     'selected', 'askedFirst', 'submitted', 'screenshot', 'autofilled', 'autofillRepeat', 'autoSubmitted',
     'autoRecorded', 'autoRecordedShown', 'recordPdfs', 'userRecorded', 'recordByHand', 'askedWhichJob',
-    'namedRecorded', 'dialogRecorded', 'autoTrackSwitch', 'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered',
+    'namedRecorded', 'dialogRecorded', 'handshakeWayOut', 'autoTrackSwitch', 'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered',
     'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused', 'markedRead', 'markedFilled',
     'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList',
     'noSuchRow', 'typeahead', 'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint',
@@ -4853,6 +5084,7 @@ const SMOKE_REQUIRED = {
     'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
     'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',
     'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail', 'codeNotOtherCode', 'codeHintNotFirst', 'codeHintByMail',
+    'tabBlankThenGoes', 'tabPostArrives', 'tabDirectAsBefore', 'tabTakenInSafe', 'tabEmptySaid', 'tabWrittenRead',
   ],
   lists: [
     'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap',
@@ -4866,7 +5098,7 @@ const SMOKE_REQUIRED = {
     'assistantAsked', 'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman',
     'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'jobsRead', 'jobsUnread',
     'jobsTabGone', 'handshakeRead', 'handshakeListLeft', 'handshakeHardFold', 'handshakeGate', 'handshakeHere',
-    'billWritten', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'pageAtLaunch', 'pageDocks',
+    'billWritten', 'runWindowBack', 'runWindowNone', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'pageAtLaunch', 'pageDocks',
     'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows',
     'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady',
     'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
@@ -4960,6 +5192,8 @@ async function smokeFrame() {
 const smokePlanSeen = { calls: [], helper: [] };
 // 定时投递 in the smoke: each tool call of a batch's applications, by posting.
 const smokeBatchSeen = [];
+// An application whose window cannot be drawn, in the smoke: each tool call of the "Window Analyst" job.
+const smokeWindowSeen = [];
 // 技能需求 read by the model, in the smoke: a stand-in for the provider that lists the made-up postings' words (never a
 // real model). delay holds each answer back, so that a run can be stopped in the middle; a stop ends the one waiting.
 const smokeSkills = { calls: [], delay: 0 };
@@ -5024,6 +5258,21 @@ function smokeAssistantEngines() {
         return { usage: used(400, 300), model: 'claude-opus-5-5', rounds: 2 };
       }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
+      // An application whose window cannot be drawn: it opens its job and presses, and is stopped there.
+      if (postingId && /Window Analyst/.test(text)) {
+        const use = async (name, input) => {
+          const outcome = await callTool(name, input);
+          smokeWindowSeen.push({ name, ok: outcome.ok, error: outcome.ok ? '' : String(JSON.parse(outcome.content).error || '') });
+          stopped();
+        };
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+        await use('open_application', { id: postingId });
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 300) });
+        await use('browser_click', { text: 'Press me' });
+        await use('report_application', { outcome: 'needs-user', reason: 'The stand-in went on.' });
+        onText('Done.');
+        return { usage: used(600, 300), model: 'claude-opus-5-5', rounds: 2 };
+      }
       // 定时投递: an application a schedule sends. The stand-in does what a model that tries too hard would: it
       // clicks a human check, answers a question about the user that nothing stored answers, and sends a plain form.
       if (postingId && /nobody is watching it/.test(text)) {

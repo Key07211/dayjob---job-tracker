@@ -793,7 +793,7 @@ test('a batch\'s application stops at its limit of steps or of cost, and its row
   assert.ok(app.schedules.get(made.id).lastResult.cost >= BATCH_LIMITS.cost);
   // The limit of minutes is a timer on each application's flight, cleared when it ends.
   const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(index, /conversation\.run\.batch \? setTimeout\(\(\) => endBatchRun\(conversation, 'limit', BATCH_ENDS\.minutes\), BATCH_LIMITS\.minutes \* 60e3\)/);
+  assert.match(index, /conversation\.run\.batch \? setTimeout\(\(\) => endRun\(conversation, 'limit', BATCH_ENDS\.minutes\), BATCH_LIMITS\.minutes \* 60e3\)/);
   assert.match(index, /\.finally\(\(\) => clearTimeout\(timer\)\)/);
 });
 
@@ -898,4 +898,44 @@ test('the browser holds a fact however the answer would go in: a row of buttons,
   assert.ok(open.indexOf('if (context?.batch)') < open.indexOf('openTab('));
   // A card field is a payment, in the page or in a payment service's frame.
   assert.match(BROWSER_SOURCE, /if \(framed \|\| \(await page\(tab, 'cardHere'\)\.catch\(\(\) => null\)\)\?\.card\) sign = 'payment';/);
+});
+
+// ---------- an application acts only in a window that is drawn ----------
+test('a window that cannot be drawn ends the user\'s own application at once; another "ends" still ends only a batch\'s', async t => {
+  const why = 'Dayjob 的窗口没有显示，页面无法操作 / The Dayjob window is not shown, so the page cannot be worked on';
+  const browser = fakeBrowser({
+    click: input => {
+      if (input.ref === 'e1') throw Object.assign(new Error('The Dayjob window is minimized or hidden and could not be brought back.'), { status: 409, ends: 'needs-user', why, always: true });
+      throw Object.assign(new Error('A check that the visitor is a person.'), { status: 409, ends: 'needs-user', why: 'A human check.' });
+    },
+  });
+  const { app, call, engine, add, until, conversationOf } = await start(t, { browser });
+  const hidden = add('hidden', 'Hidden Co');
+  const human = add('human', 'Human Co');
+  const after = [];
+  engine.apply = async (job, { use, signal }) => {
+    if (job.startsWith('Hidden')) {
+      const first = await use('browser_click', { ref: 'e1' });
+      assert.equal(first.ok, false);
+      // The reply is stopped there: nothing after it reaches a tool.
+      if (!signal.aborted) after.push(await use('browser_read', {}));
+    }
+    if (job.startsWith('Human')) {
+      await use('browser_click', { ref: 'e2' });
+      // The user's own application is not ended by a human check: the model says so itself.
+      after.push('human-went-on');
+      await use('report_application', { outcome: 'failed', reason: 'The model gave up.' });
+    }
+    if (signal.aborted) throw signal.reason;
+  };
+  for (const item of [hidden, human]) assert.equal((await call('/api/assistant/applications', { method: 'POST', body: { postingId: item.id } })).status, 201);
+  await until(() => [hidden, human].every(item => conversationOf(item.id)?.run.state === 'done'), 'both applications to end');
+  const hiddenRun = conversationOf(hidden.id).run;
+  assert.equal(hiddenRun.outcome, 'needs-user');
+  assert.equal(hiddenRun.reason, why);
+  assert.deepEqual(after, ['human-went-on']);
+  assert.deepEqual([conversationOf(human.id).run.outcome, conversationOf(human.id).run.reason], ['failed', 'The model gave up.']);
+  // What ended a reply holds for that reply only: the next one ends as it goes.
+  assert.equal(hiddenRun.forced, null);
+  void app;
 });

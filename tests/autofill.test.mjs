@@ -265,3 +265,17 @@ test('a phone number goes into the number field alone: not into its extension, i
   // With no field for the code, the number stays whole.
   assert.equal(planFill([field('Phone'), field('Phone Extension')], PROFILE).fills[0].value, '+1 510 555 0100');
 });
+
+test('a way out to the employer\'s site is never a send, whatever its words; a send still is', () => {
+  const { isWayOut } = autofill;
+  for (const words of ['Apply externally', 'Apply on company site', 'Apply on Company Website', 'Apply on employer website', 'Apply on employer’s website', "Apply on employer's site",
+    'Apply at company site', 'View application', 'View your application', 'Continue to Wayout Co', 'Step 2: External Application', '外部申请', '前往申请']) {
+    assert.equal(isWayOut(words), true, words);
+  }
+  for (const words of ['Apply', 'Apply now', 'Submit application', 'Submit Application', 'Send application', 'Finish', 'Apply for this job', '提交申请', '申请']) {
+    assert.equal(isWayOut(words), false, words);
+  }
+  // The page's watch hears it so: the script it runs is given the same list.
+  assert.match(autofillScript('dayjobWatchX', 'watch'), /apply\\s\+\(externally/);
+  assert.match(fs.readFileSync(new URL('../desktop/autofill.cjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n'), /if \(WAY_OUT\.test\(words\)\) return;\n\s*if \(\(button\.type === 'submit' && button\.form\) \|\| SENDS\.test\(words\)\) sent\(\);/);
+});
