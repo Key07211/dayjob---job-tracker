@@ -65,12 +65,17 @@ const batchOptionsOf = draft => ({ count: Number(draft.count), scope: draft.scop
 const OUTCOME_WORDS = { submitted: ['投出', 'Sent'], unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你', 'Needs you'], failed: ['没成', 'Did not go through'],
   closed: ['已关闭', 'Closed'], stopped: ['已停止', 'Stopped'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], skipped: ['跳过', 'Skipped'], unclear: ['没成', 'Did not go through'],
   gone: ['岗位已不在', 'Job gone'], window: ['窗口没显示', 'Window not shown'], interrupted: ['被关闭打断', 'Interrupted'] };
-// 助手的状态 (run-status.mjs), with the outcome beside it where the status alone does not say it.
+// 助手的状态 (run-status.mjs), with the outcome beside it where the status alone does not say it. A 待核实 try says
+// how the user settled it (已核实; 没投出 · 可再试), and a try that ended without sending but whose job has an
+// application since (the user finished it by hand in its tab, A13) says so too; its outcome stays as it was.
 const tryWords = (item, t) => {
   if (!item.outcome) return t(...STATUS_WORDS.working);
+  if (item.outcome === 'unconfirmed' && item.application && !item.application.toCheck) return t('已核实', 'Confirmed');
+  if (item.outcome === 'unconfirmed' && !item.application && item.again) return t('没投出 · 可再试', 'Not sent · may try again');
   const status = STATUS_WORDS[item.status] || STATUS_WORDS.unfinished;
   const outcome = OUTCOME_WORDS[item.outcome] || [item.outcome, item.outcome];
-  return item.status === 'unfinished' || item.status === 'failed' ? `${t(...status)} · ${t(...outcome)}` : t(...status);
+  const words = item.status === 'unfinished' || item.status === 'failed' ? `${t(...status)} · ${t(...outcome)}` : t(...status);
+  return item.outcome !== 'submitted' && item.outcome !== 'unconfirmed' && item.application && !item.application.toCheck ? `${words} · ${t('已投出', 'Sent since')}` : words;
 };
 
 // 定时投递: the second yes, in the page, before a batch is saved or may do more (B14). What it will do, that it sends
@@ -143,7 +148,7 @@ function BatchRuns({ schedule }) {
                     ) : null}
                     <span className="batch-try-actions">
                       {item.conversationId && item.outcome !== 'closed' ? <button className="icon-button" title={t('打开这个申请', 'Open this application')} onClick={() => openConversation(item.conversationId)}><MessageSquare size={14} /></button> : null}
-                      {item.outcome && item.outcome !== 'submitted' && item.outcome !== 'unconfirmed' && !item.again
+                      {item.outcome && item.outcome !== 'submitted' && item.outcome !== 'unconfirmed' && !item.again && !item.application
                         ? <button className="icon-button" title={t('让定时投递以后再试这个岗位', 'Let scheduled applying try this job again')} onClick={() => again(item)}><RotateCcw size={14} /></button> : null}
                     </span>
                   </li>

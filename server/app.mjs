@@ -562,13 +562,14 @@ export async function createApp(options = {}) {
     }
     // 待核实: an application a schedule said it sent, with no confirmation seen. confirm: it went through (the mark
     // goes, the follow-up reminder starts). not-sent: it did not (the application goes, and a batch may try its
-    // posting again; not over MCP, since it lets a schedule send once more).
+    // posting again). Neither over MCP: the user looked on the site, and not-sent lets a schedule send once more.
     match = pathname.match(/^\/api\/applications\/([^/]+)\/(confirm|not-sent)$/);
     if (match && method === 'POST') {
       const application = need(repo.getApplication(match[1]), 'Application');
       const chinese = repo.getSettings().language === 'zh';
-      if (match[2] === 'confirm') return repo.confirmApplication(application.id, { note: chinese ? '已核实：你确认这份申请已经投出。' : 'Confirmed: you checked that it was sent.', source });
+      // Both are the user's word on what they saw on the site: neither is taken over MCP.
       if (source === 'mcp') throw new HttpError(403, BATCH_MCP);
+      if (match[2] === 'confirm') return repo.confirmApplication(application.id, { note: chinese ? '已核实：你确认这份申请已经投出。' : 'Confirmed: you checked that it was sent.', source });
       if (!application.toCheckAt) throw new HttpError(409, 'Only an application that is still to be checked can be marked as not sent.');
       repo.deleteApplication(application.id);
       if (application.postingId) assistant.batches.againPosting(application.postingId);

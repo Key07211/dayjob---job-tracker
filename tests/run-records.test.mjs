@@ -174,6 +174,9 @@ test('a schedule\'s unconfirmed application is listed as to be checked, its remi
   await app.schedules.wait();
   const second = app.repo.applicationForPosting(job.id);
   assert.ok(second?.toCheckAt);
+  // Confirmed is the user's word on what they saw on the site: not over MCP either (R4).
+  assert.equal((await call(`/api/applications/${second.id}/confirm`, { method: 'POST', mcp: true })).status, 403);
+  assert.ok(app.repo.getApplication(second.id).toCheckAt, 'still to check');
   const confirmed = await call(`/api/applications/${second.id}/confirm`, { method: 'POST' });
   assert.equal(confirmed.status, 200);
   assert.equal(confirmed.body.toCheckAt, null);
@@ -207,6 +210,11 @@ test('the list, the application\'s page and the run\'s tries show 待核实 with
   assert.match(view, /item\.flags\.length > 0 \|\| Boolean\(item\.toCheckAt\)/);
   const schedules = source('src/dayjob/SchedulesView.jsx');
   assert.match(schedules, /item\.outcome === 'unconfirmed' && item\.application\?\.toCheck \? \(/);
+  // After either button the try says how it was settled (R3), and a try that ended without sending but whose job
+  // has an application since says so (A13).
+  assert.match(schedules, /item\.outcome === 'unconfirmed' && item\.application && !item\.application\.toCheck\) return t\('已核实', 'Confirmed'\)/);
+  assert.match(schedules, /item\.outcome === 'unconfirmed' && !item\.application && item\.again\) return t\('没投出 · 可再试', 'Not sent · may try again'\)/);
+  assert.match(schedules, /\$\{words\} · \$\{t\('已投出', 'Sent since'\)\}/);
   assert.match(schedules, /\/api\/applications\/\$\{encodeURIComponent\(item\.application\.id\)\}\/\$\{how\}/);
   assert.match(source('src/dayjob/server-text.js'), /'Only an application that is still to be checked can be marked as not sent\.': '/);
 });
@@ -216,13 +224,37 @@ test('the desktop browser gives a run\'s posting to what it records, and records
   const browser = source('desktop/browser.cjs');
   // Who sent it comes from the context Dayjob gives a tool (index.mjs), never from the page or the model.
   assert.match(source('server/assistant/index.mjs'), /\.\.\.\(conversation\.run\?\.postingId \? \{ postingId: conversation\.run\.postingId \} : \{\}\) \} \};/);
-  assert.match(browser, /if \(context\?\.run\?\.postingId\) tab\.sentFor = \{ postingId: String\(context\.run\.postingId\), batch: Boolean\(context\.batch\) \};/);
-  assert.match(browser, /const tracks = tab => Boolean\(track && tab && \(autoTrack \|\| tab\.sentFor\?\.batch\)\);/);
+  assert.match(browser, /tab\.applying = context\?\.run\?\.postingId \? \{ postingId: String\(context\.run\.postingId\), batch: Boolean\(context\.batch\), run: String\(context\.run\.key \|\| ''\) \} : null;/);
+  assert.match(browser, /const tracks = tab => Boolean\(track && tab && \(autoTrack \|\| tab\.applying\?\.batch\)\);/);
   assert.match(browser, /async function watchApplied\(tab = active, own = false\) \{\n    if \(!tracks\(tab\) \|\|/);
   assert.match(browser, /const tracking = tracks\(tab\);/);
   assert.match(browser, /track\.applied\(forPosting \? \{ postingId: forPosting, urls, draft, by, page \} : \{ urls, draft, by, \.\.\.\(open\.own \? \{\} : \{ words \}\), page \}\)/);
   // Every send of a tool is followed with its context: a click, a typed Enter, a key.
   assert.equal((browser.match(/await afterSend\(standing\(context\) \|\| tab, sender\(context\), [^;]*context\)/g) || []).length, 3);
   // The page's confirmation is still the browser's own to see: the posting stands in only for the form.
-  assert.match(browser, /if \(!open && seen\.confirmed && sent && forPosting\) open = /);
+  assert.match(browser, /if \(!open && seen\.confirmed && sent && forPosting && news\) open = /);
+});
+
+// ---------- R1, R2 and A13 in the desktop browser (the smoke's records part plays them on pages) ----------
+test('a run\'s send counts only when the page\'s word is news; the tab\'s posting is set from open on and dropped when done or taken over', () => {
+  const browser = source('desktop/browser.cjs');
+  // R1: an application's run looks before it sends, whatever 自动收录 says; words the page said before at the same
+  // place are no sign.
+  assert.match(browser, /await lastLook\(tab, Boolean\(context\?\.run\?\.postingId\)\);/);
+  assert.match(browser, /if \(!track \|\| !\(autoTrack \|\| force \|\| tab\.applying\) \|\| !tabs\.includes\(tab\)\) return;/);
+  assert.match(browser, /const news = seen\.here \|\| moved \|\| Boolean\(before && !before\.said\);/);
+  // The address compare has a name of its own: google-way.cjs's placeOf (Google's way back to the site) is another thing.
+  assert.match(browser, /const pageSpot = url =>/);
+  assert.equal((browser.match(/\bconst placeOf\b|\bfunction placeOf\b/g) || []).length, 0);
+  assert.equal((browser.match(/await beforeSend\(tab, sender\(context\), context\);/g) || []).length, 3);
+  // A13: the tab is the posting's from open on, and a tab a run's page opens carries it along.
+  assert.match(browser, /remember\(tab, target\);\n      applyingFrom\(tab, context\);/);
+  assert.match(browser, /if \(run\) \{ run\.tabs\.push\(tab\); tab\.applying = from\.applying \? \{ \.\.\.from\.applying \} : null;/);
+  // A hand's send in a schedule's tab is recorded only with 自动收录 on.
+  assert.match(browser, /if \(went && !\(autoTrack \|\| byRun\)\) \{ tab\.sentAt = 0;/);
+  assert.match(browser, /if \(!went \|\| !\(autoTrack \|\| byRun\)\) \{\n        noteForm\(tab, url, seen\);\n        return null;/);
+  // R2: dropped once recorded or already, when another tool sends there, and when the tab shows another posting's page.
+  assert.match(browser, /if \(forPosting && \['recorded', 'already', 'unknown'\]\.includes\(outcome\?\.status\)\) doneApplying\(forPosting\);/);
+  assert.match(browser, /if \(context\) applyingFrom\(tab, context\);/);
+  assert.match(browser, /if \(other\?\.id && String\(other\.id\) !== tab\.applying\?\.postingId\) tab\.applying = null;/);
 });
