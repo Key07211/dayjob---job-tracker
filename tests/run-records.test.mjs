@@ -242,7 +242,10 @@ test('a run\'s send counts only when the page\'s word is news; the tab\'s postin
   // place are no sign.
   assert.match(browser, /await lastLook\(tab, Boolean\(context\?\.run\?\.postingId\)\);/);
   assert.match(browser, /if \(!track \|\| !\(autoTrack \|\| force \|\| tab\.applying\) \|\| !tabs\.includes\(tab\)\) return;/);
-  assert.match(browser, /const news = seen\.here \|\| moved \|\| Boolean\(before && !before\.said\);/);
+  assert.match(browser, /const news = seen\.here \|\| \(before \? !before\.said : moved\);/);
+  // The look that decides is one made before the send, where it was sent from: a look at the page the site answered
+  // with (did-stop-loading) does not take its place (R5).
+  assert.match(browser, /tab\.looks\.find\(item => item\.at <= tab\.sentAt && tab\.sentAt - item\.at < SENT_MS && pageSpot\(item\.url\) === pageSpot\(tab\.sentFrom\)\)/);
   // The address compare has a name of its own: google-way.cjs's placeOf (Google's way back to the site) is another thing.
   assert.match(browser, /const pageSpot = url =>/);
   assert.equal((browser.match(/\bconst placeOf\b|\bfunction placeOf\b/g) || []).length, 0);

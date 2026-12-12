@@ -1931,7 +1931,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     // employer's own site, where a job page of its own (structured data naming another job) takes the application and
     // thanks for it; and a form whose page after sending says nothing of an application. Two pages that say before
     // anything is sent the words a page says after (stay: one field; stayform: a form to 自动收录), whose button only
-    // complains; and another job's own form on the employer's site (other), sent by the user's hand.
+    // complains, and a third whose site answers on another address with the same words and the form again (pmoved);
+    // and another job's own form on the employer's site (other), sent by the user's hand.
     if (url.pathname.startsWith('/records/')) {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       const port = String(request.headers.host || '').split(':')[1] || '';
@@ -1949,6 +1950,11 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       if (url.pathname === '/records/stayform') {
         return void response.end(page('Records stayform analyst', `${stays}<form onsubmit="return false"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><label>Email <input type="email" name="email" value="smoke@example.com"></label></p>`
           + `<p><label>Phone <input type="tel" name="phone" value="5550100"></label></p><p><label>Portfolio <input name="portfolio" value="none"></label></p>${complains}</form>`));
+      }
+      // pmoved: a real form whose site answers on another address with the same words, a complaint and the form again.
+      if (url.pathname === '/records/pmoved' || url.pathname === '/records/pmoved/errors') {
+        const said = url.pathname.endsWith('/errors') ? '<p>Please fill in the required fields.</p>' : '';
+        return void response.end(page('Records pmoved analyst', `${stays}${said}<form action="/records/pmoved/errors"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><button type="submit">Submit application</button></p></form>`));
       }
       if (url.pathname === '/records/other') {
         return void response.end(page('Records other analyst · Records other Co', '<form action="/records/otherthanks"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><label>Email <input type="email" name="email" value="smoke@example.com"></label></p>'
@@ -4997,8 +5003,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const at = (host, route) => `http://${host}.localhost:${site.address().port}${route}`;
       const jobs = { batch: ['board', at('rboard', '/records/board?k=batch')], user: ['board', at('rboard', '/records/board?k=user')],
         check: ['unsure', at('rcheck', '/records/unsure?k=check')], drop: ['unsure', at('rdrop', '/records/unsure?k=drop')],
-        stay: ['stay', at('rstay', '/records/stay?k=stay')], stayform: ['stayform', at('rstayf', '/records/stayform?k=stayform')], hand: ['hand', at('rboard', '/records/board?k=hand')],
-        ustay: ['stay', at('rustay', '/records/stay?k=ustay')], ustayform: ['stayform', at('rustayf', '/records/stayform?k=ustayform')], other: ['other', at('rother', '/records/other')] };
+        stay: ['stay', at('rstay', '/records/stay?k=stay')], stayform: ['stayform', at('rstayf', '/records/stayform?k=stayform')], pmoved: ['pmoved', at('rpmoved', '/records/pmoved?k=pmoved')], hand: ['hand', at('rboard', '/records/board?k=hand')],
+        ustay: ['stay', at('rustay', '/records/stay?k=ustay')], ustayform: ['stayform', at('rustayf', '/records/stayform?k=ustayform')], upmoved: ['pmoved', at('rupmoved', '/records/pmoved?k=upmoved')], other: ['other', at('rother', '/records/other')] };
       const ids = {};
       for (const [key, [what, jobUrl]] of Object.entries(jobs)) {
         ids[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-records-${key}`, title: `Records ${what} analyst`, company: `Records ${key} Co`,
@@ -5007,7 +5013,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const aside = service.db.prepare("SELECT id, status FROM postings WHERE status IN ('saved', 'new')").all().filter(row => !Object.values(ids).includes(row.id));
       const setStatus = service.db.prepare('UPDATE postings SET status = ? WHERE id = ?');
       for (const row of aside) setStatus.run('dismissed', row.id);
-      for (const key of ['batch', 'check', 'drop', 'stay', 'stayform', 'hand']) service.repo.setPostingStatus(ids[key], 'saved');
+      for (const key of ['batch', 'check', 'drop', 'stay', 'stayform', 'pmoved', 'hand']) service.repo.setPostingStatus(ids[key], 'saved');
       const postings = () => service.db.prepare('SELECT COUNT(*) AS n FROM postings').get().n;
       const strays = () => service.db.prepare("SELECT COUNT(*) AS n FROM postings WHERE (job_url LIKE '%rother.localhost%' OR title = 'Senior Platform Engineer') AND id != ?").get(ids.other).n;
       const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -5021,7 +5027,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       try {
         // The batch, with 自动收录 off.
         browser.setAutoTrack(false);
-        const made = await api('/api/schedules', 'POST', { kind: 'apply_batch', name, rule: { kind: 'daily', time: '06:00' }, options: { count: 6, scope: ['saved'], signUp: false }, confirm: true });
+        const made = await api('/api/schedules', 'POST', { kind: 'apply_batch', name, rule: { kind: 'daily', time: '06:00' }, options: { count: 7, scope: ['saved'], signUp: false }, confirm: true });
         service.schedules.runNow(made.id);
         const over = await until(() => ['done', 'stopped', 'failed'].includes(service.schedules.get(made.id)?.lastResult?.state), 60000);
         const switchHeld = browser.state().autoTrack === false;
@@ -5032,7 +5038,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         steps.batchRecordsSwitchOff = over && switchHeld && of('batch').outcome === 'submitted' && Boolean(own('batch')) && !own('batch').toCheckAt
           || JSON.stringify({ over, switchHeld, tried: of('batch'), application: own('batch') || null });
         // R1, the batch's: both pages said so before the send and stay where they are: 待核实, nothing recorded.
-        const batchStays = ['stay', 'stayform'].map(key => ({ key, outcome: of(key).outcome, toCheck: Boolean(own(key)?.toCheckAt), recorded: clicks(key).some(item => item.value?.recorded), clicked: clicks(key).length }));
+        const batchStays = ['stay', 'stayform', 'pmoved'].map(key => ({ key, outcome: of(key).outcome, toCheck: Boolean(own(key)?.toCheckAt), recorded: clicks(key).some(item => item.value?.recorded), clicked: clicks(key).length }));
         // A13: the batch left the employer's form for the user. Sent by hand in its tab with the switch off: nothing;
         // sent again with it on: recorded for the batch's posting, no posting made.
         const handAt = `http://rother.localhost:${site.address().port}/records/job?k=hand`;
@@ -5078,7 +5084,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         // R1, the user's (switch on): the same two pages, each send allowed when asked: unconfirmed, no application.
         browser.setAutoTrack(true);
         const userStays = [];
-        for (const key of ['ustay', 'ustayform']) {
+        for (const key of ['ustay', 'ustayform', 'upmoved']) {
           const talk = service.assistant.startApplication(ids[key]).conversation;
           const allowed = await until(() => browser.state().approval?.by === 'assistant', 20000);
           if (allowed) browser.answer(browser.state().approval.id, true);
@@ -5898,9 +5904,10 @@ function smokeAssistantEngines() {
       }
       // A run's application recorded for its own posting (Records <kind> analyst, a batch's or the user's): board goes
       // from the board's page on to the employer's site and sends there; unsure sends a form whose next page says
-      // nothing (and so do stay and stayform, whose button only complains); all of them then report it sent. hand goes
+      // nothing (and so do stay and stayform, whose button only complains, and pmoved, whose site answers on another
+      // address with the same words and a complaint); all of them then report it sent. hand goes
       // on to the employer's site as board does and leaves the form there for the user.
-      const records = /Records (board|unsure|stay|stayform|hand) analyst/.exec(text)?.[1];
+      const records = /Records (board|unsure|stay|stayform|pmoved|hand) analyst/.exec(text)?.[1];
       if (postingId && records) {
         const use = async (name, input) => {
           const outcome = await callTool(name, input);

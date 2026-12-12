@@ -1193,7 +1193,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // (job), the application form last seen (form) and when something was last sent from it (sentAt, sentBy).
     // An "Apply" link that opens a new tab carries the job page's trail along.
     const tab = { id: `tab-${counter}`, view, documents: 0, readAt: -1, favicon: null, trail: from ? from.trail.slice() : [], job: from?.job || null, guess: from?.guess || null,
-      form: null, sentAt: 0, sentBy: '', sentFrom: '', sendingFrom: '', runSentAt: 0, lookedBefore: null, applying: null, own: null, seen: { url: '', tries: 0, done: false }, asleep, portal: from?.portal || null };
+      form: null, sentAt: 0, sentBy: '', sentFrom: '', sendingFrom: '', runSentAt: 0, looks: [], applying: null, own: null, seen: { url: '', tries: 0, done: false }, asleep, portal: from?.portal || null };
     const contents = view.webContents;
     secure(contents);
     for (const name of ['did-start-loading', 'did-stop-loading', 'page-title-updated', 'did-navigate-in-page', 'render-process-gone']) contents.on(name, broadcast);
@@ -2627,7 +2627,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     let button = null;
     // 投递留档: the page as it stands before Dayjob sends it.
     if (recordsDir && track && autoTrack) tab.before = { at: Date.now(), pdf: await pagePdf(tab) };
-    if (formSeen?.url) tab.lookedBefore = { at: Date.now(), url: formSeen.url, said: formSeen.confirmed };
+    if (formSeen?.url) keepLook(tab, formSeen);
     tab.sendingFrom = tab.view.webContents.getURL();
     sending = { tab, by: 'user', until: Date.now() + 20000 };
     for (const { root } of order) {
@@ -2765,8 +2765,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!track || !(autoTrack || force || tab.applying) || !tabs.includes(tab)) return;
     try {
       const seen = await look(tab);
-      if (seen.url) { noteForm(tab, seen.url, seen); tab.lookedBefore = { at: Date.now(), url: seen.url, said: seen.confirmed }; }
+      if (seen.url) { noteForm(tab, seen.url, seen); keepLook(tab, seen); }
     } catch { /* the page is already gone */ }
+  }
+  // The last few looks (what the page said, where, when): a look after a send must not stand for the look before it.
+  function keepLook(tab, seen) {
+    tab.looks.unshift({ at: Date.now(), url: seen.url, said: Boolean(seen.confirmed) });
+    tab.looks.length = Math.min(tab.looks.length, 6);
   }
   function noteForm(tab, url, seen) {
     if (!seen.form) return;
@@ -2797,14 +2802,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (!open && seen.confirmed && sent && seen.here && await ownPosting(tab, url)) open = { at: Date.now(), url, said: false, words: '', own: true };
       // An application's tab knows its posting (A13): a page that says so after a send there is that application's,
       // with no form seen first too, but only when it is news (R1): the send was made on this very page and it did
-      // not say so then (here), or Dayjob looked just before the send and it did not say so, or the tab has moved
-      // on to another address since. Words a form carries before anything is sent ("Thank you for your interest
-      // in applying") are no sign: a page that said so before and stays where it is is left unconfirmed.
+      // not say so then (here), or Dayjob looked just before the send and it did not say so, or (with no such look)
+      // the tab has moved on to another address since. Words a form carries before anything is sent ("Thank you
+      // for your interest in applying") are no sign: a page that said so before is left unconfirmed, also when the
+      // site answers the send with another address that says the same (its form again, with a complaint).
       const forPosting = tab.applying?.postingId || null;
-      const before = tab.lookedBefore && tab.sentAt && tab.lookedBefore.at <= tab.sentAt && tab.sentAt - tab.lookedBefore.at < SENT_MS
-        && pageSpot(tab.lookedBefore.url) === pageSpot(tab.sentFrom || tab.lookedBefore.url) ? tab.lookedBefore : null;
+      const before = tab.sentAt && tab.sentFrom ? tab.looks.find(item => item.at <= tab.sentAt && tab.sentAt - item.at < SENT_MS && pageSpot(item.url) === pageSpot(tab.sentFrom)) || null : null;
       const moved = Boolean(tab.sentFrom) && pageSpot(tab.sentFrom) !== pageSpot(url);
-      const news = seen.here || moved || Boolean(before && !before.said);
+      const news = seen.here || (before ? !before.said : moved);
       if (!open && seen.confirmed && sent && forPosting && news) open = { at: Date.now(), url, said: false, words: '', own: true };
       // What the user's own hand sends in a schedule's tab is recorded only with 自动收录 on (A13); what the
       // schedule's run sent (runSentAt, afterSend), whatever it says (A12).
@@ -2825,7 +2830,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       tab.sentAt = 0;
       tab.sentBy = '';
       tab.sentFrom = '';
-      tab.lookedBefore = null;
+      tab.looks = [];
       tab.runSentAt = 0;
       for (const root of formRoots(tab)) void inFrame(tab, root, watchName, 'watch', { forget: true });
       // The job is the last one whose page this tab showed: pages from before it belong to other jobs.
