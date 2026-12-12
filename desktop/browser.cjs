@@ -11,6 +11,7 @@ const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
 const { linkAddress, resolveLink, secretParts, hideSecrets } = require('./link-resolve.cjs');
+const { createResetDays, batchOpen } = require('./batch-fences.cjs');
 const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = require('./vault.cjs');
 const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
 const { createRecorder, CAPS: RECORD_CAPS } = require('./form-records.cjs');
@@ -118,7 +119,6 @@ const UNDRAWN_WHY = 'Dayjob 的窗口没有显示，页面无法操作 / The Day
 // The actions that work without the page drawn: they read lists, wait on mail or only load a page.
 const UNDRAWN_OK = new Set(['tabs', 'jobs', 'handshake', 'resetwait', 'open', 'navigate']);
 // The local date, as YYYY-MM-DD.
-const localDay = (at = new Date()) => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
 const endsHere = (message, why) => { throw Object.assign(new BrowserError(409, message), { ends: 'needs-user', why: String(why || message).slice(0, 200) }); };
 // 定时投递: the stop signs of a page (stop-signs.cjs), as the model and the run's list are told them.
 const SIGN_SAID = {
@@ -763,8 +763,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // itself since it started, may be given a new password through the site's reset: a sign-in nobody has tried is
   // tried first.
   const refused = new Set();
-  // 定时投递 with full access: the local day each site's sign-in was last reset by a schedule (one a site a day).
-  const batchResets = new Map();
+  // 定时投递 with full access: the sign-ins a schedule reset today (one a site, or an employer's part of a portal, a day).
+  const batchResets = createResetDays();
   const setAuto = value => {
     auto = value;
     broadcast();
@@ -1655,12 +1655,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // since the user allowed that in Settings or gave the schedule full access (with neither, the tool is not
     // reached, and the application ends there). Nobody is there to answer a card: a batch shows none.
     if (context.batch) {
+      // (The once-a-day count is resetask's, which knows the employer's part of a portal.)
       if (action === 'reset' && context.batch.access !== 'full') endsHere('Nothing happened: this schedule has limited access, so it never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
-      if (action === 'reset') {
-        const day = localDay();
-        if (batchResets.get(name) === day) endsHere('Nothing happened: this site\'s sign-in was reset earlier today by a schedule, and a schedule resets it at most once a day. It ends here, for the user to finish.', 'This site\'s sign-in was reset earlier today.');
-        batchResets.set(name, day);
-      }
       if (action === 'maillink' && !context.batch.signUp) {
         endsHere('Nothing happened: this schedule may not create accounts, so it does not follow a link from the mail either. The application ends here, for the user to finish.', 'The site mailed a link to follow, and this schedule may not create accounts.');
       }
@@ -2890,10 +2886,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (context?.batch) {
         const known = new Set([context.batch.home, ...googleHosts].filter(Boolean));
         for (const each of runOf(context)?.tabs || []) for (const site of each.hosts || []) known.add(site);
-        let asked = '';
-        try { asked = new URL(target).hostname.toLowerCase(); } catch { /* none */ }
-        if (!known.has(asked) && context.batch.access !== 'full') fail(409, `An application a schedule sends opens an address only on a site it has been on (${[...known].slice(0, 6).join(', ')}): ${asked || 'this one'} is not one of them. Follow a link on the page instead.`);
-        newSite = !known.has(asked);
+        // Off those sites, full access opens an https page on a public host only (batch-fences.cjs).
+        const may = batchOpen(target, { known, access: context.batch.access, local: localLinks });
+        if (may.why === 'fence') fail(409, `An application a schedule sends opens an address only on a site it has been on (${[...known].slice(0, 6).join(', ')}): ${may.host || 'this one'} is not one of them. Follow a link on the page instead.`);
+        if (may.why === 'not-public') fail(409, `An application a schedule sends opens an address off the sites it has been on only when it is an https page on a public host: ${may.host || 'this one'} is not (plain http, this computer, or an address inside the user's network). Follow a link on the page instead.`);
+        newSite = may.newSite;
       }
       await reveal(context);
       const own = Boolean(context?.run?.own);
@@ -3847,10 +3844,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const username = entry ? entry.username : seen.value || userFor(site, '') || String((getProfile() || {}).email || '').trim();
       if (!username) return done('no-username');
       // A reset changes the password of an account of the user's: theirs to allow, unless they handed applications over.
+      // 定时投递 with full access: at most once a day for this site (and this employer's part of a portal).
+      if (context.batch?.access === 'full' && batchResets.usedToday(site, scope)) {
+        endsHere('Nothing happened: this site\'s sign-in was reset earlier today by a schedule, and a schedule resets it at most once a day. It ends here, for the user to finish.', 'This site\'s sign-in was reset earlier today.');
+      }
       const auto = await approve(tab, 'reset', site, context);
       if (!tabs.includes(tab) || tab.view.webContents.getURL() !== url) fail(409, 'The page changed while Dayjob was waiting for the user. Call dayjob_browser_read again.');
       const put = await alone(() => inLogin(tab, 'fillRecover', { username }));
       if (!put?.filled) return done('no-form');
+      // The day is spent once the user name is in the form, not before.
+      if (context.batch) batchResets.mark(site, scope);
       // On an employer's part of a shared portal, a sign-in with no part on record is left as it is (it may be
       // another employer's): the new password is kept as this part's own sign-in.
       const keep = entry && (!scope || entry.scope === scope) ? entry : null;
