@@ -104,8 +104,14 @@ async function start({ browser = fakeBrowser(), dataDir = ':memory:', language }
 const postingOf = text => /posting (\S+) \(/.exec(text)?.[1] || null;
 
 test('a job in the Today list gets an application of its own: its conversation, its tab, and its place in the list', async t => {
-  const browser = fakeBrowser({ click: () => ({ clicked: { ref: 'e9', role: 'button', name: 'Submit application' }, allowed: 'user', recorded: { applicationId: 'a1' } }) });
+  // The send is recorded as the desktop browser records it: for the run's own posting (A10).
+  const holder = {};
+  const browser = fakeBrowser({ click: (input, context) => {
+    const made = holder.app.trackApplied({ postingId: context.run.postingId, by: 'assistant', urls: ['https://elsewhere.example.test/apply'] });
+    return { clicked: { ref: 'e9', role: 'button', name: 'Submit application' }, allowed: 'user', recorded: { applicationId: made.application.id } };
+  } });
   const { app, call, apply, runs, until, engine, add } = await start({ browser });
+  holder.app = app;
   t.after(() => app.close());
   const job = add('one');
   engine.plan = () => [{ step: step(200, 30, 5000, 800) }, { call: ['open_application', { id: job.id }] }, { wait: 'form' }, { step: step(100, 40, 6000, 0) }, { call: ['browser_click', { ref: 'e9' }] },
@@ -129,7 +135,7 @@ test('a job in the Today list gets an application of its own: its conversation, 
   assert.match(engine.seen[0].text, new RegExp(`<dayjob_note>[^<]*one application[^<]*posting ${job.id} \\(Company one · Data Analyst one\\)[^<]*tab of its own[^<]*report_application`));
   assert.equal(engine.seen[0].said, '申请这个岗位：Company one · Data Analyst one');
   // Its steps in the Dayjob browser say whose they are: this conversation, in a tab of its own.
-  assert.deepEqual(browser.calls[0].context.run, { key: run.id, own: true, job: 'Company one · Data Analyst one' });
+  assert.deepEqual(browser.calls[0].context.run, { key: run.id, own: true, job: 'Company one · Data Analyst one', postingId: job.id });
   const midway = (await call(`/api/assistant/conversations/${run.id}`)).body;
   assert.equal(midway.busy, true);
   assert.equal(midway.run.state, 'working');

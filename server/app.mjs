@@ -560,6 +560,21 @@ export async function createApp(options = {}) {
       const fields = manualApplication(input);
       return [201, repo.createApplication({ ...fields, followUpDays: repo.getSettings().tracking.followUpDays, source })];
     }
+    // 待核实: an application a schedule said it sent, with no confirmation seen. confirm: it went through (the mark
+    // goes, the follow-up reminder starts). not-sent: it did not (the application goes, and a batch may try its
+    // posting again). Neither over MCP: the user looked on the site, and not-sent lets a schedule send once more.
+    match = pathname.match(/^\/api\/applications\/([^/]+)\/(confirm|not-sent)$/);
+    if (match && method === 'POST') {
+      const application = need(repo.getApplication(match[1]), 'Application');
+      const chinese = repo.getSettings().language === 'zh';
+      // Both are the user's word on what they saw on the site: neither is taken over MCP.
+      if (source === 'mcp') throw new HttpError(403, BATCH_MCP);
+      if (match[2] === 'confirm') return repo.confirmApplication(application.id, { note: chinese ? '已核实：你确认这份申请已经投出。' : 'Confirmed: you checked that it was sent.', source });
+      if (!application.toCheckAt) throw new HttpError(409, 'Only an application that is still to be checked can be marked as not sent.');
+      repo.deleteApplication(application.id);
+      if (application.postingId) assistant.batches.againPosting(application.postingId);
+      return { ok: true };
+    }
     match = pathname.match(/^\/api\/applications\/([^/]+)$/);
     if (match) {
       need(repo.getApplication(match[1]), 'Application');
@@ -753,7 +768,11 @@ export async function createApp(options = {}) {
   //   already   this job was tracked before
   //   unsure    there is a job (guess), but neither page named it
   //   unknown   no posting, and no job page that says which job it was
-  function trackApplied({ urls = [], draft = null, by = 'user', words, page = '', named = false } = {}) {
+  // postingId: the send was made by an application's own run (the assistant's, a schedule's or the user's): it is
+  // recorded for that posting and nothing else. No posting is looked up by address or made, it is never unsure or
+  // unknown (unless that posting is gone), and already only for that same posting; one marked 待核实 is confirmed,
+  // since the browser has now seen the page say so.
+  function trackApplied({ urls = [], draft = null, by = 'user', words, page = '', named = false, postingId = null } = {}) {
     const flat = value => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
     const said = flat(words);
     const says = value => { const wanted = flat(value); return wanted.length >= 3 && said.includes(wanted); };
@@ -761,6 +780,17 @@ export async function createApp(options = {}) {
     const about = item => words === undefined || says(item.company) || says(item.title);
     const brief = application => ({ id: application.id, company: application.company, title: application.title, appliedAt: application.appliedAt });
     const already = (application, posting) => ({ status: 'already', application: brief(application), posting: { id: posting.id } });
+    if (postingId) {
+      const own = repo.getPosting(String(postingId));
+      if (!own) return { status: 'unknown' };
+      const existing = repo.applicationForPosting(own.id);
+      if (existing) {
+        if (!existing.toCheckAt) return already(existing, own);
+        const confirmed = repo.confirmApplication(existing.id, { note: repo.getSettings().language === 'zh' ? '已核实：Dayjob 浏览器看到网页显示申请已收到。' : 'Confirmed: the page in the Dayjob browser said the application was received.', source: 'auto' });
+        return { status: 'recorded', created: false, application: brief(confirmed), posting: { id: own.id } };
+      }
+      return record(own, false);
+    }
     let posting = null;
     for (const url of urls.slice(0, 12)) {
       posting = repo.findPostingByUrl(String(url));
@@ -793,12 +823,16 @@ export async function createApp(options = {}) {
       if (existing) return already(existing, posting);
       created = true;
     }
-    const chinese = repo.getSettings().language === 'zh';
-    const who = by === 'assistant' ? (chinese ? '助手' : 'the assistant') : by === 'claude' ? 'Claude' : (chinese ? '你' : 'you');
-    const note = chinese ? `自动收录：${who}在 Dayjob 浏览器里提交后，网页显示申请已收到。` : `Recorded automatically: after ${who} sent it in the Dayjob browser, the page said the application was received.`;
-    const application = repo.createApplication({ postingId: posting.id, company: posting.company || 'Unknown company', title: posting.title, jobUrl: posting.applyUrl || posting.jobUrl,
-      note, resumeId: posting.resumeId, followUpDays: repo.getSettings().tracking.followUpDays, source: 'auto' });
-    return { status: 'recorded', created, application: brief(application), posting: { id: posting.id } };
+    return record(posting, created);
+    // The application for a posting, as 自动收录 records it.
+    function record(item, created) {
+      const chinese = repo.getSettings().language === 'zh';
+      const who = by === 'assistant' ? (chinese ? '助手' : 'the assistant') : by === 'claude' ? 'Claude' : (chinese ? '你' : 'you');
+      const note = chinese ? `自动收录：${who}在 Dayjob 浏览器里提交后，网页显示申请已收到。` : `Recorded automatically: after ${who} sent it in the Dayjob browser, the page said the application was received.`;
+      const application = repo.createApplication({ postingId: item.id, company: item.company || 'Unknown company', title: item.title, jobUrl: item.applyUrl || item.jobUrl,
+        note, resumeId: item.resumeId, followUpDays: repo.getSettings().tracking.followUpDays, source: 'auto' });
+      return { status: 'recorded', created, application: brief(application), posting: { id: item.id } };
+    }
   }
 
   // The posting Dayjob holds for a page of the Dayjob browser, when that page is the job's own (its link, or the
