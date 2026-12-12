@@ -19,6 +19,9 @@ import { message } from '../server/messages.mjs';
 import { BATCH_DID_WORDS, batchFullText, batchText } from '../src/dayjob/schedule-text.js';
 import { clock, memoryRepo } from './helpers.mjs';
 import { fakeBrowser } from './assistant-stand-ins.mjs';
+import { createRequire } from 'node:module';
+
+const { createResetDays, batchOpen } = createRequire(import.meta.url)('../desktop/batch-fences.cjs');
 
 const USAGE = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const source = file => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -243,8 +246,11 @@ test('the desktop browser resets a sign-in only for a full schedule, once a site
   const approve = BROWSER.slice(BROWSER.indexOf('async function approve('), BROWSER.indexOf('function answer(id, allowed)'));
   const batch = approve.slice(approve.indexOf('if (context.batch) {'), approve.indexOf('if (!context.scheduled && (autoSubmit || context.takeover)) return true;'));
   assert.match(batch, /if \(action === 'reset' && context\.batch\.access !== 'full'\) endsHere\(/);
-  assert.match(batch, /if \(action === 'reset'\) \{\s*const day = localDay\(\);\s*if \(batchResets\.get\(name\) === day\) endsHere\('Nothing happened: this site\\'s sign-in was reset earlier today/);
-  assert.match(batch, /batchResets\.set\(name, day\);/);
+  // The once a day is resetask's: by the site and the employer's part, checked before, spent once the form is filled.
+  const resetask = BROWSER.slice(BROWSER.indexOf('    async resetask(_input, context = {}) {'), BROWSER.indexOf('    async resetwait(_input, context = {}) {'));
+  assert.match(resetask, /if \(context\.batch\?\.access === 'full' && batchResets\.usedToday\(site, scope\)\) \{\s*endsHere\('Nothing happened: this site\\'s sign-in was reset earlier today/);
+  assert.ok(resetask.indexOf('batchResets.usedToday(site, scope)') < resetask.indexOf("approve(tab, 'reset', site, context)"));
+  assert.match(resetask, /if \(!put\?\.filled\) return done\('no-form'\);\s*\/\/[^\n]*\n\s*if \(context\.batch\) batchResets\.mark\(site, scope\);/);
   // Accounts and mailed links still go by signUp (true for full).
   assert.match(batch, /if \(action === 'maillink' && !context\.batch\.signUp\) \{/);
   assert.match(batch, /if \(action === 'account' && !context\.batch\.signUp\) \{/);
@@ -252,8 +258,10 @@ test('the desktop browser resets a sign-in only for a full schedule, once a site
   assert.match(BROWSER, /const auto = await approve\(tab, 'reset', site, context\);/);
   // The fence on addresses: limited only; full says newSite.
   const open = BROWSER.slice(BROWSER.indexOf('    async open({ url, newTab }, context) {'), BROWSER.indexOf('    async read({ query, maxChars }, context) {'));
-  assert.match(open, /if \(!known\.has\(asked\) && context\.batch\.access !== 'full'\) fail\(409/);
-  assert.match(open, /newSite = !known\.has\(asked\);/);
+  assert.match(open, /const may = batchOpen\(target, \{ known, access: context\.batch\.access, local: localLinks \}\);/);
+  assert.match(open, /if \(may\.why === 'fence'\) fail\(409/);
+  assert.match(open, /if \(may\.why === 'not-public'\) fail\(409, `[^`]*https page on a public host/);
+  assert.match(open, /newSite = may\.newSite;/);
   // What holds in both: none of these looks at the access.
   for (const name of ['async function factGate(', 'async function factCheck(', 'function noHuman(', 'async function stopSigns(']) {
     const at = BROWSER.indexOf(name);
@@ -264,6 +272,39 @@ test('the desktop browser resets a sign-in only for a full schedule, once a site
   const agent = BROWSER.slice(BROWSER.indexOf('async function agent('));
   assert.equal((agent.match(/if \(context\.batch\) await stopSigns\(standing\(call\)\);/g) || []).length, 2);
   assert.match(BROWSER, /if \(context\.batch && input\.x != null\) fail\(409, 'An application a schedule sends clicks by ref/);
+});
+
+// ---------- review of #103 (S1, S2): the once a day, and what "any address" takes ----------
+test('a schedule resets a sign-in once a day by the site and the employer\'s part of a portal, and only once the form was filled', () => {
+  let now = new Date(2026, 11, 12, 9, 0);
+  const days = createResetDays({ now: () => now });
+  assert.equal(days.usedToday('portal.example.com', 'acme'), false);
+  days.mark('portal.example.com', 'acme');
+  assert.equal(days.usedToday('portal.example.com', 'acme'), true);
+  // Another employer on the same portal: its account is another one.
+  assert.equal(days.usedToday('portal.example.com', 'globex'), false);
+  assert.equal(days.usedToday('portal.example.com'), false);
+  days.mark('careers.example.com');
+  assert.equal(days.usedToday('careers.example.com'), true);
+  // A reset that found no form spends nothing: only mark spends the day (resetask marks after fillRecover).
+  assert.equal(days.usedToday('other.example.com'), false);
+  // The next local day it may again.
+  now = new Date(2026, 11, 13, 0, 5);
+  assert.equal(days.usedToday('portal.example.com', 'acme'), false);
+});
+
+test('full access opens an address off the sites it has been on only as an https page on a public host; limited keeps the fence', () => {
+  const known = new Set(['jobs.example.com']);
+  assert.deepEqual(batchOpen('https://jobs.example.com/apply', { known, access: 'limited' }), { ok: true, newSite: false, host: 'jobs.example.com' });
+  assert.equal(batchOpen('https://careers.othercorp.com/job/1', { known, access: 'limited' }).why, 'fence');
+  assert.deepEqual(batchOpen('https://careers.othercorp.com/job/1', { known, access: 'full' }), { ok: true, newSite: true, host: 'careers.othercorp.com' });
+  for (const address of ['http://careers.othercorp.com/job/1', 'https://localhost/admin', 'http://127.0.0.1:8080/', 'https://192.168.1.1/', 'https://10.0.0.5/setup',
+    'https://router.lan/', 'https://[::1]/', 'https://intranet/', 'https://user:pw@careers.othercorp.com/']) {
+    assert.equal(batchOpen(address, { known, access: 'full' }).why, 'not-public', address);
+  }
+  // The smoke's stand-in hosts, as for the links from a mail.
+  assert.equal(batchOpen('http://aother.localhost:4000/access/elsewhere', { known, access: 'full', local: true }).ok, true);
+  assert.equal(batchOpen('http://aother.localhost:4000/access/elsewhere', { known, access: 'full' }).why, 'not-public');
 });
 
 // ---------- A8: what each try did ----------

@@ -898,7 +898,7 @@ test('the browser holds a fact however the answer would go in: a row of buttons,
   assert.doesNotMatch(check, /field\.answer[^)]*\)\s*[,`]/, 'what a field holds is never said');
   // An address the model gives opens only on a site this application has been on.
   const open = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('    async open({ url, newTab }, context) {'), BROWSER_SOURCE.indexOf('    async read({ query, maxChars }'));
-  assert.match(open, /if \(context\?\.batch\) \{[\s\S]*context\.batch\.home[\s\S]*if \(!known\.has\(asked\) && context\.batch\.access !== 'full'\) fail\(409/);
+  assert.match(open, /if \(context\?\.batch\) \{[\s\S]*context\.batch\.home[\s\S]*const may = batchOpen\(target, \{ known, access: context\.batch\.access, local: localLinks \}\);\s*if \(may\.why === 'fence'\) fail\(409/);
   assert.ok(open.indexOf('if (context?.batch)') < open.indexOf('openTab('));
   // A card field is a payment, in the page or in a payment service's frame.
   assert.match(BROWSER_SOURCE, /if \(framed \|\| \(await page\(tab, 'cardHere'\)\.catch\(\(\) => null\)\)\?\.card\) sign = 'payment';/);
