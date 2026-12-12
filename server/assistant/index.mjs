@@ -403,7 +403,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ...(conversation.run?.batch ? { batch: { signUp: conversation.run.batch.signUp === true, access: conversation.run.batch.access === 'full' ? 'full' : 'limited', postingId: conversation.run.postingId,
         home: batchHome(conversation.run.postingId) } } : {}),
       ...(conversation.run ? { endsWith: (outcome, why) => endRun(conversation, outcome, why) } : {}),
-      run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : '') } };
+      // postingId: an application's own run. What it sends is recorded for that posting alone (app.mjs trackApplied).
+      run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : ''),
+        ...(conversation.run?.postingId ? { postingId: conversation.run.postingId } : {}) } };
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
     step?.tools.push(name);
@@ -888,7 +890,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (run?.replies && !report && !browsed && !turn.stopped && !turn.error) return run.outcome;
     if (run) run.replies = (run.replies || 0) + 1;
     const posting = postingId ? repo.getPosting(postingId) : null;
-    const recorded = turn.tools.some(tool => tool.ok && tool.step === 'record') || Boolean(run && repo.applicationForPosting(run.postingId));
+    // An application's run is sent when its own posting has an application (one 待核实 does not count): what a
+    // tool recorded is recorded for that posting (app.mjs trackApplied). A conversation with no run goes by the tools.
+    const own = run ? repo.applicationForPosting(run.postingId) : null;
+    const recorded = run ? Boolean(own && !own.toCheckAt) : turn.tools.some(tool => tool.ok && tool.step === 'record');
     // 定时投递: an application Dayjob ended (a limit, or what is the user's alone) ends as Dayjob says, unless it was sent.
     const forced = run?.forced || null;
     const outcome = recorded ? 'submitted' : forced ? forced.outcome : turn.stopped ? 'stopped' : turn.error ? 'error' : report?.outcome === 'submitted' ? 'unconfirmed' : report?.outcome || 'unclear';

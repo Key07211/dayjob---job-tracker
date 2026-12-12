@@ -2652,6 +2652,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // nor does one reached without sending (a list of earlier applications).
   let watching = false;
   let sending = null;
+  // Whether what is sent from this tab is recorded: 自动收录 is on, or a schedule's application sent it (A12).
+  const tracks = tab => Boolean(track && tab && (autoTrack || tab.sentFor?.batch));
   const watchName = `dayjobWatch${randomUUID().replace(/-/g, '')}`;
   const setApplied = value => {
     applied = value;
@@ -2744,7 +2746,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // send by Claude, the assistant or the side panel is being followed, the look every few seconds stays out of
   // it (own: the look that follows that send).
   async function watchApplied(tab = active, own = false) {
-    if (!track || !autoTrack || watching || !tab || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
+    if (!tracks(tab) || watching || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
     const contents = tab.view.webContents;
     const url = contents.getURL();
     if (!/^https?:/i.test(url) || contents.isLoading()) return null;
@@ -2760,6 +2762,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // address stays as it is. There the posting Dayjob holds for the page stands in for the form: something was
       // sent on this page, which did not say so before and says now that the application went through.
       if (!open && seen.confirmed && sent && seen.here && await ownPosting(tab, url)) open = { at: Date.now(), url, said: false, words: '', own: true };
+      // An application's own run knows its posting: a page that says so after its send is that application's, with
+      // no form seen first too (自动收录 off: the form was not read).
+      const forPosting = tab.sentFor?.postingId || null;
+      if (!open && seen.confirmed && sent && forPosting) open = { at: Date.now(), url, said: false, words: '', own: true };
       if (!(seen.confirmed && open && sent && (!open.said || !seen.form || open.url !== url))) {
         noteForm(tab, url, seen);
         return null;
@@ -2779,7 +2785,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const draft = open.own || from < 0 ? null : tab.job;
       let outcome;
       // On the job's own page the address says which job it was, so its words need not name it.
-      try { outcome = await track.applied({ urls, draft, by, ...(open.own ? {} : { words }), page }); } catch { return null; }
+      try { outcome = await track.applied(forPosting ? { postingId: forPosting, urls, draft, by, page } : { urls, draft, by, ...(open.own ? {} : { words }), page }); } catch { return null; }
       if (outcome?.status === 'recorded') {
         await keepRecord(tab, outcome.application);
         setApplied({ id: randomUUID(), state: 'recorded', tabId: tab.id, by, company: outcome.application.company, title: outcome.application.title,
@@ -2825,10 +2831,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // sendingMs, and when it is still at it then, the result says so (sending.still), with the check that the
   // visitor is a person it is waiting on, if it is: whether the form went through is then not known, and it is
   // not sent a second time.
-  async function afterSend(tab, by, still = null) {
+  // context: who sent it. An application's own run (context.run.postingId) has what it sends recorded for its posting
+  // alone; a schedule's application (context.batch) has it recorded whatever 自动收录 says (the schedule is the
+  // consent, and its numbers must be true). The tab keeps both, for the looks that follow.
+  async function afterSend(tab, by, still = null, context = null) {
     try {
       if (!tabs.includes(tab)) return {};
-      const tracking = Boolean(track && autoTrack);
+      if (context?.run?.postingId) tab.sentFor = { postingId: String(context.run.postingId), batch: Boolean(context.batch) };
+      const tracking = tracks(tab);
       if (!tracking && !still) return {};
       const from = Date.now();
       const said = outcome => (outcome?.status === 'recorded' ? { recorded: { applicationId: outcome.application.id, company: outcome.application.company, title: outcome.application.title } }
@@ -2837,7 +2847,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (tracking) {
         markSent(tab, by);
         // A dialog over the job's own page answers after the request has come back: it is given a little longer.
-        const own = Boolean(await ownPosting(tab, tab.view.webContents.getURL()));
+        // (An application's own run looks as long: it knows its posting.)
+        const own = Boolean(context?.run?.postingId) || Boolean(await ownPosting(tab, tab.view.webContents.getURL()));
         applying = own || Boolean(tab.form);
         for (const wait of own ? [0, 700, 1500, 2500] : [0, 700, 1500]) {
           if (wait) await delay(wait);
@@ -3074,7 +3085,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       };
       still.human = () => human;
       let tracked = {};
-      try { tracked = sends ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null) : {}; } finally { net?.stop(); }
+      try { tracked = sends ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null, context) : {}; } finally { net?.stop(); }
       if (tracked.sending?.still) {
         tracked.sending.note = (tracked.sending.humanCheck
           ? `After the click the page went on sending and is waiting on a check that the visitor is a person (${tracked.sending.humanCheck}), which has not been answered. Dayjob cannot see into such a check or click it: `
@@ -3160,7 +3171,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         press(contents, 'Enter');
         await settle(tab);
       }
-      const tracked = asked ? await afterSend(standing(context) || tab, sender(context)) : {};
+      const tracked = asked ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
       return result(tab, before, { typed: { ref, name: target.name, value: typed.value }, ...(suggested ? { suggestions: suggested.suggestions } : {}), ...(asked ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked,
         ...(auto || suggested ? { note: [suggested?.note, auto ? autoNote(context) : ''].filter(Boolean).join(' ') } : {}) }, context);
     },
@@ -3556,7 +3567,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (risk.risky) await beforeSend(tab, sender(context));
       press(tab.view.webContents, key);
       await settle(tab, 200);
-      const tracked = risk.risky ? await afterSend(standing(context) || tab, sender(context)) : {};
+      const tracked = risk.risky ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
       return result(tab, before, { pressed: key, ...(risk.risky ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked, ...(auto ? { note: autoNote(context) } : {}) }, context);
     },
     async scroll({ direction, ref }, context) {

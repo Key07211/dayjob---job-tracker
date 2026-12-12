@@ -108,6 +108,11 @@ function BatchRuns({ schedule }) {
   const again = async item => {
     try { await api(`/api/schedules/tries/${item.id}/again`, { method: 'POST' }); await load(); } catch (failure) { setError(serverText(failure.message)); }
   };
+  // 待核实: the application of an unconfirmed try, checked on the site by the user (Confirmed, or Not sent: it goes,
+  // and a batch may try the job again).
+  const checked = async (item, how) => {
+    try { await api(`/api/applications/${encodeURIComponent(item.application.id)}/${how}`, { method: 'POST', body: {} }); await load(); } catch (failure) { setError(serverText(failure.message)); }
+  };
   const openConversation = async id => { assistant.setOpen(true); await assistant.refreshRuns?.(); void assistant.openRun(id); };
   if (error) return <p className="notice error">{error}</p>;
   if (!runs) return null;
@@ -130,6 +135,12 @@ function BatchRuns({ schedule }) {
                     <em className={`batch-try-outcome ${item.outcome || 'running'} ${item.status || ''}`}>{tryWords(item, t)}</em>
                     {item.reason ? <small>{item.reason}</small> : null}
                     {item.did?.length ? <small className="batch-try-did">{item.did.map(word => t(...(BATCH_DID_WORDS[word] || [word, word]))).join(t('，', ', '))}</small> : null}
+                    {item.outcome === 'unconfirmed' && item.application?.toCheck ? (
+                      <span className="batch-try-check">
+                        <button type="button" className="button small" data-check="confirm" onClick={() => checked(item, 'confirm')}>{t('已核实', 'Confirmed')}</button>
+                        <button type="button" className="button small" data-check="not-sent" onClick={() => checked(item, 'not-sent')}>{t('没投出', 'Not sent')}</button>
+                      </span>
+                    ) : null}
                     <span className="batch-try-actions">
                       {item.conversationId && item.outcome !== 'closed' ? <button className="icon-button" title={t('打开这个申请', 'Open this application')} onClick={() => openConversation(item.conversationId)}><MessageSquare size={14} /></button> : null}
                       {item.outcome && item.outcome !== 'submitted' && item.outcome !== 'unconfirmed' && !item.again

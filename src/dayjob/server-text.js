@@ -182,6 +182,7 @@ const EXACT = {
   'Scheduled applying runs daily, on chosen weekdays or once, never every few hours.': '定时投递只能每天、每周某几天或某天一次运行，不能每隔几小时。',
   'This schedule is running now.': '这个定时正在运行。',
   'That try was not found.': '找不到这条投递记录。',
+  'Only an application that is still to be checked can be marked as not sent.': '只有待核实的申请才能标成没投出。',
   'An application for this job is under way already.': '这个岗位已经在申请中了。',
   'Scheduled applying sends applications in the user\'s name: it is set up in Dayjob\'s window only.': '定时投递会以你的名义提交申请，只能在 Dayjob 窗口里设置。',
   'Scheduled applying sends applications without asking: confirm it once more in Dayjob before it is saved.': '定时投递会直接提交申请、不再逐个问你：请在 Dayjob 里再确认一次才保存。',

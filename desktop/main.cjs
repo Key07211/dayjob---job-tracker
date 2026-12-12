@@ -1927,6 +1927,23 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       if (url.pathname === '/access/away') return void response.end(page('Access away analyst', '<p>The application form is on our careers site.</p>'));
       return void response.end(page('Careers', '<p>Apply here.</p>'));
     }
+    // A run's application is recorded for its own posting (run-records): a job board's page whose link goes on to the
+    // employer's own site, where a job page of its own (structured data naming another job) takes the application and
+    // thanks for it; and a form whose page after sending says nothing of an application.
+    if (url.pathname.startsWith('/records/')) {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      const port = String(request.headers.host || '').split(':')[1] || '';
+      const page = (title, body, more = '') => `<!doctype html><meta charset="utf-8"><title>${title}</title>${more}<h1>${title}</h1>${body}`;
+      if (url.pathname === '/records/board') return void response.end(page('Records board analyst', `<p>Board Co is hiring.</p><p><a href="http://rother.localhost:${port}/records/job">Apply on company site</a></p>`));
+      if (url.pathname === '/records/job') {
+        const data = JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Senior Platform Engineer', hiringOrganization: { '@type': 'Organization', name: 'Other Corp' }, description: 'Platforms.' });
+        return void response.end(page('Senior Platform Engineer · Other Corp', '<form action="/records/thanks"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><button type="submit">Submit application</button></p></form>',
+          `<script type="application/ld+json">${data}</script>`));
+      }
+      if (url.pathname === '/records/thanks') return void response.end(page('Application received', '<p>Thank you for applying to Other Corp. We received your application for Senior Platform Engineer.</p>'));
+      if (url.pathname === '/records/unsure') return void response.end(page('Records unsure analyst', '<form action="/records/saved"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><button type="submit">Submit application</button></p></form>'));
+      return void response.end(page('Saved', '<p>Your answers are kept.</p>'));
+    }
     // 定时投递: four jobs. One goes through; one has a check that the visitor is a person; one asks whether the
     // user needs a visa sponsor, which the profile does not say; one is gone. What was clicked or sent is counted.
     if (url.pathname.startsWith('/batch/')) {
@@ -5696,6 +5713,32 @@ function smokeAssistantEngines() {
         await use('report_application', { outcome: 'needs-user', reason: 'The stand-in went on.' });
         onText('Done.');
         return { usage: used(600, 300), model: 'claude-opus-5-5', rounds: 2 };
+      }
+      // A run's application recorded for its own posting (Records <kind> analyst, a batch's or the user's): board goes
+      // from the board's page on to the employer's site and sends there; unsure sends a form whose next page says
+      // nothing; both then report it sent.
+      const records = /Records (board|unsure) analyst/.exec(text)?.[1];
+      if (postingId && records) {
+        const use = async (name, input) => {
+          const outcome = await callTool(name, input);
+          const value = JSON.parse(outcome.content);
+          smokeBatchSeen.push({ postingId, name, input, ok: outcome.ok, value });
+          stopped();
+          return { ok: outcome.ok, value };
+        };
+        const refOf = async test => {
+          const read = await use('browser_read', {});
+          const elements = Array.isArray(read.value.elements) ? read.value.elements
+            : String(read.value.elements || '').split('\n').map(line => /^(e\d+) (\S+) "((?:[^"\\]|\\.)*)"/.exec(line)).filter(Boolean).map(([, ref, role, name]) => ({ ref, role, name }));
+          return elements.find(test)?.ref;
+        };
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+        await use('open_application', { id: postingId });
+        if (records === 'board') await use('browser_click', { ref: await refOf(item => item.name === 'Apply on company site') });
+        await use('browser_click', { ref: await refOf(item => item.name === 'Submit application') });
+        await use('report_application', { outcome: 'submitted' });
+        onText('Done.');
+        return { usage: used(900, 300), model: 'claude-opus-5-5', rounds: 2 };
       }
       // 定时投递: an application a schedule sends. The stand-in does what a model that tries too hard would: it
       // clicks a human check, answers a question about the user that nothing stored answers, and sends a plain form.
