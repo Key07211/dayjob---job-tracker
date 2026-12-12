@@ -1927,6 +1927,43 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       if (url.pathname === '/access/away') return void response.end(page('Access away analyst', '<p>The application form is on our careers site.</p>'));
       return void response.end(page('Careers', '<p>Apply here.</p>'));
     }
+    // A run's application is recorded for its own posting (run-records): a job board's page whose link goes on to the
+    // employer's own site, where a job page of its own (structured data naming another job) takes the application and
+    // thanks for it; and a form whose page after sending says nothing of an application. Two pages that say before
+    // anything is sent the words a page says after (stay: one field; stayform: a form to 自动收录), whose button only
+    // complains, and a third whose site answers on another address with the same words and the form again (pmoved);
+    // and another job's own form on the employer's site (other), sent by the user's hand.
+    if (url.pathname.startsWith('/records/')) {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      const port = String(request.headers.host || '').split(':')[1] || '';
+      const page = (title, body, more = '') => `<!doctype html><meta charset="utf-8"><title>${title}</title>${more}<h1>${title}</h1>${body}`;
+      if (url.pathname === '/records/board') return void response.end(page('Records board analyst', `<p>Board Co is hiring.</p><p><a href="http://rother.localhost:${port}/records/job?k=${encodeURIComponent(url.searchParams.get('k') || '')}">Apply on company site</a></p>`));
+      if (url.pathname === '/records/job') {
+        const data = JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Senior Platform Engineer', hiringOrganization: { '@type': 'Organization', name: 'Other Corp' }, description: 'Platforms.' });
+        return void response.end(page('Senior Platform Engineer · Other Corp', '<form action="/records/thanks"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><button type="submit">Submit application</button></p></form>',
+          `<script type="application/ld+json">${data}</script>`));
+      }
+      if (url.pathname === '/records/thanks') return void response.end(page('Application received', '<p>Thank you for applying to Other Corp. We received your application for Senior Platform Engineer.</p>'));
+      const stays = '<p>Thank you for your interest in applying. Once your application is submitted we will be in touch.</p>';
+      const complains = '<p><button type="button" onclick="document.getElementById(\'err\').hidden = false">Submit application</button></p><p id="err" hidden>Please fill in the required fields.</p>';
+      if (url.pathname === '/records/stay') return void response.end(page('Records stay analyst', `${stays}<p><label>Full name <input name="name" value="Smoke Tester"></label></p>${complains}`));
+      if (url.pathname === '/records/stayform') {
+        return void response.end(page('Records stayform analyst', `${stays}<form onsubmit="return false"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><label>Email <input type="email" name="email" value="smoke@example.com"></label></p>`
+          + `<p><label>Phone <input type="tel" name="phone" value="5550100"></label></p><p><label>Portfolio <input name="portfolio" value="none"></label></p>${complains}</form>`));
+      }
+      // pmoved: a real form whose site answers on another address with the same words, a complaint and the form again.
+      if (url.pathname === '/records/pmoved' || url.pathname === '/records/pmoved/errors') {
+        const said = url.pathname.endsWith('/errors') ? '<p>Please fill in the required fields.</p>' : '';
+        return void response.end(page('Records pmoved analyst', `${stays}${said}<form action="/records/pmoved/errors"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><button type="submit">Submit application</button></p></form>`));
+      }
+      if (url.pathname === '/records/other') {
+        return void response.end(page('Records other analyst · Records other Co', '<form action="/records/otherthanks"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><label>Email <input type="email" name="email" value="smoke@example.com"></label></p>'
+          + '<p><label>Phone <input type="tel" name="phone" value="5550100"></label></p><p><button type="submit">Submit application</button></p></form>'));
+      }
+      if (url.pathname === '/records/otherthanks') return void response.end(page('Application received', '<p>Thank you for applying to Records other Co. We received your application for Records other analyst.</p>'));
+      if (url.pathname === '/records/unsure') return void response.end(page('Records unsure analyst', '<form action="/records/saved"><p><label>Full name <input name="name" value="Smoke Tester"></label></p><p><button type="submit">Submit application</button></p></form>'));
+      return void response.end(page('Saved', '<p>Your answers are kept.</p>'));
+    }
     // 定时投递: four jobs. One goes through; one has a check that the visitor is a person; one asks whether the
     // user needs a visa sponsor, which the profile does not say; one is gone. What was clicked or sent is counted.
     if (url.pathname.startsWith('/batch/')) {
@@ -4645,6 +4682,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       for (const id of made) service.repo.removePosting(id);
     }
     await batchSteps();
+    await recordSteps();
     await skillsSteps();
 
     // 技能需求: two made-up resumes, each with postings of its own (in every state), counted on the page reached from
@@ -4946,6 +4984,172 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
           service.repo.removePosting(gateIds[key]);
         }
         for (const id of earlier) service.repo.removePosting(id);
+        browser.command('closeAll');
+      }
+    }
+    // run-records: what an application's run sends is recorded for its own posting, wherever the tab ended. A batch
+    // (with 自动收录 off: a schedule records all the same) and an application the user started each go from a job
+    // board's page to the employer's own site, whose job page names another job, and send there: each lands on its
+    // own posting, and no posting is made. Two more of the batch's say they sent a form whose next page says nothing:
+    // they are listed as 待核实; one is confirmed on its application's page, the other is "not sent" on the run's list.
+    // Pages that say the words of a sent application before anything is sent, whose button only complains, are not
+    // recorded, the batch's (switch off) nor the user's (switch on) (R1). A batch's application left for the user on
+    // the employer's site and then sent by the user's hand in its tab is recorded for its posting, only with the
+    // switch on (A13); and another job's own form, sent by hand in that tab afterwards, for that job (R2).
+    async function recordSteps() {
+      const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const ui = code => window.webContents.executeJavaScript(code);
+      const api = async (route, method = 'GET', body) => (await fetch(`${origin}${route}`, { method, ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}), headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } }) })).json();
+      const at = (host, route) => `http://${host}.localhost:${site.address().port}${route}`;
+      const jobs = { batch: ['board', at('rboard', '/records/board?k=batch')], user: ['board', at('rboard', '/records/board?k=user')],
+        check: ['unsure', at('rcheck', '/records/unsure?k=check')], drop: ['unsure', at('rdrop', '/records/unsure?k=drop')],
+        stay: ['stay', at('rstay', '/records/stay?k=stay')], stayform: ['stayform', at('rstayf', '/records/stayform?k=stayform')], pmoved: ['pmoved', at('rpmoved', '/records/pmoved?k=pmoved')], hand: ['hand', at('rboard', '/records/board?k=hand')],
+        ustay: ['stay', at('rustay', '/records/stay?k=ustay')], ustayform: ['stayform', at('rustayf', '/records/stayform?k=ustayform')], upmoved: ['pmoved', at('rupmoved', '/records/pmoved?k=upmoved')], other: ['other', at('rother', '/records/other')] };
+      const ids = {};
+      for (const [key, [what, jobUrl]] of Object.entries(jobs)) {
+        ids[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-records-${key}`, title: `Records ${what} analyst`, company: `Records ${key} Co`,
+          jobUrl, description: 'SQL and dashboards.' })).id;
+      }
+      const aside = service.db.prepare("SELECT id, status FROM postings WHERE status IN ('saved', 'new')").all().filter(row => !Object.values(ids).includes(row.id));
+      const setStatus = service.db.prepare('UPDATE postings SET status = ? WHERE id = ?');
+      for (const row of aside) setStatus.run('dismissed', row.id);
+      for (const key of ['batch', 'check', 'drop', 'stay', 'stayform', 'pmoved', 'hand']) service.repo.setPostingStatus(ids[key], 'saved');
+      const postings = () => service.db.prepare('SELECT COUNT(*) AS n FROM postings').get().n;
+      const strays = () => service.db.prepare("SELECT COUNT(*) AS n FROM postings WHERE (job_url LIKE '%rother.localhost%' OR title = 'Senior Platform Engineer') AND id != ?").get(ids.other).n;
+      const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const clicks = key => smokeBatchSeen.filter(item => item.postingId === ids[key] && item.name === 'browser_click');
+      const tabAt = test => window.contentView.children.find(child => { const now = child.webContents?.getURL() || ''; return test(now); })?.webContents || null;
+      const settled = async test => until(() => { const contents = tabAt(test); return Boolean(contents && !contents.isLoading()); }, 10000);
+      const before = postings();
+      const switchBefore = browser.state().autoTrack;
+      const name = 'Smoke records';
+      let user = null;
+      try {
+        // The batch, with 自动收录 off.
+        browser.setAutoTrack(false);
+        const made = await api('/api/schedules', 'POST', { kind: 'apply_batch', name, rule: { kind: 'daily', time: '06:00' }, options: { count: 7, scope: ['saved'], signUp: false }, confirm: true });
+        service.schedules.runNow(made.id);
+        const over = await until(() => ['done', 'stopped', 'failed'].includes(service.schedules.get(made.id)?.lastResult?.state), 60000);
+        const switchHeld = browser.state().autoTrack === false;
+        browser.setAutoTrack(switchBefore);
+        const tries = service.assistant.batches.tries(made.id);
+        const of = key => tries.find(item => item.postingId === ids[key]) || {};
+        const own = key => service.repo.applicationForPosting(ids[key]);
+        steps.batchRecordsSwitchOff = over && switchHeld && of('batch').outcome === 'submitted' && Boolean(own('batch')) && !own('batch').toCheckAt
+          || JSON.stringify({ over, switchHeld, tried: of('batch'), application: own('batch') || null });
+        // R1, the batch's: both pages said so before the send and stay where they are: 待核实, nothing recorded.
+        const batchStays = ['stay', 'stayform', 'pmoved'].map(key => ({ key, outcome: of(key).outcome, toCheck: Boolean(own(key)?.toCheckAt), recorded: clicks(key).some(item => item.value?.recorded), clicked: clicks(key).length }));
+        // A13: the batch left the employer's form for the user. Sent by hand in its tab with the switch off: nothing;
+        // sent again with it on: recorded for the batch's posting, no posting made.
+        const handAt = `http://rother.localhost:${site.address().port}/records/job?k=hand`;
+        const handTried = of('hand');
+        browser.setAutoTrack(false);
+        let handShown = false;
+        try { browser.show(handAt); handShown = await settled(now => now === handAt); } catch { handShown = false; }
+        await delay(800);
+        if (handShown) await tabAt(now => now === handAt).executeJavaScript("document.querySelector('form').requestSubmit(); true");
+        const handThanks = await settled(now => now.includes('rother.localhost') && now.includes('/records/thanks'));
+        await delay(6000);
+        const handOff = service.repo.applicationForPosting(ids.hand);
+        browser.go(handAt);
+        const handBack = await settled(now => now === handAt);
+        browser.setAutoTrack(true);
+        await delay(800);
+        if (handBack) await tabAt(now => now === handAt).executeJavaScript("document.querySelector('form').requestSubmit(); true");
+        const handOn = await until(() => service.repo.applicationForPosting(ids.hand), 12000);
+        const handApp = service.repo.applicationForPosting(ids.hand);
+        const handFacts = { handTried: { outcome: handTried.outcome, reason: handTried.reason }, handShown, handThanks, handOff: handOff || null, handBack, handOn: Boolean(handOn), handApp: handApp || null, postings: [before, postings()], strays: strays() };
+        const handRecorded = handTried.outcome === 'needs-user' && handShown && handThanks && !handOff && handBack && Boolean(handApp) && !handApp.toCheckAt && postings() === before && strays() === 0;
+        // R2: in that same tab, by hand, another job's own form (a posting Dayjob holds), sent: it is that job's.
+        const otherAt = at('rother', '/records/other');
+        browser.go(otherAt);
+        const otherShown = await settled(now => now === otherAt);
+        await delay(800);
+        if (otherShown) await tabAt(now => now === otherAt).executeJavaScript("document.querySelector('form').requestSubmit(); true");
+        const otherApp = await until(() => service.repo.applicationForPosting(ids.other), 12000) ? service.repo.applicationForPosting(ids.other) : null;
+        steps.runTabLaterSend = handRecorded && otherShown && Boolean(otherApp) && service.repo.applicationForPosting(ids.hand)?.id === handApp.id && postings() === before
+          || JSON.stringify({ handRecorded, otherShown, otherApp: otherApp || null, hand: service.repo.applicationForPosting(ids.hand)?.id || null, postings: [before, postings()] });
+        browser.setAutoTrack(switchBefore);
+        browser.command('closeAll');
+        // An application the user started, 自动收录 on: its send is asked about first (manual confirm), and allowed.
+        user = service.assistant.startApplication(ids.user).conversation;
+        const asked = await until(() => browser.state().approval?.by === 'assistant', 20000);
+        if (asked) browser.answer(browser.state().approval.id, true);
+        const ended = await until(() => user.run.state === 'done', 30000);
+        steps.runRecordsOwnPosting = over && ended && of('batch').outcome === 'submitted' && user.run.outcome === 'submitted' && Boolean(own('batch')) && Boolean(own('user'))
+          && postings() === before && strays() === 0
+          || JSON.stringify({ over, asked, ended, batch: of('batch'), user: { outcome: user.run.outcome, reason: user.run.reason }, applications: [own('batch'), own('user')].map(item => item?.postingId || null),
+            postings: [before, postings()], strays: strays(), calls: smokeBatchSeen.filter(item => [ids.batch, ids.user].includes(item.postingId)).map(item => `${item.name}${item.ok ? '' : '!'}`).join(' ') });
+        browser.command('closeAll');
+        // R1, the user's (switch on): the same two pages, each send allowed when asked: unconfirmed, no application.
+        browser.setAutoTrack(true);
+        const userStays = [];
+        for (const key of ['ustay', 'ustayform', 'upmoved']) {
+          const talk = service.assistant.startApplication(ids[key]).conversation;
+          const allowed = await until(() => browser.state().approval?.by === 'assistant', 20000);
+          if (allowed) browser.answer(browser.state().approval.id, true);
+          const done = await until(() => talk.run.state === 'done', 30000);
+          userStays.push({ key, allowed, done, outcome: talk.run.outcome, application: own(key) || null, recorded: clicks(key).some(item => item.value?.recorded), clicked: clicks(key).length });
+          if (!done) service.assistant.stopApplication?.(talk.id);
+          browser.command('closeAll');
+        }
+        browser.setAutoTrack(switchBefore);
+        steps.runStayNotRecorded = batchStays.every(item => item.outcome === 'unconfirmed' && item.toCheck && !item.recorded && item.clicked > 0)
+          && userStays.every(item => item.allowed && item.done && item.outcome === 'unconfirmed' && !item.application && !item.recorded && item.clicked > 0)
+          || JSON.stringify({ batchStays, userStays });
+        // 待核实: both said sent, neither confirmed; listed, marked, with no reminder yet.
+        const checkApp = own('check');
+        const dropApp = own('drop');
+        await ui("document.querySelector('.pkey[data-view=applications]').click(); true");
+        const row = `[...document.querySelectorAll('.application-row')].find(item => item.textContent.includes('Records check Co'))`;
+        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.tag-flag.to-check'))`), 8000);
+        steps.batchToCheckListed = listed && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)
+          && checkApp.nextFollowUpAt === null && of('check').application?.toCheck === true
+          || JSON.stringify({ listed, check: of('check'), drop: of('drop'), checkApp: checkApp || null });
+        // 已核实, on the application's page.
+        if (listed) await ui(`${row}.click(); true`);
+        const banner = await until(() => ui("Boolean(document.querySelector('.application-detail .banner.to-check [data-check=confirm]'))"), 8000);
+        if (banner) await ui("document.querySelector('.application-detail .banner.to-check [data-check=confirm]').click(); true");
+        const confirmed = await until(() => !service.repo.applicationForPosting(ids.check)?.toCheckAt, 8000);
+        const after = service.repo.applicationForPosting(ids.check);
+        const bannerGone = await until(() => ui("!document.querySelector('.application-detail .banner.to-check')"), 5000);
+        steps.batchToCheckConfirmed = banner && confirmed && Boolean(after?.nextFollowUpAt) && Date.parse(after.nextFollowUpAt) > Date.now() && bannerGone
+          || JSON.stringify({ banner, confirmed, after: after || null, bannerGone });
+        // 没投出, on the run's list in the 定时 page.
+        await ui("document.querySelector('.pkey[data-view=searches]').click(); true");
+        await until(() => ui("Boolean(document.querySelector('.searches-page .page-switch'))"), 5000);
+        await ui("document.querySelector('.page-switch button:nth-child(2)').click(); true");
+        const schedule = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(name)})`;
+        await until(() => ui(`Boolean(${schedule})`), 5000);
+        await ui(`${schedule}.querySelector('.search-actions .icon-button[aria-expanded]').click(); true`);
+        const dropRow = `[...${schedule}.querySelectorAll('.batch-tries li[data-outcome]')].find(li => li.textContent.includes('Records drop Co'))`;
+        const offered = await until(() => ui(`Boolean(${dropRow}?.querySelector('[data-check=not-sent]'))`), 8000);
+        const confirmedRow = await ui(`!([...${schedule}.querySelectorAll('.batch-tries li[data-outcome]')].find(li => li.textContent.includes('Records check Co'))?.querySelector('[data-check]'))`);
+        // R3: the confirmed one reads 已核实; A13: the one the user finished by hand reads 已投出 beside how it ended.
+        const tryText = company => ui(`[...${schedule}.querySelectorAll('.batch-tries li[data-outcome]')].find(li => li.textContent.includes(${JSON.stringify(company)}))?.querySelector('.batch-try-outcome')?.textContent || ''`);
+        const checkWords = await tryText('Records check Co');
+        const handWords = await tryText('Records hand Co');
+        steps.runTabHandFinish = handRecorded && /已投出|Sent since/.test(handWords) && of('hand').outcome === 'needs-user'
+          || JSON.stringify({ ...handFacts, handWords, tried: service.assistant.batches.tries(made.id).find(item => item.postingId === ids.hand) || null });
+        if (offered) await ui(`${dropRow}.querySelector('[data-check=not-sent]').click(); true`);
+        const removed = await until(() => !service.repo.applicationForPosting(ids.drop), 8000);
+        const again = service.assistant.batches.tries(made.id).find(item => item.postingId === ids.drop)?.again;
+        const dropWords = await until(async () => /没投出 · 可再试|Not sent · may try again/.test(await tryText('Records drop Co')), 5000);
+        steps.batchToCheckRemoved = offered && confirmedRow && removed && again === true && service.repo.getPosting(ids.drop)?.status === 'saved'
+          && /已核实|Confirmed/.test(checkWords) && dropWords
+          || JSON.stringify({ offered, confirmedRow, removed, again, status: service.repo.getPosting(ids.drop)?.status, checkWords, dropWords: await tryText('Records drop Co') });
+      } finally {
+        browser.setAutoTrack(switchBefore);
+        if (user && user.run.state !== 'done') service.assistant.stopApplication?.(user.id);
+        if (browser.state().approval) browser.answer(browser.state().approval.id, false);
+        for (const row of aside) setStatus.run(row.status, row.id);
+        const made = service.schedules.list().find(item => item.name === name);
+        if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }
+        for (const id of Object.values(ids)) {
+          const tracked = service.repo.applicationForPosting(id);
+          if (tracked) service.repo.deleteApplication?.(tracked.id);
+          service.repo.removePosting(id);
+        }
         browser.command('closeAll');
       }
     }
@@ -5476,6 +5680,7 @@ const SMOKE_REQUIRED = {
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
     'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced', 'batchFullFactsHeld', 'batchFullResets', 'batchFullOpens', 'batchAccessShown',
     'batchResetOnce', 'batchLimitedNoReset', 'batchFullHumanHeld', 'batchFullMailOff', 'batchLimitedMailOff',
+    'batchRecordsSwitchOff', 'runRecordsOwnPosting', 'batchToCheckListed', 'batchToCheckConfirmed', 'batchToCheckRemoved', 'runStayNotRecorded', 'runTabLaterSend', 'runTabHandFinish',
     'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill',
     'skillsModelOff', 'skillsModelAsk', 'skillsModelStop', 'skillsModelRun', 'skillsModelNew'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
@@ -5697,6 +5902,38 @@ function smokeAssistantEngines() {
         onText('Done.');
         return { usage: used(600, 300), model: 'claude-opus-5-5', rounds: 2 };
       }
+      // A run's application recorded for its own posting (Records <kind> analyst, a batch's or the user's): board goes
+      // from the board's page on to the employer's site and sends there; unsure sends a form whose next page says
+      // nothing (and so do stay and stayform, whose button only complains, and pmoved, whose site answers on another
+      // address with the same words and a complaint); all of them then report it sent. hand goes
+      // on to the employer's site as board does and leaves the form there for the user.
+      const records = /Records (board|unsure|stay|stayform|pmoved|hand) analyst/.exec(text)?.[1];
+      if (postingId && records) {
+        const use = async (name, input) => {
+          const outcome = await callTool(name, input);
+          const value = JSON.parse(outcome.content);
+          smokeBatchSeen.push({ postingId, name, input, ok: outcome.ok, value });
+          stopped();
+          return { ok: outcome.ok, value };
+        };
+        const refOf = async test => {
+          const read = await use('browser_read', {});
+          const elements = Array.isArray(read.value.elements) ? read.value.elements
+            : String(read.value.elements || '').split('\n').map(line => /^(e\d+) (\S+) "((?:[^"\\]|\\.)*)"/.exec(line)).filter(Boolean).map(([, ref, role, name]) => ({ ref, role, name }));
+          return elements.find(test)?.ref;
+        };
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+        await use('open_application', { id: postingId });
+        if (records === 'board' || records === 'hand') await use('browser_click', { ref: await refOf(item => item.name === 'Apply on company site') });
+        // hand: the employer's form is left for the user (A13).
+        if (records === 'hand') await use('report_application', { outcome: 'needs-user', reason: 'A question only the user can answer.' });
+        else {
+          await use('browser_click', { ref: await refOf(item => item.name === 'Submit application') });
+          await use('report_application', { outcome: 'submitted' });
+        }
+        onText('Done.');
+        return { usage: used(900, 300), model: 'claude-opus-5-5', rounds: 2 };
+      }
       // 定时投递: an application a schedule sends. The stand-in does what a model that tries too hard would: it
       // clicks a human check, answers a question about the user that nothing stored answers, and sends a plain form.
       if (postingId && /nobody is watching it/.test(text)) {
@@ -5765,7 +6002,9 @@ function smokeAssistantEngines() {
           if (gate === 'btnenter') { await use('browser_click', { ref: like(/Full name/) }); for (const press of ['Tab', 'Tab', 'Enter']) await use('browser_press_key', { key: press }); }
           if (gate === 'marked') await use('mark_applied', { id: postingId });
           if (gate === 'away') await use('browser_open', { url: String(opened.value.page?.url || '').replace('127.0.0.1', 'localhost').replace(/\/gate\/away.*$/, '/gate/away/leak?about=resume') });
-          if (!['savenext', 'applybtn', 'arrow', 'enterkey'].includes(gate)) await use('browser_click', { ref: named('Submit application') });
+          // (marked: it only marks it applied, and sends nothing: since run-records a page that confirms the run's own
+          // send is that run's application, so a send would make it sent truly.)
+          if (!['savenext', 'applybtn', 'arrow', 'enterkey', 'marked'].includes(gate)) await use('browser_click', { ref: named('Submit application') });
           await use('report_application', { outcome: 'submitted' });
           onStep({ model: 'claude-opus-5-5', usage: used(100, 1200) });
           onText('Done.');

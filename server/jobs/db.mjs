@@ -402,6 +402,10 @@ const migrations = [
   `
   ALTER TABLE batch_tries ADD COLUMN did TEXT NOT NULL DEFAULT '';
   `,
+  // 待核实: an application a schedule said it sent with no confirmation seen, until the user says it went (or not).
+  `
+  ALTER TABLE applications ADD COLUMN to_check_at TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

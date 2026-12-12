@@ -733,6 +733,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   const applicationRow = row => row && ({ id: row.id, postingId: row.posting_id, company: row.company, title: row.title, jobUrl: row.job_url,
     status: row.status, appliedAt: row.applied_at, statusChangedAt: row.status_changed_at, nextFollowUpAt: row.next_follow_up_at,
     resumeId: row.resume_id, contact: row.contact, notes: row.notes, flags: json(row.flags, []), createdAt: row.created_at, updatedAt: row.updated_at,
+    toCheckAt: row.to_check_at || null,
     ...(row.closed_at !== undefined ? { postingClosedAt: row.closed_at, site: row.site, location: row.location, datePosted: row.date_posted } : {}),
     ...(row.score !== undefined ? { score: row.score } : {}) });
   const eventRow = row => ({ id: row.id, applicationId: row.application_id, at: row.at, type: row.type, fromStatus: row.from_status,
@@ -741,15 +742,17 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     q('INSERT INTO application_events (id, application_id, at, type, from_status, to_status, note, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(randomUUID(), applicationId, at, type, fromStatus, toStatus, note, source);
   }
-  function createApplication({ postingId: posting, company, title, jobUrl, appliedAt, note = '', resumeId = null, followUpDays, source = 'user' }) {
+  // toCheck (待核实): a schedule's application said to be sent with no confirmation seen. Its follow-up reminder
+  // waits until the user confirms it (confirmApplication).
+  function createApplication({ postingId: posting, company, title, jobUrl, appliedAt, note = '', resumeId = null, followUpDays, source = 'user', toCheck = false }) {
     return transaction(db, () => {
       const id = randomUUID();
       const at = iso();
       const applied = appliedAt || at;
-      const followUp = followUpDays ? new Date(Date.parse(applied) + followUpDays * 864e5).toISOString() : null;
+      const followUp = followUpDays && !toCheck ? new Date(Date.parse(applied) + followUpDays * 864e5).toISOString() : null;
       q(`INSERT INTO applications (id, posting_id, company, title, job_url, status, applied_at, status_changed_at, next_follow_up_at, resume_id,
-        notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'applied', ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, posting || null, company, title, jobUrl || null, applied, applied, followUp, resumeId, note, at, at);
+        notes, created_at, updated_at, to_check_at) VALUES (?, ?, ?, ?, ?, 'applied', ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, posting || null, company, title, jobUrl || null, applied, applied, followUp, resumeId, note, at, at, toCheck ? at : null);
       addEvent(id, { type: 'status', toStatus: 'applied', note, source, at: applied });
       if (posting) q("UPDATE postings SET status = 'applied' WHERE id = ? OR duplicate_of = ?").run(posting, posting);
       return getApplication(id);
@@ -761,6 +764,20 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     const item = applicationRow(row);
     item.events = q('SELECT * FROM application_events WHERE application_id = ? ORDER BY at DESC, rowid DESC').all(id).map(eventRow);
     return item;
+  }
+  // 已核实: the application went through after all. The mark goes, and its follow-up reminder starts now.
+  function confirmApplication(id, { note = '', source = 'user' } = {}) {
+    return transaction(db, () => {
+      const row = q('SELECT to_check_at FROM applications WHERE id = ?').get(id);
+      if (!row) return null;
+      if (row.to_check_at) {
+        const days = getSettings().tracking.followUpDays;
+        q('UPDATE applications SET to_check_at = NULL, next_follow_up_at = ?, updated_at = ? WHERE id = ?')
+          .run(days ? new Date(Date.now() + days * 864e5).toISOString() : null, iso(), id);
+        addEvent(id, { type: 'note', note, source });
+      }
+      return getApplication(id);
+    });
   }
   function applicationForPosting(posting) {
     const row = q('SELECT id FROM applications WHERE posting_id = ?').get(posting);
@@ -784,7 +801,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       const at = iso();
       if (fields.status && fields.status !== current.status) {
         const changedAt = fields.statusAt || at;
-        q('UPDATE applications SET status = ?, status_changed_at = ?, flags = ? WHERE id = ?')
+        // A new stage says it was sent: a mark 待核实 goes with it.
+        q('UPDATE applications SET status = ?, status_changed_at = ?, flags = ?, to_check_at = NULL WHERE id = ?')
           .run(fields.status, changedAt, JSON.stringify(json(current.flags, []).filter(flag => !AUTO_FLAGS.includes(flag))), id);
         addEvent(id, { type: 'status', fromStatus: current.status, toStatus: fields.status, note: fields.note || '', source, at: changedAt });
         // Each new open stage gets a fresh follow-up date; closed stages need none.
@@ -863,7 +881,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     startRun, finishRun, updateRunScoring, listRuns, abandonRunningRuns,
     addResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
     saveScore, onScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,
-    createApplication, getApplication, applicationForPosting, listApplications, updateApplication, setApplicationFlags, deleteApplication, addEvent,
+    createApplication, confirmApplication, getApplication, applicationForPosting, listApplications, updateApplication, setApplicationFlags, deleteApplication, addEvent,
     addNotification, listNotifications, markNotificationsRead, stats,
   };
 }

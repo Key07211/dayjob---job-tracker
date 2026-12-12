@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BellRing, BriefcaseBusiness, ExternalLink, FolderOpen, Ghost, Globe, Hourglass, Plus, Trash2, X } from 'lucide-react';
+import { BellRing, BriefcaseBusiness, CircleHelp, ExternalLink, FolderOpen, Ghost, Globe, Hourglass, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
 import { OPEN_STATUSES, dateInputToIso, daysSince, formatDay, formatTime, label, labels, localDateInput, relativeDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
@@ -20,7 +20,7 @@ const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : undefined
 
 const TABS = [
   { id: 'open', label: ['进行中', 'Active'], match: item => OPEN_STATUSES.includes(item.status) },
-  { id: 'attention', label: ['需要处理', 'Needs action'], match: item => OPEN_STATUSES.includes(item.status) && item.flags.length > 0 },
+  { id: 'attention', label: ['需要处理', 'Needs action'], match: item => OPEN_STATUSES.includes(item.status) && (item.flags.length > 0 || Boolean(item.toCheckAt)) },
   { id: 'closed', label: ['已结束', 'Closed'], match: item => !OPEN_STATUSES.includes(item.status) },
   { id: 'all', label: ['全部', 'All'], match: () => true },
 ];
@@ -200,6 +200,18 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
     underline(noteInput.current);
     cue('note');
   });
+  // 待核实: the user looked on the site. Confirmed: the mark goes and the follow-up reminder starts. Not sent: the
+  // application goes, and a scheduled applying may try the job again.
+  async function checked(how) {
+    setBusy(true);
+    setError('');
+    try {
+      const done = await api(`/api/applications/${encodeURIComponent(id)}/${how}`, { method: 'POST', body: {} });
+      if (how === 'not-sent') { onDeleted(id); return; }
+      setItem(done);
+      onChanged(done);
+    } catch (failure) { setError(failure.message); } finally { setBusy(false); }
+  }
   async function remove() {
     if (!window.confirm(t(`删除对 ${item.company} 的投递记录？时间线也会一起删除。`, `Delete your application to ${item.company}? Its timeline is deleted too.`))) return;
     // It shrinks away first; if the delete fails it comes back.
@@ -226,6 +238,12 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
         {record ? <button className="button" data-fx="folder" title={t('提交前和提交后的页面，各存成一个 PDF', 'The page before and after sending, each kept as a PDF')}
           onClick={() => desktop.openRecord(id).catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开投递留档', 'Open the saved pages')}</button> : null}
       </header>
+      {item.toCheckAt ? (
+        <div className="banner to-check"><CircleHelp size={16} /><span>{t('待核实：定时投递的助手说已经投出，但 Dayjob 没看到网站的确认。到网站上看一下（确认页、确认邮件或网站的申请列表）。',
+          'To check: the assistant of a scheduled applying said it sent this, but Dayjob saw no confirmation from the site. Look on the site (a confirmation page or mail, or its list of applications).')}</span>
+          <button className="button small" data-check="confirm" onClick={() => checked('confirm')} disabled={busy}>{t('已核实', 'Confirmed')}</button>
+          <button className="button small" data-check="not-sent" onClick={() => checked('not-sent')} disabled={busy}>{t('没投出', 'Not sent')}</button></div>
+      ) : null}
       {item.flags.includes('follow-up-due') ? (
         <div className="banner attention"><BellRing size={16} /><span>{t('该跟进了：可以给招聘方发一封简短的跟进邮件。', 'Time to follow up: a short email to the recruiter helps.')}</span>
           <button className="button small" onClick={followed} disabled={busy}>{t('已跟进，7 天后再提醒', 'Done, remind me in 7 days')}</button></div>
@@ -368,6 +386,7 @@ export function ApplicationsView({ boot, reload, dataVersion, refreshStatus, set
                   <span>{t(`投递 ${daysSince(item.appliedAt)} 天`, `Applied ${daysSince(item.appliedAt)}d ago`)}</span>
                   {item.status !== 'applied' ? <span>{t(`${relativeDay(item.statusChangedAt)}更新`, `Updated ${relativeDay(item.statusChangedAt)}`)}</span> : null}
                   {item.nextFollowUpAt && OPEN_STATUSES.includes(item.status) ? <span>{t(`跟进 ${formatDay(item.nextFollowUpAt)}`, `Follow up ${formatDay(item.nextFollowUpAt)}`)}</span> : null}
+                  {item.toCheckAt ? <span className="tag-flag to-check">{t('待核实', 'To check')}</span> : null}
                   {item.flags.map(flag => <span key={flag} className={`tag-flag ${flag}`}>{label('flag', flag)}</span>)}
                   {item.postingClosedAt ? <span className="tag-closed">{t('岗位已下线', 'Posting closed')}</span> : null}
                 </span>

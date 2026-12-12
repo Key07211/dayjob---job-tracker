@@ -248,6 +248,8 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .banner.closed { background: var(--red-soft); color: var(--red); }
 .banner.attention { background: var(--amber-soft); }
 .banner.ghost { background: var(--soft); border: 1px solid var(--line); }
+.banner.to-check { background: var(--amber-soft); }
+.batch-try-check { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .apply-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .apply-form label, .form-grid label, .panel-form > label, .follow-up label, .notes { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
 .apply-form .grow, .grow { flex: 1 1 220px; min-width: 0; }

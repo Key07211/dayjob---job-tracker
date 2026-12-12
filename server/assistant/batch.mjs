@@ -108,7 +108,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (cost) tally.cost += cost;
         if (did.includes('reset')) tally.resets += 1;
         if (outcome === 'submitted') tally.sent += 1;
-        else if (outcome === 'unconfirmed') tally.unconfirmed += 1;
+        else if (outcome === 'unconfirmed') { tally.unconfirmed += 1; toCheck(item.postingId); }
         // 工作已不在: the job was found gone on the way (its posting is closed now), as one found closed before it started.
         else if (outcome === 'gone') tally.closed += 1;
         // A window that could not be drawn is no fault of the site's: no pause for it.
@@ -216,25 +216,46 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     return result;
   }
 
+  // 待核实: the assistant said it sent the application and no confirmation was seen. It goes into the applications
+  // list all the same, marked to be checked (已核实 takes the mark away, 没投出 removes it and lets a batch try the
+  // posting again); its follow-up reminder waits for 已核实.
+  function toCheck(postingId) {
+    try {
+      const posting = repo.getPosting(postingId);
+      if (!posting || repo.applicationForPosting(posting.id)) return;
+      const chinese = repo.getSettings().language === 'zh';
+      repo.createApplication({ postingId: posting.id, company: posting.company || 'Unknown company', title: posting.title, jobUrl: posting.applyUrl || posting.jobUrl,
+        note: chinese ? '待核实：定时投递的助手说已经投出，但 Dayjob 没看到网站的确认。请到网站上看一下，再选“已核实”或“没投出”。'
+          : 'To check: the assistant of a scheduled applying said it sent this, but Dayjob saw no confirmation from the site. Look on the site, then choose Confirmed or Not sent.',
+        resumeId: posting.resumeId, followUpDays: repo.getSettings().tracking.followUpDays, source: 'auto', toCheck: true });
+    } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+  }
   // The tries of a schedule's runs, newest first, with the posting each was for (the 定时 page's list).
   function tries(scheduleId, { runId = null, limit = 200 } = {}) {
-    const rows = q(`SELECT t.*, p.title, p.company FROM batch_tries t LEFT JOIN postings p ON p.id = t.posting_id
+    const rows = q(`SELECT t.*, p.title, p.company, a.id AS application_id, a.to_check_at FROM batch_tries t LEFT JOIN postings p ON p.id = t.posting_id
+      LEFT JOIN applications a ON a.posting_id = t.posting_id
       WHERE t.schedule_id = ? ${runId !== null ? 'AND t.run_id = ?' : ''} ORDER BY t.id DESC LIMIT ?`).all(...[scheduleId, ...(runId !== null ? [runId] : []), limit]);
     return rows.map(row => ({ id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
       // status (run-status.mjs): one found closed before it started is gone too.
       status: row.outcome === 'closed' ? 'gone' : row.outcome ? runStatus({ state: 'done', outcome: row.outcome }) : 'working',
       site: row.site, outcome: row.outcome, reason: row.reason, steps: row.steps, cost: row.cost, startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at),
-      did: String(row.did || '').split(',').filter(word => DID.includes(word)) }));
+      did: String(row.did || '').split(',').filter(word => DID.includes(word)),
+      // The application its posting has now, if any (toCheck: 待核实).
+      application: row.application_id ? { id: row.application_id, toCheck: Boolean(row.to_check_at) } : null }));
   }
   // The user lets a batch try that posting again (the button on a run's list).
   function again(tryId) {
     const row = q('SELECT posting_id FROM batch_tries WHERE id = ?').get(tryId);
     if (!row) return false;
-    q('UPDATE batch_tries SET again_at = ? WHERE posting_id = ? AND again_at IS NULL').run(iso(), row.posting_id);
+    againPosting(row.posting_id);
     return true;
+  }
+  // The same by posting (没投出 on an application 待核实).
+  function againPosting(postingId) {
+    q('UPDATE batch_tries SET again_at = ? WHERE posting_id = ? AND again_at IS NULL').run(iso(), postingId);
   }
   // A try that never ended (Dayjob was closed during it) is put down as stopped.
   q("UPDATE batch_tries SET outcome = 'stopped', ended_at = started_at WHERE outcome IS NULL").run();
 
-  return { run, tries, again, sentToday, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
+  return { run, tries, again, againPosting, sentToday, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
 }
