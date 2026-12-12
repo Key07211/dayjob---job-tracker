@@ -23,13 +23,22 @@ export const SCOPE_NAMES = {
 // 定时投递: which postings a batch may pick (server/jobs/batch-pick.mjs).
 export const BATCH_SCOPE_NAMES = { saved: ['已收藏的', 'Saved'], new: ['新抓到的', 'New'] };
 
-// 定时投递: what a batch does, in a line. options: { count, scope, minScore, perCompany, budget, signUp }.
+// 定时投递: what a batch does, in a line. options: { count, scope, minScore, perCompany, budget, signUp, access }
+// (a kept one without access is limited).
 export const batchText = (options = {}, lang = 'zh') => {
   const scope = (options.scope || []).map(item => pick(lang, ...(BATCH_SCOPE_NAMES[item] || [item, item]))).join(pick(lang, '、', ', '));
+  const full = options.access === 'full';
   return pick(lang,
-    `每次投出 ${options.count} 个 · ${scope}（新岗位匹配度 ≥ ${options.minScore}）· 每家公司最多 ${options.perCompany} 个 · 预算 $${options.budget} · ${options.signUp ? '可以注册账号' : '不注册账号'}`,
-    `Sends ${options.count} a run · ${scope} (new ones scoring ${options.minScore} or more) · at most ${options.perCompany} per company · budget $${options.budget} · ${options.signUp ? 'may create accounts' : 'creates no account'}`);
+    `每次投出 ${options.count} 个 · ${scope}（新岗位匹配度 ≥ ${options.minScore}）· 每家公司最多 ${options.perCompany} 个 · 预算 $${options.budget} · ${full ? '全部权限' : `限制权限 · ${options.signUp ? '可以注册账号' : '不注册账号'}`}`,
+    `Sends ${options.count} a run · ${scope} (new ones scoring ${options.minScore} or more) · at most ${options.perCompany} per company · budget $${options.budget} · ${full ? 'full access' : `limited access · ${options.signUp ? 'may create accounts' : 'creates no account'}`}`);
 };
+// 定时投递 with full access: what it does beyond a limited one, for the confirmation in the page and the card in the chat.
+export const batchFullText = (lang = 'zh') => pick(lang,
+  '全部权限：网站不接受保存的登录时，它还会去重设这个账号的密码（新密码存进密码保管，每个网站每天最多一次）；即使设置里“邮箱验证码”关着，也会读邮箱里的验证码和验证链接；会在网站要求时注册账号；可以打开任何网址。下面这些照样停下留给你。',
+  'Full access: where a site refuses the saved sign-in, it also resets that account\'s password (the new one is kept in the password vault, at most once a site a day); it reads verification codes and links from your mailbox even when Codes by mail is off in Settings; it creates accounts where a site asks for one; and it may open any address. What follows still stops it and is left for you.');
+// 定时投递: what a try did beyond filling in (server/assistant/batch.mjs DID), as the run's list shows it.
+export const BATCH_DID_WORDS = { account: ['注册了账号', 'Made an account'], reset: ['重设了登录', 'Reset a sign-in'], code: ['读了邮件验证码', 'Read a mailed code'],
+  link: ['用了邮件链接', 'Followed a mailed link'], opened: ['打开了别的网站', 'Opened another site'] };
 
 // 定时投递: the limits every batch keeps (BATCH_LIMITS), in a line.
 export const batchLimitsText = (lang = 'zh') => pick(lang,

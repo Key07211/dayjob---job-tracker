@@ -24,24 +24,31 @@ export const BATCH_LIMITS = { steps: 60, minutes: 25, cost: 2, runHours: 4, sent
 //   perCompany  at most this many of one company in one run
 //   budget      dollars one run may spend
 //   signUp      whether it may create an account on a site (with a password Dayjob makes and keeps in the vault)
+//   access      limited (the default) or full: full also resets a sign-in a site refuses, reads mailed codes and links
+//               whatever Settings says, creates accounts (signUp is then true) and opens any address. A schedule kept
+//               without it is limited.
 export const BATCH_SCOPES = ['saved', 'new'];
+export const BATCH_ACCESS = ['limited', 'full'];
+// The access of a batch's options as kept: anything but full is limited.
+export const batchAccess = options => (options?.access === 'full' ? 'full' : 'limited');
 export const BATCH_OPTIONS = {
   count: { least: 1, most: 30, usual: 20 },
   minScore: { least: 0, most: 100, usual: 70 },
   perCompany: { least: 1, most: 5, usual: 2 },
   budget: { least: 1, most: 50, usual: 10 },
 };
-export const BATCH_DEFAULTS = { count: 20, scope: ['saved', 'new'], minScore: 70, perCompany: 2, budget: 10, signUp: true };
+export const BATCH_DEFAULTS = { count: 20, scope: ['saved', 'new'], minScore: 70, perCompany: 2, budget: 10, signUp: true, access: 'limited' };
 // The rules a batch may have: it runs at a time of day, on chosen days or once, never every few hours.
 export const BATCH_RULE_KINDS = ['daily', 'weekdays', 'once'];
 // Whether a batch's change lets it do more than before, so that the user is asked once more: more applications,
-// a larger budget, a lower score line, a wider scope, accounts allowed. A narrowing change is saved as it is.
+// a larger budget, a lower score line, a wider scope, accounts allowed, full access. A narrowing change is saved as it is.
 // before, after: the options as kept (after validation); before null: a new one.
 export function batchWidens(before, after) {
   if (!before) return true;
   const scope = new Set(before.scope || []);
   return after.count > before.count || after.budget > before.budget || after.minScore < before.minScore
-    || (after.scope || []).some(item => !scope.has(item)) || (after.signUp === true && before.signUp !== true);
+    || (after.scope || []).some(item => !scope.has(item)) || (after.signUp === true && before.signUp !== true)
+    || (batchAccess(after) === 'full' && batchAccess(before) !== 'full');
 }
 const HOUR = 3600e3;
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;

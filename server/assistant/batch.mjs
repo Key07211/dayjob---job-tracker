@@ -1,4 +1,4 @@
-import { BATCH_LIMITS } from '../jobs/schedule-rules.mjs';
+import { BATCH_LIMITS, batchAccess } from '../jobs/schedule-rules.mjs';
 import { batchCandidates, companyKey, siteOf } from '../jobs/batch-pick.mjs';
 import { scrub } from './feedback.mjs';
 import { runStatus } from './run-status.mjs';
@@ -22,11 +22,26 @@ import { runStatus } from './run-status.mjs';
 // - Each try is a row in batch_tries; the user is told once, when the run ends.
 //
 // applications (index.mjs): start(postingId, batch) -> conversation id; info(id) -> { state, outcome, reason, steps,
-// cost } or null (gone, or taken over by the user with 恢复); stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) -> unsubscribe;
+// cost, did } or null (gone, or taken over by the user with 恢复); stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) -> unsubscribe;
 // rest(ids) (the tabs of the ones that did not go through are put to sleep, at most keptTabs kept).
 // checkOne(posting) -> true | false | null (tracker.mjs). notify({ kind, title, body, refId }). say(key, params).
 // keepAwake() -> a function that lets go (Electron's powerSaveBlocker in the desktop app).
 export const SENT = ['submitted', 'unconfirmed'];
+// What a try did beyond filling in, as its row keeps it (the column did): a closed set of words, each read by Dayjob
+// from a tool's own result, never from the model's words. account: an account was made; reset: a sign-in was reset
+// (the new password was set); code: a mailed code was put in; link: a mailed link was followed; opened: an address
+// was opened on a site the application had not been on (full access only).
+export const DID = ['account', 'reset', 'code', 'link', 'opened'];
+// tool name, its result (tools.mjs) -> the word it earns, or ''.
+export function didOf(name, result) {
+  const status = result?.status;
+  if (name === 'browser_sign_up') return status === 'set' || status === 'google' ? 'account' : '';
+  if (name === 'browser_reset_sign_in') return status === 'set' ? 'reset' : '';
+  if (name === 'browser_mail_code') return status === 'filled' ? 'code' : '';
+  if (name === 'browser_mail_link') return status === 'opened' ? 'link' : '';
+  if (name === 'browser_open') return result?.newSite === true ? 'opened' : '';
+  return '';
+}
 // A try's reason as its row keeps it: no address, no long number (scrub), no file name, and nothing after a word for a
 // password or a code. The row never holds what was typed into a field.
 const SECRET_AFTER = /\b(password|passcode|passwd|pwd|pin|code|otp)\b(\s*(is|was|:|=|：)\s*|\s+)\S+/gi;
@@ -56,7 +71,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     const started = now().getTime();
     const deadline = started + limits.runHours * 3600e3;
     const cap = options.count + Math.ceil(options.count / 2);
-    const tally = { sent: 0, unconfirmed: 0, needsUser: 0, failed: 0, closed: 0, tried: 0, cost: 0 };
+    const tally = { sent: 0, unconfirmed: 0, needsUser: 0, failed: 0, closed: 0, tried: 0, cost: 0, resets: 0 };
     const mine = new Map();   // conversation id -> { tryId, postingId, site }
     const perCompany = new Map();
     const siteNeeds = new Map();
@@ -87,9 +102,11 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         // Its tabs, when it did not go through, are put to sleep at once: the next ones need the room.
         if (!SENT.includes(outcome)) { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
         const cost = typeof info?.cost === 'number' ? info.cost : null;
-        q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ? WHERE id = ?')
-          .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), item.tryId);
+        const did = DID.filter(word => (info?.did || []).includes(word));
+        q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ?, did = ? WHERE id = ?')
+          .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), did.join(','), item.tryId);
         if (cost) tally.cost += cost;
+        if (did.includes('reset')) tally.resets += 1;
         if (outcome === 'submitted') tally.sent += 1;
         else if (outcome === 'unconfirmed') tally.unconfirmed += 1;
         // 工作已不在: the job was found gone on the way (its posting is closed now), as one found closed before it started.
@@ -153,7 +170,9 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
           if (signal?.aborted) { why = 'stopped'; break; }
           if (!pick) { why = unfinished().length ? '' : 'none'; break; }
           let id;
-          try { id = applications.start(pick.posting.id, { id: `${schedule.id}:${runId}`, scheduleId: schedule.id, signUp: options.signUp === true }); }
+          // access: from the schedule's options alone (a kept one without it is limited); full includes creating accounts.
+          const access = batchAccess(options);
+          try { id = applications.start(pick.posting.id, { id: `${schedule.id}:${runId}`, scheduleId: schedule.id, signUp: options.signUp === true || access === 'full', access }); }
           catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); continue; }
           const tryId = q('INSERT INTO batch_tries (schedule_id, run_id, posting_id, conversation_id, site, started_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(schedule.id, runId, pick.posting.id, id, pick.site, iso()).lastInsertRowid;
@@ -188,7 +207,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     try { if (left.length) applications.rest(left); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     const cost = Math.round(tally.cost * 100) / 100;
     const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
-      failed: tally.failed, closed: tally.closed, tried: tally.tried, cost, ...(runId !== null ? { runId } : {}) };
+      failed: tally.failed, closed: tally.closed, tried: tally.tried, resets: tally.resets, cost, ...(runId !== null ? { runId } : {}) };
     // One notification for the whole run, with its numbers.
     if (!signal?.aborted && (tally.tried || tally.closed)) {
       try { notify({ kind: 'scheduled-applying', ...say('batchDone', { ...result, name: schedule.name }), refId: schedule.id }); }
@@ -204,7 +223,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     return rows.map(row => ({ id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
       // status (run-status.mjs): one found closed before it started is gone too.
       status: row.outcome === 'closed' ? 'gone' : row.outcome ? runStatus({ state: 'done', outcome: row.outcome }) : 'working',
-      site: row.site, outcome: row.outcome, reason: row.reason, steps: row.steps, cost: row.cost, startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at) }));
+      site: row.site, outcome: row.outcome, reason: row.reason, steps: row.steps, cost: row.cost, startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at),
+      did: String(row.did || '').split(',').filter(word => DID.includes(word)) }));
   }
   // The user lets a batch try that posting again (the button on a run's list).
   function again(tryId) {

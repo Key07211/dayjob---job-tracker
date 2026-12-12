@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http.mjs';
 import { transaction } from './db.mjs';
-import { BATCH_DEFAULTS, BATCH_LIMITS, BATCH_OPTIONS, BATCH_RULE_KINDS, BATCH_SCOPES, MAX_SCHEDULES, TASK_LIMITS, nextRun, validateRule } from './schedule-rules.mjs';
+import { BATCH_ACCESS, BATCH_DEFAULTS, BATCH_LIMITS, BATCH_OPTIONS, BATCH_RULE_KINDS, BATCH_SCOPES, MAX_SCHEDULES, TASK_LIMITS, nextRun, validateRule } from './schedule-rules.mjs';
 import { localDay } from './scheduler.mjs';
 import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
 
@@ -70,7 +70,10 @@ export function validateOptions(kind, input = {}) {
     }
     if (!Array.isArray(given.scope) || !given.scope.length || given.scope.some(item => !BATCH_SCOPES.includes(item))) throw new HttpError(400, `The scope must be a list of: ${BATCH_SCOPES.join(', ')}.`);
     if (typeof given.signUp !== 'boolean') throw new HttpError(400, 'signUp must be true or false.');
-    return { count: out.count, scope: BATCH_SCOPES.filter(item => given.scope.includes(item)), minScore: out.minScore, perCompany: out.perCompany, budget: out.budget, signUp: given.signUp };
+    if (!BATCH_ACCESS.includes(given.access)) throw new HttpError(400, 'access must be limited or full.');
+    // Full access includes creating accounts.
+    return { count: out.count, scope: BATCH_SCOPES.filter(item => given.scope.includes(item)), minScore: out.minScore, perCompany: out.perCompany, budget: out.budget,
+      signUp: given.access === 'full' ? true : given.signUp, access: given.access };
   }
   if (kind === 'assistant_task') {
     const task = typeof input.task === 'string' ? input.task.replace(/\s+/g, ' ').trim() : '';

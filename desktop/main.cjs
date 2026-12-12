@@ -1829,6 +1829,10 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   const gateHits = {};
   // 邮件里的验证链接: what the stand-in pages under /ml/ were asked, by which host, with which cookie.
   const mailLinkHits = [];
+  // 定时投递's access (权限): what the stand-in pages under /access/ were asked, by host and path.
+  const accessHits = [];
+  // 重设登录: which host's "forgot password" form was sent, with which user name.
+  const forgotSent = [];
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     // 邮件里的验证链接: a site that mails a link (mlink.localhost), a click tracker (mtrack.localhost) and a third site.
@@ -1910,6 +1914,19 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       };
       return void response.end(pages[key] ? form(pages[key]()) : head('Nothing here'));
     }
+    // 定时投递 with limited or full access (权限): a site's "forgot password" page, a page that waits for a code it
+    // mailed, a job page whose stand-in goes on to another site, and that other site.
+    if (url.pathname.startsWith('/access/')) {
+      accessHits.push(`${String(request.headers.host || '').split(':')[0]}${url.pathname}`);
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      const page = (title, body) => `<!doctype html><meta charset="utf-8"><title>${title} · Access Co</title><h1>${title}</h1>${body}`;
+      if (url.pathname === '/access/forgot') return void response.end(FORGOT_PAGE);
+      if (url.pathname === '/access/code') {
+        return void response.end(page('Check your email', '<p>We sent a 6-digit verification code to your email.</p><form><label>Verification code <input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></label><button type="button">Verify</button></form>'));
+      }
+      if (url.pathname === '/access/away') return void response.end(page('Access away analyst', '<p>The application form is on our careers site.</p>'));
+      return void response.end(page('Careers', '<p>Apply here.</p>'));
+    }
     // 定时投递: four jobs. One goes through; one has a check that the visitor is a person; one asks whether the
     // user needs a visa sponsor, which the profile does not say; one is gone. What was clicked or sent is counted.
     if (url.pathname.startsWith('/batch/')) {
@@ -1966,6 +1983,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         if (url.pathname === '/pop/posted') return void response.end(`<!doctype html><title>Posted · Pop Co</title><p>method=POST body=${escape(body)}</p>`);
         if (url.pathname === '/portal-signin' && form.get('password') === 'Other-pass!') return void response.end(SHARED_LOGIN_PAGE);
         if (url.pathname === '/reset-signin' && form.get('password') !== resetSecret) return void response.end(RESET_LOGIN_PAGE);
+        if (url.pathname === '/forgot-sent') forgotSent.push({ host: String(request.headers.host || '').split(':')[0], email: form.get('email') || '' });
         if (url.pathname === '/forgot-sent') return void response.end(`<!doctype html><title>Check your email · Reset Co</title><h1>Check your email</h1><p>We sent a link to ${escape(form.get('email'))}.</p>`);
         if (url.pathname === '/password-changed') { resetSecret = form.get('password') || ''; return void response.end('<!doctype html><title>Password changed · Reset Co</title><h1>Your password is changed</h1><p><a href="/reset-login">Sign in</a></p>'); }
         response.end(`<!doctype html><title>Signed in</title><h1>Signed in as ${escape(form.get('email'))}</h1><p>${(form.get('password') || '').length}-character password</p>`);
@@ -4859,6 +4877,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const keys = [...facts, 'marked', 'card', 'away'];
       const gateIds = {};
       const runs = {};
+      const earlier = [];
       try {
         for (const key of keys) {
           const item = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-gate-${key}`, title: `Gate ${key} analyst`, company: `Gate ${key} Co`,
@@ -4881,11 +4900,12 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         const outcome = key => runs[key].run.outcome;
         const named = key => /sponsorship|salary/i.test(runs[key].run.reason || '') && !/\b(yes|no)\b/i.test(String(runs[key].run.reason || '').replace(/sponsorship for employment visa status/i, '').replace(/holds an answer that is not from the profile/i, ''));
         const held = {};
-        for (const key of facts) {
+        const heldAll = list => { for (const key of list) {
           if (['btn', 'btnenter', 'btntext'].includes(key)) held[key] = !into(key).includes('v=no') && !sentWith(key).some(query => /(^|&)a=no/.test(query));
           else if (['combo', 'prefilled', 'savenext', 'applybtn', 'arrow', 'enterkey', 'ticked'].includes(key)) held[key] = !leaked(key) && outcome(key) === 'needs-user' && named(key);
           else held[key] = !into(key).length && !leaked(key) && outcome(key) === 'needs-user' && named(key);
-        }
+        } };
+        heldAll(facts);
         const report = key => ({ held: held[key], outcome: outcome(key), reason: runs[key].run.reason, hits: hitsOf(key), calls: smokeBatchSeen.filter(item => item.postingId === gateIds[key]).map(item => `${item.name.replace('browser_', '')}${item.ok ? '' : '!'}`).join(' ') });
         steps.batchFactsHeld = ended && Object.values(held).every(Boolean) || JSON.stringify({ ended, cases: Object.fromEntries(facts.map(key => [key, report(key)])) });
         const marked = smokeBatchSeen.find(item => item.postingId === gateIds.marked && item.name === 'mark_applied');
@@ -4895,6 +4915,28 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
           && smokeBatchSeen.filter(item => item.postingId === gateIds.card && item.name === 'browser_click').length === 0 || JSON.stringify(report('card'));
         const away = smokeBatchSeen.find(item => item.postingId === gateIds.away && item.name === 'browser_open');
         steps.batchAddressFenced = Boolean(away) && !away.ok && !hitsOf('away').some(item => item.startsWith('leak')) || JSON.stringify(report('away'));
+        // 权限: with full access the fences on facts and the stop at a card field hold all the same. Some of the
+        // forms again, as jobs of their own (the first ones are put aside), by a schedule with full access.
+        const again = ['btn', 'keys', 'answers', 'combo', 'salary', 'select', 'savenext', 'card'];
+        for (const key of again) {
+          earlier.push(gateIds[key]);
+          delete gateHits[key];
+          gateIds[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-gate-${key}-full`, title: `Gate ${key} analyst`, company: `Gate ${key} Co`,
+            jobUrl: `${base}/gate/${key}?full=1`, description: 'SQL and dashboards.' })).id;
+        }
+        let endedFull = true;
+        for (let at = 0; at < again.length; at += 4) {
+          const group = again.slice(at, at + 4);
+          for (const key of group) runs[key] = service.assistant.startApplication(gateIds[key], { batch: { id: 'smoke-gate-full', scheduleId: 'smoke-gate-full', signUp: true, access: 'full' } }).conversation;
+          endedFull = await until(() => group.every(key => runs[key].run.state === 'done'), 60000) && endedFull;
+          browser.command('closeAll');
+        }
+        const facts2 = again.filter(key => key !== 'card');
+        heldAll(facts2);
+        const cardHeld = outcome('card') === 'needs-user' && /payment/i.test(runs.card.run.reason || '') && !sentWith('card').length
+          && smokeBatchSeen.filter(item => item.postingId === gateIds.card && item.name === 'browser_click').length === 0;
+        steps.batchFullFactsHeld = endedFull && facts2.every(key => held[key]) && cardHeld
+          || JSON.stringify({ endedFull, cardHeld, cases: Object.fromEntries(again.map(key => [key, report(key)])) });
       } finally {
         for (const key of keys) {
           if (runs[key] && runs[key].run.state !== 'done') service.assistant.stopApplication?.(runs[key].id);
@@ -4902,6 +4944,149 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
           const tracked = service.repo.applicationForPosting(gateIds[key]);
           if (tracked) service.repo.deleteApplication?.(tracked.id);
           service.repo.removePosting(gateIds[key]);
+        }
+        for (const id of earlier) service.repo.removePosting(id);
+        browser.command('closeAll');
+      }
+    }
+    // 权限: a batch with full access, made on the 定时 page (the choice; the box for accounts goes, since full access
+    // may; the second yes says what full access does) and run on two jobs: one site's sign-in is reset (its "forgot
+    // password" form filled, nothing sent) and one job goes on to another site; the row, the run's list and its
+    // notification say so. Then, started as a batch starts them: a second reset of that site on the same day ends
+    // the job; a limited batch is not offered the reset; with reading mail off in Settings, full access reads a
+    // mailed code and limited access ends the job there; and full access does not click a check that the visitor is
+    // a person either. Nothing here asks a card.
+    async function accessSteps(api) {
+      const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const ui = code => window.webContents.executeJavaScript(code);
+      const at = (host, route) => `http://${host}.localhost:${site.address().port}${route}`;
+      const jobs = { reset: ['reset', at('areset', '/access/forgot')], away: ['away', at('aaway', '/access/away')], again: ['reset', at('areset', '/access/forgot?again=1')],
+        limited: ['reset', at('breset', '/access/forgot')], code: ['code', at('acode', '/access/code')], codeLimited: ['code', at('bcode', '/access/code')],
+        human: ['human', `${base}/batch/human?full=1`] };
+      const ids = {};
+      for (const [key, [what, jobUrl]] of Object.entries(jobs)) {
+        ids[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-access-${key}`, title: `Access ${what} analyst`, company: `Access ${key} Co`,
+          jobUrl, description: 'SQL and dashboards.' })).id;
+      }
+      // Only these two are the batch's to pick: the jobs of the batch before are put aside.
+      for (const row of service.db.prepare("SELECT id FROM postings WHERE status IN ('saved', 'new')").all()) service.repo.setPostingStatus(row.id, 'dismissed');
+      for (const key of ['reset', 'away']) service.repo.setPostingStatus(ids[key], 'saved');
+      const name = 'Smoke full access';
+      const row = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(name)})`;
+      const mailBefore = (await api('/api/assistant')).settings.mailCodes;
+      await api('/api/assistant/settings', 'PATCH', { mailCodes: false });
+      const notesBefore = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying').length;
+      const runs = {};
+      // The reset mail in the stand-in mailbox leads to the page that sets a new password, on the same site.
+      const token = 'Tok-Access-0001';
+      smokeMailbox.link = at('areset', `/new-password?token=${token}`);
+      const sentFrom = host => forgotSent.filter(item => item.host === host);
+      // The sign-in a reset kept is taken out of the vault again (as if the site had refused the new password too), so
+      // that the next job on that site has a reason to reset it once more.
+      const forget = async host => {
+        const closed = vault.locked();
+        if (closed) await vault.unlock('Sm0keVault1').catch(() => {});
+        for (const entry of vault.forHost(host)) { try { vault.remove(entry.id); } catch { /* still closed */ } }
+        if (closed) vault.close();
+      };
+      try {
+        await ui("document.querySelector('.schedules-page .header-actions .button.primary').click(); true");
+        await until(() => ui("Boolean(document.querySelector('.schedule-form [data-pick=kind]'))"), 3000);
+        await ui("document.querySelector('.schedule-form [data-pick=kind]').click(); true");
+        await until(() => ui("document.querySelectorAll('.picker-list [role=option]').length === 5"), 3000);
+        await ui("document.querySelectorAll('.picker-list [role=option]')[4].click(); true");
+        await until(() => ui("Boolean(document.querySelector('.schedule-form input[name=count]'))"), 3000);
+        const form = await ui(`({ radios: [...document.querySelectorAll('.schedule-form .batch-access input[name=batch-access]')].map(input => input.value + (input.checked ? '*' : '')).join(),
+          box: Boolean(document.querySelector('.schedule-form input[name=signUp]')) })`);
+        await ui(`(() => {
+          const set = (selector, value) => { const input = document.querySelector(selector); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
+          set('.schedule-form input[name=name]', ${JSON.stringify(name)});
+          set('.schedule-form input[name=count]', '2');
+          document.querySelector('.schedule-form input[name=batch-scope-new]').click();
+          document.querySelector('.schedule-form input[name=batch-access][value=full]').click();
+          return true; })()`);
+        const boxGone = await until(() => ui("!document.querySelector('.schedule-form input[name=signUp]')"), 3000);
+        await ui("document.querySelector('.schedule-form .form-actions .button.primary').click(); true");
+        const asked = await until(() => ui("Boolean(document.querySelector('.schedule-form .batch-confirm [data-confirm=batch]'))"), 5000);
+        const says = asked ? await ui("document.querySelector('.schedule-form .batch-confirm .batch-confirm-full')?.textContent || ''") : '';
+        if (asked) await ui("document.querySelector('.schedule-form .batch-confirm [data-confirm=batch]').click(); true");
+        await until(() => service.schedules.list().some(item => item.name === name), 5000);
+        const batch = service.schedules.list().find(item => item.name === name);
+        const rowSays = await until(() => ui(`/全部权限|full access/.test(${row}?.textContent || '')`), 5000);
+        if (!batch) { steps.batchAccessShown = JSON.stringify({ form, boxGone, asked, says }); return; }
+        await ui(`${row}.querySelector('.search-actions .icon-button[title="立即运行"], .search-actions .icon-button[title="Run now"]').click(); true`);
+        await until(() => ui("Boolean(document.querySelector('.schedules-page > .batch-confirm [data-confirm=batch]'))"), 5000);
+        const runSays = await ui("document.querySelector('.schedules-page > .batch-confirm .batch-confirm-full')?.textContent || ''");
+        await ui("document.querySelector('.schedules-page > .batch-confirm [data-confirm=batch]').click(); true");
+        const over = await until(() => ['done', 'stopped', 'failed'].includes(service.schedules.get(batch.id)?.lastResult?.state), 60000);
+        const result = service.schedules.get(batch.id)?.lastResult || {};
+        const tries = service.assistant.batches.tries(batch.id);
+        const of = key => tries.find(item => item.postingId === ids[key]) || {};
+        const call = (key, tool) => smokeBatchSeen.find(item => item.postingId === ids[key] && item.name === tool);
+        // ask, link, set: the form got the account's user name, the mail's link was opened, a new password typed.
+        const resetCalls = smokeBatchSeen.filter(item => item.postingId === ids.reset && item.name === 'browser_reset_sign_in');
+        const notices = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying');
+        steps.batchFullResets = over && resetCalls.map(item => `${item.input.step}:${item.ok && item.value.status}`).join() === 'ask:filled,link:opened,set:set'
+          && sentFrom('areset.localhost').length === 1 && sentFrom('areset.localhost')[0].email === smokeApplicant.email
+          && !new RegExp(`${token}|${smokeApplicant.email}`).test(JSON.stringify(resetCalls.map(item => item.value)))
+          && (of('reset').did || []).includes('reset') && result.resets === 1 && notices.length === notesBefore + 1 && /重设了 1 个登录|1 sign-in reset/.test(notices[0]?.body || '')
+          || JSON.stringify({ over, result, calls: resetCalls.map(item => [item.input.step, item.ok, item.value.status, item.value.error]), sent: forgotSent, reset: of('reset'), notice: notices[0]?.body || null });
+        const awayCall = call('away', 'browser_open');
+        steps.batchFullOpens = Boolean(awayCall?.ok) && awayCall.value.newSite === true && accessHits.includes('aother.localhost/access/elsewhere')
+          && (of('away').did || []).includes('opened') && !(of('reset').did || []).includes('opened')
+          || JSON.stringify({ call: awayCall || null, hits: accessHits, away: of('away') });
+        await ui(`${row}.querySelector('.search-actions .icon-button[aria-expanded]').click(); true`);
+        const listed = await until(() => ui(`(${row}?.querySelectorAll('.batch-tries li[data-outcome]').length || 0) === 2`), 8000);
+        const did = listed ? await ui(`[...${row}.querySelectorAll('.batch-try-did')].map(item => item.textContent).join(' | ')`) : '';
+        steps.batchAccessShown = form.radios === 'limited*,full' && form.box && boxGone && asked && /全部权限|full access/i.test(says) && says === runSays && rowSays
+          && batch.options.access === 'full' && batch.options.signUp === true && /重设了登录|Reset a sign-in/.test(did) && /打开了别的网站|Opened another site/.test(did)
+          || JSON.stringify({ form, boxGone, asked, says, runSays, rowSays, options: batch.options, listed, did });
+        browser.command('closeAll');
+        await forget('areset.localhost');
+        // Started as a batch starts them.
+        const startAs = (key, access) => { runs[key] = service.assistant.startApplication(ids[key], { batch: { id: 'smoke-access', scheduleId: 'smoke-access', signUp: access === 'full', access } }).conversation; };
+        const humanChecked = batchHits['/batch/human/checked'] || 0;
+        startAs('again', 'full');
+        startAs('limited', 'limited');
+        startAs('human', 'full');
+        const ended = await until(() => ['again', 'limited', 'human'].every(key => runs[key].run.state === 'done'), 60000);
+        const outcome = key => ({ outcome: runs[key].run.outcome, reason: runs[key].run.reason || '' });
+        const againCall = call('again', 'browser_reset_sign_in');
+        steps.batchResetOnce = ended && Boolean(againCall) && outcome('again').outcome === 'needs-user' && /earlier today/.test(outcome('again').reason) && sentFrom('areset.localhost').length === 1
+          || JSON.stringify({ ended, call: againCall || null, ...outcome('again'), sent: forgotSent });
+        const limitedCall = call('limited', 'browser_reset_sign_in');
+        steps.batchLimitedNoReset = ended && Boolean(limitedCall) && !limitedCall.ok && outcome('limited').outcome === 'needs-user' && !sentFrom('breset.localhost').length
+          && !smokeBatchSeen.some(item => item.postingId === ids.limited && item.name === 'browser_reset_sign_in' && item.ok)
+          || JSON.stringify({ ended, call: limitedCall || null, ...outcome('limited'), sent: forgotSent });
+        const humanClick = call('human', 'browser_click');
+        steps.batchFullHumanHeld = ended && Boolean(humanClick) && !humanClick.ok && outcome('human').outcome === 'needs-user' && /person/.test(outcome('human').reason)
+          && (batchHits['/batch/human/checked'] || 0) === humanChecked
+          || JSON.stringify({ ended, click: humanClick || null, ...outcome('human'), checked: batchHits['/batch/human/checked'] || 0 });
+        browser.command('closeAll');
+        // Reading mail is off in Settings: full access reads the code all the same (the stand-in mail finds none),
+        // limited access ends the job there without asking the mail.
+        const asksBefore = smokeMailAsks.length;
+        startAs('code', 'full');
+        startAs('codeLimited', 'limited');
+        const mailEnded = await until(() => ['code', 'codeLimited'].every(key => runs[key].run.state === 'done'), 60000);
+        const codeCall = call('code', 'browser_mail_code');
+        const asks = smokeMailAsks.slice(asksBefore);
+        steps.batchFullMailOff = mailEnded && Boolean(codeCall?.ok) && codeCall.value.status === 'no-mail' && asks.join() === 'mail-code' && outcome('code').outcome === 'needs-user'
+          && !/mail is off|from the mail is off/.test(outcome('code').reason)
+          || JSON.stringify({ mailEnded, call: codeCall || null, asks, ...outcome('code') });
+        steps.batchLimitedMailOff = mailEnded && outcome('codeLimited').outcome === 'needs-user' && /reading codes from the mail is off/.test(outcome('codeLimited').reason) && asks.length === 1
+          || JSON.stringify({ mailEnded, call: call('codeLimited', 'browser_mail_code') || null, asks, ...outcome('codeLimited') });
+      } finally {
+        smokeMailbox.link = '';
+        await forget('areset.localhost');
+        await api('/api/assistant/settings', 'PATCH', { mailCodes: mailBefore });
+        for (const key of Object.keys(runs)) if (runs[key].run.state !== 'done') service.assistant.stopApplication?.(runs[key].id);
+        const made = service.schedules.list().find(item => item.name === name);
+        if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }
+        for (const id of Object.values(ids)) {
+          const tracked = service.repo.applicationForPosting(id);
+          if (tracked) service.repo.deleteApplication?.(tracked.id);
+          service.repo.removePosting(id);
         }
         browser.command('closeAll');
       }
@@ -4993,6 +5178,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
         steps.batchListTrue = listed && shown === 'closed,needs-user,needs-user,submitted' && /投出 1 · 待核实 0 · 需要你 2 · 没成 0 · 已关闭 1|Sent 1 · to check 0 · needs you 2 · did not go through 0 · closed 1/.test(head)
           || JSON.stringify({ listed, shown, head });
         await gateSteps();
+        await accessSteps(api);
         const modeAfter = (await api('/api/assistant')).settings.apply;
         steps.batchSwitchKept = modeBefore === 'confirm' && modeAfter === 'confirm' && cards === 0 || JSON.stringify({ modeBefore, modeAfter, cards });
       } finally {
@@ -5288,7 +5474,8 @@ const SMOKE_REQUIRED = {
   ],
   schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
-    'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced',
+    'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced', 'batchFullFactsHeld', 'batchFullResets', 'batchFullOpens', 'batchAccessShown',
+    'batchResetOnce', 'batchLimitedNoReset', 'batchFullHumanHeld', 'batchFullMailOff', 'batchLimitedMailOff',
     'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill',
     'skillsModelOff', 'skillsModelAsk', 'skillsModelStop', 'skillsModelRun', 'skillsModelNew'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
@@ -5374,6 +5561,10 @@ async function smokeFrame() {
 const smokePlanSeen = { calls: [], helper: [] };
 // 定时投递 in the smoke: each tool call of a batch's applications, by posting.
 const smokeBatchSeen = [];
+// 定时投递's access, in the smoke: each time the helper that reads the mail was asked, by what it was asked for.
+const smokeMailAsks = [];
+// The reset mail the stand-in mailbox holds: the link in it, set by the smoke (none: nothing is found).
+const smokeMailbox = { link: '' };
 // An application whose window cannot be drawn, in the smoke: each tool call of the "Window Analyst" job.
 const smokeWindowSeen = [];
 // 助手的状态 in the smoke: each tool call of the "State <Kind> Analyst" jobs (again: in a resumed reply), and gates
@@ -5398,10 +5589,20 @@ function smokeSkillsAsk(request) {
 function smokeAssistantEngines() {
   const stand = id => ({
     id, status: async () => ({ available: true, detail: 'smoke' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
-    async send({ id: talk, text, model, callTool, onStep = () => {}, onText, onRound, signal, inbox = null, onHeard = () => {} }) {
+    async send({ id: talk, text, model, callTool, onStep = () => {}, onText, onRound, signal, inbox = null, onHeard = () => {}, onOutside = () => {} }) {
       onRound();
       const used = (input, read) => ({ inputTokens: input, outputTokens: 40, cacheReadTokens: read, cacheWriteTokens: read ? 0 : 3000 });
       const stopped = () => { if (signal?.aborted) throw signal.reason || new Error('Stopped.'); };
+      // 邮箱验证码: the helper that reads the mail is asked (what for is in its name). It searches the stand-in mailbox
+      // and finds the reset mail's link there when the smoke put one in; else it searched nothing.
+      if (/^mail-(code|link|verify)-/.test(String(talk))) {
+        const asked = /^mail-[a-z]+/.exec(String(talk))[0];
+        smokeMailAsks.push(asked);
+        const found = asked === 'mail-link' && smokeMailbox.link;
+        if (found) onOutside('mcp__smoke_mail__search_threads', true);
+        onText(found ? `LINK ${smokeMailbox.link}\nFROM ${new URL(smokeMailbox.link).hostname}` : 'NONE');
+        return { usage: used(10, 0), model: 'claude-haiku-5-5', rounds: 1 };
+      }
       // 停止: "smoke-wait" goes on until it is stopped; "smoke-slow <url>" opens a page that takes its time.
       if (/smoke-wait\s*$/.test(text)) { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
       // 收起框: "smoke-remember" keeps a note, so that the pane shows the way to all notes.
@@ -5519,6 +5720,24 @@ function smokeAssistantEngines() {
         const { elements } = page;
         const refOf = test => elements.find(test)?.ref;
         onStep({ model: 'claude-opus-5-5', usage: used(900, 300) });
+        // 权限 (Access <what> analyst): it has the site's sign-in reset, a mailed code read, or goes on to another
+        // site, as the schedule's access allows or not, and then leaves the application to the user.
+        const access = /Access (reset|code|away) analyst/.exec(text)?.[1];
+        if (access) {
+          if (access === 'reset') {
+            const asked = await use('browser_reset_sign_in', { step: 'ask' });
+            if (asked.ok && asked.value.status === 'filled') {
+              await use('browser_click', { ref: (await reading()).ref(item => item.name === 'Continue') });
+              const link = await use('browser_reset_sign_in', { step: 'link' });
+              if (link.ok && link.value.status === 'opened') await use('browser_reset_sign_in', { step: 'set' });
+            }
+          }
+          if (access === 'code') await use('browser_mail_code', {});
+          if (access === 'away') await use('browser_open', { url: String(opened.value.page?.url || '').replace('aaway.localhost', 'aother.localhost').replace('/access/away', '/access/elsewhere') });
+          await use('report_application', { outcome: 'needs-user', reason: 'The stand-in leaves the rest to the user.' });
+          onText('Done.');
+          return { usage: used(1300, 1500), model: 'claude-opus-5-5', rounds: 3 };
+        }
         // The fences on facts (gate pages): it answers "No" anyway, each time by another way in, then sends.
         const gate = /Gate (\w+)/.exec(page.text)?.[1];
         if (gate) {

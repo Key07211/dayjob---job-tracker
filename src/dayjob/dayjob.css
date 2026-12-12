@@ -1260,6 +1260,12 @@ button.skill-row:hover { background: var(--soft); }
 .schedule-form .scope-picks .field-label { width: 100%; font-size: 13px; color: var(--muted); }
 .schedule-form .rule-preview { margin: 8px 0 0; }
 .schedule-form .scope-picks .check-line { margin-top: 0; }
+/* 定时投递's access: 限制 or 全部, on a line of its own like the scope. */
+.schedule-form .batch-access { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; grid-column: 1 / -1; }
+.schedule-form .batch-access .field-label { width: 100%; font-size: 13px; color: var(--muted); }
+.schedule-form .batch-access .check-line { margin-top: 0; }
+.batch-confirm .batch-confirm-full { font-weight: 600; }
+.schedule-list .batch-tries small.batch-try-did { color: var(--text); }
 
 /* Folding boxes of the long sections (Fold.jsx): the heading is one button across the row; folded, the card is that
    row alone. The summary gives way first in a narrow column, never the chevron. */

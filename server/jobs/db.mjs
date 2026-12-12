@@ -398,6 +398,10 @@ const migrations = [
     resumed INTEGER NOT NULL DEFAULT 0
   );
   `,
+  // 定时投递's access: what each try did beyond filling in (batch.mjs DID: account, reset, code, link, opened).
+  `
+  ALTER TABLE batch_tries ADD COLUMN did TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

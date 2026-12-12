@@ -178,6 +178,7 @@ const EXACT = {
   // 定时投递.
   'The scope must be a list of: saved, new.': '请至少选一类岗位：已收藏的或新抓到的。',
   'signUp must be true or false.': '“可以注册账号”只能是开或关。',
+  'access must be limited or full.': '权限只能是“限制”或“全部”。',
   'Scheduled applying runs daily, on chosen weekdays or once, never every few hours.': '定时投递只能每天、每周某几天或某天一次运行，不能每隔几小时。',
   'This schedule is running now.': '这个定时正在运行。',
   'That try was not found.': '找不到这条投递记录。',

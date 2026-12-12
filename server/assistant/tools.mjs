@@ -92,6 +92,9 @@ const applicationCard = item => ({ id: item.id, company: item.company, title: it
 export function createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved = () => {}, scoreAdded = () => false, now = () => new Date(), browser = null, companies = null, letters = null, transcripts = null, applyMode = () => 'confirm', onSettings = () => {}, memory = null, applications = null, mailCodes = null, planner = null, schedules = null }) {
   const q = sql => db.prepare(sql);
   const followUpDays = () => repo.getSettings().tracking.followUpDays;
+  // 邮箱验证码: whether Dayjob reads the user's mail for this conversation: the switch in Settings, or an application
+  // of a schedule with full access (its confirmation said so). The one place that decides it.
+  const mailAllowed = context => Boolean(mailCodes) && (Boolean(mailCodes.enabled()) || context?.batch?.access === 'full');
 
   // One step in the Dayjob browser. What the browser refuses (a stale ref, a field Claude may not type in, the user
   // saying no) comes back in its own words for the model to read. context: the reply's stop signal, the
@@ -109,7 +112,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // noHuman, factGate, factCheck, the fence on addresses from home); it is shown no card, and what the browser
       // says ends it (ends) ends the application.
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
-        ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, home: String(context.batch.home || '') } } : {}),
+        ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, access: context.batch.access === 'full' ? 'full' : 'limited', home: String(context.batch.home || '') } } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
@@ -984,7 +987,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         const say = (status, from = {}, more = {}) => ({ result: { status, step: input.step, site: from.site || '', what: RESET[status][0], ...more, ...(from.page ? { page: from.page } : {}) }, ...(status === 'set' ? { step: 'login' } : {}) });
         const known = (outcome, fallback) => (RESET[outcome.status] ? outcome.status : fallback);
-        if (!mailCodes?.enabled()) return say('off');
+        if (!mailAllowed(context)) return say('off');
         const memo = context?.memo || {};
         if (input.step === 'ask') {
           const asked = await inBrowser('resetask', {}, context);
@@ -1019,8 +1022,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         const say = (status, site, more = {}) => ({ result: { status, site: site || '', what: MAIL_CODE[status][0], ...more } });
         // 定时投递: nobody is there to type the code, so with reading mail off the application ends here.
-        if (!mailCodes?.enabled() && context?.batch) context.endsWith?.('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.');
-        if (!mailCodes?.enabled()) return say('off');
+        if (!mailAllowed(context) && context?.batch) context.endsWith?.('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.');
+        if (!mailAllowed(context)) return say('off');
         const box = await inBrowser('codebox', {}, context);
         if (box.status !== 'field') return say(MAIL_CODE[box.status] ? box.status : 'unavailable', box.site, { page: box.page });
         const memo = context?.memo || {};
@@ -1046,8 +1049,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         const say = (status, from = {}, more = {}) => ({ result: { status, site: from.site || '', what: MAIL_LINK[status][0], ...more, ...(from.page ? { page: from.page } : {}) } });
         // 定时投递: nobody is there to open the link, so with reading mail off the application ends here.
-        if (!mailCodes?.enabled() && context?.batch) context.endsWith?.('needs-user', 'The site mailed a link to follow, and reading mail is off in Settings.');
-        if (!mailCodes?.enabled()) return say('off');
+        if (!mailAllowed(context) && context?.batch) context.endsWith?.('needs-user', 'The site mailed a link to follow, and reading mail is off in Settings.');
+        if (!mailAllowed(context)) return say('off');
         const waiting = await inBrowser('linkwait', {}, context);
         if (waiting.status !== 'asked') return say(MAIL_LINK[waiting.status] ? waiting.status : 'unavailable', waiting);
         const memo = context?.memo || {};
