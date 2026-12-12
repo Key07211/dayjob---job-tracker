@@ -117,6 +117,8 @@ const UNDRAWN = 'The Dayjob window is minimized or hidden and could not be broug
 const UNDRAWN_WHY = 'Dayjob 的窗口没有显示，页面无法操作 / The Dayjob window is not shown, so the page cannot be worked on';
 // The actions that work without the page drawn: they read lists, wait on mail or only load a page.
 const UNDRAWN_OK = new Set(['tabs', 'jobs', 'handshake', 'resetwait', 'open', 'navigate']);
+// The local date, as YYYY-MM-DD.
+const localDay = (at = new Date()) => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
 const endsHere = (message, why) => { throw Object.assign(new BrowserError(409, message), { ends: 'needs-user', why: String(why || message).slice(0, 200) }); };
 // 定时投递: the stop signs of a page (stop-signs.cjs), as the model and the run's list are told them.
 const SIGN_SAID = {
@@ -761,6 +763,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // itself since it started, may be given a new password through the site's reset: a sign-in nobody has tried is
   // tried first.
   const refused = new Set();
+  // 定时投递 with full access: the local day each site's sign-in was last reset by a schedule (one a site a day).
+  const batchResets = new Map();
   const setAuto = value => {
     auto = value;
     broadcast();
@@ -1646,11 +1650,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (context.unread?.()) fail(409, 'Nothing happened: the user has written to you and you have not read it yet. Read their message first, then decide whether to send.');
     // 定时投递: the schedule is the user's consent to send, for its own applications only (context.batch, which
     // Dayjob gives them, never a request, a tool's input or the model). They send without asking, whatever the
-    // manual-confirm switch says; create an account only when their schedule allows it; never reset a sign-in; and
-    // read a code from the mail with no card, since the user allowed that in Settings (邮箱验证码: the tool is not
-    // reached with it off, and the application ends there). Nobody is there to answer a card: a batch shows none.
+    // manual-confirm switch says; create an account only when their schedule allows it; reset a sign-in only with
+    // full access (context.batch.access), at most once a site a day; and read a code from the mail with no card,
+    // since the user allowed that in Settings or gave the schedule full access (with neither, the tool is not
+    // reached, and the application ends there). Nobody is there to answer a card: a batch shows none.
     if (context.batch) {
-      if (action === 'reset') endsHere('Nothing happened: an application a schedule sends never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
+      if (action === 'reset' && context.batch.access !== 'full') endsHere('Nothing happened: this schedule has limited access, so it never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
+      if (action === 'reset') {
+        const day = localDay();
+        if (batchResets.get(name) === day) endsHere('Nothing happened: this site\'s sign-in was reset earlier today by a schedule, and a schedule resets it at most once a day. It ends here, for the user to finish.', 'This site\'s sign-in was reset earlier today.');
+        batchResets.set(name, day);
+      }
       if (action === 'maillink' && !context.batch.signUp) {
         endsHere('Nothing happened: this schedule may not create accounts, so it does not follow a link from the mail either. The application ends here, for the user to finish.', 'The site mailed a link to follow, and this schedule may not create accounts.');
       }
@@ -2874,12 +2884,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // 定时投递: the model holds the profile and the resume's words, and a page could send it elsewhere with them. An
       // address it gives opens only on a site this application has been on (its job's own, one a click led to,
       // Google's sign-in); a link on the page is clicked as ever.
+      // With full access (context.batch.access) the fence is lifted: any web page opens (stopSigns still looks at
+      // it), and the result says so (newSite), for the run's list.
+      let newSite = false;
       if (context?.batch) {
         const known = new Set([context.batch.home, ...googleHosts].filter(Boolean));
         for (const each of runOf(context)?.tabs || []) for (const site of each.hosts || []) known.add(site);
         let asked = '';
         try { asked = new URL(target).hostname.toLowerCase(); } catch { /* none */ }
-        if (!known.has(asked)) fail(409, `An application a schedule sends opens an address only on a site it has been on (${[...known].slice(0, 6).join(', ')}): ${asked || 'this one'} is not one of them. Follow a link on the page instead.`);
+        if (!known.has(asked) && context.batch.access !== 'full') fail(409, `An application a schedule sends opens an address only on a site it has been on (${[...known].slice(0, 6).join(', ')}): ${asked || 'this one'} is not one of them. Follow a link on the page instead.`);
+        newSite = !known.has(asked);
       }
       await reveal(context);
       const own = Boolean(context?.run?.own);
@@ -2910,7 +2924,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         const fact = await pageFacts(tab).catch(() => null);
         if (fact?.read) facts = { applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline.slice(0, 1500) };
       }
-      return { page: info(tab), ...(status ? { status } : {}), ...(facts ? { facts } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
+      return { page: info(tab), ...(status ? { status } : {}), ...(facts ? { facts } : {}), ...(newSite ? { newSite: true } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
     },
     async read({ query, maxChars }, context) {
       const tab = mine(context);

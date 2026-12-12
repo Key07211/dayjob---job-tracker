@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { useI18n } from '../i18n.jsx';
 import { formatDay } from './format.js';
 import { serverText } from './server-text.js';
-import { BATCH_SCOPE_NAMES, KIND_NAMES, SCOPE_NAMES, batchCounts, batchLimitsText, batchText, resultText, ruleText, scheduleName, taskLimitsText } from './schedule-text.js';
+import { BATCH_DID_WORDS, BATCH_SCOPE_NAMES, KIND_NAMES, SCOPE_NAMES, batchCounts, batchFullText, batchLimitsText, batchText, resultText, ruleText, scheduleName, taskLimitsText } from './schedule-text.js';
 import { BATCH_DEFAULTS, BATCH_OPTIONS, BATCH_RULE_KINDS } from '../../server/jobs/schedule-rules.mjs';
 import { STATUS_WORDS } from '../../server/assistant/run-status.mjs';
 import { cue } from './groove/sound.js';
@@ -58,9 +58,9 @@ const draftOf = rule => ({
   at: rule?.at ? rule.at.slice(11) : '09:00',
 });
 // 定时投递: what a batch's options are while the form holds them (numbers as typed).
-const batchDraftOf = options => ({ ...BATCH_DEFAULTS, ...(options || {}) });
+const batchDraftOf = options => ({ ...BATCH_DEFAULTS, ...(options || {}), access: options?.access === 'full' ? 'full' : 'limited' });
 const batchOptionsOf = draft => ({ count: Number(draft.count), scope: draft.scope, minScore: Number(draft.minScore), perCompany: Number(draft.perCompany),
-  budget: Number(draft.budget), signUp: Boolean(draft.signUp) });
+  budget: Number(draft.budget), signUp: Boolean(draft.signUp), access: draft.access === 'full' ? 'full' : 'limited' });
 // The words of a try's outcome on a run's list.
 const OUTCOME_WORDS = { submitted: ['投出', 'Sent'], unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你', 'Needs you'], failed: ['没成', 'Did not go through'],
   closed: ['已关闭', 'Closed'], stopped: ['已停止', 'Stopped'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], skipped: ['跳过', 'Skipped'], unclear: ['没成', 'Did not go through'],
@@ -81,6 +81,7 @@ export function BatchConfirm({ options, onYes, onNo, busy }) {
     <div className="batch-confirm notice" role="alertdialog" aria-label={t('确认定时投递', 'Confirm scheduled applying')}>
       <strong>{t('确认定时投递？', 'Confirm scheduled applying?')}</strong>
       {options ? <p>{batchText(options, lang)}</p> : null}
+      {options?.access === 'full' ? <p className="batch-confirm-full">{batchFullText(lang)}</p> : null}
       <p>{t('到时间 Dayjob 会以你的名义直接提交申请，不再逐个问你，也没有人在旁边看；不管助手的“手动确认 / 全权接管”开关怎么设。遇到人机验证、测评、学校或公司的单点登录、付款、或者资料里没有答案的必填问题，就停下留给你。',
         'At its time Dayjob sends applications in your name without asking you about each one, with nobody watching, whatever the assistant\'s “Ask me / Full takeover” switch says. A human check, an assessment, a school\'s or a company\'s single sign-on, a payment, or a required question your profile does not answer is left for you.')}</p>
       <p className="hint">{batchLimitsText(lang)}</p>
@@ -128,6 +129,7 @@ function BatchRuns({ schedule }) {
                     <span className="batch-try-job">{item.job || item.site}</span>
                     <em className={`batch-try-outcome ${item.outcome || 'running'} ${item.status || ''}`}>{tryWords(item, t)}</em>
                     {item.reason ? <small>{item.reason}</small> : null}
+                    {item.did?.length ? <small className="batch-try-did">{item.did.map(word => t(...(BATCH_DID_WORDS[word] || [word, word]))).join(t('，', ', '))}</small> : null}
                     <span className="batch-try-actions">
                       {item.conversationId && item.outcome !== 'closed' ? <button className="icon-button" title={t('打开这个申请', 'Open this application')} onClick={() => openConversation(item.conversationId)}><MessageSquare size={14} /></button> : null}
                       {item.outcome && item.outcome !== 'submitted' && item.outcome !== 'unconfirmed' && !item.again
@@ -270,9 +272,17 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
             <label>{t('每次预算（美元）', 'Budget per run (dollars)')}<input type="number" name="budget" min={BATCH_OPTIONS.budget.least} max={BATCH_OPTIONS.budget.most} value={batch.budget} onChange={event => setBatchPart('budget', event.target.value)} />
               <Tip>{t(`${BATCH_OPTIONS.budget.least} 到 ${BATCH_OPTIONS.budget.most}。正在填的申请花的也算；到了就不再开始新的。一个申请大约花 0.3 到 1 美元。用 Claude Code 引擎时也按 API 价格算进预算。`,
                 `${BATCH_OPTIONS.budget.least} to ${BATCH_OPTIONS.budget.most}. What the ones under way spend counts too; once it is reached no new one starts. One application costs roughly 0.3 to 1 dollar. With the Claude Code engine the cost counts too, at API prices.`)}</Tip></label>
-            <label className="check-line"><input type="checkbox" name="signUp" checked={batch.signUp} onChange={event => setBatchPart('signUp', event.target.checked)} />{t('网站要求时可以注册账号', 'May create an account where a site asks for one')}
+            <div className="field-group batch-access" role="radiogroup" aria-label={t('权限', 'Access')}>
+              <span className="field-label">{t('权限', 'Access')}</span>
+              {[['limited', ['限制', 'Limited']], ['full', ['全部', 'Full']]].map(([value, words]) => (
+                <label key={value} className="check-line"><input type="radio" name="batch-access" value={value} checked={batch.access === value} onChange={() => setBatchPart('access', value)} />{t(...words)}</label>
+              ))}
+              <Tip>{t('限制：不重设密码；邮箱只在设置里“邮箱验证码”开着时读；只打开去过的网站。全部：还会重设网站不接受的登录、不管那个开关都读邮件里的验证码和链接、注册账号、打开任何网址。两种都不会替你回答资料里没有的问题，也不碰人机验证、单点登录、测评和付款。',
+                'Limited: no password reset; the mailbox is read only when Codes by mail is on in Settings; it opens only sites it has been on. Full: it also resets a sign-in a site refuses, reads mailed codes and links whatever that switch says, creates accounts and opens any address. Neither answers a question your profile does not, nor touches a human check, single sign-on, assessment or payment.')}</Tip>
+            </div>
+            {batch.access === 'full' ? null : <label className="check-line"><input type="checkbox" name="signUp" checked={batch.signUp} onChange={event => setBatchPart('signUp', event.target.checked)} />{t('网站要求时可以注册账号', 'May create an account where a site asks for one')}
               <Tip>{t('关掉时，要先注册的网站就停下留给你。重置密码从不自动做。网站把验证码发到邮箱时：“设置 → 助手 → 邮箱验证码”开着就直接去取，不弹卡片；关着就停下留给你。网站发来要点的验证链接时：这一项和“邮箱验证码”都开着才去读、在新标签页打开；否则停下留给你。',
-                'Off: a site that needs an account first is left for you. A password reset is never done by itself. A code a site mails: read with no card when Settings → Assistant → Codes by mail is on; left for you when it is off. A link a site mails to confirm the email: followed in a new tab only when this and Codes by mail are both on; otherwise left for you.')}</Tip></label>
+                'Off: a site that needs an account first is left for you. A password reset is never done by itself. A code a site mails: read with no card when Settings → Assistant → Codes by mail is on; left for you when it is off. A link a site mails to confirm the email: followed in a new tab only when this and Codes by mail are both on; otherwise left for you.')}</Tip></label>}
           </>
         ) : null}
       </div>

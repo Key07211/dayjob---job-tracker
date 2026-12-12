@@ -16,7 +16,7 @@ import { batchCandidates, companyKey, siteOf } from '../server/jobs/batch-pick.m
 import { cleanReason, createBatches } from '../server/assistant/batch.mjs';
 import { BATCH_DEFAULTS, BATCH_LIMITS, BATCH_RULE_KINDS, batchWidens } from '../server/jobs/schedule-rules.mjs';
 import { RUNS_A_DAY } from '../server/jobs/schedules.mjs';
-import { BATCH_OFFERED, BATCH_REFUSED } from '../server/assistant/index.mjs';
+import { BATCH_FULL_ONLY, BATCH_OFFERED, BATCH_REFUSED } from '../server/assistant/index.mjs';
 import { SYSTEM_PROMPT } from '../server/assistant/prompt.mjs';
 import { message } from '../server/messages.mjs';
 import { batchCounts, batchLimitsText, resultText } from '../src/dayjob/schedule-text.js';
@@ -266,7 +266,7 @@ test('a try\'s row keeps the outcome and a cleaned reason: no value, password, c
   const notes = [];
   await batchesOn(place, { apps, notes }).run({ schedule: schedule({ count: 1 }), runId: 7 });
   const [row] = rowsOf(place.db);
-  assert.deepEqual(Object.keys(row).sort(), ['again_at', 'conversation_id', 'cost', 'ended_at', 'id', 'outcome', 'posting_id', 'reason', 'run_id', 'schedule_id', 'site', 'started_at', 'steps'].sort());
+  assert.deepEqual(Object.keys(row).sort(), ['again_at', 'conversation_id', 'cost', 'did', 'ended_at', 'id', 'outcome', 'posting_id', 'reason', 'run_id', 'schedule_id', 'site', 'started_at', 'steps'].sort());
   for (const secret of ['Tr0ub4dor', 'Jordan_Lee', '.pdf', 'jordan@example.test', '4155550123', '829113']) assert.ok(!JSON.stringify(row).includes(secret), secret);
   assert.equal(row.outcome, 'failed');
   assert.equal(row.run_id, 7);
@@ -332,11 +332,12 @@ test('the desktop browser ends a batch\'s application at a stop sign, a human ch
   const batch = approve.indexOf('if (context.batch) {');
   assert.ok(batch > 0 && batch < approve.indexOf('if (!context.scheduled && (autoSubmit || context.takeover)) return true;'), 'the batch is decided before takeover or auto-submit');
   assert.ok(approve.indexOf("if (context.unread?.()) fail(409") < batch, 'a message the user wrote first is read first, in a batch too');
-  assert.match(approve, /if \(action === 'reset'\) endsHere\(/);
+  // A sign-in reset only with full access (batch-access.test.mjs), at most once a site a day.
+  assert.match(approve, /if \(action === 'reset' && context\.batch\.access !== 'full'\) endsHere\(/);
   assert.match(approve, /if \(action === 'account' && !context\.batch\.signUp\) \{\s*endsHere\(/);
   // A batch shows no card: a code from the mail is read as the user allowed in Settings (off: the tool ends it).
   assert.match(approve, /endsHere\('Nothing happened: this schedule may not create accounts[^\n]*\n\s*\}\n\s*return true;\n\s*\}/);
-  assert.match(TOOLS_SOURCE, /if \(!mailCodes\?\.enabled\(\) && context\?\.batch\) context\.endsWith\?\.\('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings\.'\);/);
+  assert.match(TOOLS_SOURCE, /if \(!mailAllowed\(context\) && context\?\.batch\) context\.endsWith\?\.\('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings\.'\);/);
   // Before and after every action, the page is looked at; a control that is a human check is never touched.
   const agent = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function agent('));
   assert.equal((agent.match(/if \(context\.batch\) await stopSigns\(standing\(call\)\);/g) || []).length, 2);
@@ -585,8 +586,11 @@ test('every assistant tool is named as offered to a batch\'s application or refu
   assert.deepEqual([...BATCH_OFFERED].filter(name => BATCH_REFUSED.has(name)), []);
   assert.deepEqual([...BATCH_OFFERED, ...BATCH_REFUSED].filter(name => !names.includes(name)), []);
   assert.deepEqual(unsorted([...names, 'a_tool_added_later']), ['a_tool_added_later']);
-  // What it can never do: send many, reset a sign-in, change schedules, the memory, the profile or the formula.
-  for (const name of ['start_applications', 'browser_reset_sign_in', 'propose_schedule', 'change_schedule', 'run_schedule_now', 'remember', 'update_profile', 'set_score_formula']) {
+  // What it can never do: send many, change schedules, the memory, the profile or the formula. A sign-in reset only
+  // with full access (BATCH_FULL_ONLY).
+  assert.deepEqual([...BATCH_FULL_ONLY], ['browser_reset_sign_in']);
+  assert.ok([...BATCH_FULL_ONLY].every(name => BATCH_OFFERED.has(name)));
+  for (const name of ['start_applications', 'propose_schedule', 'change_schedule', 'run_schedule_now', 'remember', 'update_profile', 'set_score_formula']) {
     assert.ok(BATCH_REFUSED.has(name), name);
   }
   // Its tool words keep clear of what the assistant's tools may not say.
@@ -894,7 +898,7 @@ test('the browser holds a fact however the answer would go in: a row of buttons,
   assert.doesNotMatch(check, /field\.answer[^)]*\)\s*[,`]/, 'what a field holds is never said');
   // An address the model gives opens only on a site this application has been on.
   const open = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('    async open({ url, newTab }, context) {'), BROWSER_SOURCE.indexOf('    async read({ query, maxChars }'));
-  assert.match(open, /if \(context\?\.batch\) \{[\s\S]*context\.batch\.home[\s\S]*if \(!known\.has\(asked\)\) fail\(409/);
+  assert.match(open, /if \(context\?\.batch\) \{[\s\S]*context\.batch\.home[\s\S]*if \(!known\.has\(asked\) && context\.batch\.access !== 'full'\) fail\(409/);
   assert.ok(open.indexOf('if (context?.batch)') < open.indexOf('openTab('));
   // A card field is a payment, in the page or in a payment service's frame.
   assert.match(BROWSER_SOURCE, /if \(framed \|\| \(await page\(tab, 'cardHere'\)\.catch\(\(\) => null\)\)\?\.card\) sign = 'payment';/);
