@@ -118,7 +118,6 @@ const UNDRAWN = 'The Dayjob window is minimized or hidden and could not be broug
 const UNDRAWN_WHY = 'Dayjob 的窗口没有显示，页面无法操作 / The Dayjob window is not shown, so the page cannot be worked on';
 // The actions that work without the page drawn: they read lists, wait on mail or only load a page.
 const UNDRAWN_OK = new Set(['tabs', 'jobs', 'handshake', 'resetwait', 'open', 'navigate']);
-// The local date, as YYYY-MM-DD.
 const endsHere = (message, why) => { throw Object.assign(new BrowserError(409, message), { ends: 'needs-user', why: String(why || message).slice(0, 200) }); };
 // 定时投递: the stop signs of a page (stop-signs.cjs), as the model and the run's list are told them.
 const SIGN_SAID = {
