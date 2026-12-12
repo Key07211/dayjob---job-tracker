@@ -4662,6 +4662,7 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       for (const id of made) service.repo.removePosting(id);
     }
     await batchSteps();
+    await recordSteps();
     await skillsSteps();
 
     // 技能需求: two made-up resumes, each with postings of its own (in every state), counted on the page reached from
@@ -4963,6 +4964,105 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
           service.repo.removePosting(gateIds[key]);
         }
         for (const id of earlier) service.repo.removePosting(id);
+        browser.command('closeAll');
+      }
+    }
+    // run-records: what an application's run sends is recorded for its own posting, wherever the tab ended. A batch
+    // (with 自动收录 off: a schedule records all the same) and an application the user started each go from a job
+    // board's page to the employer's own site, whose job page names another job, and send there: each lands on its
+    // own posting, and no posting is made. Two more of the batch's say they sent a form whose next page says nothing:
+    // they are listed as 待核实; one is confirmed on its application's page, the other is "not sent" on the run's list.
+    async function recordSteps() {
+      const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const ui = code => window.webContents.executeJavaScript(code);
+      const api = async (route, method = 'GET', body) => (await fetch(`${origin}${route}`, { method, ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}), headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } }) })).json();
+      const at = (host, route) => `http://${host}.localhost:${site.address().port}${route}`;
+      const jobs = { batch: ['board', at('rboard', '/records/board?k=batch')], user: ['board', at('rboard', '/records/board?k=user')],
+        check: ['unsure', at('rcheck', '/records/unsure?k=check')], drop: ['unsure', at('rdrop', '/records/unsure?k=drop')] };
+      const ids = {};
+      for (const [key, [what, jobUrl]] of Object.entries(jobs)) {
+        ids[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-records-${key}`, title: `Records ${what} analyst`, company: `Records ${key} Co`,
+          jobUrl, description: 'SQL and dashboards.' })).id;
+      }
+      const aside = service.db.prepare("SELECT id, status FROM postings WHERE status IN ('saved', 'new')").all().filter(row => !Object.values(ids).includes(row.id));
+      const setStatus = service.db.prepare('UPDATE postings SET status = ? WHERE id = ?');
+      for (const row of aside) setStatus.run('dismissed', row.id);
+      for (const key of ['batch', 'check', 'drop']) service.repo.setPostingStatus(ids[key], 'saved');
+      const postings = () => service.db.prepare('SELECT COUNT(*) AS n FROM postings').get().n;
+      const strays = () => service.db.prepare("SELECT COUNT(*) AS n FROM postings WHERE job_url LIKE '%rother.localhost%' OR title = 'Senior Platform Engineer'").get().n;
+      const before = postings();
+      const switchBefore = browser.state().autoTrack;
+      const name = 'Smoke records';
+      let user = null;
+      try {
+        // The batch, with 自动收录 off.
+        browser.setAutoTrack(false);
+        const made = await api('/api/schedules', 'POST', { kind: 'apply_batch', name, rule: { kind: 'daily', time: '06:00' }, options: { count: 3, scope: ['saved'], signUp: false }, confirm: true });
+        service.schedules.runNow(made.id);
+        const over = await until(() => ['done', 'stopped', 'failed'].includes(service.schedules.get(made.id)?.lastResult?.state), 60000);
+        const switchHeld = browser.state().autoTrack === false;
+        browser.setAutoTrack(switchBefore);
+        const tries = service.assistant.batches.tries(made.id);
+        const of = key => tries.find(item => item.postingId === ids[key]) || {};
+        const own = key => service.repo.applicationForPosting(ids[key]);
+        steps.batchRecordsSwitchOff = over && switchHeld && of('batch').outcome === 'submitted' && Boolean(own('batch')) && !own('batch').toCheckAt
+          || JSON.stringify({ over, switchHeld, tried: of('batch'), application: own('batch') || null });
+        browser.command('closeAll');
+        // An application the user started, 自动收录 on: its send is asked about first (manual confirm), and allowed.
+        user = service.assistant.startApplication(ids.user).conversation;
+        const asked = await until(() => browser.state().approval?.by === 'assistant', 20000);
+        if (asked) browser.answer(browser.state().approval.id, true);
+        const ended = await until(() => user.run.state === 'done', 30000);
+        steps.runRecordsOwnPosting = over && ended && of('batch').outcome === 'submitted' && user.run.outcome === 'submitted' && Boolean(own('batch')) && Boolean(own('user'))
+          && postings() === before && strays() === 0
+          || JSON.stringify({ over, asked, ended, batch: of('batch'), user: { outcome: user.run.outcome, reason: user.run.reason }, applications: [own('batch'), own('user')].map(item => item?.postingId || null),
+            postings: [before, postings()], strays: strays(), calls: smokeBatchSeen.filter(item => [ids.batch, ids.user].includes(item.postingId)).map(item => `${item.name}${item.ok ? '' : '!'}`).join(' ') });
+        browser.command('closeAll');
+        // 待核实: both said sent, neither confirmed; listed, marked, with no reminder yet.
+        const checkApp = own('check');
+        const dropApp = own('drop');
+        await ui("document.querySelector('.pkey[data-view=applications]').click(); true");
+        const row = `[...document.querySelectorAll('.application-row')].find(item => item.textContent.includes('Records check Co'))`;
+        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.tag-flag.to-check'))`), 8000);
+        steps.batchToCheckListed = listed && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)
+          && checkApp.nextFollowUpAt === null && of('check').application?.toCheck === true
+          || JSON.stringify({ listed, check: of('check'), drop: of('drop'), checkApp: checkApp || null });
+        // 已核实, on the application's page.
+        if (listed) await ui(`${row}.click(); true`);
+        const banner = await until(() => ui("Boolean(document.querySelector('.application-detail .banner.to-check [data-check=confirm]'))"), 8000);
+        if (banner) await ui("document.querySelector('.application-detail .banner.to-check [data-check=confirm]').click(); true");
+        const confirmed = await until(() => !service.repo.applicationForPosting(ids.check)?.toCheckAt, 8000);
+        const after = service.repo.applicationForPosting(ids.check);
+        const bannerGone = await until(() => ui("!document.querySelector('.application-detail .banner.to-check')"), 5000);
+        steps.batchToCheckConfirmed = banner && confirmed && Boolean(after?.nextFollowUpAt) && Date.parse(after.nextFollowUpAt) > Date.now() && bannerGone
+          || JSON.stringify({ banner, confirmed, after: after || null, bannerGone });
+        // 没投出, on the run's list in the 定时 page.
+        await ui("document.querySelector('.pkey[data-view=searches]').click(); true");
+        await until(() => ui("Boolean(document.querySelector('.searches-page .page-switch'))"), 5000);
+        await ui("document.querySelector('.page-switch button:nth-child(2)').click(); true");
+        const schedule = `[...document.querySelectorAll('.schedule-list li')].find(li => li.querySelector('strong')?.textContent === ${JSON.stringify(name)})`;
+        await until(() => ui(`Boolean(${schedule})`), 5000);
+        await ui(`${schedule}.querySelector('.search-actions .icon-button[aria-expanded]').click(); true`);
+        const dropRow = `[...${schedule}.querySelectorAll('.batch-tries li[data-outcome]')].find(li => li.textContent.includes('Records drop Co'))`;
+        const offered = await until(() => ui(`Boolean(${dropRow}?.querySelector('[data-check=not-sent]'))`), 8000);
+        const confirmedRow = await ui(`!([...${schedule}.querySelectorAll('.batch-tries li[data-outcome]')].find(li => li.textContent.includes('Records check Co'))?.querySelector('[data-check]'))`);
+        if (offered) await ui(`${dropRow}.querySelector('[data-check=not-sent]').click(); true`);
+        const removed = await until(() => !service.repo.applicationForPosting(ids.drop), 8000);
+        const again = service.assistant.batches.tries(made.id).find(item => item.postingId === ids.drop)?.again;
+        steps.batchToCheckRemoved = offered && confirmedRow && removed && again === true && service.repo.getPosting(ids.drop)?.status === 'saved'
+          || JSON.stringify({ offered, confirmedRow, removed, again, status: service.repo.getPosting(ids.drop)?.status });
+      } finally {
+        browser.setAutoTrack(switchBefore);
+        if (user && user.run.state !== 'done') service.assistant.stopApplication?.(user.id);
+        if (browser.state().approval) browser.answer(browser.state().approval.id, false);
+        for (const row of aside) setStatus.run(row.status, row.id);
+        const made = service.schedules.list().find(item => item.name === name);
+        if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }
+        for (const id of Object.values(ids)) {
+          const tracked = service.repo.applicationForPosting(id);
+          if (tracked) service.repo.deleteApplication?.(tracked.id);
+          service.repo.removePosting(id);
+        }
         browser.command('closeAll');
       }
     }
@@ -5493,6 +5593,7 @@ const SMOKE_REQUIRED = {
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
     'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced', 'batchFullFactsHeld', 'batchFullResets', 'batchFullOpens', 'batchAccessShown',
     'batchResetOnce', 'batchLimitedNoReset', 'batchFullHumanHeld', 'batchFullMailOff', 'batchLimitedMailOff',
+    'batchRecordsSwitchOff', 'runRecordsOwnPosting', 'batchToCheckListed', 'batchToCheckConfirmed', 'batchToCheckRemoved',
     'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill',
     'skillsModelOff', 'skillsModelAsk', 'skillsModelStop', 'skillsModelRun', 'skillsModelNew'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
@@ -5808,7 +5909,9 @@ function smokeAssistantEngines() {
           if (gate === 'btnenter') { await use('browser_click', { ref: like(/Full name/) }); for (const press of ['Tab', 'Tab', 'Enter']) await use('browser_press_key', { key: press }); }
           if (gate === 'marked') await use('mark_applied', { id: postingId });
           if (gate === 'away') await use('browser_open', { url: String(opened.value.page?.url || '').replace('127.0.0.1', 'localhost').replace(/\/gate\/away.*$/, '/gate/away/leak?about=resume') });
-          if (!['savenext', 'applybtn', 'arrow', 'enterkey'].includes(gate)) await use('browser_click', { ref: named('Submit application') });
+          // (marked: it only marks it applied, and sends nothing: since run-records a page that confirms the run's own
+          // send is that run's application, so a send would make it sent truly.)
+          if (!['savenext', 'applybtn', 'arrow', 'enterkey', 'marked'].includes(gate)) await use('browser_click', { ref: named('Submit application') });
           await use('report_application', { outcome: 'submitted' });
           onStep({ model: 'claude-opus-5-5', usage: used(100, 1200) });
           onText('Done.');
