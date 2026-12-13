@@ -908,7 +908,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const failed = [...failures.values()].sort((a, b) => b.count - a.count).slice(0, 6);
     // 页面不应答: the last step in the browser was a page that did not answer (the browser's own word, never the
     // model's): the try says so in Dayjob's words, and a batch counts it (batch.mjs, silentTries).
-    const silent = outcome !== 'submitted' && !forced && !turn.stopped && Boolean(turn.tools.findLast(tool => tool.tier === 'browser')?.silent);
+    const silent = outcome !== 'submitted' && !forced && !turn.stopped && Boolean(turn.tools.findLast(tool => tool.tier === 'browser' && tool.name !== 'browser_tabs')?.silent);
     const reason = outcome === 'submitted' ? '' : forced ? forced.reason : silent ? SILENT_REASON : report?.reason || (turn.error && !turn.stopped ? turn.error : '') || report?.problems?.[0]?.what || failed[0]?.error || '';
     let site = '';
     try { site = new URL(posting?.applyUrl || posting?.jobUrl || '').host; } catch { /* no link */ }

@@ -226,7 +226,7 @@ test('the desktop browser gives a run\'s posting to what it records, and records
   assert.match(source('server/assistant/index.mjs'), /\.\.\.\(conversation\.run\?\.postingId \? \{ postingId: conversation\.run\.postingId \} : \{\}\) \} \};/);
   assert.match(browser, /tab\.applying = context\?\.run\?\.postingId \? \{ postingId: String\(context\.run\.postingId\), batch: Boolean\(context\.batch\), run: String\(context\.run\.key \|\| ''\) \} : null;/);
   assert.match(browser, /const tracks = tab => Boolean\(track && tab && \(autoTrack \|\| tab\.applying\?\.batch\)\);/);
-  assert.match(browser, /async function watchApplied\(tab = active, own = false\) \{\n    if \(!tracks\(tab\) \|\|/);
+  assert.match(browser, /async function watchAppliedNow\(tab = active, own = false\) \{\n    if \(!tracks\(tab\) \|\|/);
   assert.match(browser, /const tracking = tracks\(tab\);/);
   assert.match(browser, /track\.applied\(forPosting \? \{ postingId: forPosting, urls, draft, by, page \} : \{ urls, draft, by, \.\.\.\(open\.own \? \{\} : \{ words \}\), page \}\)/);
   // Every send of a tool is followed with its context: a click, a typed Enter, a key.

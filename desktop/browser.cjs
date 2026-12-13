@@ -147,6 +147,9 @@ const SIGN_SAID = {
 // stopped, nothing more is done to the page: no click, key, typed text, upload or new address. A step already
 // under way finishes; what reads the page goes on, since it changes nothing.
 const acting = new AsyncLocalStorage();
+// 页面不应答: Dayjob's own looks that nobody asked for (keepTyped, lastLook, checkLogin, leftPosting, noteJob,
+// watchApplied), wherever they start: they never stop a page (see answered); only an action through agent() may.
+const looking = new AsyncLocalStorage();
 const halt = () => {
   const store = acting.getStore();
   if (store?.late?.aborted) failSilent('the action took too long, so the rest of it was not done.');
@@ -352,11 +355,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // page only once its main frame has stopped loading, and waits for that without end: a body that never ends, a
   // navigation the server never answers, one image that never arrives, a view that was never sent anywhere. And a
   // page whose own script never gives the thread back never answers at all. So: a view with no address is no page;
-  // a main frame still loading past its allowance (counted from when it began) is stopped, and what has come is
-  // read; and the call itself has a limit, past which the tab is marked (stuck) and the caller is told. A tab closed
-  // meanwhile ends the wait at once. stop: false for a look while a form is being sent (what is on its way must
-  // not be cut off); such a look gives up instead.
-  async function answered(contents, work, { ms = limits.page, stop = true } = {}) {
+  // a navigation the site has not answered yet (a form being sent, a slow page) is never stopped: the call waits for
+  // the answer within its own time and gives up; a document that has arrived and is still loading past its
+  // allowance (counted from its arrival) is stopped, and what has come is read, but only for an action through
+  // agent(): Dayjob's own looks (looking) and a call with stop: false give up instead; and the call itself has a
+  // limit, past which the tab is marked (stuck) and the caller is told. A tab closed meanwhile ends the wait at once.
+  async function answered(contents, work, { ms = limits.page, stop: given } = {}) {
+    const stop = given ?? (Boolean(acting.getStore()) && !looking.getStore());
     if (!contents || contents.isDestroyed()) failSilent('the tab is closed.');
     if (!contents.getURL()) failSilent('the tab has no page yet.');
     const tab = tabs.find(item => item.view.webContents === contents) || null;
@@ -366,7 +371,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (tab) (tab.waiters ||= new Set()).add(ends.destroyed);
     const timer = { id: null };
     const timeout = wait => new Promise(resolve => { timer.id = setTimeout(resolve, Math.max(0, wait), 'late'); });
+    // Sent and not answered yet: the site has the request (what is on its way must not be cut off).
+    const unanswered = () => !contents.isDestroyed() && contents.isLoadingMainFrame() && contents.isWaitingForResponse();
     try {
+      if (unanswered()) {
+        const came = new Promise(resolve => { const look = () => { if (!unanswered()) resolve(); else ends.poll = setTimeout(look, 200); }; ends.poll = setTimeout(look, 200); });
+        await Promise.race([came, timeout(ms), gone]);
+        clearTimeout(ends.poll);
+        clearTimeout(timer.id);
+        if (contents.isDestroyed() || (tab && !tabs.includes(tab))) failSilent('the tab was closed.');
+        if (unanswered()) failSilent('the site has not answered yet.');
+      }
       if (contents.isLoadingMainFrame()) {
         const since = tab?.loadingSince || Date.now();
         const left = since + limits.load - Date.now();
@@ -380,6 +395,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         }
         if (contents.isDestroyed() || (tab && !tabs.includes(tab))) failSilent('the tab was closed.');
         if (contents.isLoadingMainFrame()) {
+          if (unanswered()) failSilent('the site has not answered yet.');
           if (!stop) failSilent('it is still loading.');
           contents.stop();
           // A tab whose first page never came has no page once stopped.
@@ -1102,7 +1118,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     offer = { ...candidate, at: Date.now() };
     broadcast();
   }
-  async function keepTyped(tab) {
+  async function keepTyped(...args) { return looking.run(true, () => keepTypedNow(...args)); }
+  async function keepTypedNow(tab) {
     if (!vault || tab !== active) return;
     const site = loginSite(tab.view.webContents.getURL());
     if (!site) return;
@@ -1153,7 +1170,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const named = lastUser && lastUser.site === site && Date.now() - lastUser.at < OFFER_MS ? entries.find(entry => entry.username === lastUser.username) : null;
     return named || entries[0] || null;
   }
-  async function checkLogin() {
+  async function checkLogin(...args) { return looking.run(true, () => checkLoginNow(...args)); }
+  async function checkLoginNow() {
     if (!vault || checking || !active || window.isDestroyed()) return;
     checking = true;
     try {
@@ -1286,10 +1304,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     contents.on('did-navigate-in-page', (_event, address, isMainFrame) => { if (isMainFrame) remember(tab, address); });
     // A password typed just before the page goes on (Enter, or a sign-in button) is read while the form is still there.
     // So is a form the user just sent, for 自动收录.
-    contents.on('did-start-navigation', details => { if (details.isMainFrame) notePortal(tab, details.url); if (details.isMainFrame && !details.isSameDocument) { tab.loadingSince = Date.now(); void keepTyped(tab); void lastLook(tab); } });
-    // 页面不应答: when the page began loading (a page loading longer than its allowance is stopped before it is read),
-    // and whether it answers (Chromium says so too).
-    contents.on('did-navigate', () => { if (tab.stuck) { tab.stuck = false; broadcast(); } });
+    contents.on('did-start-navigation', details => { if (details.isMainFrame) notePortal(tab, details.url); if (details.isMainFrame && !details.isSameDocument) { tab.loadingSince = 0; tab.navigatedAt = Date.now(); void keepTyped(tab); void lastLook(tab); } });
+    // 页面不应答: when the page arrived (one loading longer than its allowance after that may be stopped before it is
+    // read; until the site answers, nothing is), and whether it answers (Chromium says so too).
+    contents.on('did-navigate', () => { tab.loadingSince = Date.now(); if (tab.stuck) { tab.stuck = false; broadcast(); } });
     contents.on('unresponsive', () => { tab.stuck = true; broadcast(); });
     contents.on('responsive', () => { tab.stuck = false; broadcast(); });
     contents.on('did-redirect-navigation', details => { if (details.isMainFrame) { if (tab.linkSettling) keepSecrets(details.url); notePortal(tab, details.url); } });
@@ -1439,9 +1457,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   async function settle(tab, wait = 250) {
     await delay(wait);
-    // 页面不应答: not past the page's load allowance either (counted from when it began; see answered).
+    // 页面不应答: not past the page's load allowance either (counted from its arrival, or from when it began while the
+    // site has not answered; see answered). Only the wait ends: nothing is stopped here.
     const until = Date.now() + 15000;
-    const allowance = () => (tab.loadingSince && tab.view.webContents.isLoadingMainFrame() ? tab.loadingSince + limits.load : Infinity);
+    const allowance = () => (!tab.view.webContents.isLoadingMainFrame() ? Infinity : (tab.loadingSince || tab.navigatedAt || Infinity) + limits.load);
     while (tabs.includes(tab) && tab.view.webContents.isLoading() && Date.now() < Math.min(until, allowance())) await delay(100);
     await delay(150);
   }
@@ -2749,7 +2768,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     for (const each of tabs) if (each.applying?.postingId === postingId) each.applying = null;
   }
   // A tab of an application's run that comes to show another posting's own page is no longer that application's.
-  async function leftPosting(tab) {
+  async function leftPosting(...args) { return looking.run(true, () => leftPostingNow(...args)); }
+  async function leftPostingNow(tab) {
     if (!tab?.applying || !tabs.includes(tab)) return;
     const url = tab.view.webContents.getURL();
     if (!/^https?:/i.test(url)) return;
@@ -2792,7 +2812,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   // What a job page says about the job, kept for the application that may follow in this tab. A page that fills
   // in after it loads is read again, a few times.
-  async function noteJob(tab) {
+  async function noteJob(...args) { return looking.run(true, () => noteJobNow(...args)); }
+  async function noteJobNow(tab) {
     if (!track || !autoTrack || !tabs.includes(tab)) return;
     const contents = tab.view.webContents;
     const url = contents.getURL();
@@ -2846,7 +2867,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // A page about to be left: what was sent from it is read while it is still there.
   // force: an application's run is about to send (自动收录 off too). What the page said, and where, is kept. A tab of
   // an application's run is looked at whatever the switch says, so that a send the user makes there is heard.
-  async function lastLook(tab, force = false) {
+  async function lastLook(...args) { return looking.run(true, () => lastLookNow(...args)); }
+  async function lastLookNow(tab, force = false) {
     if (!track || !(autoTrack || force || tab.applying) || !tabs.includes(tab)) return;
     try {
       const seen = await look(tab);
@@ -2866,7 +2888,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // Records the application once the page says it went through. Resolves to what was recorded, or null. While a
   // send by Claude, the assistant or the side panel is being followed, the look every few seconds stays out of
   // it (own: the look that follows that send).
-  async function watchApplied(tab = active, own = false) {
+  async function watchApplied(...args) { return looking.run(true, () => watchAppliedNow(...args)); }
+  async function watchAppliedNow(tab = active, own = false) {
     if (!tracks(tab) || watching || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
     const contents = tab.view.webContents;
     const url = contents.getURL();

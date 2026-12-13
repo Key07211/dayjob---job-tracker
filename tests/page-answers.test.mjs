@@ -214,6 +214,42 @@ test('a user\'s application whose last step met a page that did not answer says 
   assert.match(run2.reason, /no email field/);
 });
 
+test('a look at the tabs after the page did not answer does not hide it: the last call for a page counts', async t => {
+  const { app, engine, call, add } = await start(t, fakeBrowser({ read: silentRead }));
+  const job = add('tabs');
+  engine.apply = async (_name, { use }) => {
+    await use('open_application', { id: job.id });
+    await use('browser_read');
+    await use('browser_tabs');
+    await use('report_application', { outcome: 'failed', reason: 'Stuck.' });
+  };
+  const id = (await call('/api/assistant/applications', { method: 'POST', body: { postingId: job.id } })).body.run.id;
+  for (let tries = 0; tries < 150 && app.assistant.conversations.get(id).run.state !== 'done'; tries += 1) await pause(20);
+  const { run } = app.assistant.conversations.get(id);
+  assert.equal(run.silent, true);
+  assert.equal(run.reason, 'The Dayjob browser did not answer: a page held it past its time.');
+});
+
+test('a navigation the site has not answered yet is never stopped, and Dayjob\'s own looks stop nothing', () => {
+  const BROWSER = source('desktop/browser.cjs');
+  const body = BROWSER.slice(BROWSER.indexOf('  async function answered('), BROWSER.indexOf('  const silent = error =>'));
+  // Sent and not answered: the call waits for the answer within its own time, then gives up; no stop() before it.
+  assert.match(body, /const unanswered = \(\) => !contents\.isDestroyed\(\) && contents\.isLoadingMainFrame\(\) && contents\.isWaitingForResponse\(\);/);
+  assert.match(body, /if \(unanswered\(\)\) failSilent\('the site has not answered yet\.'\);\s+\}/);
+  assert.match(body, /if \(unanswered\(\)\) failSilent\('the site has not answered yet\.'\);\s+if \(!stop\) failSilent\('it is still loading\.'\);\s+contents\.stop\(\);/);
+  assert.equal(body.split('contents.stop()').length, 2);
+  // Only an action through agent() may stop an arrived page; the own looks run as looking, wherever they start.
+  assert.match(body, /const stop = given \?\? \(Boolean\(acting\.getStore\(\)\) && !looking\.getStore\(\)\);/);
+  for (const name of ['keepTyped', 'lastLook', 'checkLogin', 'leftPosting', 'noteJob', 'watchApplied']) {
+    assert.match(BROWSER, new RegExp(`async function ${name}\\(\\.\\.\\.args\\) \\{ return looking\\.run\\(true, \\(\\) => ${name}Now\\(\\.\\.\\.args\\)\\); \\}`), name);
+  }
+  // The load allowance counts from the document's arrival.
+  assert.match(BROWSER, /contents\.on\('did-navigate', \(\) => \{ tab\.loadingSince = Date\.now\(\);/);
+  assert.match(BROWSER, /tab\.loadingSince = 0; tab\.navigatedAt = Date\.now\(\);/);
+  // R2: the try's last browser call for a page, not a look at the tabs.
+  assert.match(source('server/assistant/index.mjs'), /turn\.tools\.findLast\(tool => tool\.tier === 'browser' && tool\.name !== 'browser_tabs'\)\?\.silent/);
+});
+
 test('three tries in a row on a browser that did not answer end a schedule\'s run, and the notification says so with the number tried', async t => {
   let reads = 0;
   // The first try's page answers (it fails another way); then every page is silent.

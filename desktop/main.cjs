@@ -1835,6 +1835,8 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   const forgotSent = [];
   // 页面不应答: the answers the stand-in pages under /hang/ never finish, ended once the steps are over.
   const hanging = [];
+  // 页面不应答: each slow send the stand-in site took (/hang/slowpost): whether its request was closed before the answer.
+  const slowPosts = [];
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     // 页面不应答: a body that never ends, an image that never comes, an address that never answers, and a page that
@@ -1844,6 +1846,15 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
       const head = title => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title} · Hang Co</title></head><body><h1>${title}</h1>`;
       if (url.pathname === '/hang/body') { response.setHeader('content-type', 'text/html'); response.write(`${head('Part of a page')}<p>The rest never comes.</p>${' '.repeat(4096)}`); hanging.push(response); return; }
       if (url.pathname === '/hang/never' || url.pathname === '/hang/never.png') { hanging.push(response); return; }
+      // A form whose send the site answers after ?wait= ms, thanking for the application; and the slow answer itself.
+      if (url.pathname === '/hang/form') return response.end(`${head('Apply form')}<form method="post" action="/hang/slowpost?wait=${Number(url.searchParams.get('wait') || 5000)}"><label>Name <input name="name" value="Ada"></label><button type="submit">Submit application</button></form></body></html>`);
+      if (url.pathname === '/hang/slowpost') {
+        const mark = { method: request.method, wait: Number(url.searchParams.get('wait') || 5000), closedEarly: false, answered: false };
+        slowPosts.push(mark);
+        response.on('close', () => { if (!mark.answered) mark.closedEarly = true; });
+        setTimeout(() => { if (mark.closedEarly) return; mark.answered = true; response.setHeader('content-type', 'text/html'); response.end(`${head('Thank you')}<p>Thank you for applying. Your application has been received.</p></body></html>`); }, mark.wait);
+        return;
+      }
       if (url.pathname === '/hang/image') return response.end(`${head('Image page')}<p>The picture never comes.</p><img src="/hang/never.png" alt="Never"></body></html>`);
       if (url.pathname === '/hang/busy') {
         const hold = Number(url.searchParams.get('hold') || 0);
@@ -3805,11 +3816,57 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const imageRead = await timed(() => browser.agent('read', {}, byAssistant));
         steps.hangImageRead = !imageRead.error && imageRead.ms < 3500 && /Image page/.test(JSON.stringify(imageRead.value))
           || JSON.stringify({ read: said(imageRead), ms: imageRead.ms });
-        // An address that never answers, in a tab that never had a page: a read fails at once (no hang).
+        // An address that never answers, in a tab that never had a page: a read fails at once (no hang). And from a
+        // page that had come: the read gives up within its time, and the navigation is not stopped (the site may
+        // still answer).
         await browser.agent('open', { url: `${base}/hang/never`, newTab: true }, byAssistant).catch(() => null);
         const neverRead = await timed(() => browser.agent('read', {}, byAssistant));
+        await browser.agent('open', { url: `${base}/hang/form?wait=300`, newTab: true }, byAssistant);
+        const fromPage = pageAt(`${base}/hang/form`);
+        await browser.agent('open', { url: `${base}/hang/never` }, byAssistant).catch(() => null);
+        const neverLater = await timed(() => browser.agent('read', {}, byAssistant));
+        await pause(300);
+        const stillGoing = Boolean(fromPage) && !fromPage.isDestroyed() && fromPage.isLoadingMainFrame() && fromPage.isWaitingForResponse();
         steps.hangNeverRead = neverRead.error?.status === 504 && neverRead.error.silent === true && neverRead.ms < 3900
-          || JSON.stringify({ read: said(neverRead), ms: neverRead.ms });
+          && neverLater.error?.status === 504 && /has not answered yet/.test(neverLater.error.message) && neverLater.ms < 3900 && stillGoing
+          || JSON.stringify({ read: said(neverRead), ms: neverRead.ms, later: said(neverLater), laterMs: neverLater.ms, stillGoing });
+        browser.command('closeAll');
+        for (const response of hanging.splice(0)) { try { response.end(); } catch { /* gone */ } }
+        // A send the site answers after the load's allowance (5 s; 2 s here) is never cut off, nor sent twice: the
+        // assistant's (a read meanwhile gives up), the user's own by hand, and the user's own slow link.
+        slowPosts.length = 0;
+        browser.setLimits({ turn: 8000 });
+        await browser.agent('open', { url: `${base}/hang/form?wait=5000`, newTab: true }, byAssistant);
+        const sendForm = await browser.agent('read', {}, byAssistant);
+        const sendRef = sendForm.elements.find(item => item.name === 'Submit application')?.ref;
+        const sendTab = pageAt(`${base}/hang/form`);
+        const slowClick = await timed(() => browser.agent('click', { ref: sendRef }, { by: 'assistant', takeover: true }));
+        const slowMeanwhile = await timed(() => browser.agent('read', {}, byAssistant));
+        await until(() => sendTab.isDestroyed() || /Thank you/.test(sendTab.getTitle()), 9000);
+        const slowAfter = await timed(() => browser.agent('read', {}, byAssistant));
+        const sendPosts = slowPosts.splice(0);
+        steps.hangSlowSend = !slowClick.error && sendPosts.length === 1 && sendPosts[0].method === 'POST' && sendPosts[0].answered && !sendPosts[0].closedEarly
+          && (!slowMeanwhile.error || slowMeanwhile.error.silent === true) && !slowAfter.error && /Thank you for applying/.test(JSON.stringify(slowAfter.value))
+          || JSON.stringify({ click: said(slowClick), clickMs: slowClick.ms, meanwhile: said(slowMeanwhile), after: said(slowAfter), posts: sendPosts, title: sendTab.isDestroyed() ? 'gone' : sendTab.getTitle() });
+        browser.setLimits({ turn: 4000 });
+        browser.command('closeAll');
+        const byHand = async (start, go) => {
+          browser.show(start);
+          await until(() => Boolean(pageAt(start)) && !pageAt(start).isLoading(), 8000);
+          const contents = pageAt(start);
+          await contents.executeJavaScript(go, true).catch(() => null);
+          const came = await until(() => contents.isDestroyed() || /Thank you/.test(contents.getTitle()), 9000);
+          const posts = slowPosts.splice(0);
+          const facts = { came, title: contents.isDestroyed() ? 'gone' : contents.getTitle(), posts };
+          browser.command('closeAll');
+          return facts;
+        };
+        const handSend = await byHand(`${base}/hang/form?wait=5000`, 'setTimeout(() => document.forms[0].submit(), 0); true');
+        steps.hangSlowHandSend = handSend.came && /Thank you/.test(handSend.title) && handSend.posts.length === 1 && handSend.posts[0].method === 'POST' && handSend.posts[0].answered && !handSend.posts[0].closedEarly
+          || JSON.stringify(handSend);
+        const handLink = await byHand(`${base}/hang/form?wait=300`, `setTimeout(() => { location.href = ${JSON.stringify(`${base}/hang/slowpost?wait=5000`)}; }, 0); true`);
+        steps.hangSlowLink = handLink.came && /Thank you/.test(handLink.title) && handLink.posts.length === 1 && handLink.posts[0].method === 'GET' && handLink.posts[0].answered && !handLink.posts[0].closedEarly
+          || JSON.stringify(handLink);
         // A page whose thread is busy: 504 in the page's time, the tab marked stuck; once it answers, no longer.
         await browser.agent('open', { url: `${base}/hang/busy`, newTab: true }, byAssistant);
         const busyTab = () => pageAt(`${base}/hang/busy`);
@@ -5759,7 +5816,7 @@ const SMOKE_REQUIRED = {
     'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked', 'boxedTyped', 'boxedWeak',
     'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'coverCookie', 'coverChat',
     'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
-    'hangBodyRead', 'hangImageRead', 'hangNeverRead', 'hangBusyStuck', 'hangLateRefused', 'hangClosedFrees',
+    'hangBodyRead', 'hangImageRead', 'hangNeverRead', 'hangSlowSend', 'hangSlowHandSend', 'hangSlowLink', 'hangBusyStuck', 'hangLateRefused', 'hangClosedFrees',
   ],
   assistant: [
     'assistantAsked', 'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman',
