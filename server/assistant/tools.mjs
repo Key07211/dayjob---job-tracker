@@ -140,7 +140,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // application's (a window that cannot be drawn).
       if (error.ends && (context?.batch || error.always)) context.endsWith?.(error.ends, error.why || error.message);
       const said = error.status && error.choices ? withClosest(error.message, error.choices) : error.message;
-      throw new HttpError(error.status || 502, (error.status ? said : `The Dayjob browser failed: ${error.message}`).replace(/dayjob_browser_/g, 'browser_'));
+      // silent: the browser's own word that a page did not answer (page-answers), kept for the run to count.
+      throw Object.assign(new HttpError(error.status || 502, (error.status ? said : `The Dayjob browser failed: ${error.message}`).replace(/dayjob_browser_/g, 'browser_')), error.silent ? { silent: true } : {});
     }
   }
   // 跑腿的核对: the names of the files that went into the form in this conversation, for the check to look for.
@@ -1611,7 +1612,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
           step: outcome.step || null, facts: outcome.facts || null, detail: outcome.detail || null, stale: outcome.stale || null, image: outcome.image || null };
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
-        return { ok: false, error: error.message, tier: tool.tier, view };
+        return { ok: false, error: error.message, tier: tool.tier, view, ...(error.silent ? { silent: true } : {}) };
       }
     },
   };

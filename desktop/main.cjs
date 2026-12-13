@@ -1833,8 +1833,28 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
   const accessHits = [];
   // 重设登录: which host's "forgot password" form was sent, with which user name.
   const forgotSent = [];
+  // 页面不应答: the answers the stand-in pages under /hang/ never finish, ended once the steps are over.
+  const hanging = [];
   const site = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
+    // 页面不应答: a body that never ends, an image that never comes, an address that never answers, and a page that
+    // can keep its own thread busy (block(ms)), also once Dayjob's pointer shows on it (?hold=ms), with a button that
+    // counts its presses.
+    if (url.pathname.startsWith('/hang/')) {
+      const head = title => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title} · Hang Co</title></head><body><h1>${title}</h1>`;
+      if (url.pathname === '/hang/body') { response.setHeader('content-type', 'text/html'); response.write(`${head('Part of a page')}<p>The rest never comes.</p>${' '.repeat(4096)}`); hanging.push(response); return; }
+      if (url.pathname === '/hang/never' || url.pathname === '/hang/never.png') { hanging.push(response); return; }
+      if (url.pathname === '/hang/image') return response.end(`${head('Image page')}<p>The picture never comes.</p><img src="/hang/never.png" alt="Never"></body></html>`);
+      if (url.pathname === '/hang/busy') {
+        const hold = Number(url.searchParams.get('hold') || 0);
+        return response.end(`${head('Busy page')}<button type="button" onclick="document.body.dataset.pressed = Number(document.body.dataset.pressed || 0) + 1">Press me</button>
+<script>window.block = ms => { const end = Date.now() + ms; while (Date.now() < end); document.body.dataset.blocked = String(Number(document.body.dataset.blocked || 0) + 1); };
+${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelector('[data-dayjob-pointer]')) return; watching.disconnect(); setTimeout(() => window.block(${hold}), 0); })
+.observe(document.documentElement, { childList: true, subtree: true });` : ''}</script></body></html>`);
+      }
+      response.statusCode = 404;
+      return response.end();
+    }
     // 邮件里的验证链接: a site that mails a link (mlink.localhost), a click tracker (mtrack.localhost) and a third site.
     if (url.pathname.startsWith('/ml/')) {
       const host = String(request.headers.host || '').split(':')[0];
@@ -3761,6 +3781,81 @@ async function smokeBrowser(token, families = SMOKE_FAMILIES, timings = {}) {
     steps.coverScroll = coverKeep.clicked.name === 'Keep this section' && coverSlot.clicked.name === 'Thursday 10:00'
       && (await coverAt('/cover-scroll').executeJavaScript("document.getElementById('keep').textContent + '|' + document.getElementById('slot').textContent")) === 'Kept|Slot taken'
       && coverFar.status === 409 && /not in view, and Dayjob could not scroll it into view inside div “First slide/.test(coverFarSaid) && !/covered by nothing/.test(coverFarSaid) || coverFarSaid;
+    await hangSteps();
+
+    // 页面不应答 (page-answers): a page that never finishes loading is stopped and read; one whose thread is busy gives a
+    // 504 within the page's time, and its tab is marked stuck until it answers again; an action past its turn's time
+    // is told late, the turn goes on, and what the action still tries to do to the page is refused; closing a tab frees
+    // the call waiting on it. With the smoke's short limits; the real ones are put back.
+    async function hangSteps() {
+      const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const timed = async work => { const at = Date.now(); try { return { value: await work(), ms: Date.now() - at }; } catch (error) { return { error, ms: Date.now() - at }; } };
+      const said = outcome => outcome.error ? `${outcome.error.status} ${outcome.error.message}` : 'answered';
+      const tabOf = (listed, start) => listed.tabs.find(item => String(item.url || '').startsWith(start)) || {};
+      const kept = browser.setLimits({ page: 1500, load: 2000, turn: 4000, long: {} });
+      try {
+        // A body that never ends: open answers once the load has had its time, and a read stops the page and reads it.
+        const bodyOpen = await timed(() => browser.agent('open', { url: `${base}/hang/body`, newTab: true }, byAssistant));
+        const bodyRead = await timed(() => browser.agent('read', {}, byAssistant));
+        steps.hangBodyRead = !bodyOpen.error && bodyOpen.ms < 3900 && !bodyRead.error && bodyRead.ms < 3500
+          && /Part of a page/.test(JSON.stringify(bodyRead.value))
+          || JSON.stringify({ open: said(bodyOpen), openMs: bodyOpen.ms, read: said(bodyRead), readMs: bodyRead.ms });
+        // An image that never comes: the same.
+        await browser.agent('open', { url: `${base}/hang/image` }, byAssistant).catch(() => null);
+        const imageRead = await timed(() => browser.agent('read', {}, byAssistant));
+        steps.hangImageRead = !imageRead.error && imageRead.ms < 3500 && /Image page/.test(JSON.stringify(imageRead.value))
+          || JSON.stringify({ read: said(imageRead), ms: imageRead.ms });
+        // An address that never answers, in a tab that never had a page: a read fails at once (no hang).
+        await browser.agent('open', { url: `${base}/hang/never`, newTab: true }, byAssistant).catch(() => null);
+        const neverRead = await timed(() => browser.agent('read', {}, byAssistant));
+        steps.hangNeverRead = neverRead.error?.status === 504 && neverRead.error.silent === true && neverRead.ms < 3900
+          || JSON.stringify({ read: said(neverRead), ms: neverRead.ms });
+        // A page whose thread is busy: 504 in the page's time, the tab marked stuck; once it answers, no longer.
+        await browser.agent('open', { url: `${base}/hang/busy`, newTab: true }, byAssistant);
+        const busyTab = () => pageAt(`${base}/hang/busy`);
+        await busyTab().executeJavaScript('setTimeout(() => window.block(5000), 50); true');
+        await pause(300);
+        const busyRead = await timed(() => post('read'));
+        const busyWords = busyRead.value ? (await busyRead.value.json()).error || '' : '';
+        const stuckNow = tabOf(await call('tabs'), `${base}/hang/busy`).stuck === true;
+        const shownStuck = (browser.state().tabs || []).some(item => item.stuck === true);
+        await until(async () => (await busyTab().executeJavaScript("document.body.dataset.blocked || ''")) === '1', 8000);
+        const busyAgain = await timed(() => browser.agent('read', {}, byAssistant));
+        const stuckAfter = tabOf(await call('tabs'), `${base}/hang/busy`).stuck;
+        steps.hangBusyStuck = busyRead.value?.status === 504 && /^The page does not answer: no answer in 2 seconds/.test(busyWords) && busyRead.ms < 3000
+          && stuckNow && shownStuck && !busyAgain.error && !stuckAfter
+          || JSON.stringify({ status: busyRead.value?.status, busyWords, ms: busyRead.ms, stuckNow, shownStuck, again: said(busyAgain), stuckAfter: stuckAfter ?? null });
+        // An action past its turn's time: the page is held up for 6 s once Dayjob's pointer shows on it (the page's own
+        // limit is longer here, so the click waits it out); the turn's 4 s end first. The caller is told, another
+        // call goes through at once, and the click the late action would still make is never made.
+        browser.setLimits({ page: 8000 });
+        await browser.agent('open', { url: `${base}/hang/busy?hold=6000` }, byAssistant);
+        const holdRead = await browser.agent('read', {}, byAssistant);
+        const pressRef = holdRead.elements.find(item => item.name === 'Press me')?.ref;
+        const lateClick = await timed(() => browser.agent('click', { ref: pressRef }, byAssistant));
+        const between = await timed(() => call('tabs'));
+        await until(async () => (await busyTab().executeJavaScript("document.body.dataset.blocked || ''")) === '1', 10000);
+        await pause(500);
+        const pressed = await busyTab().executeJavaScript("document.body.dataset.pressed || '0'");
+        steps.hangLateRefused = lateClick.error?.status === 504 && /did not finish click in 4 seconds/.test(lateClick.error.message) && lateClick.ms < 5500
+          && !between.error && between.ms < 1000 && pressed === '0'
+          || JSON.stringify({ click: said(lateClick), ms: lateClick.ms, between: said(between), betweenMs: between.ms, pressed });
+        // Closing the tab a read waits on frees the read at once.
+        await busyTab().executeJavaScript('setTimeout(() => window.block(6000), 50); true');
+        await pause(300);
+        const waiting = timed(() => browser.agent('read', {}, byAssistant));
+        await pause(400);
+        const closedAt = Date.now();
+        browser.command('close', tabOf(browser.state(), `${base}/hang/busy`).id);
+        const freed = await waiting;
+        steps.hangClosedFrees = freed.error?.status === 504 && /the tab was closed/.test(freed.error.message) && Date.now() - closedAt < 1500
+          || JSON.stringify({ read: said(freed), afterClose: Date.now() - closedAt });
+      } finally {
+        browser.setLimits(kept);
+        for (const response of hanging.splice(0)) { try { response.end(); } catch { /* gone */ } }
+        browser.command('closeAll');
+      }
+    }
   }
 
   // ── family: assistant ── send and takeover, runs, jobs and Handshake read, the bill, the plan, the browser's
@@ -5664,6 +5759,7 @@ const SMOKE_REQUIRED = {
     'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked', 'boxedTyped', 'boxedWeak',
     'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'coverCookie', 'coverChat',
     'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
+    'hangBodyRead', 'hangImageRead', 'hangNeverRead', 'hangBusyStuck', 'hangLateRefused', 'hangClosedFrees',
   ],
   assistant: [
     'assistantAsked', 'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman',

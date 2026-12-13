@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, KeyRound, LoaderCircle, Lock, LockOpen, Maximize2,
+import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, Hourglass, KeyRound, LoaderCircle, Lock, LockOpen, Maximize2,
   PanelRightOpen, Plus, RotateCw, ShieldAlert, Square, WandSparkles, X } from 'lucide-react';
 import { api } from '../api.js';
 import { formatDay } from './format.js';
@@ -920,9 +920,11 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
       <div className="browser-tabs">
         <div className="browser-tab-list">
           {state.tabs.map(tab => (
-            <div key={tab.id} className={`browser-tab${tab.id === state.activeId ? ' active' : ''}${seenTabs.current?.has(tab.id) ? '' : ' fresh'}`} title={tab.url}>
+            <div key={tab.id} className={`browser-tab${tab.id === state.activeId ? ' active' : ''}${seenTabs.current?.has(tab.id) ? '' : ' fresh'}${tab.stuck ? ' stuck' : ''}`}
+              title={tab.stuck ? `${t('这个网页没有响应', 'This page does not answer')} · ${tab.url}` : tab.url}>
               <button className="browser-tab-main" onClick={() => command('switch', tab.id)}>
-                {tab.loading ? <LoaderCircle size={13} className="spin" /> : tab.favicon ? <img src={tab.favicon} alt="" referrerPolicy="no-referrer" /> : <Globe size={13} />}
+                {/* 页面不应答: a page that did not answer Dayjob in its time, until it answers again. */}
+                {tab.stuck ? <Hourglass size={13} className="tab-stuck" aria-label={t('没有响应', 'Not answering')} /> : tab.loading ? <LoaderCircle size={13} className="spin" /> : tab.favicon ? <img src={tab.favicon} alt="" referrerPolicy="no-referrer" /> : <Globe size={13} />}
                 <span>{tab.title || hostOf(tab.url) || t('新标签页', 'New tab')}</span>
               </button>
               <button className="browser-tab-close" title={t('关闭标签页', 'Close tab')} onClick={event => leave(event.currentTarget.closest('.browser-tab'), 'narrow', () => command('close', tab.id))}><X size={12} /></button>

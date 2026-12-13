@@ -16,7 +16,8 @@ export const TASK_LIMITS = { steps: 30, minutes: 60, cost: 1, perDay: 4 };
 // how many applications all such schedules together may send in one local day; how many runs one may have a day.
 // The cost counts only where a step has a price (a model Dayjob knows the price of); the tries and the hours bound
 // a run that has none. Here, with no Node in it, so that the 定时 page and the card can say them.
-export const BATCH_LIMITS = { steps: 60, minutes: 25, cost: 2, runHours: 4, sentPerDay: 30, perDay: 2, keptTabs: 10, sitePause: 2 };
+// silentTries: tries in a row that ended on a browser that did not answer (Dayjob's own word, page-answers) end the run.
+export const BATCH_LIMITS = { steps: 60, minutes: 25, cost: 2, runHours: 4, sentPerDay: 30, perDay: 2, keptTabs: 10, sitePause: 2, silentTries: 3 };
 // 定时投递: the options of a batch, each with its range and default.
 //   count       applications to send in one run
 //   scope       which postings it may pick: the saved ones (whatever their score) and the new ones (at minScore or above)

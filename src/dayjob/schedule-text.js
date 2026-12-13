@@ -51,7 +51,8 @@ export const batchCounts = (result, lang = 'zh') => pick(lang,
   `Sent ${result.sent || 0} · to check ${result.unconfirmed || 0} · needs you ${result.needsUser || 0} · did not go through ${result.failed || 0}${result.closed ? ` · closed ${result.closed}` : ''} · $${Number(result.cost || 0).toFixed(2)}`);
 // Why a batch ended, in words; '' for the usual (it sent its count) and for a stop.
 const BATCH_ENDED = { budget: ['预算用完', 'budget used up'], hours: [`到了 ${BATCH_LIMITS.runHours} 小时上限`, `hit the ${BATCH_LIMITS.runHours}-hour limit`],
-  day: [`今天的 ${BATCH_LIMITS.sentPerDay} 个已投满`, `today's ${BATCH_LIMITS.sentPerDay} are sent`], tries: ['尝试次数到了上限', 'hit its number of tries'], none: ['没有更多可投的岗位', 'no more jobs to apply to'] };
+  day: [`今天的 ${BATCH_LIMITS.sentPerDay} 个已投满`, `today's ${BATCH_LIMITS.sentPerDay} are sent`], tries: ['尝试次数到了上限', 'hit its number of tries'], none: ['没有更多可投的岗位', 'no more jobs to apply to'],
+  browser: [`连续 ${BATCH_LIMITS.silentTries} 个申请卡在没有响应的网页上`, `${BATCH_LIMITS.silentTries} applications in a row held up by a page that did not answer`] };
 
 // 定时任务: what one run may use and how many a day, in a line (TASK_LIMITS, server/jobs/schedule-rules.mjs).
 export const taskLimitsText = (lang = 'zh') => pick(lang,

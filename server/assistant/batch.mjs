@@ -106,6 +106,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ?, did = ? WHERE id = ?')
           .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), did.join(','), item.tryId);
         if (cost) tally.cost += cost;
+        // 页面不应答: tries in a row that ended on a browser that did not answer.
+        tally.silentRow = SENT.includes(outcome) || !info?.silent ? 0 : (tally.silentRow || 0) + 1;
         if (did.includes('reset')) tally.resets += 1;
         if (outcome === 'submitted') tally.sent += 1;
         else if (outcome === 'unconfirmed') { tally.unconfirmed += 1; toCheck(item.postingId); }
@@ -124,6 +126,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     // Why no more applications may start, or ''.
     function stopReason() {
       if (signal?.aborted) return 'stopped';
+      if ((tally.silentRow || 0) >= limits.silentTries) return 'browser';
       if (sentSoFar() >= options.count) return 'count';
       if (tally.tried >= cap) return 'tries';
       // What the ones still at work have spent so far counts too.
