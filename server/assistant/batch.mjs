@@ -135,8 +135,6 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     function stopReason() {
       if (signal?.aborted) return 'stopped';
       if ((tally.silentRow || 0) >= limits.silentTries) return 'browser';
-      // 标签页分组: no room in the Dayjob browser for one more application's tabs.
-      if (roomLeft() < limits.roomPerTry) return 'room';
       if (sentSoFar() >= options.count) return 'count';
       if (tally.tried >= cap) return 'tries';
       // What the ones still at work have spent so far counts too.
@@ -144,6 +142,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       if (tally.cost + spending >= options.budget) return 'budget';
       if (now().getTime() >= deadline) return 'hours';
       if (sentToday() >= limits.sentPerDay) return 'day';
+      // 标签页分组: no room in the Dayjob browser for one more application's tabs (after the ends that hold anyway).
+      if (roomLeft() < limits.roomPerTry) return 'room';
       return '';
     }
     // The next posting to start, or null when none is left. A closed one found on the way is put down.

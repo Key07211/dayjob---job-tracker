@@ -166,6 +166,17 @@ test('a run starts only with room for 3 tabs per place of 同时申请, and one 
   const result = await batches.run({ schedule: schedule({ count: 5 }), runId: 7 });
   assert.equal(result.ended, 'room');
   assert.equal(started.length, 4, 'three at once (9, 7, 5 free), a fourth with 3 free, then 1 free: no more');
+  // A run that sent its count with too little room left ends on its count, not on room.
+  const sent = shelf(now);
+  for (const key of ['s1', 's2', 's3']) sent.add(key);
+  let left = 4;
+  const full = fakeApps({ decide: () => ({ outcome: 'submitted', cost: 0, steps: 2 }), room: () => ({ max: 50, open: 50 - left, free: left }) });
+  const fullStart = full.apps.start;
+  full.apps.start = (...args) => { left -= 1; return fullStart(...args); };
+  const counted = await createBatches({ db: sent.db, repo: sent.repo, applications: full.apps, now, log: () => {}, notify: () => {}, say: (key, params) => message('en', key, params) })
+    .run({ schedule: schedule({ count: 2 }), runId: 8 });
+  assert.equal(counted.ended, 'count');
+  assert.equal(full.started.length, 2);
   // No browser to ask: always room.
   const none = createBatches({ db: place.db, repo: place.repo, applications: { ...apps, room: () => null }, now, log: () => {} });
   assert.equal(none.roomToStart(), null);

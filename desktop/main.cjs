@@ -3492,6 +3492,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const byRun = clicked.page?.url === `${base}/pop/target?via=late` && clicked.page.title === 'Target late · Pop Co' && popTabs().length === before + 1
         && /Target words/.test(JSON.stringify(read)) && /opener=yes/.test(JSON.stringify(read)) && !clicked.emptyTab;
       browser.endRun('run-pop', { close: true });
+      // (Its tab, on show as the first in the browser, goes once left: 标签页分组 T3. Out of the way first.)
+      await tidy();
       // The same press by the user's own hand, in a tab of their own.
       await browser.agent('open', { url: popAt }, byAssistant);
       const handBefore = popTabs().length;
@@ -5505,6 +5507,28 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         steps.groupKeepsPosting = Boolean(recorded) && Boolean(handApp) && !handApp.toCheckAt && postings() === before
           || JSON.stringify({ recorded, handApp: handApp || null, postings: [before, postings()], tabs: strip() });
         browser.setAutoTrack(switchBefore);
+        // An application taken up again (the same run) whose tab sleeps: its first look wakes the tab, waits for its
+        // page and reads it; the tab is in its group and keeps its job.
+        const unsureKept = (browser.keptNow().tabs || []).find(item => /gunsure\.localhost/.test(item.url)) || {};
+        const again = { by: 'assistant', run: { key: unsureKept.run, own: true, job: 'Group unsure analyst', group: { id: groupId, name: group?.name || '', scheduleId: made.id, runId: String(run?.id || '') } } };
+        const againRead = await browser.agent('read', {}, again).then(value => ({ value }), error => ({ error: `${error.status} ${error.message}` }));
+        const againTab = strip().find(item => /gunsure\.localhost/.test(item.url));
+        const againKept = (browser.keptNow().tabs || []).find(item => /gunsure\.localhost/.test(item.url));
+        steps.groupResumeReads = Boolean(unsureKept.run) && !againRead.error && /Your answers are kept/.test(JSON.stringify(againRead.value)) && Boolean(againTab) && !againTab.asleep
+          && againTab.group === groupId && againKept?.posting === ids.unsure
+          || JSON.stringify({ run: unsureKept.run || null, read: againRead.error || JSON.stringify(againRead.value).slice(0, 200), tab: againTab || null, kept: againKept || null });
+        browser.endRun(unsureKept.run);
+        // A sent application's tab on show when it ended stays while the user looks at it, and goes once they leave.
+        const shownKey = `smoke-groups-shown-${Date.now()}`;
+        const shownAt = at('shown', '/groups/thanks?k=shown');
+        await browser.agent('open', { url: shownAt, newTab: true }, { by: 'assistant', run: { key: shownKey, own: true, job: 'Group shown analyst' } });
+        const shownTab = strip().find(item => item.url === shownAt);
+        if (shownTab) browser.command('switch', shownTab.id);
+        browser.endRun(shownKey, { close: true });
+        const stays = strip().some(item => item.url === shownAt);
+        browser.command('switch', strip().find(item => item.url === plainAt)?.id);
+        const goes = await until(() => !strip().some(item => item.url === shownAt), 3000);
+        steps.groupSentShownCloses = Boolean(shownTab) && stays && goes || JSON.stringify({ shownTab: shownTab || null, stays, goes, strip: strip() });
         // 关闭整组, on the strip: asked once, then the group and its tabs go; the user's page stays.
         const chip = `document.querySelector('.browser-group[data-group=${JSON.stringify(groupId)}]')`;
         await until(() => ui(`Boolean(${chip}?.querySelector('.browser-tab-close'))`), 5000);
@@ -6041,7 +6065,7 @@ const SMOKE_REQUIRED = {
     'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill',
     'skillsModelOff', 'skillsModelAsk', 'skillsModelStop', 'skillsModelRun', 'skillsModelNew'],
   groups: ['batchRecordsSwitchOff', 'runRecordsOwnPosting', 'batchToCheckListed', 'batchToCheckConfirmed', 'batchToCheckRemoved', 'runStayNotRecorded', 'runTabLaterSend', 'runTabHandFinish',
-    'groupMade', 'groupSleepsAtEnd', 'groupOnPage', 'groupSurvivesRestart', 'groupWakes', 'groupKeepsPosting', 'groupClosed', 'groupSleepFree', 'fiftyTabs',
+    'groupMade', 'groupSleepsAtEnd', 'groupOnPage', 'groupSurvivesRestart', 'groupWakes', 'groupKeepsPosting', 'groupResumeReads', 'groupSentShownCloses', 'groupClosed', 'groupSleepFree', 'fiftyTabs',
     'batchWaitsForRoom', 'batchStartsWhenRoom', 'batchEndsOnRoom', 'groupExpires'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
 };

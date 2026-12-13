@@ -871,7 +871,8 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     };
   }, []);
 
-  const command = (name, id) => desktop.command(name, id).catch(failure => setError(bridgeMessage(failure)));
+  // (In the person's words: the tool's name in a refusal is for the assistant.)
+  const command = (name, id) => desktop.command(name, id).catch(failure => setError(serverText(bridgeMessage(failure)).replace(/ \(dayjob_browser_tabs\)/, '')));
   // 标签页分组: the strip in its order, a group's tabs gathered under its chip where its first tab stands. A group is
   // folded unless the user unfolded it or the tab on show is in it.
   const [unfoldedIds, setUnfolded] = useState(() => new Set());
@@ -961,7 +962,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
               </button>
               {closingGroup === item.group.id ? (
                 <span className="browser-group-ask">
-                  <span>{t(`关闭这 ${item.group.count} 个？`, `Close these ${item.group.count}?`)}</span>
+                  <span>{item.group.working ? t(`这次投递还在进行，正在填的申请会被打断。关闭这 ${item.group.count} 个？`, `This run is still going: the applications at work in it are cut off. Close these ${item.group.count}?`) : t(`关闭这 ${item.group.count} 个？`, `Close these ${item.group.count}?`)}</span>
                   <button className="link-button" onClick={() => { setClosingGroup(''); command('closeGroup', item.group.id); }}>{t('关闭整组', 'Close the group')}</button>
                   <button className="link-button" onClick={() => setClosingGroup('')}>{t('取消', 'Cancel')}</button>
                 </span>

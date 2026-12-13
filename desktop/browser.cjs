@@ -1420,15 +1420,28 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const index = sleepers.findIndex(item => item.id === id);
     if (index < 0) return null;
     const [item] = sleepers.splice(index, 1);
-    const { tab } = openTab(item.url, { activate, woken: item });
+    const { tab, loading } = openTab(item.url, { activate, woken: item });
+    // (Its page loads from nothing: see wokenPage.)
+    tab.waking = loading.then(() => null, () => null);
     tab.applying = item.applying ? { ...item.applying } : null;
     const run = item.run ? runs.get(item.run) : null;
     if (run && !run.tabs.includes(tab)) run.tabs.push(tab);
     return tab;
   }
+  // A tab just woken has no page until its navigation commits: the assistant waits for it as open does (within the
+  // load allowance, settled), so that its first look reads the page and not "no page yet".
+  async function wokenPage(tab) {
+    if (!tab?.waking) return;
+    const waking = tab.waking;
+    tab.waking = null;
+    await Promise.race([waking, delay(limits.load)]);
+    if (tabs.includes(tab)) await settle(tab);
+  }
   // A tab left to sleep once nobody needs it awake (sleepy: its application ended while the user looked at it or
   // while a card waited there): it sleeps when the user leaves it or the card is answered.
   function drowse() {
+    // A sent application's tab that was on show when it ended goes once the user has left it.
+    for (const tab of tabs.filter(item => item.closeLater && item !== active && !waitingOn(item))) closeTab(tab.id);
     for (const tab of tabs.filter(item => item.sleepy && item !== active && !waitingOn(item) && ![...runs.values()].some(run => run.busy && run.tabs.includes(item)))) {
       tab.sleepy = false;
       sleep(tab);
@@ -1638,6 +1651,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     run.busy = false;
     for (const item of approvals.values()) if (item.run === run.key) item.resolve(false);
     if (close || all) for (const tab of run.tabs.filter(tab => tabs.includes(tab) && (all || tab !== active))) closeTab(tab.id);
+    // 标签页分组 (T3): the one on show stays while the user looks at it, and closes once they leave it (drowse).
+    if (close && !all && active && run.tabs.includes(active)) { active.sleepy = false; active.closeLater = true; }
     if (all) {
       for (const item of sleepers.filter(each => each.run === run.key)) sleepers.splice(sleepers.indexOf(item), 1);
       runs.delete(run.key);
@@ -4567,6 +4582,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (action === 'switch') {
         const tab = named();
         taken(tab);
+        await wokenPage(tab);
         const run = runOf(context);
         if (run) run.tabs.push(tab);
         else if (context?.run?.own) runs.set(context.run.key, { key: context.run.key, tabs: [tab], job: String(context.run.job || '').slice(0, 200), busy: true });
@@ -4651,7 +4667,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         const sleeping = runOf(call) && tabOf(runOf(call)) ? null : sleepers.filter(item => item.run === key).at(-1);
         if (sleeping) {
           if (!runs.has(key)) runs.set(key, { key, tabs: [], job: String(context.run.job || '').slice(0, 200), busy: false });
-          wakeSleeper(sleeping.id);
+          await wokenPage(wakeSleeper(sleeping.id));
         }
         for (const tab of runOf(call)?.tabs || []) tab.sleepy = false;
       }
@@ -4668,6 +4684,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const onGoogle = refusedOnGoogle(action, standing(call)?.view.webContents.getURL() || '', input, googleHosts);
       if (onGoogle) fail(403, onGoogle);
       // 定时投递: a page that is the user's alone ends the application before anything is done on it, and after.
+      // A tab woken a moment ago (by the user's click too) has its page first.
+      await wokenPage(standing(call));
       if (context.batch) await stopSigns(standing(call));
       await drawn(action, call);
       const run = runOf(call);
