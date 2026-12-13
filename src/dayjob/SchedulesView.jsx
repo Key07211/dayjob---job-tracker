@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CircleStop, List, MessageSquare, Pencil, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { CircleStop, Layers, List, MessageSquare, Pencil, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
 import { useI18n } from '../i18n.jsx';
 import { formatDay } from './format.js';
@@ -14,6 +14,7 @@ import { DateField, Select, TimeField } from './groove/Picker.jsx';
 import { ViewDate } from './ViewDate.jsx';
 import { Tip } from './Tip.jsx';
 import { assistant } from './assistant/store.js';
+import { emit } from './groove/bus.js';
 
 // 定时: everything Dayjob runs by itself, one row each: what it does, when (the rule in words), when it runs next,
 // how its last run went, its switch, and run now (stop while it runs). A page of its own; the 搜索与公司 key brings
@@ -100,7 +101,7 @@ export function BatchConfirm({ options, onYes, onNo, busy }) {
 
 // 定时投递: a schedule's runs, each with its counts, and under each the applications it tried: the job, how it
 // ended and why, the conversation of one that needs the user, and "try again" for one a batch may pick once more.
-function BatchRuns({ schedule }) {
+function BatchRuns({ schedule, browserGroups = [], setView = null }) {
   const { t, lang } = useI18n();
   const [runs, setRuns] = useState(null);
   const [tries, setTries] = useState([]);
@@ -119,6 +120,8 @@ function BatchRuns({ schedule }) {
     try { await api(`/api/applications/${encodeURIComponent(item.application.id)}/${how}`, { method: 'POST', body: {} }); await load(); } catch (failure) { setError(serverText(failure.message)); }
   };
   const openConversation = async id => { assistant.setOpen(true); await assistant.refreshRuns?.(); void assistant.openRun(id); };
+  // 标签页分组: a run's group in the browser (desktop/browser.cjs; its id from batch.mjs), while it has tabs.
+  const groupLeft = run => browserGroups.find(group => group.id === (run.result?.group || `run-${schedule.id}-${run.id}`)) || null;
   if (error) return <p className="notice error">{error}</p>;
   if (!runs) return null;
   if (!runs.length) return <p className="hint batch-runs-empty">{t('还没有运行过。', 'It has not run yet.')}</p>;
@@ -132,6 +135,14 @@ function BatchRuns({ schedule }) {
             <button type="button" className="link batch-run-head" aria-expanded={open === run.id} onClick={() => setOpen(open === run.id ? null : run.id)}>
               {whenText(run.startedAt, t)} · {run.state === 'running' ? t('正在运行', 'Running') : result.sent !== undefined ? batchCounts(result, lang) : resultText({ ...result, state: run.state }, lang)}
             </button>
+            {open === run.id && groupLeft(run) ? (
+              // 标签页分组: the tabs this run left in the browser, in its group; the browser opens on them.
+              <p className="batch-run-tabs">
+                <Layers size={13} />
+                <span>{t(`留下 ${groupLeft(run).count} 个标签页（${groupLeft(run).asleep} 个在休眠）`, `Left ${groupLeft(run).count} ${groupLeft(run).count === 1 ? 'tab' : 'tabs'} (${groupLeft(run).asleep} asleep)`)}</span>
+                {setView ? <button type="button" className="link-button" data-open-group={groupLeft(run).id} onClick={() => { setView('browser'); emit('browser-group', { id: groupLeft(run).id }); }}>{t('在浏览器里看', 'Show in the browser')}</button> : null}
+              </p>
+            ) : null}
             {open === run.id ? (
               <ul className="batch-tries">
                 {mine.length ? mine.map(item => (
@@ -313,7 +324,7 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
   );
 }
 
-export function SchedulesView({ setView, dataVersion }) {
+export function SchedulesView({ setView, dataVersion, browserGroups = [] }) {
   const { t, lang } = useI18n();
   const [data, setData] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -404,7 +415,7 @@ export function SchedulesView({ setView, dataVersion }) {
                     onClick={() => { assistant.setOpen(true); void assistant.openKept(item.lastResult.conversationId); }}><MessageSquare size={15} /></button> : null}
                   {item.builtin ? null : <button className="icon-button" title={t('移除', 'Remove')} onClick={() => remove(item)}><Trash2 size={15} /></button>}
                 </div>
-                {shownRuns === item.id ? <BatchRuns schedule={item} /> : null}
+                {shownRuns === item.id ? <BatchRuns schedule={item} browserGroups={browserGroups} setView={setView} /> : null}
               </li>
             );
           })}

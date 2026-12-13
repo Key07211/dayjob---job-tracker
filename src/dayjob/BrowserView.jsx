@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, Hourglass, KeyRound, LoaderCircle, Lock, LockOpen, Maximize2,
+import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, Hourglass, KeyRound, Layers, Moon, LoaderCircle, Lock, LockOpen, Maximize2,
   PanelRightOpen, Plus, RotateCw, ShieldAlert, Square, WandSparkles, X } from 'lucide-react';
 import { api } from '../api.js';
 import { formatDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
 import { serverText } from './server-text.js';
-import { emit } from './groove/bus.js';
+import { emit, useGroove } from './groove/bus.js';
 import { cue, reducedMotion } from './groove/sound.js';
 import { Q, flyTo, holdToConfirm, leave, shake } from './groove/fx.js';
 import { BeatLoader } from './groove/BrandMark.jsx';
@@ -871,7 +871,39 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     };
   }, []);
 
-  const command = (name, id) => desktop.command(name, id).catch(failure => setError(bridgeMessage(failure)));
+  // (In the person's words: the tool's name in a refusal is for the assistant.)
+  const command = (name, id) => desktop.command(name, id).catch(failure => setError(serverText(bridgeMessage(failure)).replace(/ \(dayjob_browser_tabs\)/, '')));
+  // 标签页分组: the strip in its order, a group's tabs gathered under its chip where its first tab stands. A group is
+  // folded unless the user unfolded it or the tab on show is in it.
+  const [unfoldedIds, setUnfolded] = useState(() => new Set());
+  const [closingGroup, setClosingGroup] = useState('');
+  const groupsById = new Map((state?.groups || []).map(group => [group.id, group]));
+  const activeGroup = (state?.tabs || []).find(tab => tab.id === state?.activeId)?.group || '';
+  const unfolded = new Set([...unfoldedIds, ...(activeGroup ? [activeGroup] : [])]);
+  const foldGroup = id => setUnfolded(open => { const next = new Set(open); if (next.has(id) || id === activeGroup) next.delete(id); else next.add(id); return next; });
+  // From the 定时 page: the browser on a run's group.
+  useGroove('browser-group', ({ id }) => { if (id) setUnfolded(open => new Set([...open, id])); });
+  const stripItems = [];
+  for (const tab of state?.tabs || []) {
+    const group = tab.group ? groupsById.get(tab.group) : null;
+    if (!group) { stripItems.push({ tab }); continue; }
+    const there = stripItems.find(item => item.group?.id === group.id);
+    if (there) there.tabs.push(tab);
+    else stripItems.push({ group, tabs: [tab] });
+  }
+  const tabItem = tab => (
+    <div key={tab.id} className={`browser-tab${tab.id === state.activeId ? ' active' : ''}${seenTabs.current?.has(tab.id) ? '' : ' fresh'}${tab.stuck ? ' stuck' : ''}${tab.asleep ? ' asleep' : ''}`}
+      title={tab.stuck ? `${t('这个网页没有响应', 'This page does not answer')} · ${tab.url}` : tab.asleep ? `${t('休眠中，点一下唤醒', 'Asleep; click to wake it')} · ${tab.url}` : tab.url}>
+      <button className="browser-tab-main" onClick={() => command('switch', tab.id)}>
+        {/* 页面不应答: a page that did not answer Dayjob in its time, until it answers again. 标签页分组: one asleep. */}
+        {tab.stuck ? <Hourglass size={13} className="tab-stuck" aria-label={t('没有响应', 'Not answering')} />
+          : tab.asleep ? <Moon size={13} className="tab-asleep" aria-label={t('休眠中', 'Asleep')} />
+            : tab.loading ? <LoaderCircle size={13} className="spin" /> : tab.favicon ? <img src={tab.favicon} alt="" referrerPolicy="no-referrer" /> : <Globe size={13} />}
+        <span>{tab.title || hostOf(tab.url) || t('新标签页', 'New tab')}</span>
+      </button>
+      <button className="browser-tab-close" title={t('关闭标签页', 'Close tab')} onClick={event => leave(event.currentTarget.closest('.browser-tab'), 'narrow', () => command('close', tab.id))}><X size={12} /></button>
+    </div>
+  );
   function go(event) {
     event.preventDefault();
     const url = addressUrl(typed ?? shownUrl);
@@ -919,17 +951,25 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     <section ref={section} className={`browser-page${arriving ? ' arriving' : ''}`}>
       <div className="browser-tabs">
         <div className="browser-tab-list">
-          {state.tabs.map(tab => (
-            <div key={tab.id} className={`browser-tab${tab.id === state.activeId ? ' active' : ''}${seenTabs.current?.has(tab.id) ? '' : ' fresh'}${tab.stuck ? ' stuck' : ''}`}
-              title={tab.stuck ? `${t('这个网页没有响应', 'This page does not answer')} · ${tab.url}` : tab.url}>
-              <button className="browser-tab-main" onClick={() => command('switch', tab.id)}>
-                {/* 页面不应答: a page that did not answer Dayjob in its time, until it answers again. */}
-                {tab.stuck ? <Hourglass size={13} className="tab-stuck" aria-label={t('没有响应', 'Not answering')} /> : tab.loading ? <LoaderCircle size={13} className="spin" /> : tab.favicon ? <img src={tab.favicon} alt="" referrerPolicy="no-referrer" /> : <Globe size={13} />}
-                <span>{tab.title || hostOf(tab.url) || t('新标签页', 'New tab')}</span>
+          {stripItems.map(item => (item.group ? (
+            <div key={`group-${item.group.id}`} className={`browser-group${unfolded.has(item.group.id) ? ' open' : ''}${item.group.working ? ' working' : ''}`} data-group={item.group.id}>
+              {/* 标签页分组: one chip per 定时投递 run; a click unfolds its tabs in place. */}
+              <button className="browser-group-chip" aria-expanded={unfolded.has(item.group.id)} onClick={() => foldGroup(item.group.id)}
+                title={item.group.working ? t('这次定时投递还在进行', 'This scheduled applying run is still going') : t(`${item.group.asleep} 个在休眠，点开后点一个就唤醒它`, `${item.group.asleep} asleep; unfold and click one to wake it`)}>
+                {item.group.working ? <LoaderCircle size={13} className="spin" /> : <Layers size={13} />}
+                <span>{item.group.name}</span>
+                <em>{item.group.count}</em>
               </button>
-              <button className="browser-tab-close" title={t('关闭标签页', 'Close tab')} onClick={event => leave(event.currentTarget.closest('.browser-tab'), 'narrow', () => command('close', tab.id))}><X size={12} /></button>
+              {closingGroup === item.group.id ? (
+                <span className="browser-group-ask">
+                  <span>{item.group.working ? t(`这次投递还在进行，正在填的申请会被打断。关闭这 ${item.group.count} 个？`, `This run is still going: the applications at work in it are cut off. Close these ${item.group.count}?`) : t(`关闭这 ${item.group.count} 个？`, `Close these ${item.group.count}?`)}</span>
+                  <button className="link-button" onClick={() => { setClosingGroup(''); command('closeGroup', item.group.id); }}>{t('关闭整组', 'Close the group')}</button>
+                  <button className="link-button" onClick={() => setClosingGroup('')}>{t('取消', 'Cancel')}</button>
+                </span>
+              ) : <button className="browser-tab-close" title={t('关闭整组', 'Close the group')} onClick={() => setClosingGroup(item.group.id)}><X size={12} /></button>}
+              {unfolded.has(item.group.id) ? item.tabs.map(tabItem) : null}
             </div>
-          ))}
+          ) : tabItem(item.tab)))}
           <button className="icon-button" data-fx="pop" title={t('新标签页', 'New tab')} onClick={() => command('new')}><Plus size={15} /></button>
         </div>
         <div className="browser-window">

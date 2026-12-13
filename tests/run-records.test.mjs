@@ -223,7 +223,7 @@ test('the list, the application\'s page and the run\'s tries show 待核实 with
 test('the desktop browser gives a run\'s posting to what it records, and records a schedule\'s sends whatever 自动收录 says', () => {
   const browser = source('desktop/browser.cjs');
   // Who sent it comes from the context Dayjob gives a tool (index.mjs), never from the page or the model.
-  assert.match(source('server/assistant/index.mjs'), /\.\.\.\(conversation\.run\?\.postingId \? \{ postingId: conversation\.run\.postingId \} : \{\}\) \} \};/);
+  assert.match(source('server/assistant/index.mjs'), /\.\.\.\(conversation\.run\?\.postingId \? \{ postingId: conversation\.run\.postingId \} : \{\}\), \.\.\.\(conversation\.run\?\.group \? \{ group: conversation\.run\.group \} : \{\}\) \} \};/);
   assert.match(browser, /tab\.applying = context\?\.run\?\.postingId \? \{ postingId: String\(context\.run\.postingId\), batch: Boolean\(context\.batch\), run: String\(context\.run\.key \|\| ''\) \} : null;/);
   assert.match(browser, /const tracks = tab => Boolean\(track && tab && \(autoTrack \|\| tab\.applying\?\.batch\)\);/);
   assert.match(browser, /async function watchAppliedNow\(tab = active, own = false\) \{\n    if \(!tracks\(tab\) \|\|/);

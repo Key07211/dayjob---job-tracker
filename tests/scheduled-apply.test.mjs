@@ -801,16 +801,15 @@ test('a batch\'s application stops at its limit of steps or of cost, and its row
   assert.match(index, /\.finally\(\(\) => clearTimeout\(timer\)\)/);
 });
 
-// ---------- 8. the tabs left for the user (B13) ----------
-test('the tabs of a batch\'s applications that did not go through are put to sleep, at most ten kept, never one on show or waiting', () => {
-  assert.equal(BATCH_LIMITS.keptTabs, 10);
-  const rest = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('function restRuns('), BROWSER_SOURCE.indexOf('// Takes the turn to act'));
-  assert.match(rest, /if \(tab === active \|\| waitingOn\(tab\) \|\| tab\.asleep\) continue;/);
-  assert.match(rest, /resting\.length > keep/);
-  assert.match(rest, /if \(tab === active \|\| waitingOn\(tab\)\) \{ index \+= 1; continue; \}/);
-  assert.match(rest, /closeTab\(tab\.id\)/);
+// ---------- 8. the tabs left for the user (B13; since tab-groups: asleep in the run's group, nothing closed) ----------
+test('the tabs of a batch\'s applications not sent and recorded sleep in the run\'s group; one on show or waiting sleeps once left; none is closed for room', () => {
+  assert.equal(BATCH_LIMITS.keptTabs, undefined);
+  const rest = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('function restRuns('), BROWSER_SOURCE.indexOf('  function fresh(tab) {'));
+  assert.match(rest, /if \(tab === active \|\| waitingOn\(tab\)\) \{ tab\.sleepy = true; continue; \}/);
+  assert.match(rest, /sleep\(tab\);/);
+  assert.doesNotMatch(rest, /closeTab/);
   const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(index, /rest: ids => \{ try \{ browser\?\.restRuns\?\.\(ids, BATCH_LIMITS\.keptTabs\); \}/);
+  assert.match(index, /rest: \(ids, options = \{\}\) => \{ try \{ browser\?\.restRuns\?\.\(ids, options\); \}/);
 });
 
 // ---------- 1. the close check before a start ----------

@@ -17,7 +17,12 @@ export const TASK_LIMITS = { steps: 30, minutes: 60, cost: 1, perDay: 4 };
 // The cost counts only where a step has a price (a model Dayjob knows the price of); the tries and the hours bound
 // a run that has none. Here, with no Node in it, so that the 定时 page and the card can say them.
 // silentTries: tries in a row that ended on a browser that did not answer (Dayjob's own word, page-answers) end the run.
-export const BATCH_LIMITS = { steps: 60, minutes: 25, cost: 2, runHours: 4, sentPerDay: 30, perDay: 2, keptTabs: 10, sitePause: 2, silentTries: 3 };
+// roomPerTry (标签页分组): free places in the Dayjob browser (50 tabs, sleeping ones too) an application needs to start;
+// a run starts only with roomPerTry x 同时申请 free (T7).
+export const BATCH_LIMITS = { steps: 60, minutes: 25, cost: 2, runHours: 4, sentPerDay: 30, perDay: 2, sitePause: 2, silentTries: 3, roomPerTry: 3 };
+// The Dayjob browser's most tabs, and how many days a 定时投递 run's group of tabs stays after the run (desktop/browser.cjs
+// keeps its own copy; tests/tab-groups.test.mjs holds them equal).
+export const BROWSER_TABS = { max: 50, groupDays: 7 };
 // 定时投递: the options of a batch, each with its range and default.
 //   count       applications to send in one run
 //   scope       which postings it may pick: the saved ones (whatever their score) and the new ones (at minScore or above)
