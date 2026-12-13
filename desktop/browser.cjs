@@ -24,7 +24,11 @@ const { createTurns } = require('./turns.cjs');
 // unless the user has turned on auto-submit for this session.
 const PARTITION = 'persist:dayjob-browser';
 const WORLD = 1077;
-const MAX_TABS = 12;
+// 标签页分组 (tab-groups): the most tabs the Dayjob browser holds, the user's, the assistant's and sleeping ones alike.
+const MAX_TABS = 50;
+// A 定时投递 run's group of tabs goes by itself this long after its run ended (the run stays in 助手的状态 with its
+// address, so 恢复 still works).
+const GROUP_DAYS = 7;
 const APPROVAL_MS = 2 * 60 * 1000;
 // The assistant in the Dayjob window asks with a card that shows what is about to be sent, so its question waits longer.
 const ASSISTANT_APPROVAL_MS = 10 * 60 * 1000;
@@ -235,6 +239,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let veiled = null;    // the page on show is hidden behind a still of itself (see still): its timer
   let lastBounds = null;
   let counter = 0;
+  // 标签页分组 (tab-groups). A tab of a 定时投递 run belongs to the run's group (tab.group: its id; groups: id ->
+  // { id, name, scheduleId, runId, endedAt }). A sleeping tab holds no page at all (no webContents, no renderer):
+  // it is a record beside the tabs (sleepers: { id, order, url, title, group, applying, run }) until it is woken,
+  // when it becomes a tab again with the same id. order: where a tab stands in the strip, a sleeper keeping its own.
+  const sleepers = [];
+  const groups = new Map();
+  let order = 0;
   // The questions waiting for the user before something is sent, oldest first. There is one at most for each tab.
   const approvals = new Map();
   // 同时申请: applications the assistant works on at the same time, each in a conversation and a tab of its own
@@ -263,7 +274,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // 保留标签页: the pages that were open when Dayjob last ran (their address and title), opened again as tabs at
   // the end of this function. kept is what the file holds; once Dayjob is quitting it stays as it was then, since
   // the tabs go one by one while the window is taken down.
-  let kept = { tabs: [], activeTab: 0 };
+  let kept = { tabs: [], activeTab: 0, groups: [] };
   let quitting = false;
   let tabsTimer = null;
   try {
@@ -273,7 +284,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     autoTrack = saved.autoTrack !== false;
     formRecords = saved.formRecords !== false;
     if (GOOGLE_WAYS.includes(saved.googleWay)) googleWay = saved.googleWay;
-    if (Array.isArray(saved.tabs)) kept = { tabs: saved.tabs.filter(item => item && typeof item.url === 'string').slice(0, MAX_TABS), activeTab: Number.isInteger(saved.activeTab) ? saved.activeTab : 0 };
+    if (Array.isArray(saved.tabs)) kept = { tabs: saved.tabs.filter(item => item && typeof item.url === 'string').slice(0, MAX_TABS), activeTab: Number.isInteger(saved.activeTab) ? saved.activeTab : 0,
+      groups: (Array.isArray(saved.groups) ? saved.groups : []).filter(item => item && typeof item.id === 'string').slice(0, MAX_TABS) };
   } catch { /* first run */ }
   const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify({ agentControl, autoLogin, autoTrack, googleWay, formRecords, ...kept })); } catch { /* applies until Dayjob restarts */ } };
   // 申请页面记录 (form-records.cjs): the structure of the application pages Dayjob sees, never what is in them. Read
@@ -300,11 +312,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // A tab opened again from the last run is asleep until it is first shown or used: it has its address and title,
   // and loads then. So a dozen kept pages do not all load when Dayjob starts.
   const addressOf = tab => (tab.asleep ? tab.asleep.url : tab.view.webContents.getURL());
+  // 标签页分组: a sleeping tab and a tab of a group are kept too, with its group and the job it is for (A13), no more.
   function keepTabs() {
     if (quitting) return;
-    const open = tabs.map(tab => ({ tab, url: pageUrl(addressOf(tab)) })).filter(item => item.url && item.url !== 'about:blank');
-    const next = { tabs: open.map(item => ({ url: item.url, title: String(item.tab.asleep ? item.tab.asleep.title : item.tab.view.webContents.getTitle() || '').slice(0, 200) })),
-      activeTab: Math.max(0, open.findIndex(item => item.tab === active)) };
+    const open = members().map(item => ({ item, url: pageUrl(item.url) })).filter(each => each.url && each.url !== 'about:blank');
+    const next = { tabs: open.map(({ item, url }) => ({ url, title: String(item.title || '').slice(0, 200), ...(item.group ? { group: item.group } : {}),
+      ...(item.applying?.postingId ? { posting: item.applying.postingId, run: item.applying.run || '' } : {}) })),
+    activeTab: Math.max(0, open.findIndex(each => each.item.id === active?.id)),
+    groups: [...groups.values()].filter(group => open.some(each => each.item.group === group.id)).map(group => ({ id: group.id, name: group.name, scheduleId: group.scheduleId, runId: group.runId, endedAt: group.endedAt || 0 })) };
     if (JSON.stringify(next) === JSON.stringify(kept)) return;
     kept = next;
     saveSettings();
@@ -347,10 +362,38 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const contents = tab.view.webContents;
     if (tab.asleep) return { id: tab.id, url: tab.asleep.url, title: tab.asleep.title, loading: false, canGoBack: false, canGoForward: false, favicon: null };
     return { id: tab.id, url: contents.getURL(), title: contents.getTitle(), loading: contents.isLoading(),
-      canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), favicon: tab.favicon, ...(tab.stuck ? { stuck: true } : {}) };
+      canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), favicon: tab.favicon, ...(tab.stuck ? { stuck: true } : {}),
+      ...(tab.group ? { group: tab.group } : {}) };
   }
-  // 页面不应答: the limits (the smoke test makes them short).
-  const limits = { page: PAGE_MS, load: LOAD_MS, turn: TURN_MS, long: TURN_LONG_MS };
+  // 标签页分组: a sleeping tab as the strip and dayjob_browser_tabs show it.
+  const sleeperInfo = item => ({ id: item.id, url: item.url, title: item.title, loading: false, canGoBack: false, canGoForward: false, favicon: null, asleep: true, ...(item.group ? { group: item.group } : {}) });
+  // Every tab, awake or asleep, in the strip's order: { id, order, url, title, group, applying, tab (awake only) }.
+  function members() {
+    const awake = tabs.map(tab => ({ id: tab.id, order: tab.order, url: addressOf(tab), title: tab.asleep ? tab.asleep.title : tab.view.webContents.getTitle(), group: tab.group || null, applying: tab.applying, tab }));
+    return [...awake, ...sleepers].sort((a, b) => a.order - b.order);
+  }
+  const stripInfo = () => members().map(item => (item.tab ? info(item.tab) : sleeperInfo(item)));
+  // How many tabs there are, asleep ones too, and how many more there is room for (T7: a 定时投递 run starts only
+  // when there is room for it).
+  const count = () => tabs.length + sleepers.length;
+  const space = () => ({ max: limits.tabs, open: count(), free: Math.max(0, limits.tabs - count()) });
+  // The groups with a tab in them, for the strip: how many tabs, how many asleep, whether the run still works.
+  function groupList() {
+    return [...groups.values()].map(group => {
+      const awake = tabs.filter(tab => tab.group === group.id).length;
+      const asleep = sleepers.filter(item => item.group === group.id).length;
+      return { id: group.id, name: group.name, scheduleId: group.scheduleId, runId: group.runId, count: awake + asleep, asleep, working: !group.endedAt, endedAt: group.endedAt || 0 };
+    }).filter(group => group.count);
+  }
+  // The group a caller's tabs belong to (context.run.group, which only a 定时投递 run is given), made when first met.
+  function groupOf(context) {
+    const given = context?.run?.group;
+    if (!given || typeof given.id !== 'string' || !given.id) return null;
+    if (!groups.has(given.id)) groups.set(given.id, { id: given.id, name: String(given.name || '').slice(0, 120), scheduleId: String(given.scheduleId || ''), runId: String(given.runId || ''), endedAt: 0 });
+    return given.id;
+  }
+  // 页面不应答: the limits (the smoke test makes them short), and the most tabs (标签页分组; the smoke test sets fewer once).
+  const limits = { page: PAGE_MS, load: LOAD_MS, turn: TURN_MS, long: TURN_LONG_MS, tabs: MAX_TABS };
   // Every call into a page goes through here, so that no page can hold the browser. Electron runs a script in a
   // page only once its main frame has stopped loading, and waits for that without end: a body that never ends, a
   // navigation the server never answers, one image that never arrives, a view that was never sent anywhere. And a
@@ -429,7 +472,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   function state() {
     const waiting = [...approvals.values()];
     const approval = waiting.find(item => item.tab === active) || waiting[0] || null;
-    return { tabs: tabs.map(info), activeId: active?.id || null, agentControl, autoSubmit, autoLogin, autoTrack, googleWay, agentBusy: busy,
+    return { tabs: stripInfo(), groups: groupList(), room: space(), activeId: active?.id || null, agentControl, autoSubmit, autoLogin, autoTrack, googleWay, agentBusy: busy,
       formRecords: { on: formRecords, count: recorder ? recorder.count() : 0 },
       approval: approval && asked(approval), approvals: waiting.map(asked),
       runs: [...runs.values()].filter(run => tabOf(run)).map(run => ({ key: run.key, tabId: tabOf(run).id, job: run.job, busy: run.busy })), login: loginState(),
@@ -1268,30 +1311,22 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return state();
   }
 
-  // 定时投递: the tabs batches left asleep for the user, oldest first (restRuns).
-  const resting = [];
   const waitingOn = tab => [...approvals.values()].some(item => item.tab === tab);
-  // A full browser lets go of the oldest tab a batch left asleep for the user before it refuses a new one: a run of
-  // twenty would otherwise stop opening jobs once a dozen had not gone through.
-  function room() {
-    if (tabs.length >= MAX_TABS) {
-      const oldest = resting.find(tab => tabs.includes(tab) && tab !== active && !waitingOn(tab));
-      if (oldest) { resting.splice(resting.indexOf(oldest), 1); closeTab(oldest.id); }
-    }
-    return tabs.length < MAX_TABS;
-  }
+  // 标签页分组: nothing is closed to make room any more; a full browser refuses a new tab (sleeping ones count).
+  const room = () => count() < limits.tabs;
   // webContents: a window the page opened itself (see popup), taken in as the tab as it is: the page keeps its handle
-  // to it and sends it where it likes, so nothing is loaded here.
-  function openTab(url, { activate = true, from = null, asleep = null, webContents = null } = {}) {
+  // to it and sends it where it likes, so nothing is loaded here. woken: a sleeping tab made a tab again (its id, its
+  // place in the strip, its group), which takes no more room than it had.
+  function openTab(url, { activate = true, from = null, asleep = null, webContents = null, woken = null, group = null } = {}) {
     halt();
-    if (!room()) fail(409, `The Dayjob browser already has ${MAX_TABS} tabs open. Close one first (dayjob_browser_tabs).`);
+    if (!woken && !room()) fail(409, `The Dayjob browser already has ${limits.tabs} tabs open, sleeping ones included. Close one first (dayjob_browser_tabs).`);
     const view = new WebContentsView({ ...(webContents ? { webContents } : {}), webPreferences: tabPreferences() });
     view.setBackgroundColor('#ffffff');
     counter += 1;
     // 自动收录 keeps, for each tab: the pages it went through (trail), what a job page there said about the job
     // (job), the application form last seen (form) and when something was last sent from it (sentAt, sentBy).
     // An "Apply" link that opens a new tab carries the job page's trail along.
-    const tab = { id: `tab-${counter}`, view, documents: 0, readAt: -1, favicon: null, trail: from ? from.trail.slice() : [], job: from?.job || null, guess: from?.guess || null,
+    const tab = { id: woken?.id || `tab-${counter}`, order: woken ? woken.order : (order += 1), group: woken ? woken.group : group || from?.group || null, view, documents: 0, readAt: -1, favicon: null, trail: from ? from.trail.slice() : [], job: from?.job || null, guess: from?.guess || null,
       form: null, sentAt: 0, sentBy: '', sentFrom: '', sendingFrom: '', runSentAt: 0, looks: [], applying: null, own: null, seen: { url: '', tries: 0, done: false }, asleep, portal: from?.portal || null };
     const contents = view.webContents;
     secure(contents);
@@ -1324,6 +1359,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (activate || !active) active = tab;
     layout();
     broadcast();
+    // 标签页分组: the user left a tab that was to sleep once left.
+    if (activate) setTimeout(drowse, 0).unref?.();
     if (tab.asleep || webContents) return { tab, loading: Promise.resolve() };
     const loading = contents.loadURL(url);
     loading.catch(() => { /* the tab shows the failure */ });
@@ -1347,22 +1384,79 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     broadcast();
   }
   function closeTab(id) {
+    const sleeping = sleepers.findIndex(item => item.id === id);
+    if (sleeping >= 0) { sleepers.splice(sleeping, 1); layout(); broadcast(); return; }
     const tab = tabs.find(item => item.id === id) || fail(404, `No tab ${id}. List them with dayjob_browser_tabs.`);
     forget(tab);
     tab.view.webContents.close();
   }
   function switchTab(id) {
-    const tab = tabs.find(item => item.id === id) || fail(404, `No tab ${id}. List them with dayjob_browser_tabs.`);
+    const tab = tabs.find(item => item.id === id) || wakeSleeper(id) || fail(404, `No tab ${id}. List them with dayjob_browser_tabs.`);
     active = wake(tab);
     layout();
     broadcast();
     void checkLogin();
+    drowse();
     return tab;
   }
+  // 标签页分组 (T4): a tab put to sleep lets go of its page entirely: its address, title, group and job (applying,
+  // A13) are kept, and the tab, its page and its renderer go. A page that is not a web page (a blank tab) just goes.
+  function sleep(tab) {
+    if (!tabs.includes(tab)) return;
+    const url = pageUrl(addressOf(tab));
+    const record = url && url !== 'about:blank' ? { id: tab.id, order: tab.order, url, title: String(tab.asleep ? tab.asleep.title : tab.view.webContents.getTitle() || '').slice(0, 200), group: tab.group || null,
+      applying: tab.applying ? { ...tab.applying } : null, run: tab.applying?.run || [...runs.values()].find(run => run.tabs.includes(tab))?.key || '', sleptAt: Date.now() } : null;
+    // The tab goes first (closeTab would take a sleeper of the same id for it), then its record sleeps.
+    forget(tab);
+    tab.view.webContents.close();
+    if (record) sleepers.push(record);
+    if (window.isDestroyed()) return;
+    layout();
+    broadcast();
+  }
+  // A sleeping tab made a tab again, in its place and its group, its page loading; its application takes it back
+  // (resume). -> the tab, or null when there is no such sleeper.
+  function wakeSleeper(id, { activate = false } = {}) {
+    const index = sleepers.findIndex(item => item.id === id);
+    if (index < 0) return null;
+    const [item] = sleepers.splice(index, 1);
+    const { tab } = openTab(item.url, { activate, woken: item });
+    tab.applying = item.applying ? { ...item.applying } : null;
+    const run = item.run ? runs.get(item.run) : null;
+    if (run && !run.tabs.includes(tab)) run.tabs.push(tab);
+    return tab;
+  }
+  // A tab left to sleep once nobody needs it awake (sleepy: its application ended while the user looked at it or
+  // while a card waited there): it sleeps when the user leaves it or the card is answered.
+  function drowse() {
+    for (const tab of tabs.filter(item => item.sleepy && item !== active && !waitingOn(item) && ![...runs.values()].some(run => run.busy && run.tabs.includes(item)))) {
+      tab.sleepy = false;
+      sleep(tab);
+    }
+  }
+  // 关闭整组: every tab of the group, awake or asleep, and the group.
+  function closeGroup(id) {
+    for (const item of sleepers.filter(each => each.group === id)) sleepers.splice(sleepers.indexOf(item), 1);
+    for (const tab of tabs.filter(each => each.group === id)) closeTab(tab.id);
+    groups.delete(id);
+    layout();
+    broadcast();
+  }
+  // T5: a group goes by itself GROUP_DAYS after its run ended; a tab of it the user is on, or one an application is
+  // at work in, stays, out of the group.
+  function expireGroups() {
+    const old = Date.now() - GROUP_DAYS * 24 * 3600e3;
+    for (const group of [...groups.values()].filter(item => item.endedAt && item.endedAt < old)) {
+      for (const tab of tabs.filter(each => each.group === group.id && (each === active || [...runs.values()].some(run => run.busy && run.tabs.includes(each))))) tab.group = null;
+      closeGroup(group.id);
+    }
+  }
+  const expiring = setInterval(() => { try { expireGroups(); } catch { /* next hour */ } }, 3600e3);
+  expiring.unref?.();
   // Opens a page for the user: an existing tab with that page, or a new one.
   function show(url, { newTab = true } = {}) {
     const target = pageUrl(url) || fail(400, 'Only web pages (http or https) can be opened.');
-    const existing = tabs.find(tab => addressOf(tab) === target);
+    const existing = tabs.find(tab => addressOf(tab) === target) || sleepers.find(item => item.url === target);
     if (existing) return info(switchTab(existing.id));
     if (!newTab && active) {
       active.asleep = null;
@@ -1544,7 +1638,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     run.busy = false;
     for (const item of approvals.values()) if (item.run === run.key) item.resolve(false);
     if (close || all) for (const tab of run.tabs.filter(tab => tabs.includes(tab) && (all || tab !== active))) closeTab(tab.id);
-    if (all) { runs.delete(run.key); layout(); broadcast(); return; }
+    if (all) {
+      for (const item of sleepers.filter(each => each.run === run.key)) sleepers.splice(sleepers.indexOf(item), 1);
+      runs.delete(run.key);
+      layout();
+      broadcast();
+      return;
+    }
     if (close || forgotten || !tabOf(run)) runs.delete(run.key);
     layout();
     broadcast();
@@ -1576,29 +1676,23 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   function runAddress(key) {
     const run = runs.get(String(key));
     const tab = run ? tabOf(run) : null;
-    return tab ? (tab.asleep ? tab.asleep.url : tab.view.webContents.getURL()) : '';
+    if (tab) return tab.asleep ? tab.asleep.url : tab.view.webContents.getURL();
+    // 标签页分组: its tab may be asleep.
+    return sleepers.filter(item => item.run === String(key)).at(-1)?.url || '';
   }
-  // 定时投递: the tabs of a batch's applications that did not go through, put to sleep as each ends (the page
-  // is let go of; its address and title stay, and it loads again when shown or used), and at most `keep` such tabs
-  // kept from batches: the oldest are closed first, never one on show nor one with a card waiting.
-  function restRuns(keys, keep) {
-    for (const key of keys) {
+  // 定时投递: the tabs of a batch's applications that did not go through (待核实 too) are put to sleep in the run's
+  // group as each ends: the page and its renderer go, the address, title, group and job stay (T3, T4). One on show,
+  // or with a card waiting, sleeps once the user leaves it or answers (drowse). Nothing is closed to make room.
+  // endGroup: the run is over, so its group's days start (T5).
+  function restRuns(keys, { endGroup = '' } = {}) {
+    for (const key of keys || []) {
       const run = runs.get(String(key));
-      for (const tab of run?.tabs || []) {
-        if (!tabs.includes(tab)) continue;
-        if (!resting.includes(tab)) resting.push(tab);
-        if (tab === active || waitingOn(tab) || tab.asleep) continue;
-        tab.asleep = { url: tab.view.webContents.getURL(), title: String(tab.view.webContents.getTitle() || '').slice(0, 200) };
-        tab.view.webContents.loadURL('about:blank').catch(() => {});
+      for (const tab of tabs.filter(each => run?.tabs.includes(each) || (each.applying?.run && each.applying.run === String(key)))) {
+        if (tab === active || waitingOn(tab)) { tab.sleepy = true; continue; }
+        sleep(tab);
       }
     }
-    for (let index = 0; resting.length > keep && index < resting.length;) {
-      const tab = resting[index];
-      if (!tabs.includes(tab)) { resting.splice(index, 1); continue; }
-      if (tab === active || waitingOn(tab)) { index += 1; continue; }
-      resting.splice(index, 1);
-      closeTab(tab.id);
-    }
+    if (endGroup && groups.has(endGroup)) groups.get(endGroup).endedAt = Date.now();
     layout();
     broadcast();
   }
@@ -1800,6 +1894,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       approvals.delete(id);
       if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
       broadcast();
+      // 标签页分组: a tab that was to sleep once its card was answered.
+      setTimeout(drowse, 0).unref?.();
     }
     if (allowed === 'wrote') fail(409, 'Not done yet: the user wrote to you while this waited for their answer. Read their message; ask again only if it still fits.');
     if (allowed === null) {
@@ -3082,7 +3178,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       if (tab && !run && busyIn(tab, context)) tab = null;
       let loading;
       if (newTab || !tab) {
-        ({ tab, loading } = openTab(target, { activate: !own }));
+        // 标签页分组: a 定时投递 run's tab goes into the run's group (context.run.group).
+        ({ tab, loading } = openTab(target, { activate: !own, group: groupOf(context) }));
         if (own && !run) { run = { key: context.run.key, tabs: [], job: String(context.run.job || '').slice(0, 200), busy: true }; runs.set(run.key, run); }
         if (run) { run.tabs.push(tab); layout(); }
       } else { halt(); tab.asleep = null; loading = tab.view.webContents.loadURL(target); }
@@ -4462,7 +4559,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // For an application with a tab of its own, switching moves the application to that tab and leaves what the
     // user is looking at alone; "activeId" is then the tab the application is in.
     async tabs({ action, tabId }, context) {
-      const named = () => tabs.find(item => item.id === tabId) || fail(404, `No tab ${tabId}. List them with dayjob_browser_tabs.`);
+      // 标签页分组: a sleeping tab is woken to be switched to; an application a schedule sends wakes only its own.
+      const sleeping = sleepers.find(item => item.id === tabId);
+      if (sleeping && context?.batch && sleeping.run !== context.run?.key) fail(409, 'That tab belongs to another application. An application a schedule sends works only in its own tabs.');
+      const named = () => tabs.find(item => item.id === tabId) || (action === 'switch' ? wakeSleeper(tabId) : null) || fail(404, `No tab ${tabId}. List them with dayjob_browser_tabs.`);
       const taken = tab => { const other = busyIn(tab, context); if (other) fail(409, `That tab belongs to another application the assistant is working on${other.job ? ` (${other.job})` : ''}.`); };
       if (action === 'switch') {
         const tab = named();
@@ -4473,8 +4573,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
         else { await reveal(context); switchTab(tabId); }
         layout();
       }
-      if (action === 'close') { taken(named()); closeTab(tabId); }
-      return { activeId: standing(context)?.id || null, tabs: tabs.map(info) };
+      if (action === 'close') { if (!sleeping) taken(named()); closeTab(tabId); }
+      return { activeId: standing(context)?.id || null, tabs: stripInfo(), room: space() };
     },
   };
 
@@ -4543,6 +4643,18 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     try {
       if (!agentControl) fail(423, 'The user has paused Claude in the Dayjob browser. Ask them to turn “Let Claude use it” back on in the browser toolbar.');
       if (context.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.');
+      // 标签页分组: an application taken up again whose tab sleeps (its try ended) wakes it first, in its group; and
+      // a tab of it that was to sleep once left stays awake now that it works again.
+      if (context.run?.own) {
+        groupOf(context);
+        const key = String(context.run.key);
+        const sleeping = runOf(call) && tabOf(runOf(call)) ? null : sleepers.filter(item => item.run === key).at(-1);
+        if (sleeping) {
+          if (!runs.has(key)) runs.set(key, { key, tabs: [], job: String(context.run.job || '').slice(0, 200), busy: false });
+          wakeSleeper(sleeping.id);
+        }
+        for (const tab of runOf(call)?.tabs || []) tab.sleepy = false;
+      }
       // A tab that is waiting on the user's answer is left alone until they have given it.
       for (;;) {
         const tab = standing(call);
@@ -4588,8 +4700,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (name === 'new') return info(openTab('about:blank').tab);
     if (name === 'switch') return info(switchTab(id));
     if (name === 'close') { closeTab(id); return null; }
-    // 关闭浏览器，确定: every tab goes, so nothing is kept for the next time either.
-    if (name === 'closeAll') { for (const tab of [...tabs]) closeTab(tab.id); keepTabs(); return null; }
+    // 关闭整组: a group's tabs, awake and asleep.
+    if (name === 'closeGroup') { closeGroup(String(id || '')); return null; }
+    // 关闭浏览器，确定: every tab goes, asleep ones and groups too, so nothing is kept for the next time either.
+    if (name === 'closeAll') { for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); broadcast(); keepTabs(); return null; }
     if (!contents) return null;
     wake(active);
     if (name === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
@@ -4626,22 +4740,54 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   async function clearData() {
     for (const tab of [...tabs]) closeTab(tab.id);
+    sleepers.length = 0;
+    groups.clear();
     await browserSession.clearStorageData();
     await browserSession.clearCache();
     await browserSession.clearAuthCache();
   }
 
-  // 保留标签页: the pages of the last run, in their order, asleep (see wake).
-  let chosen = null;
-  for (const [index, item] of kept.tabs.entries()) {
-    const url = pageUrl(item.url);
-    if (!url || url === 'about:blank' || tabs.length >= MAX_TABS) continue;
-    const { tab } = openTab(url, { activate: false, asleep: { url, title: typeof item.title === 'string' ? item.title.slice(0, 200) : '' } });
-    if (index === kept.activeTab) chosen = tab;
+  // 保留标签页: the pages of the last run, in their order. The one that was on show is a tab that loads when first
+  // shown (see wake); the others sleep (标签页分组, T6), each with its group and the job it was for. A group's run
+  // did not live through the restart, so its days start now if they had not.
+  function restoreKept(saved) {
+    let chosen = null;
+    const known = new Set();
+    for (const item of saved.groups || []) {
+      if (typeof item.id !== 'string' || !item.id || groups.has(item.id)) continue;
+      groups.set(item.id, { id: item.id, name: String(item.name || '').slice(0, 120), scheduleId: String(item.scheduleId || ''), runId: String(item.runId || ''),
+        endedAt: Number(item.endedAt) > 0 ? Number(item.endedAt) : Date.now() });
+      known.add(item.id);
+    }
+    for (const [index, item] of (saved.tabs || []).entries()) {
+      const url = pageUrl(item.url);
+      if (!url || url === 'about:blank' || count() >= limits.tabs) continue;
+      const title = typeof item.title === 'string' ? item.title.slice(0, 200) : '';
+      const group = typeof item.group === 'string' && groups.has(item.group) ? item.group : null;
+      const posting = typeof item.posting === 'string' && item.posting ? item.posting : '';
+      const run = typeof item.run === 'string' ? item.run.slice(0, 200) : '';
+      const applying = posting ? { postingId: posting, batch: Boolean(group), run } : null;
+      if (index === saved.activeTab) {
+        const { tab } = openTab(url, { activate: false, asleep: { url, title }, group });
+        tab.applying = applying;
+        chosen = tab;
+      } else {
+        counter += 1;
+        sleepers.push({ id: `tab-${counter}`, order: (order += 1), url, title, group, applying, run, sleptAt: Date.now() });
+      }
+    }
+    for (const id of known) if (!sleepers.some(item => item.group === id) && !tabs.some(tab => tab.group === id)) groups.delete(id);
+    if (chosen) active = chosen;
+    expireGroups();
+    layout();
+    broadcast();
   }
-  if (chosen) active = chosen;
+  restoreKept(kept);
 
-  return { setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, runPages, runAddress, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
+  return { setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, runPages, runAddress, command,
+    // 标签页分组: how much room there is (T7), and the kept tabs read again as at a start (the smoke test's restart).
+    space, restoreKept: saved => { for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); restoreKept(saved || {}); },
+    keptNow: () => { keepTabs(); return JSON.parse(JSON.stringify(kept)); }, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack, setFormRecords,
     // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.
     formRecordTimes: () => Object.fromEntries(Object.entries(recordTimes).map(([kind, list]) => [kind, list.slice()])), flushFormRecords: () => recorder?.flush(),

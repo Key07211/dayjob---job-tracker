@@ -529,7 +529,7 @@ function App() {
               {view === 'saved' ? <FeedView key={`saved-${focusFor('saved')}`} mode="saved" focus={focusFor('saved')} {...shared} browser={browser} /> : null}
               {view === 'applications' ? <ApplicationsView key={`applications-${focusFor('applications')}`} focus={focusFor('applications')} {...shared} /> : null}
               {view === 'searches' ? <SearchesView {...shared} status={status} /> : null}
-              {view === 'schedules' ? <SchedulesView {...shared} /> : null}
+              {view === 'schedules' ? <SchedulesView {...shared} browserGroups={browser?.groups || []} /> : null}
               {view === 'skills' ? <SkillsView {...shared} browser={browser} /> : null}
               {view === 'resume' ? <ResumeView key={`resume-${focusFor('resume')}`} focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} status={status} openItem={openItem} /> : null}
               {view === 'settings' ? <SettingsView key={`settings-${focusFor('settings')}`} focus={focusFor('settings')} focusAt={focusAt('settings')} {...shared} update={update} /> : null}

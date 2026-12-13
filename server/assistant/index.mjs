@@ -407,7 +407,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ...(conversation.run ? { endsWith: (outcome, why) => endRun(conversation, outcome, why) } : {}),
       // postingId: an application's own run. What it sends is recorded for that posting alone (app.mjs trackApplied).
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : ''),
-        ...(conversation.run?.postingId ? { postingId: conversation.run.postingId } : {}) } };
+        ...(conversation.run?.postingId ? { postingId: conversation.run.postingId } : {}), ...(conversation.run?.group ? { group: conversation.run.group } : {}) } };
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
     step?.tools.push(name);
@@ -837,7 +837,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const job = jobName(posting);
     const text = english() ? `Apply to this job: ${job}` : `申请这个岗位：${job}`;
     conversation.run = { postingId: posting.id, job, state: 'queued', outcome: null, reason: '', at: iso(), startedAt: null, endedAt: null, parent, text, used: NO_USE(),
-      ...(batch ? { batch: { id: String(batch.id), scheduleId: String(batch.scheduleId), signUp: batch.signUp === true, access: batch.access === 'full' ? 'full' : 'limited' } } : {}) };
+      ...(batch ? { batch: { id: String(batch.id), scheduleId: String(batch.scheduleId), signUp: batch.signUp === true, access: batch.access === 'full' ? 'full' : 'limited' } } : {}),
+      // 标签页分组: the run's group of tabs in the Dayjob browser, kept when the user takes the application over.
+      ...(batch?.group?.id ? { group: { id: String(batch.group.id), name: String(batch.group.name || ''), scheduleId: String(batch.group.scheduleId || ''), runId: String(batch.group.runId || '') } } : {}) };
     conversation.title = titleOf(text);
     conversation.notes.push(RUN_NOTE(posting));
     saveRun(conversation);
@@ -1313,8 +1315,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
 
   // ---------- 定时投递 (apply_batch) ----------
   const batchHome = postingId => { const posting = repo.getPosting(postingId); try { return new URL(posting?.applyUrl || posting?.jobUrl || '').hostname.toLowerCase(); } catch { return ''; } };
-  // The tabs of a batch's applications that did not go through stay for the user, asleep; at most keptTabs of them
-  // are kept from batches, the oldest closed first (never one on show, nor one with a card waiting: browser.cjs).
+  // The tabs of a batch's applications not sent and recorded stay for the user, asleep in the run's group (one on
+  // show, or with a card waiting, once the user leaves it: browser.cjs restRuns); nothing is closed to make room.
   const batches = createBatches({ db, repo, checkOne, keepAwake, now, log, notify, say: (key, params) => message(repo.getSettings().language, key, params),
     applications: {
       start: (postingId, batch) => {
@@ -1328,7 +1330,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       parallel: () => settings().parallel,
       busy: () => runList().filter(item => item.run.state !== 'done').map(item => item.run.postingId),
       onEnded: listener => { enders.add(listener); return () => enders.delete(listener); },
-      rest: ids => { try { browser?.restRuns?.(ids, BATCH_LIMITS.keptTabs); } catch { /* the browser is gone */ } },
+      rest: (ids, options = {}) => { try { browser?.restRuns?.(ids, options); } catch { /* the browser is gone */ } },
+      // 标签页分组 (T7): how much room the Dayjob browser has, or null when there is none (then there is always room).
+      room: () => { try { return browser?.space ? browser.space() : null; } catch { return null; } },
     } });
 
   // 助手的状态: the list as it was when Dayjob was last closed, each application with an empty conversation unless the

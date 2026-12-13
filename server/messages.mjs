@@ -1,4 +1,4 @@
-import { BATCH_LIMITS } from './jobs/schedule-rules.mjs';
+import { BATCH_LIMITS, BROWSER_TABS } from './jobs/schedule-rules.mjs';
 // Notification and timeline text, in the interface language the user picked
 // (settings.language). API errors and MCP replies stay in English; the
 // interface translates the ones it shows.
@@ -24,7 +24,9 @@ const TEXT = {
       body: { steps: '到了步数上限，先停下了。', minutes: '到了时间上限，先停下了。', cost: '到了花费上限，先停下了。' }[limit] || why || '打开 Dayjob 的助手查看。' }),
     batchDone: ({ name, sent, unconfirmed, needsUser, failed, closed, resets, cost, ended, tried }) => ({ title: `定时投递结束：${cut(name || '定时投递')}`,
       body: `投出 ${sent} · 待核实 ${unconfirmed} · 需要你 ${needsUser} · 没成 ${failed}${closed ? ` · 已关闭 ${closed}` : ''}${resets ? ` · 重设了 ${resets} 个登录` : ''} · $${Number(cost || 0).toFixed(2)}`
-        + ({ budget: '。预算用完了。', hours: '。到了 4 小时上限。', day: '。今天的 30 个已投满。', tries: '。尝试次数到了上限。', none: '。没有更多可投的岗位了。', browser: `。连续 ${BATCH_LIMITS.silentTries} 个申请卡在浏览器里的网页上（网页没有响应），这次先停下；一共试了 ${tried || 0} 个。` }[ended] || '') }),
+        + ({ budget: '。预算用完了。', hours: '。到了 4 小时上限。', day: '。今天的 30 个已投满。', tries: '。尝试次数到了上限。', none: '。没有更多可投的岗位了。', room: `。浏览器里没有空位了（上限 ${BROWSER_TABS.max} 个标签页，睡着的也算），先停下；关掉一些后下次会照常开始。`, browser: `。连续 ${BATCH_LIMITS.silentTries} 个申请卡在浏览器里的网页上（网页没有响应），这次先停下；一共试了 ${tried || 0} 个。` }[ended] || '') }),
+    batchWaiting: ({ name, open, max, needed, free }) => ({ title: `定时投递还没开始：${cut(name || '定时投递')}`,
+      body: `没有开始：浏览器已有 ${open} 个标签页（上限 ${max}，睡着的也算），腾出 ${Math.max(1, needed - free)} 个后会自己开始。今天一直没有空位，这次就跳过。` }),
     digest: ({ newCount, closed, followUps }) => ({ title: 'Dayjob 每日摘要', body: `新岗位 ${newCount} 个 · 关闭 ${closed} 个 · 待跟进 ${followUps} 个` }),
     noteClosed: () => '岗位已停止接受申请。',
     noteReopened: () => '岗位重新开放申请。',
@@ -50,7 +52,9 @@ const TEXT = {
     taskEnded: ({ task, why }) => ({ title: `Scheduled task not finished: ${cut(task)}`, body: why || 'Open the assistant in Dayjob to see it.' }),
     batchDone: ({ name, sent, unconfirmed, needsUser, failed, closed, resets, cost, ended, tried }) => ({ title: `Scheduled applying finished: ${cut(name || 'scheduled applying')}`,
       body: `Sent ${sent} · to check ${unconfirmed} · needs you ${needsUser} · did not go through ${failed}${closed ? ` · closed ${closed}` : ''}${resets ? ` · ${resets} ${resets === 1 ? 'sign-in' : 'sign-ins'} reset` : ''} · $${Number(cost || 0).toFixed(2)}`
-        + ({ budget: '. The budget is used up.', hours: '. It reached the 4-hour limit.', day: ". Today's 30 are sent.", tries: '. It reached its number of tries.', none: '. No more jobs were left to apply to.', browser: `. ${BATCH_LIMITS.silentTries} applications in a row were held up by a page in the browser that did not answer, so it stopped there; ${tried || 0} were tried.` }[ended] || '') }),
+        + ({ budget: '. The budget is used up.', hours: '. It reached the 4-hour limit.', day: ". Today's 30 are sent.", tries: '. It reached its number of tries.', none: '. No more jobs were left to apply to.', room: `. The Dayjob browser had no room left (at most ${BROWSER_TABS.max} tabs, sleeping ones included), so it stopped; close some and the next run starts as usual.`, browser: `. ${BATCH_LIMITS.silentTries} applications in a row were held up by a page in the browser that did not answer, so it stopped there; ${tried || 0} were tried.` }[ended] || '') }),
+    batchWaiting: ({ name, open, max, needed, free }) => ({ title: `Scheduled applying has not started: ${cut(name || 'scheduled applying')}`,
+      body: `It did not start: the browser has ${open} tabs open (at most ${max}, sleeping ones included). Close ${Math.max(1, needed - free)} and it starts by itself. With no room all day, this one is skipped.` }),
     digest: ({ newCount, closed, followUps }) => ({ title: 'Dayjob daily digest', body: `${newCount} new ${newCount === 1 ? 'job' : 'jobs'} · ${closed} closed · ${followUps} ${followUps === 1 ? 'follow-up' : 'follow-ups'} due` }),
     noteClosed: () => 'The posting is no longer accepting applications.',
     noteReopened: () => 'The posting is accepting applications again.',

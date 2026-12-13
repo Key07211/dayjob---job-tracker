@@ -23,7 +23,8 @@ import { runStatus } from './run-status.mjs';
 //
 // applications (index.mjs): start(postingId, batch) -> conversation id; info(id) -> { state, outcome, reason, steps,
 // cost, did } or null (gone, or taken over by the user with 恢复); stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) -> unsubscribe;
-// rest(ids) (the tabs of the ones that did not go through are put to sleep, at most keptTabs kept).
+// rest(ids, { endGroup }) (the tabs of the ones that were not sent and recorded are put to sleep in the run's group;
+// endGroup: the run is over); room() -> { max, open, free } of the Dayjob browser, or null when there is none.
 // checkOne(posting) -> true | false | null (tracker.mjs). notify({ kind, title, body, refId }). say(key, params).
 // keepAwake() -> a function that lets go (Electron's powerSaveBlocker in the desktop app).
 export const SENT = ['submitted', 'unconfirmed'];
@@ -90,6 +91,12 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     try { letGo = keepAwake() || (() => {}); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     const unfinished = () => [...mine.keys()].filter(id => { const info = applications.info(id); return info && info.state !== 'done'; });
     const sentSoFar = () => tally.sent + tally.unconfirmed;
+    // 标签页分组 (T2): the run's group of tabs in the Dayjob browser, named for the schedule and when the run began.
+    const began = now();
+    const two = value => String(value).padStart(2, '0');
+    const group = { id: `run-${schedule.id}-${runId ?? began.getTime()}`, name: `${String(schedule.name || '').slice(0, 80)} · ${two(began.getMonth() + 1)}-${two(began.getDate())} ${two(began.getHours())}:${two(began.getMinutes())}`,
+      scheduleId: String(schedule.id), runId: String(runId ?? '') };
+    const roomLeft = () => { try { const room = applications.room?.(); return room ? room.free : Infinity; } catch { return Infinity; } };
 
     // The tries that ended since last looked at: their rows, the counts, and the sites paused.
     function settle() {
@@ -99,8 +106,9 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (info && info.state !== 'done') continue;
         item.settled = true;
         const outcome = info?.outcome || 'stopped';
-        // Its tabs, when it did not go through, are put to sleep at once: the next ones need the room.
-        if (!SENT.includes(outcome)) { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
+        // 标签页分组: its tabs, unless it was sent and recorded (those are closed), sleep in the run's group at once,
+        // 待核实 too: the next ones need the room, and the user finds them there.
+        if (outcome !== 'submitted') { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
         const cost = typeof info?.cost === 'number' ? info.cost : null;
         const did = DID.filter(word => (info?.did || []).includes(word));
         q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ?, did = ? WHERE id = ?')
@@ -127,6 +135,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     function stopReason() {
       if (signal?.aborted) return 'stopped';
       if ((tally.silentRow || 0) >= limits.silentTries) return 'browser';
+      // 标签页分组: no room in the Dayjob browser for one more application's tabs.
+      if (roomLeft() < limits.roomPerTry) return 'room';
       if (sentSoFar() >= options.count) return 'count';
       if (tally.tried >= cap) return 'tries';
       // What the ones still at work have spent so far counts too.
@@ -175,7 +185,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
           let id;
           // access: from the schedule's options alone (a kept one without it is limited); full includes creating accounts.
           const access = batchAccess(options);
-          try { id = applications.start(pick.posting.id, { id: `${schedule.id}:${runId}`, scheduleId: schedule.id, signUp: options.signUp === true || access === 'full', access }); }
+          try { id = applications.start(pick.posting.id, { id: `${schedule.id}:${runId}`, scheduleId: schedule.id, signUp: options.signUp === true || access === 'full', access, group }); }
           catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); continue; }
           const tryId = q('INSERT INTO batch_tries (schedule_id, run_id, posting_id, conversation_id, site, started_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(schedule.id, runId, pick.posting.id, id, pick.site, iso()).lastInsertRowid;
@@ -204,12 +214,13 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       active = null;
       try { letGo(); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     }
-    // The tabs of the ones that did not go through stay for the user, asleep (those that ended in the run already are).
-    // One the user took over (info: null) is theirs, and its tabs with it.
-    const left = [...mine.keys()].filter(id => { const info = applications.info(id); return info && !mine.get(id).rested && !SENT.includes(info.outcome); });
-    try { if (left.length) applications.rest(left); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+    // The tabs of the ones not sent and recorded stay for the user, asleep in the run's group (those that ended in the
+    // run already are); the group's days start (it goes by itself after them). One the user took over (info: null)
+    // is theirs, and its tabs stay awake.
+    const left = [...mine.keys()].filter(id => { const info = applications.info(id); return info && !mine.get(id).rested && info.outcome !== 'submitted'; });
+    try { applications.rest(left, { endGroup: group.id }); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     const cost = Math.round(tally.cost * 100) / 100;
-    const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
+    const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', group: group.id, sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
       failed: tally.failed, closed: tally.closed, tried: tally.tried, resets: tally.resets, cost, ...(runId !== null ? { runId } : {}) };
     // One notification for the whole run, with its numbers.
     if (!signal?.aborted && (tally.tried || tally.closed)) {
@@ -217,6 +228,16 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     }
     return result;
+  }
+
+  // 标签页分组 (T7): null when a run may start (room for roomPerTry tabs for each of 同时申请's places, or no Dayjob
+  // browser to ask), else { open, max, free, needed }.
+  function roomToStart() {
+    let room = null;
+    try { room = applications.room?.() || null; } catch { room = null; }
+    if (!room) return null;
+    const needed = limits.roomPerTry * Math.max(1, Number(applications.parallel()) || 1);
+    return room.free >= needed ? null : { open: room.open, max: room.max, free: room.free, needed };
   }
 
   // 待核实: the assistant said it sent the application and no confirmation was seen. It goes into the applications
@@ -260,5 +281,5 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
   // A try that never ended (Dayjob was closed during it) is put down as stopped.
   q("UPDATE batch_tries SET outcome = 'stopped', ended_at = started_at WHERE outcome IS NULL").run();
 
-  return { run, tries, again, againPosting, sentToday, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
+  return { run, tries, again, againPosting, sentToday, roomToStart, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
 }

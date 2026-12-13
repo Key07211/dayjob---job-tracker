@@ -7,7 +7,7 @@ import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
 
 // 定时: every job Dayjob runs by itself, one row each in the schedules table, run one at a time.
 //
-// Kinds (what a schedule does), given by the app as { run({ schedule, trigger, signal }) -> result, skip?() }:
+// Kinds (what a schedule does), given by the app as { run({ schedule, trigger, signal }) -> result, skip?(), room?(), waiting?() }:
 //   search         the search run: search, score, update the applications (scheduler.daily)
 //   status_check   the assistant's 申请状态检查 (it spends the user's allowance)
 //   posting_check  whether postings are still open (tracker.checkPostings; no model)
@@ -30,6 +30,12 @@ import { CHECK_LIMIT, CHECK_SCOPES } from './tracker.mjs';
 // - A kind may hand back a run that goes on ({ detached: promise }, the batch): the queue goes on, the run's row
 //   stays 'running' until the promise ends it, and meanwhile the schedule counts as running (it is not put on the
 //   queue again, a time it falls due is put down as skipped, and stop() stops it).
+// - 标签页分组 (T7): a kind that needs room to start (the batch: tabs in the Dayjob browser) says so with
+//   room(schedule) -> null (there is room) or { open, max, needed, free }. Due with no room, it is not started: its
+//   row says it is waiting (last_result state 'waiting', reason 'no-room'), the kind is told once (waiting(): one
+//   notification), and it is looked at again each minute, starting by itself once there is room. Still no room when
+//   the local day it was due on is over: skipped, reason 'no-room', and the rule's next time counts. Other schedules
+//   go on meanwhile. "Run now" with no room is refused (roomWords).
 // - options.atStart (the status check): runs once a day a little after Dayjob starts, whatever the hour, as it
 //   did before it had a schedule; a Dayjob left open runs the next day's at the rule's time.
 export const KINDS = ['search', 'status_check', 'posting_check', 'assistant_task', 'digest', 'apply_batch'];
@@ -44,6 +50,8 @@ const LATE = 5 * 60e3;
 const ONCE_EXPIRES = 24 * 3600e3;
 
 const json = (text, fallback) => { try { return text ? JSON.parse(text) : fallback; } catch { return fallback; } };
+// 标签页分组: why a run that needs room did not start, in the API's words (server-text.js says them in Chinese).
+export const roomWords = short => `There is no room in the Dayjob browser: it has ${short.open} tabs open, sleeping ones included (at most ${short.max}). Close ${Math.max(1, short.needed - short.free)} and run it again.`;
 
 // A kind's options as Dayjob keeps them, or a 400.
 export function validateOptions(kind, input = {}) {
@@ -408,12 +416,14 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   }
 
   // Puts down a run that is not made: a one-time rule more than a day past, or one a kind says is done already.
-  function pass(row, state, extra = {}) {
+  // lastRunAt: what the rule counts from (by default now, as if it had run: not again today); a run skipped for want
+  // of room counts from the time it was due, so that the next day's time is the next.
+  function pass(row, state, extra = {}, { lastRunAt = null } = {}) {
     const at = iso();
     const rule = json(row.rule, null);
     const last = { state, trigger: 'schedule', at, finishedAt: at, ...extra };
     q('INSERT INTO schedule_runs (schedule_id, trigger, started_at, finished_at, state, result) VALUES (?, ?, ?, ?, ?, ?)').run(row.id, 'schedule', at, at, state, JSON.stringify(extra));
-    const next = state === 'missed' ? null : nextRun(rule, { after: now(), lastRunAt: at });
+    const next = state === 'missed' ? null : nextRun(rule, { after: now(), lastRunAt: lastRunAt || at });
     q('UPDATE schedules SET last_result = ?, last_due_at = ?, next_run_at = ? WHERE id = ?').run(JSON.stringify(last), at, next, row.id);
   }
 
@@ -443,6 +453,12 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       const due = Date.parse(row.next_run_at);
       if (due > time) continue;
       const late = time - due;
+      // 标签页分组: it waited for room all through the day it was due on.
+      const waited = json(row.last_result, null);
+      if (waited?.state === 'waiting' && waited.due === row.next_run_at && localDay(new Date(due)) !== localDay(at)) {
+        pass(row, 'skipped', { reason: 'no-room', open: waited.open, max: waited.max, needed: waited.needed, free: waited.free }, { lastRunAt: row.next_run_at });
+        continue;
+      }
       if (rule.kind === 'once' && late > ONCE_EXPIRES) { pass(row, 'missed'); continue; }
       if ((rule.kind === 'daily' || rule.kind === 'weekdays') && late > LATE && localDay(new Date(due)) !== localDay(at)) {
         const upcoming = nextRun(rule, { after: at, lastRunAt: row.last_due_at });
@@ -455,15 +471,32 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       if (kind.doneToday && kind.doneToday()) { pass(row, 'skipped', { reason: 'already-today' }); continue; }
       // An assistant task runs at most RUNS_A_DAY times a day.
       if (overDay(row)) { pass(row, 'skipped', { reason: 'day-limit' }); continue; }
+      // 标签页分组: no room to start: it waits (said once), and goes once there is.
+      const short = roomShort(row);
+      if (short) {
+        if (!(waited?.state === 'waiting' && waited.due === row.next_run_at)) {
+          const last = { state: 'waiting', reason: 'no-room', trigger: 'schedule', at: at.toISOString(), due: row.next_run_at, open: short.open, max: short.max, needed: short.needed, free: short.free };
+          q('UPDATE schedules SET last_result = ? WHERE id = ?').run(JSON.stringify(last), row.id);
+          try { kind.waiting?.(view(row), short); } catch (error) { log(`[dayjob] schedule ${row.kind}: ${error.message}`); }
+        }
+        continue;
+      }
       enqueue(row.id, late > LATE ? 'catch-up' : 'schedule');
     }
   }
 
+  // A kind's word that there is no room for it to start, or null.
+  function roomShort(row) {
+    const kind = kinds[row.kind];
+    try { return kind?.room ? kind.room(view(row)) || null : null; } catch (error) { log(`[dayjob] schedule ${row.kind}: ${error.message}`); return null; }
+  }
   // "Run now": once more, now (after the one running, if another is). -> the schedule
   function runNow(id) {
     const row = found(id);
     if (going.has(id)) throw new HttpError(409, 'This schedule is running now.');
     if (overDay(row)) throw new HttpError(409, `This schedule has run ${RUNS_A_DAY[row.kind]} times today, the most it may in a day.`);
+    const short = roomShort(row);
+    if (short) throw new HttpError(409, roomWords(short));
     enqueue(id, 'manual');
     return view(rowOf(id));
   }

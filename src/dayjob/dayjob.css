@@ -527,6 +527,18 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .browser-tab-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-tab.stuck .browser-tab-main span { opacity: .62; }
 .browser-tab-main .tab-stuck { flex: none; color: var(--red); }
+/* 标签页分组: a sleeping tab, and a 定时投递 run's group as one chip that unfolds its tabs in place. */
+.browser-tab.asleep .browser-tab-main span { opacity: .55; font-style: italic; }
+.browser-tab-main .tab-asleep { flex: none; color: var(--muted); }
+.browser-group { display: flex; align-items: center; flex: none; gap: 2px; border-radius: 9px 9px 0 0; }
+.browser-group.open { background: color-mix(in srgb, var(--blue) 8%, transparent); padding-right: 2px; }
+.browser-group-chip { display: flex; align-items: center; gap: 6px; max-width: 220px; margin-bottom: 4px; padding: 4px 6px 4px 9px; border-radius: 999px; font-size: 12.5px; color: var(--text); background: var(--card); border: 1px solid var(--line); }
+.browser-group-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-group-chip em { font-style: normal; font-variant-numeric: tabular-nums; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--soft); color: var(--muted); text-align: center; }
+.browser-group.working .browser-group-chip { border-color: var(--green); }
+.browser-group > .browser-tab-close { margin-bottom: 4px; }
+.batch-run-tabs { display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; font-size: 13px; color: var(--muted); }
+.browser-group-ask { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 12.5px; white-space: nowrap; }
 .browser-tab-close { display: grid; place-items: center; width: 22px; height: 22px; margin-right: 5px; border-radius: 6px; color: var(--muted); }
 .browser-tab-close:hover { background: var(--soft); color: var(--text); }
 .agent-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--green); background: var(--green-soft); border-radius: 999px; padding: 3px 10px; }

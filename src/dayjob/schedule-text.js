@@ -52,7 +52,8 @@ export const batchCounts = (result, lang = 'zh') => pick(lang,
 // Why a batch ended, in words; '' for the usual (it sent its count) and for a stop.
 const BATCH_ENDED = { budget: ['预算用完', 'budget used up'], hours: [`到了 ${BATCH_LIMITS.runHours} 小时上限`, `hit the ${BATCH_LIMITS.runHours}-hour limit`],
   day: [`今天的 ${BATCH_LIMITS.sentPerDay} 个已投满`, `today's ${BATCH_LIMITS.sentPerDay} are sent`], tries: ['尝试次数到了上限', 'hit its number of tries'], none: ['没有更多可投的岗位', 'no more jobs to apply to'],
-  browser: [`连续 ${BATCH_LIMITS.silentTries} 个申请卡在没有响应的网页上`, `${BATCH_LIMITS.silentTries} applications in a row held up by a page that did not answer`] };
+  browser: [`连续 ${BATCH_LIMITS.silentTries} 个申请卡在没有响应的网页上`, `${BATCH_LIMITS.silentTries} applications in a row held up by a page that did not answer`],
+  room: ['浏览器没有空位了', 'no room left in the browser'] };
 
 // 定时任务: what one run may use and how many a day, in a line (TASK_LIMITS, server/jobs/schedule-rules.mjs).
 export const taskLimitsText = (lang = 'zh') => pick(lang,
@@ -87,7 +88,11 @@ export function resultText(result, lang = 'zh') {
   if (!result) return null;
   const state = { done: ['完成', 'Done'], failed: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'], missed: ['已错过', 'Missed'],
     skipped: result.reason === 'day-limit' ? ['今天已运行到上限', 'Ran as often as it may today'] : result.reason === 'still-running' ? ['上一次还在运行，这次跳过', 'Skipped: the last run was still going']
+      : result.reason === 'no-room' ? ['浏览器一整天都没有空位，这次跳过', 'Skipped: the browser had no room all day']
       : ['今天已查过', 'Already done today'],
+    // 标签页分组 (T7): due, and waiting for room in the browser.
+    waiting: [`等浏览器腾出空位：已有 ${result.open} 个标签页（上限 ${result.max}），关掉 ${Math.max(1, (result.needed || 0) - (result.free || 0))} 个后会自己开始`,
+      `Waiting for room in the browser: ${result.open} tabs open (at most ${result.max}); close ${Math.max(1, (result.needed || 0) - (result.free || 0))} and it starts by itself`],
     running: ['正在运行', 'Running'],
     'needs-you': ['等你确认', 'Waits for you'], limit: ['没有做完', 'Not finished'] }[result.state];
   const parts = [state ? pick(lang, ...state) : result.state];

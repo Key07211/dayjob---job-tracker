@@ -737,6 +737,9 @@ export async function createApp(options = {}) {
       // 定时投递: applications Dayjob picks and sends (assistant/batch.mjs). The queue waits for the run at most
       // batchHoldMs; after that the run goes on by itself and its row is written when it ends (schedules.mjs).
       apply_batch: {
+        // 标签页分组 (T7): no start without room in the Dayjob browser; the user is told once that it waits.
+        room: () => assistant.batches.roomToStart(),
+        waiting: (schedule, short) => notify({ kind: 'scheduled-applying', ...message(repo.getSettings().language, 'batchWaiting', { name: schedule.name, ...short }), refId: schedule.id }),
         run({ schedule, signal, runId }) {
           const going = assistant.batches.run({ schedule, runId, signal });
           const hold = options.batchHoldMs ?? BATCH_HOLD_MS;

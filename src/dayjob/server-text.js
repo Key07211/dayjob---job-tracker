@@ -238,6 +238,8 @@ const PATTERNS = [
   [/^No (\w+) job board named "(.+)" was found\.$/, (all, ats, slug) => `没有找到 ${ats} 上名为“${slug}”的招聘页，请检查链接。`],
   [/^Could not read this (\w+) file: (.*)$/s, (all, type, detail) => `无法读取这个 ${type} 文件：${detail}`],
   [/^(count|minScore|perCompany|budget) must be a whole number from (\d+) to (\d+)\.$/, (all, key, least, most) => `${{ count: '每次投出', minScore: '最低匹配度', perCompany: '每家公司最多', budget: '每次预算' }[key]}要是 ${least} 到 ${most} 之间的整数。`],
+  [/^There is no room in the Dayjob browser: it has (\d+) tabs open, sleeping ones included \(at most (\d+)\)\. Close (\d+) and run it again\.$/,
+    (all, open, max, more) => `浏览器里没有空位：已有 ${open} 个标签页（上限 ${max}，睡着的也算）。关掉 ${more} 个后再运行。`],
   [/^This schedule has run (\d+) times today, the most it may in a day\.$/, (all, count) => `这个定时今天已经运行了 ${count} 次，是一天的上限。`],
   [/^(\w+) not found\.$/, (all, what) => `找不到这个${FOUND[what] || what}。`],
   [/^(.*?) ?A rule is one of: .*$/s, (all, reason) => `${RULE_TEXT[reason] || (/is not a kind of schedule rule/.test(reason) ? '没有这种定时规则。' : reason)}规则只有四种：每天某时、每周某几天某时、每隔几小时、某天某时一次（按这台电脑的时间）。`],
