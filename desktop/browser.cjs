@@ -16,6 +16,7 @@ const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = requ
 const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
 const { createRecorder, CAPS: RECORD_CAPS } = require('./form-records.cjs');
 const { GOOGLE_HOSTS, GOOGLE_CALLBACK, isGoogleHost, askedOf, googleStep, placeOf, refusedOnGoogle, signinWay, withoutGoogle: hideGoogle, withoutCallback } = require('./google-way.cjs');
+const { createTurns } = require('./turns.cjs');
 
 // The Dayjob browser: tabs shown inside the Dayjob window, with their own
 // sign-ins kept on this computer, which the user browses and Claude can drive
@@ -105,6 +106,20 @@ class BrowserError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 const fail = (status, message) => { throw new BrowserError(status, message); };
+// 页面不应答 (page-answers): a page that does not answer Dayjob in time, or an action that held the browser past
+// its time. silent marks it as Dayjob's own word (the assistant's runs count these, never the model's words).
+const SILENT = 'The page does not answer';
+const failSilent = message => { throw Object.assign(new BrowserError(504, `${SILENT}: ${message}`), { silent: true }); };
+// How long a call into a page may take before it is given up (and the tab marked as not answering).
+const PAGE_MS = 20 * 1000;
+// How long a page may go on loading before Dayjob stops it and reads what has come (open waits as long).
+const LOAD_MS = 30 * 1000;
+// How long one action may hold the browser's turn, of its own time (time given back while it waits for the user,
+// or between two jobs read, does not count): past it the caller gets an error, the next one gets the turn, and
+// what the late action still tries to do to a page is refused.
+const TURN_MS = 2 * 60 * 1000;
+const TURN_LONG_MS = { jobs: 10 * 60 * 1000, handshake: 10 * 60 * 1000, signup: 4 * 60 * 1000, signin: 4 * 60 * 1000, click: 3 * 60 * 1000, key: 3 * 60 * 1000,
+  autofill: 3 * 60 * 1000, upload: 3 * 60 * 1000, transcript: 3 * 60 * 1000, letter: 3 * 60 * 1000, answers: 3 * 60 * 1000, resetset: 3 * 60 * 1000, codefill: 3 * 60 * 1000 };
 // 定时投递: what ends an application a schedule sends there and then, as "needs you" (server/assistant/index.mjs
 // ends it on `ends`). why: a line for the run's list, with no value in it.
 // 定时投递: the keys that change a choice in a list or a group, and the words of a button that goes on to a form's
@@ -132,7 +147,14 @@ const SIGN_SAID = {
 // stopped, nothing more is done to the page: no click, key, typed text, upload or new address. A step already
 // under way finishes; what reads the page goes on, since it changes nothing.
 const acting = new AsyncLocalStorage();
-const halt = () => { if (acting.getStore()?.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.'); };
+// 页面不应答: Dayjob's own looks that nobody asked for (keepTyped, lastLook, checkLogin, leftPosting, noteJob,
+// watchApplied), wherever they start: they never stop a page (see answered); only an action through agent() may.
+const looking = new AsyncLocalStorage();
+const halt = () => {
+  const store = acting.getStore();
+  if (store?.late?.aborted) failSilent('the action took too long, so the rest of it was not done.');
+  if (store?.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.');
+};
 const insert = (contents, text) => { halt(); return contents.insertText(text); };
 // Clearing a field changes the page too.
 const clear = contents => { halt(); contents.delete(); };
@@ -224,7 +246,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let busy = false;
   // One action at a time, whoever asks and whichever tab it is for. An action that waits for the user lets go of
   // its turn meanwhile (see approve), so one application waiting for an answer does not hold up the others.
-  let turn = Promise.resolve();
+  // The turn to act (turns.cjs): one action at a time.
+  const turns = createTurns();
   let pending = null;
   let agentControl = true;
   // Saved sign-ins are sent by themselves once filled in, unless the user turned that off.
@@ -324,8 +347,81 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const contents = tab.view.webContents;
     if (tab.asleep) return { id: tab.id, url: tab.asleep.url, title: tab.asleep.title, loading: false, canGoBack: false, canGoForward: false, favicon: null };
     return { id: tab.id, url: contents.getURL(), title: contents.getTitle(), loading: contents.isLoading(),
-      canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), favicon: tab.favicon };
+      canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(), favicon: tab.favicon, ...(tab.stuck ? { stuck: true } : {}) };
   }
+  // 页面不应答: the limits (the smoke test makes them short).
+  const limits = { page: PAGE_MS, load: LOAD_MS, turn: TURN_MS, long: TURN_LONG_MS };
+  // Every call into a page goes through here, so that no page can hold the browser. Electron runs a script in a
+  // page only once its main frame has stopped loading, and waits for that without end: a body that never ends, a
+  // navigation the server never answers, one image that never arrives, a view that was never sent anywhere. And a
+  // page whose own script never gives the thread back never answers at all. So: a view with no address is no page;
+  // a navigation the site has not answered yet (a form being sent, a slow page) is never stopped: the call waits for
+  // the answer within its own time and gives up; a document that has arrived and is still loading past its
+  // allowance (counted from its arrival) is stopped, and what has come is read, but only for an action through
+  // agent(): Dayjob's own looks (looking) and a call with stop: false give up instead; and the call itself has a
+  // limit, past which the tab is marked (stuck) and the caller is told. A tab closed meanwhile ends the wait at once.
+  async function answered(contents, work, { ms = limits.page, stop: given } = {}) {
+    const stop = given ?? (Boolean(acting.getStore()) && !looking.getStore());
+    if (!contents || contents.isDestroyed()) failSilent('the tab is closed.');
+    if (!contents.getURL()) failSilent('the tab has no page yet.');
+    const tab = tabs.find(item => item.view.webContents === contents) || null;
+    const ends = { destroyed: null, stopped: null, poll: null };
+    const gone = new Promise((_resolve, reject) => { ends.destroyed = () => reject(Object.assign(new BrowserError(504, `${SILENT}: the tab was closed.`), { silent: true })); contents.once('destroyed', ends.destroyed); });
+    gone.catch(() => {});
+    if (tab) (tab.waiters ||= new Set()).add(ends.destroyed);
+    const timer = { id: null };
+    const timeout = wait => new Promise(resolve => { timer.id = setTimeout(resolve, Math.max(0, wait), 'late'); });
+    // Sent and not answered yet: the site has the request (what is on its way must not be cut off).
+    const unanswered = () => !contents.isDestroyed() && contents.isLoadingMainFrame() && contents.isWaitingForResponse();
+    try {
+      if (unanswered()) {
+        const came = new Promise(resolve => { const look = () => { if (!unanswered()) resolve(); else ends.poll = setTimeout(look, 200); }; ends.poll = setTimeout(look, 200); });
+        await Promise.race([came, timeout(ms), gone]);
+        clearTimeout(ends.poll);
+        clearTimeout(timer.id);
+        if (contents.isDestroyed() || (tab && !tabs.includes(tab))) failSilent('the tab was closed.');
+        if (unanswered()) failSilent('the site has not answered yet.');
+      }
+      if (contents.isLoadingMainFrame()) {
+        const since = tab?.loadingSince || Date.now();
+        const left = since + limits.load - Date.now();
+        if (left > 0) {
+          const stopped = new Promise(resolve => { ends.stopped = resolve; contents.once('did-stop-loading', resolve); });
+          // (Asked again now and then too: the frame may be done without that event coming to this wait.)
+          const done = new Promise(resolve => { const look = () => { if (contents.isDestroyed() || !contents.isLoadingMainFrame()) resolve(); else ends.poll = setTimeout(look, 200); }; ends.poll = setTimeout(look, 200); });
+          await Promise.race([stopped, done, timeout(stop ? left : Math.min(left, ms)), gone]);
+          clearTimeout(ends.poll);
+          clearTimeout(timer.id);
+        }
+        if (contents.isDestroyed() || (tab && !tabs.includes(tab))) failSilent('the tab was closed.');
+        if (contents.isLoadingMainFrame()) {
+          if (unanswered()) failSilent('the site has not answered yet.');
+          if (!stop) failSilent('it is still loading.');
+          contents.stop();
+          // A tab whose first page never came has no page once stopped.
+          if (!contents.getURL()) failSilent('the tab has no page yet.');
+        }
+      }
+      const outcome = await Promise.race([Promise.resolve().then(work).then(value => ({ value })), timeout(ms), gone]);
+      if (outcome === 'late') {
+        if (tab && !tab.stuck) { tab.stuck = true; broadcast(); }
+        failSilent(`no answer in ${Math.round(ms / 1000)} seconds.`);
+      }
+      if (tab?.stuck) { tab.stuck = false; broadcast(); }
+      return outcome.value;
+    } finally {
+      clearTimeout(timer.id);
+      clearTimeout(ends.poll);
+      tab?.waiters?.delete(ends.destroyed);
+      if (!contents.isDestroyed()) {
+        contents.off('destroyed', ends.destroyed);
+        if (ends.stopped) contents.off('did-stop-loading', ends.stopped);
+      }
+    }
+  }
+  const silent = error => Boolean(error?.silent);
+  // A load stopped (by the user, a new address, or answered's stop) is not a load that failed.
+  const aborted = error => error?.errno === -3 || error?.code === 'ERR_ABORTED' || /ERR_ABORTED|\(-3\)/.test(String(error?.message || ''));
   // way: 'google' for an account made with the site's Google button (用 Google 注册), so the card says so.
   const asked = item => ({ id: item.id, action: item.action, name: item.name, site: item.site, by: item.by, run: item.run, job: item.job, tabId: item.tab.id, minutes: item.minutes, ...(item.way ? { way: item.way } : {}) });
   // approval: the question the page on show is waiting on, else the one that has waited longest; approvals: all of them.
@@ -597,7 +693,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const tab = active;
     if (!bounds || !tab || veiled || tab.view.webContents.isDestroyed()) return null;
     const began = Date.now();
-    const image = await tab.view.webContents.capturePage().catch(() => null);
+    const image = await answered(tab.view.webContents, () => tab.view.webContents.capturePage(), { stop: false }).catch(() => null);
     if (!image || image.isEmpty() || tab !== active || !bounds || veiled) return null;
     const url = `data:image/jpeg;base64,${image.toJPEG(88).toString('base64')}`;
     if (Date.now() - began > STILL_MS) return null;
@@ -828,7 +924,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   let opened = null;
   const googleHost = address => isGoogleHost(address, googleHosts);
   async function inPage(contents, method, args) {
-    try { return await contents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }]); } catch { return null; }
+    try { return await answered(contents, () => contents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }])); } catch { return null; }
   }
   function pressIn(contents, { x, y }) {
     halt();
@@ -987,7 +1083,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     }
   }
   async function inLogin(tab, method, args) {
-    try { return await tab.view.webContents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }]); } catch { return null; }
+    const contents = tab.view.webContents;
+    try { return await answered(contents, () => contents.executeJavaScriptInIsolatedWorld(LOGIN_WORLD, [{ code: loginScript(method, args) }])); } catch { return null; }
   }
   // Dayjob's own look at the page (自动登录) stays out of the way while a form is looked at or filled for someone.
   async function alone(work) {
@@ -1021,7 +1118,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     offer = { ...candidate, at: Date.now() };
     broadcast();
   }
-  async function keepTyped(tab) {
+  async function keepTyped(...args) { return looking.run(true, () => keepTypedNow(...args)); }
+  async function keepTypedNow(tab) {
     if (!vault || tab !== active) return;
     const site = loginSite(tab.view.webContents.getURL());
     if (!site) return;
@@ -1072,7 +1170,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const named = lastUser && lastUser.site === site && Date.now() - lastUser.at < OFFER_MS ? entries.find(entry => entry.username === lastUser.username) : null;
     return named || entries[0] || null;
   }
-  async function checkLogin() {
+  async function checkLogin(...args) { return looking.run(true, () => checkLoginNow(...args)); }
+  async function checkLoginNow() {
     if (!vault || checking || !active || window.isDestroyed()) return;
     checking = true;
     try {
@@ -1205,7 +1304,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     contents.on('did-navigate-in-page', (_event, address, isMainFrame) => { if (isMainFrame) remember(tab, address); });
     // A password typed just before the page goes on (Enter, or a sign-in button) is read while the form is still there.
     // So is a form the user just sent, for 自动收录.
-    contents.on('did-start-navigation', details => { if (details.isMainFrame) notePortal(tab, details.url); if (details.isMainFrame && !details.isSameDocument) { void keepTyped(tab); void lastLook(tab); } });
+    contents.on('did-start-navigation', details => { if (details.isMainFrame) notePortal(tab, details.url); if (details.isMainFrame && !details.isSameDocument) { tab.loadingSince = 0; tab.navigatedAt = Date.now(); void keepTyped(tab); void lastLook(tab); } });
+    // 页面不应答: when the page arrived (one loading longer than its allowance after that may be stopped before it is
+    // read; until the site answers, nothing is), and whether it answers (Chromium says so too).
+    contents.on('did-navigate', () => { tab.loadingSince = Date.now(); if (tab.stuck) { tab.stuck = false; broadcast(); } });
+    contents.on('unresponsive', () => { tab.stuck = true; broadcast(); });
+    contents.on('responsive', () => { tab.stuck = false; broadcast(); });
     contents.on('did-redirect-navigation', details => { if (details.isMainFrame) { if (tab.linkSettling) keepSecrets(details.url); notePortal(tab, details.url); } });
     contents.on('before-input-event', (_event, input) => { if (input.type === 'keyDown' && input.key === 'Enter') void keepTyped(tab); });
     // A loaded page is looked at once for 自动收录 (is it a job, is it an application form), which also starts the
@@ -1230,6 +1334,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (index < 0) return;
     clearTimeout(tab.rest);
     tabs.splice(index, 1);
+    // 页面不应答: a call waiting on this tab's page is told at once (its page may be too busy to close soon).
+    for (const gone of tab.waiters || []) gone();
     unhand(tab);
     recorder?.end(tab.id, 'closed');
     // A question about a page that is gone has its answer.
@@ -1268,16 +1374,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
 
   async function page(tab, method, args = {}) {
     if (CHANGES.has(method)) halt();
+    const contents = tab.view.webContents;
     try {
-      return await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.${method}(${JSON.stringify(args)})` }]);
-    } catch (error) { return fail(502, `The page could not be read: ${error.message}`); }
+      return await answered(contents, () => contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.${method}(${JSON.stringify(args)})` }]));
+    } catch (error) { if (silent(error)) throw error; return fail(502, `The page could not be read: ${error.message}`); }
   }
   // 看页面: a picture of the page with its password, one-time-code and card fields painted over (veil in
   // browser-page.cjs), in the page and in each of its frames; a frame that cannot be veiled means no picture.
   // A frame that checks the visitor is a person gets no script of Dayjob's, and holds no such field.
   async function veiledCapture(tab) {
     return withVeil(tab, async () => {
-      const image = await tab.view.webContents.capturePage();
+      const image = await answered(tab.view.webContents, () => tab.view.webContents.capturePage());
       if (image.isEmpty()) fail(502, 'The page could not be captured. Ask the user to restore the Dayjob window if it is minimized.');
       return image;
     });
@@ -1287,7 +1394,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   async function withVeil(tab, fn) {
     const main = tab.view.webContents.mainFrame;
     const frames = main.framesInSubtree.filter(frame => frame !== main && !frame.detached && !HUMAN_FRAMES.some(([address]) => address.test(frame.url)));
-    const inFrame = (frame, on) => frame.executeJavaScript(`${PAGE_SOURCE}.veil(${JSON.stringify({ on })})`).catch(() => null);
+    const inFrame = (frame, on) => answered(tab.view.webContents, () => frame.executeJavaScript(`${PAGE_SOURCE}.veil(${JSON.stringify({ on })})`)).catch(() => null);
     const unveil = async () => {
       await page(tab, 'veil', { on: false }).catch(() => null);
       await Promise.all(frames.map(frame => inFrame(frame, false)));
@@ -1338,7 +1445,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     const contents = tab.view.webContents;
     const empty = () => !contents.getURL() || contents.getURL() === 'about:blank';
     const written = async () => {
-      try { return await contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: 'Boolean(document.body && document.body.innerText.trim())' }]); } catch { return false; }
+      try { return await answered(contents, () => contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: 'Boolean(document.body && document.body.innerText.trim())' }]), { stop: false }); } catch { return false; }
     };
     const until = Date.now() + newTabMs;
     while (tabs.includes(tab) && Date.now() < until) {
@@ -1350,8 +1457,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   async function settle(tab, wait = 250) {
     await delay(wait);
+    // 页面不应答: not past the page's load allowance either (counted from its arrival, or from when it began while the
+    // site has not answered; see answered). Only the wait ends: nothing is stopped here.
     const until = Date.now() + 15000;
-    while (tabs.includes(tab) && tab.view.webContents.isLoading() && Date.now() < until) await delay(100);
+    const allowance = () => (!tab.view.webContents.isLoadingMainFrame() ? Infinity : (tab.loadingSince || tab.navigatedAt || Infinity) + limits.load);
+    while (tabs.includes(tab) && tab.view.webContents.isLoading() && Date.now() < Math.min(until, allowance())) await delay(100);
     await delay(150);
   }
   // A job page that puts its content up after it has loaded (most do) is read once it has stopped growing.
@@ -1492,13 +1602,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     layout();
     broadcast();
   }
-  // Takes the turn to act; resolves to what gives it back.
-  function take() {
-    let release;
-    const held = turn;
-    turn = new Promise(resolve => { release = resolve; });
-    return held.then(() => release);
-  }
   function fresh(tab) {
     if (tab.readAt !== tab.documents) fail(409, 'The page changed since it was last read. Call dayjob_browser_read again for fresh refs.');
   }
@@ -1534,7 +1637,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     let height = 1;
     if (tab && !tab.asleep && !hidden()) {
       for (let attempt = 0; attempt < 10; attempt += 1) {
-        try { height = await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: 'window.innerHeight' }]); } catch { height = 1; }
+        try { height = await answered(tab.view.webContents, () => tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: 'window.innerHeight' }])); } catch (error) { if (silent(error)) throw error; height = 1; }
         if (height > 0) break;
         await delay(50);
       }
@@ -2032,8 +2135,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   async function inFrame(tab, root, name, method, args) {
     if (CHANGES.has(method)) halt();
     const code = autofillScript(name, method, args);
+    const contents = tab.view.webContents;
     try {
-      return root.frame ? await root.frame.executeJavaScript(code) : await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]);
+      return await answered(contents, () => (root.frame ? root.frame.executeJavaScript(code) : contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }])));
     } catch { return null; }
   }
   async function scanForm(tab, roots, name) {
@@ -2117,7 +2221,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (choice && choice !== 'auto') return resumes.pick({ resumeId: String(choice) });
     const url = tab.view.webContents.getURL();
     let seen = null;
-    try { seen = await tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.extract()` }]); } catch { /* the address alone decides */ }
+    try { seen = await answered(tab.view.webContents, () => tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.extract()` }])); } catch { /* the address alone decides */ }
     return resumes.pick({ url, title: seen?.title || '', description: seen?.description || '' });
   }
   // Attaches that resume's file to the form's resume field, in whichever frame it is. The file goes from Dayjob
@@ -2664,7 +2768,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     for (const each of tabs) if (each.applying?.postingId === postingId) each.applying = null;
   }
   // A tab of an application's run that comes to show another posting's own page is no longer that application's.
-  async function leftPosting(tab) {
+  async function leftPosting(...args) { return looking.run(true, () => leftPostingNow(...args)); }
+  async function leftPostingNow(tab) {
     if (!tab?.applying || !tabs.includes(tab)) return;
     const url = tab.view.webContents.getURL();
     if (!/^https?:/i.test(url)) return;
@@ -2707,7 +2812,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   // What a job page says about the job, kept for the application that may follow in this tab. A page that fills
   // in after it loads is read again, a few times.
-  async function noteJob(tab) {
+  async function noteJob(...args) { return looking.run(true, () => noteJobNow(...args)); }
+  async function noteJobNow(tab) {
     if (!track || !autoTrack || !tabs.includes(tab)) return;
     const contents = tab.view.webContents;
     const url = contents.getURL();
@@ -2716,7 +2822,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (tab.seen.done || tab.seen.tries >= 3) return;
     tab.seen.tries += 1;
     let draft = null;
-    try { draft = await contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.extract()` }]); } catch { /* not readable yet */ }
+    try { draft = await answered(contents, () => contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${PAGE_SOURCE}.extract()` }]), { stop: false }); } catch { /* not readable yet */ }
     if (!tabs.includes(tab) || contents.getURL() !== url) return;
     if (draft?.structured && draft.title && draft.company) { tab.job = draft; tab.seen.done = true; }
     else if (draft?.title && !tab.form && !tab.job) tab.guess = draft;
@@ -2761,7 +2867,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // A page about to be left: what was sent from it is read while it is still there.
   // force: an application's run is about to send (自动收录 off too). What the page said, and where, is kept. A tab of
   // an application's run is looked at whatever the switch says, so that a send the user makes there is heard.
-  async function lastLook(tab, force = false) {
+  async function lastLook(...args) { return looking.run(true, () => lastLookNow(...args)); }
+  async function lastLookNow(tab, force = false) {
     if (!track || !(autoTrack || force || tab.applying) || !tabs.includes(tab)) return;
     try {
       const seen = await look(tab);
@@ -2781,7 +2888,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // Records the application once the page says it went through. Resolves to what was recorded, or null. While a
   // send by Claude, the assistant or the side panel is being followed, the look every few seconds stays out of
   // it (own: the look that follows that send).
-  async function watchApplied(tab = active, own = false) {
+  async function watchApplied(...args) { return looking.run(true, () => watchAppliedNow(...args)); }
+  async function watchAppliedNow(tab = active, own = false) {
     if (!tracks(tab) || watching || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
     const contents = tab.view.webContents;
     const url = contents.getURL();
@@ -2983,8 +3091,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       applyingFrom(tab, context);
       // 工作已不在: the status is told only for a page this open loaded, never one the tab had before.
       const documents = tab.documents;
-      const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
-      if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) {
+      const outcome = await Promise.race([loading.then(() => null, error => error), delay(limits.load).then(() => 'timeout')]);
+      if (outcome instanceof Error && !aborted(outcome)) {
         fail(502, `The page did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || outcome.message}).`);
       }
       await settle(tab);
@@ -3642,6 +3750,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const { width, height } = tab.view.getBounds();
       const amount = Math.round(height * 0.8);
       // Wheel events scroll whatever is under the middle of the page, like a user would.
+      halt();
       tab.view.webContents.sendInputEvent({ type: 'mouseWheel', x: Math.round(width / 2), y: Math.round(height / 2), deltaX: 0, deltaY: direction === 'up' ? amount : -amount });
       await delay(350);
       return { position: await page(tab, 'position'), page: info(tab) };
@@ -3649,6 +3758,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     async navigate({ action }, context) {
       const tab = mine(context);
       const history = tab.view.webContents.navigationHistory;
+      halt();
       if (action === 'back') { if (!history.canGoBack()) fail(409, 'There is no earlier page in this tab.'); history.goBack(); }
       else if (action === 'forward') { if (!history.canGoForward()) fail(409, 'There is no later page in this tab.'); history.goForward(); }
       else tab.view.webContents.reload();
@@ -3968,8 +4078,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       tab.linkSettling = true;
       const loading = tab.view.webContents.loadURL(target);
       engage(tab);
-      const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
-      if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) { tab.linkSettling = false; fail(502, `The page of the reset link did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`); }
+      const outcome = await Promise.race([loading.then(() => null, error => error), delay(limits.load).then(() => 'timeout')]);
+      if (outcome instanceof Error && !aborted(outcome)) { tab.linkSettling = false; fail(502, `The page of the reset link did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`); }
       await settle(tab);
       tab.linkSettling = false;
       const at = tab.view.webContents.getURL();
@@ -4046,8 +4156,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       tab.linkSettling = true;
       if (run) { run.tabs.push(tab); layout(); }
       engage(tab);
-      const outcome = await Promise.race([loading.then(() => null, error => error), delay(30000).then(() => 'timeout')]);
-      if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) {
+      const outcome = await Promise.race([loading.then(() => null, error => error), delay(limits.load).then(() => 'timeout')]);
+      if (outcome instanceof Error && !aborted(outcome)) {
         tab.linkSettling = false;
         closeTab(tab.id);
         if (!own && tabs.includes(asking)) switchTab(asking.id);
@@ -4308,6 +4418,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
           if (context.signal?.aborted) { found.push({ error: 'stopped' }); continue; }
           visits += 1;
           let loading;
+          halt();
           if (worker && tabs.includes(worker)) loading = worker.view.webContents.loadURL(url);
           else {
             // The first page, or the user closed the working tab: another one.
@@ -4317,7 +4428,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             layout();
           }
           const outcome = await Promise.race([loading.then(() => null, error => error), delay(20000).then(() => 'timeout')]);
-          if (outcome instanceof Error && !/ERR_ABORTED/.test(outcome.message)) { found.push({ url, error: 'not-loaded' }); continue; }
+          if (outcome instanceof Error && !aborted(outcome)) { found.push({ url, error: 'not-loaded' }); continue; }
           await settle(worker);
           if (shake) {
             // Where the tab ended up says whether Handshake showed the job or asked to sign in first.
@@ -4417,23 +4528,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // tab of its own (see mine).
   let working = 0;
   async function agent(action, input, context = {}) {
-    // hold: this action's turn. away(wait) gives it back while the action waits for the user, and takes it again.
-    const hold = {
-      release: await take(),
-      async away(wait) {
-        working -= 1;
-        busy = working > 0;
-        broadcast();
-        this.release();
-        try { return await wait; } finally {
-          this.release = await take();
-          working += 1;
-          busy = true;
-          broadcast();
-        }
-      },
-    };
-    const call = { ...context, hold };
+    // hold: this action's turn (turns.cjs). away(wait) gives it back while the action waits for the user, and takes
+    // it again. 页面不应答: the turn has a limit of the action's own time; past it the action is late: the caller is
+    // told, the turn goes on to the next one, and what the late action still tries to do to a page is refused (halt).
+    const allowed = limits.long[action] || limits.turn;
+    const hold = await turns.hold({ allowed, onAway: away => {
+      working += away ? -1 : 1;
+      busy = working > 0;
+      broadcast();
+    } });
+    const call = { ...context, hold, late: hold.late };
     working += 1;
     busy = true;
     try {
@@ -4459,7 +4563,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       broadcast();
       const acted = standing(call);
       if (acted) acted.agentAt = Date.now();
-      const result = await own(() => acting.run(call, () => actions[action](input, call)));
+      const result = await hold.race(() => own(() => acting.run(call, () => actions[action](input, call))));
+      if (result === 'late') failSilent(`the browser did not finish ${action} in ${Math.round(allowed / 1000)} seconds; it was stopped.`);
       if (context.batch) await stopSigns(standing(call));
       // 重设登录, 邮件里的验证链接: the address of the page a link from a mail led to goes back without its secret.
       return withoutGoogle(withoutLink(result));
@@ -4468,7 +4573,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       // application in a tab of its own moves only its own pages.
       if (action !== 'screenshot') for (const tab of context.run?.own ? runOf(call)?.tabs || [] : tabs) tab.shot = null;
       // A chat box put out of sight for a click (see uncover) comes back once the action is over.
-      for (const tab of tabs.filter(item => item.aside)) { tab.aside = false; await page(tab, 'unhide').catch(() => {}); }
+      // (A late action leaves the turn at once: the page is asked, not waited for.)
+      for (const tab of tabs.filter(item => item.aside)) { tab.aside = false; const shown = page(tab, 'unhide').catch(() => {}); if (!hold.late.aborted) await shown; }
       working -= 1;
       busy = working > 0;
       broadcast();
@@ -4535,7 +4641,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   if (chosen) active = chosen;
 
-  return { setBringBack: value => { bringBack = Boolean(value); }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, runPages, runAddress, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
+  return { setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, restRuns, runPages, runAddress, command, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack, setFormRecords,
     // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.
     formRecordTimes: () => Object.fromEntries(Object.entries(recordTimes).map(([kind, list]) => [kind, list.slice()])), flushFormRecords: () => recorder?.flush(),

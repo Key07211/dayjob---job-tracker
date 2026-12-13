@@ -54,6 +54,8 @@ const STOPPED = 'The user stopped the reply, so this was not done.';
 // Dayjob browser ends at its next check, within milliseconds). One that has not come back by then may have taken
 // effect, and the model is told so, never that it was not done.
 const INFLIGHT_MS = 800;
+// 页面不应答: the reason of a try whose last step in the browser met a page that did not answer (Dayjob's words).
+const SILENT_REASON = 'The Dayjob browser did not answer: a page held it past its time.';
 const MAYBE = 'The user stopped the reply while this was running, so it may or may not have taken effect. Look at the page (or whatever it changes) before doing it again.';
 const SETTLE_MS = 5000;
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
@@ -364,7 +366,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // its calls never send (see desktop/browser.cjs), and the engine's quiet watch is held for the helper's own process.
   // A tool's outcome as the model reads it, and as the record keeps it.
   const resultText = outcome => clip(JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
-  const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error,
+  const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error, ...(outcome.silent ? { silent: true } : {}),
     summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
     ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) });
   async function runTool(conversation, name, input, { helper = null } = {}) {
@@ -904,14 +906,17 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       failures.set(key, { tool: tool.name, error: tool.error || '', count: (failures.get(key)?.count || 0) + 1 });
     }
     const failed = [...failures.values()].sort((a, b) => b.count - a.count).slice(0, 6);
-    const reason = outcome === 'submitted' ? '' : forced ? forced.reason : report?.reason || (turn.error && !turn.stopped ? turn.error : '') || report?.problems?.[0]?.what || failed[0]?.error || '';
+    // 页面不应答: the last step in the browser was a page that did not answer (the browser's own word, never the
+    // model's): the try says so in Dayjob's words, and a batch counts it (batch.mjs, silentTries).
+    const silent = outcome !== 'submitted' && !forced && !turn.stopped && Boolean(turn.tools.findLast(tool => tool.tier === 'browser' && tool.name !== 'browser_tabs')?.silent);
+    const reason = outcome === 'submitted' ? '' : forced ? forced.reason : silent ? SILENT_REASON : report?.reason || (turn.error && !turn.stopped ? turn.error : '') || report?.problems?.[0]?.what || failed[0]?.error || '';
     let site = '';
     try { site = new URL(posting?.applyUrl || posting?.jobUrl || '').host; } catch { /* no link */ }
     const key = postingId || '';
     feedback.add({ at: now(), job: run?.job || (posting ? jobName(posting) : ''), site, outcome, resumed: Boolean(run?.resumedNow), stoppedAt: report?.stoppedAt || APPLY_STEPS[reached] || null, reason, problems: report?.problems || [], failures: failed,
       engine: engineId, model: turn.model || turn.steps.at(-1)?.model || null, durationMs: Date.now() - started, steps: turn.steps, again: Boolean(memo.entries?.has(key)), cleared, view: browserView() });
     memo.entries = (memo.entries || new Set()).add(key);
-    if (run) Object.assign(run, { outcome, reason: scrub(reason, 200), forced: null, stoppedAt: outcome === 'submitted' ? null : report?.stoppedAt || APPLY_STEPS[reached] || run.stoppedAt || null });
+    if (run) Object.assign(run, { outcome, reason: scrub(reason, 200), forced: null, silent, stoppedAt: outcome === 'submitted' ? null : report?.stoppedAt || APPLY_STEPS[reached] || run.stoppedAt || null });
     // The bill is beside the point of how the application went: it never takes the outcome with it.
     try { billFor(conversation, turn, { engineId, outcome, posting, site, held, job: run?.job || '' }); } catch (error) { log(`[dayjob] assistant: could not write the token bill: ${error.message}`); }
     return outcome;
@@ -1318,7 +1323,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         return conversation.id;
       },
       // One the user took over (恢复) is no longer the batch's: the batch has put down how its try ended.
-      info: id => { const run = conversations.get(id)?.run; return run?.batch ? { state: run.state, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost, did: run.batch.did || [] } : null; },
+      info: id => { const run = conversations.get(id)?.run; return run?.batch ? { state: run.state, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost, did: run.batch.did || [], silent: Boolean(run.silent) } : null; },
       stop: id => { const conversation = conversations.get(id); if (conversation) stop(conversation); },
       parallel: () => settings().parallel,
       busy: () => runList().filter(item => item.run.state !== 'done').map(item => item.run.postingId),
