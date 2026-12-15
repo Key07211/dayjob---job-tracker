@@ -6,7 +6,7 @@ Dayjob fetches the jobs you want every day and scores each one against your resu
 
 Dayjob is the job-search mode of [Daylight](https://github.com/Key07211/daylight). It is developed as a separate project first and will be merged into Daylight, behind one button that switches between the two, once every feature is finished and verified.
 
-![Animation: Today and its right-click menu, Applications, the built-in browser filling in an application form, then the day / night switch going to night and back](docs/media/demo-en.webp)
+![Animation: from Home to Today and a job; in the side chat the assistant is asked which jobs score highest today; on the browser page it fills in an application form from the application profile; then the day / night switch goes to night and back](docs/media/demo-en.webp)
 
 Day and night each have their own colours: pale blue and warm yellow by day, brown-grey and desk-lamp yellow at night. By default the theme follows the clock (day at 07:00, night at 19:00); you can also click the day / night switch next to the time at the top, or follow the system or keep one theme under Settings.
 
@@ -14,7 +14,7 @@ Day and night each have their own colours: pale blue and warm yellow by day, bro
 | --- | --- |
 | ![Today in the day theme](docs/media/feed-en.webp) | ![Today in the night theme](docs/media/feed-dark-en.webp) |
 
-> The companies, jobs, applications and resume in the animation and screenshots are made-up demo data (`scripts/seed-demo.mjs` makes a set).
+> The companies, jobs, applications and resume in the animation and screenshots are made-up demo data (`scripts/seed-demo.mjs` makes a set). The assistant's replies come from a stand-in model made for the demo, not from Claude, but the tools it calls (looking up jobs, autofill) are Dayjob's own, really run. The screenshots follow GitHub's light or dark mode with the day or night theme, taken at v0.75.0.
 
 ## Features
 
@@ -47,7 +47,10 @@ Day and night each have their own colours: pale blue and warm yellow by day, bro
 | Codes by mail | When a site sends a verification code to your email, the assistant can ask Dayjob to fetch it: through the Gmail connector of Claude Code on this computer, Dayjob reads only that mail among the last 15 minutes and types the code into the page. Off by default; switch it on under Settings → Assistant. The assistant you talk to sees neither the code nor the mail. With it on, when a site refuses a saved sign-in of an account that is there, the assistant can also have the site reset the password. See [Codes by mail](#codes-by-mail) and [Resetting a sign-in the site refuses](#resetting-a-sign-in-the-site-refuses). |
 | 中文 / English | The first launch follows the system's language: 中文 on a Chinese system, English on any other. After that, switch with the EN / 中 button at the top left or under Settings → Language; what you pick is kept. Notifications and the tray menu follow; the AI analysis language is set separately under Resume & AI. |
 
-![Applications: funnel, stages and timeline](docs/media/applications-en.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/applications-dark-en.webp">
+  <img alt="Applications: counts by stage, the list and one application in detail" src="docs/media/applications-en.webp">
+</picture>
 
 ## Download
 
@@ -211,6 +214,11 @@ Nothing is added until you click **Add** or **Follow**; you can also edit a sear
 
 ## Schedules
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/schedules-dark-en.webp">
+  <img alt="Schedules: the daily search, are the jobs still open and the status check, each with its time, switch and run now" src="docs/media/schedules-en.webp">
+</picture>
+
 What Dayjob runs by itself is on the **Schedules** page, at the top of **Searches** (the "Next …" line under the record player leads there too): the daily search, "Are the jobs still open", the status check, and the schedules you add. Each row says what it does, when (the rule in words), when it runs next and how its last run went, with its switch, **Run now** (which turns into Stop while it runs) and Edit.
 
 - **Four kinds of rule only**: every day at a time, some days of the week at a time, every 1 to 24 hours, or once on a day at a time. In this computer's time; on the day the clocks change a daily schedule still runs once. Up to 20 schedules, at most once an hour.
@@ -258,7 +266,10 @@ A fifth kind: at its time Dayjob picks jobs itself and the assistant applies to 
 
 Dayjob opens on **Home**, which puts applications, tracking and goals on one page:
 
-![Home: application statistics, monthly goals, the trend and the funnel](docs/media/home-en.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/home-dark-en.webp">
+  <img alt="Home: application statistics, monthly goals, skills in demand, the trend and the funnel" src="docs/media/home-en.webp">
+</picture>
 
 | Part | What it shows |
 | --- | --- |
@@ -273,6 +284,11 @@ Dayjob opens on **Home**, which puts applications, tracking and goals on one pag
 | Skills in demand | The five skills a resume's postings ask for most, with their shares; click the card for the page below. |
 
 ### Skills in demand
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/skills-dark-en.webp">
+  <img alt="Skills in demand: the skills the postings ask for, per resume, with their share" src="docs/media/skills-en.webp">
+</picture>
 
 The **Skills in demand** card on Home opens a page that counts, for each resume (say a data analyst one and a data scientist one), which skills most of its postings' descriptions ask for, and what share of them. Postings marked not interested, applied or closed count too, each posting once. Skills come in three bands: **Shared by most** (half of the postings or more), **Common**, and **More skills**, folded, under a line you pick (3, 5 or 10%, remembered). A tick says your resume names the skill, and a note says how many postings ask for it only as a plus. Degree, years of experience and work authorization (no visa sponsorship, citizen or green card, security clearance) each have a block of their own. Compare two resumes, switch to a table, or filter by state, time and score; click a skill to list the postings that name it, and one of those to open it beside. The page counts with the word list built into Dayjob, on this computer, with no model; words the scores often list as missing join the list by themselves, and you can add, merge or hide words.
 
@@ -311,7 +327,7 @@ It is a pixel gramophone: still when nothing is happening; its record turns whil
 
 | Day | Night |
 | --- | --- |
-| ![The assistant by day: the full page beside the browser, the form filled in and a card asking before it is sent](docs/media/assistant-en.webp) | ![The assistant at night: the side chat after an application sent under full takeover](docs/media/assistant-dark-en.webp) |
+| ![The assistant by day: an application form on the browser page, and in the side chat the assistant has filled in 6 fields from the application profile and lists the two left for you](docs/media/assistant-en.webp) | ![The assistant at night: the side chat beside Today, after it looked up the jobs and listed the two scoring 70 or more that you have not applied to](docs/media/assistant-dark-en.webp) |
 
 > The replies in these screenshots come from a stand-in model made for the demo, not from Claude; the jobs, the resume and the careers site are made-up demo data.
 
@@ -652,7 +668,10 @@ Changes made through MCP show as "Claude" on the timeline.
 
 **Browser** in the desktop app's sidebar is Dayjob's own browser, separate from Chrome and Edge. It is a page of its own, like Home or Applications: the sidebar's **Browser** key gives it the whole page, and any other key goes back to that page while the browser works on unseen. It never pops up by itself. To read a job and keep notes at the same time, click **Put at the side** at the browser's top right: only then does it stand at the right of the window, with Home, Applications or any other page on the left. **Take back** makes it a page of its own again:
 
-![The browser put at the side: Home on the left, an application form and the assistant panel on the right](docs/media/browser-en.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/browser-dark-en.webp">
+  <img alt="The browser page: a careers site's application form, with the browser assistant panel at the right" src="docs/media/browser-en.webp">
+</picture>
 
 - At the side, drag the divider between the two to change the width (double-click resets it; the left and right arrow keys work too). Putting it at the side is not kept for the next launch: each time Dayjob starts, the browser is a page of its own. × closes all tabs and asks first (**Cancel** keeps them, also after Dayjob restarts, and they load when first shown). A single tab still closes with its own ×. Quitting Dayjob does not ask: the open tabs are kept.
 - Pages are always laid out 1280 pixels wide: in a narrower browser the whole page is shown smaller (at the side of a 1840 x 992 window, about 0.7), so sites do not switch to their phone layout and a notice they put up does not fill the whole browser. This holds on any site, in new tabs, and in the tabs the assistant works in unseen.
