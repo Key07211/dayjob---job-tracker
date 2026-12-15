@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · **English**
 
+[![Release](https://img.shields.io/github/v/release/Key07211/dayjob---job-tracker?label=release)](https://github.com/Key07211/dayjob---job-tracker/releases/latest) [![Downloads](https://img.shields.io/github/downloads/Key07211/dayjob---job-tracker/total)](https://github.com/Key07211/dayjob---job-tracker/releases) [![Build](https://img.shields.io/github/actions/workflow/status/Key07211/dayjob---job-tracker/windows.yml?branch=main&label=build)](https://github.com/Key07211/dayjob---job-tracker/actions/workflows/windows.yml) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4)
+
 Dayjob fetches the jobs you want every day and scores each one against your resume with AI. Once you click "I applied", it keeps tracking the application: it reminds you to follow up, notices a long silence and checks whether the posting has closed. Everything is stored in a SQLite database on your computer.
 
 Dayjob is the job-search mode of [Daylight](https://github.com/Key07211/daylight). It is developed as a separate project first and will be merged into Daylight, behind one button that switches between the two, once every feature is finished and verified.

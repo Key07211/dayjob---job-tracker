@@ -2,6 +2,8 @@
 
 **简体中文** · [English](README.en.md)
 
+[![Release](https://img.shields.io/github/v/release/Key07211/dayjob---job-tracker?label=release)](https://github.com/Key07211/dayjob---job-tracker/releases/latest) [![Downloads](https://img.shields.io/github/downloads/Key07211/dayjob---job-tracker/total)](https://github.com/Key07211/dayjob---job-tracker/releases) [![Build](https://img.shields.io/github/actions/workflow/status/Key07211/dayjob---job-tracker/windows.yml?branch=main&label=build)](https://github.com/Key07211/dayjob---job-tracker/actions/workflows/windows.yml) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4)
+
 每天自动抓取你想要的岗位，按你的简历用 AI 打分；点“我已投递”之后，Dayjob 会接着追踪这份申请：提醒跟进、发现长时间无回音、检查岗位是否已经关闭。所有数据都保存在本机的 SQLite 数据库里。
 
 Dayjob 是 [Daylight](https://github.com/Key07211/daylight) 的求职模式，先作为独立项目开发，功能全部完成并验证后再合并进 Daylight（一个按键在 Daylight 和 Dayjob 之间切换）。
