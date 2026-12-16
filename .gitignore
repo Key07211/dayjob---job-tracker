@@ -12,3 +12,4 @@ data/
 .vite/
 test-results/
 live-check-report.json
+sim/out/
