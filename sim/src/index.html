@@ -10,7 +10,7 @@
 <style>
 /*FONTS*/
 /* Layout: a narrow column of text on top (what Dayjob is, the downloads), then the demo, which is wider than the
-   text and holds the Dayjob window, the module tabs and one line about the step being shown. Everything a click
+   text and holds the module tabs, one line about the step being shown with the page turns, and the Dayjob window. Everything a click
    does happens in place: the page never goes anywhere else. */
 :root {
   --ground: #e6eef6; --panel: #ffffff; --ink: #1f2a37; --muted: #53657a; --line: #c9d7e6; --well: #d8e4f0;
@@ -132,7 +132,6 @@ h1 { margin: 26px 0 10px; font-size: clamp(27px, 4.6vw, 40px); line-height: 1.16
       <button class="ghost" id="full" type="button" hidden></button>
     </div>
     <nav class="modules" id="modules"></nav>
-    <div class="stage" id="stage"><div class="window" id="window"><div class="wait" data-t="loading"></div></div></div>
     <div class="bottom">
       <button class="turn prev" id="prev" type="button">◀ <span data-t="prev"></span></button>
       <div class="say">
@@ -141,6 +140,7 @@ h1 { margin: 26px 0 10px; font-size: clamp(27px, 4.6vw, 40px); line-height: 1.16
       </div>
       <button class="turn next" id="next" type="button"><span data-t="next"></span> ▶</button>
     </div>
+    <div class="stage" id="stage"><div class="window" id="window"><div class="wait" data-t="loading"></div></div></div>
   </div>
 </section>
 
@@ -243,8 +243,9 @@ h1 { margin: 26px 0 10px; font-size: clamp(27px, 4.6vw, 40px); line-height: 1.16
   // The window keeps its 1440 x 900 and is scaled to what the page has room for.
   function fit() {
     const room = $('stage').getBoundingClientRect().width;
-    const tall = (document.fullscreenElement ? window.innerHeight - 190 : Math.max(window.innerHeight - 216, 340));
-    const scale = Math.min(room / W, tall / H, 1);
+    // As tall as the screen leaves room for under the tabs and the caption, and never so small that it cannot be read.
+    const tall = window.innerHeight - 206;
+    const scale = Math.min(room / W, 1, document.fullscreenElement ? tall / H : Math.max(tall / H, 0.6));
     frameBox.style.width = `${Math.floor(W * scale)}px`;
     frameBox.style.height = `${Math.floor(H * scale)}px`;
     if (frame) frame.style.transform = `scale(${scale})`;
