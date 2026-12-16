@@ -321,15 +321,16 @@ export async function createApp(options = {}) {
     // 技能需求: ?resume= one id, 'all', or two ids split by a comma (compare); state, days, minScore.
     // 技能需求, read by the model: whether it is on, what reading the group's unread postings would take, the run.
     if (pathname === '/api/skills/model') return skillsModel(params);
-    if (pathname === '/api/skills' || pathname === '/api/skills/top' || /^\/api\/skills\/[^/]+\/postings$/.test(pathname)) {
+    // A skill's id is its name, and a name can hold a slash (A/B testing, CI/CD, PL/SQL). The path arrives here
+    // already decoded, so the id is everything between /api/skills/ and /postings, slashes included.
+    const skillPostings = pathname.match(/^\/api\/skills\/(.+)\/postings$/);
+    if (pathname === '/api/skills' || pathname === '/api/skills/top' || skillPostings) {
       const filters = { state: params.get('state') || 'all', days: number(params.get('days')) || 0, minScore: number(params.get('minScore')) || 0,
         source: params.get('source') || undefined };
       const resumes = (params.get('resume') || '').split(',').map(item => item.trim()).filter(Boolean).slice(0, 2);
       if (pathname === '/api/skills') return skills.report({ resumes, ...filters });
       if (pathname === '/api/skills/top') return skills.top({ count: 5 });
-      let id;
-      try { id = decodeURIComponent(pathname.split('/')[3]); } catch { throw new HttpError(400, 'Unknown skill.'); }
-      return { postings: skills.postings(id, { resume: resumes[0] || 'all', ...filters }) };
+      return { postings: skills.postings(skillPostings[1], { resume: resumes[0] || 'all', ...filters }) };
     }
     if (pathname === '/api/runs') return repo.listRuns(Math.min(number(params.get('limit')) || 20, 100), params.get('before') || null);
     match = pathname.match(/^\/api\/runs\/([^/]+)$/);

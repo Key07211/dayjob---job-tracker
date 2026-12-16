@@ -4,7 +4,6 @@ import { currentLanguage } from '../i18n.jsx';
 // reads the same messages. The interface shows the ones a user meets in Chinese.
 const EXACT = {
   // 技能需求 (the skills page's word list)
-  'Unknown skill.': '词表里没有这个技能。',
   'Skill name is required.': '请填写技能名称。',
   'Skill name must be 40 characters or fewer.': '技能名称最多 40 个字符。',
   'Other spelling must be 40 characters or fewer.': '每种其他写法最多 40 个字符。',

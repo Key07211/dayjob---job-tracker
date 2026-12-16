@@ -106,13 +106,7 @@
     if (pathname === '/api/notifications') return clone(get['/api/notifications?limit=60']);
     if (/^\/api\/skills\/[^/]+\/postings$/.test(pathname)) {
       const known = Object.keys(get).find(at => at.startsWith(`${pathname}?`));
-      if (known) return clone(get[known]);
-      // A skill whose list was not taken (an id with a slash): every posting of the resume asks for it when its count says so.
-      const id = decodeURIComponent(pathname.split('/')[3]);
-      const group = (get['/api/skills?state=all&days=0&minScore=0']?.groups || []).find(item => item.skills.some(skill => skill.id === id));
-      const skill = group?.skills.find(item => item.id === id);
-      const twin = skill && Object.keys(get).filter(at => /^\/api\/skills\/[^/]+\/postings\?/.test(at)).map(at => get[at].postings).find(list => list.length === skill.count);
-      return { postings: twin ? clone(twin).map(posting => ({ ...posting, preferred: skill.preferredOnly > 0 && posting.preferred })) : [] };
+      return known ? clone(get[known]) : { postings: [] };
     }
     return undefined;
   }

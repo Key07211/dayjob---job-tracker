@@ -386,6 +386,24 @@ test('the skills page reads the postings of a resume, read only', async () => {
   } finally { await app.close(); }
 });
 
+test('a skill whose name holds a slash lists its postings like any other', async () => {
+  const { app, call } = await start();
+  try {
+    const resume = (await call('/api/resumes', { method: 'POST', body: { name: 'cv.txt', mime: 'text/plain', data: Buffer.from(RESUME).toString('base64') } })).body;
+    const text = `${'We turn data into decisions for the whole company and work with product. '.repeat(3)} You will run A/B testing, keep CI/CD green and write PL/SQL and C++.`;
+    await call('/api/postings', { method: 'POST', body: { title: 'Data Scientist', company: 'Acme', jobUrl: 'https://acme.example/jobs/ds', description: text } });
+    const listed = (await call(`/api/skills?resume=${resume.id}`)).body.groups[0].skills.map(item => item.id);
+    // The page asks with the id encoded, slash included: /api/skills/a%2Fb-testing/postings.
+    for (const id of ['a/b-testing', 'ci/cd', 'pl/sql', 'c++']) {
+      assert.ok(listed.includes(id), `${id} is counted`);
+      const answer = await call(`/api/skills/${encodeURIComponent(id)}/postings?resume=${resume.id}`);
+      assert.equal(answer.status, 200, `${id} answers`);
+      assert.deepEqual(answer.body.postings.map(item => item.title), ['Data Scientist'], `${id} lists the posting`);
+    }
+    assert.deepEqual((await call('/api/skills/no-such/skill/postings')).body.postings, [], 'a skill nobody asks for lists nothing');
+  } finally { await app.close(); }
+});
+
 test('the MCP bridge exposes Dayjob to Claude', async () => {
   assert.throws(() => localBaseUrl('https://example.com'), /local HTTP origin/);
   const { app, url } = await start();
