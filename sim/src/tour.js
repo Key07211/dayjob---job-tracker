@@ -34,6 +34,9 @@
     return nodes.find(node => texts.includes(words(node))) || nodes.find(node => texts.some(text => words(node).startsWith(text))) || nodes.find(node => texts.some(text => words(node).includes(text))) || null;
   };
   const key = view => () => document.querySelector(`.pkey[data-view="${view}"]`);
+  // The card (section) under a heading that starts with one of the given texts.
+  const card = (...texts) => () => all('main h2, main h3').find(head => texts.some(text => head.textContent.trim().startsWith(text)))?.closest('section') || null;
+  const block = (...texts) => () => all('main h2, main h3').find(head => texts.some(text => head.textContent.trim().startsWith(text)))?.parentElement || null;
 
   function tools(token) {
     const check = () => { if (token !== turn) throw new Stop(); };
@@ -123,6 +126,23 @@
       { say: ['还缺的两项它列了出来。提交之前，它会先问你。', 'It lists the two things still missing, and asks you before anything is sent.'],
         run: async t => { await t.show(() => all('.asst-turn, .asst-message, .asst-thread > *').pop() || document.querySelector('.asst-compose'), 2600); } },
     ],
+    browser: [
+      { say: ['自己投的时候，点岗位里的“公司申请页”：它在 Dayjob 自带的浏览器里打开。', 'Applying yourself? Click “Company apply page”: it opens in Dayjob’s own browser.'],
+        run: async t => {
+          await t.click(() => byText('.posting-row', 'Data Analyst'), 1000);
+          await t.click(() => byText('.posting-detail button', '公司申请页', 'Company apply page'), 1200);
+          await t.until(() => document.querySelector('.browser-assist'));
+        }, hold: 1800 },
+      { say: ['右边的浏览器助手认得这个岗位。点“自动填写”，它按你的申请资料把表填好。', 'The helper at the right knows this job. Click Autofill: the form is filled in from your application profile.'],
+        run: async t => {
+          await t.click(() => byText('.browser-assist button', '自动填写', 'Autofill'), 400);
+          await t.until(() => /已填写|Filled \d/.test(document.querySelector('.browser-assist')?.innerText || ''), 30000);
+        }, hold: 1200 },
+      { say: ['填了哪些、还剩哪些要你自己来，都列在这里。', 'What was filled in, and what is left for you, is listed here.'],
+        run: async t => { await t.show(() => document.querySelector('.browser-assist'), 2600, 2); } },
+      { say: ['投出去之后，Dayjob 自己把它收进投递追踪。', 'Once it is sent, Dayjob records the application by itself.'],
+        run: async t => { await t.show(() => byText('.browser-assist label', '投出后自动收录', 'Record applications by itself'), 2200, 5); } },
+    ],
     track: [
       { say: ['投过的每一份都在这里：从已投递到 Offer，一眼看清。', 'Every application is here, from applied to offer at a glance.'],
         run: async t => { await t.show(() => document.querySelector('.funnel'), 2400); } },
@@ -134,6 +154,56 @@
         run: async t => { await t.click(key('home'), 1600); await t.show(() => document.querySelector('.goals-panel'), 2400); } },
       { say: ['往下还有每天投了多少、哪个渠道回音多、哪些该跟进了。', 'Further down: applications per day, which sources answer, and what needs a follow-up.'],
         run: async t => { await t.scroll(scroller, 560); await t.wait(1600); await t.scroll(scroller, 560); await t.wait(900); } },
+    ],
+    searches: [
+      { say: ['存几个搜索，Dayjob 每天按它们去 LinkedIn、Indeed 等来源抓岗位。', 'Save a few searches: Dayjob runs them every day on LinkedIn, Indeed and more.'],
+        run: async t => { await t.show(card('保存的搜索', 'Saved searches'), 2600); } },
+      { say: ['想盯的公司，贴上招聘页链接就能关注。', 'Follow a company by pasting the link to its careers page.'],
+        run: async t => { await t.show(card('关注的公司', 'Followed companies'), 2400); } },
+      { say: ['不知道搜什么？让 AI 读你的简历，推荐搜索和公司。', 'Not sure what to search? AI reads your resume and suggests searches and companies.'],
+        run: async t => { await t.show(card('AI 按简历推荐', 'Suggestions from your resumes'), 2400); } },
+      { say: ['每次抓到多少、新增多少，都留着记录。', 'Every run is kept: how many it found and how many were new.'],
+        run: async t => { await t.show(card('最近的抓取', 'Recent searches'), 2400); } },
+    ],
+    schedules: [
+      { say: ['每日抓取、岗位还在不在、申请有没有新进展，都按定时自己跑。', 'The daily fetch, the check that jobs are still open and the status check all run on a schedule.'],
+        run: async t => { await t.show(() => document.querySelector('.schedules-page section, .schedules-page .card-section') || document.querySelector('main section section'), 2800); } },
+      { say: ['也可以自己加一个，比如“定时投递”。', 'Add one of your own, such as scheduled applying.'],
+        run: async t => {
+          await t.click(() => byText('button', '新建定时', 'New schedule'), 1100);
+          await t.click(() => all('button[role=combobox]').find(node => /岗位还在吗|Are the jobs still open/.test(node.textContent)), 700);
+          await t.click(() => byText('[role=option]', '定时投递', 'Scheduled applying'), 1200);
+        } },
+      { say: ['每次投几个、多少分以上才投、要不要先问你，都由你定。', 'How many each time, from what score, and whether it asks you first: all yours to set.'],
+        run: async t => { await t.show(() => document.querySelector('.panel-form'), 2800); await t.click(() => byText('.panel-form button', '取消', 'Cancel'), 600); } },
+    ],
+    resume: [
+      { say: ['上传最多 3 份简历，每个岗位用最对口的那一份来打分。', 'Upload up to three resumes: each job is scored with the one that fits it best.'],
+        run: async t => { await t.show(card('简历（', 'Resumes ('), 2600); } },
+      { say: ['申请资料只填一次，自动填写和助手都用它。', 'Fill in your application profile once: autofill and the assistant both use it.'],
+        run: async t => { await t.click(() => byText('.fold-toggle', '申请资料', 'Application profile'), 1300); await t.show(card('申请资料', 'Application profile'), 2400); } },
+      { say: ['用哪个模型打分、什么时候打，你来选。', 'Which model scores, and when, is your choice.'],
+        run: async t => { await t.click(() => byText('.fold-toggle', '申请资料', 'Application profile'), 700); await t.show(block('AI 打分', 'AI scoring', 'Score with AI'), 1200, 2); await t.show(block('什么时候打分', 'When to score'), 2000, 4); } },
+      { say: ['分数怎么算也能调：六个分项各占多少。', 'The score itself is adjustable: how much each of the six parts counts.'],
+        run: async t => { await t.show(block('评分公式', 'Score formula'), 2800, 4); } },
+    ],
+    skills: [
+      { say: ['把抓到的岗位合起来看：市场上最常要哪些技能。', 'All fetched jobs taken together: the skills the market asks for most.'],
+        run: async t => { await t.show(() => document.querySelector('.skill-band'), 2800); } },
+      { say: ['学历、工作年限、工作许可的要求也统计出来。', 'Degree, years of experience and work authorization are counted too.'],
+        run: async t => { await t.show(() => document.querySelector('.requirement')?.parentElement, 2600); } },
+      { say: ['点一个技能，看是哪些岗位在要它。', 'Click a skill to see which jobs ask for it.'],
+        run: async t => { await t.click(() => byText('.skill-row', 'Airflow'), 2200); } },
+    ],
+    settings: [
+      { say: ['连接 Claude：Claude Code 和 Claude Desktop 可以直接读你的岗位、更新投递。', 'Connect Claude: Claude Code and Claude Desktop can read your jobs and update your applications.'],
+        run: async t => { await t.show(card('连接 Claude', 'Connect Claude'), 2800); } },
+      { say: ['密码箱：登录过的网站下次自动填好，密码只加密存在这台电脑上。', 'The vault: sites you signed in to are filled in next time, and passwords stay encrypted on this computer.'],
+        run: async t => { await t.show(card('密码保管', 'Passwords'), 2800); } },
+      { say: ['白天和夜晚各有一套配色，到点自己换，也可以点这个开关。', 'Day and night each have their own colours: by the clock, or with this switch.'],
+        run: async t => { await t.click(() => document.querySelector('button.daynight'), 3400); } },
+      { say: ['界面是中英双语的，随时可以切换。', 'The interface comes in Chinese and English: switch whenever you like.'],
+        run: async t => { await t.show(() => document.querySelector('.language-toggle'), 2200, 5); } },
     ],
   };
 
@@ -149,10 +219,12 @@
       const steps = STEPS[module.id];
       for (let index = 0; index < steps.length; index += 1) {
         tell({ type: 'step', index, total: steps.length, caption: steps[index].say[LANG] });
+        console.debug(`[sim step] ${index + 1}/${steps.length} ${steps[index].say[LANG]}`);
         await steps[index].run(t);
         await t.wait(steps[index].hold ?? 1500);
       }
       tell({ type: 'done' });
+      console.debug('[sim step] done');
     } catch (failure) {
       if (!(failure instanceof Stop)) { console.error('[sim tour]', failure.message); tell({ type: 'done', failed: failure.message }); }
     } finally {

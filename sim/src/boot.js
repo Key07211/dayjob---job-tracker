@@ -10,7 +10,7 @@
   const tr = (zh, en) => (LANG === 'en' ? en : zh);
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const clone = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
-  const SIM = window.__SIM = { lang: LANG, tr, wait, misses: [], writes: [], speed: 1 };
+  const SIM = window.__SIM = { lang: LANG, tr, wait, misses: [], writes: [], speed: Number(new URLSearchParams(location.search).get('speed')) || 1 };
 
   // ---- Storage: every visit starts from the same state, and nothing of it stays in the visitor's browser. ----
   const store = seed => {
@@ -102,7 +102,16 @@
     if (pathname === '/api/skills/model') return clone(get['/api/skills/model?resume=all']);
     if (pathname === '/api/runs') return clone(get['/api/runs?limit=10']);
     if (pathname === '/api/notifications') return clone(get['/api/notifications?limit=60']);
-    if (/^\/api\/skills\/[^/]+\/postings$/.test(pathname)) return { items: [], total: 0 };
+    if (/^\/api\/skills\/[^/]+\/postings$/.test(pathname)) {
+      const known = Object.keys(get).find(at => at.startsWith(`${pathname}?`));
+      if (known) return clone(get[known]);
+      // A skill whose list was not taken (an id with a slash): every posting of the resume asks for it when its count says so.
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      const group = (get['/api/skills?state=all&days=0&minScore=0']?.groups || []).find(item => item.skills.some(skill => skill.id === id));
+      const skill = group?.skills.find(item => item.id === id);
+      const twin = skill && Object.keys(get).filter(at => /^\/api\/skills\/[^/]+\/postings\?/.test(at)).map(at => get[at].postings).find(list => list.length === skill.count);
+      return { postings: twin ? clone(twin).map(posting => ({ ...posting, preferred: skill.preferredOnly > 0 && posting.preferred })) : [] };
+    }
     return undefined;
   }
 
@@ -368,5 +377,25 @@
     updates: Object.freeze({ getState: async () => clone(B.updates), onState: () => () => {}, check: async () => clone(B.updates), download: never, install: never }),
   });
 
-  if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
+  // Nothing in the simulation leaves the page: a link that would open the system's browser says so instead.
+  const note = document.createElement('div');
+  note.id = 'sim-note';
+  style.textContent += `#sim-note{position:fixed;left:50%;bottom:26px;transform:translate(-50%,12px);z-index:2147483400;background:#1f2a37;color:#fff;font:600 14px/1.4 system-ui,sans-serif;padding:10px 16px;border-radius:999px;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s}
+#sim-note.on{opacity:.96;transform:translate(-50%,0)}`;
+  let noteTimer = 0;
+  const outside = () => {
+    note.textContent = tr('模拟演示里不会打开外部网页。', 'The simulation does not open outside pages.');
+    note.classList.add('on');
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => note.classList.remove('on'), 2200);
+  };
+  window.open = () => { outside(); return null; };
+  document.addEventListener('click', event => {
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    if (!link || !/^(https?:|mailto:)/i.test(link.getAttribute('href'))) return;
+    event.preventDefault();
+    outside();
+  }, true);
+  const mountAll = () => { mount(); document.body.append(note); };
+  if (document.body) mountAll(); else document.addEventListener('DOMContentLoaded', mountAll);
 })();
