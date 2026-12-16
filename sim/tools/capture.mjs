@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 const [lang, base, firstFile, extraFile] = process.argv.slice(2);
-const out = path.join(import.meta.dirname, '..', 'data', `${lang}.json`);
+const out = path.join(import.meta.dirname, '..', 'demo', `${lang}.json`);
 const get = {};
 let bridge = {};
 if (firstFile) {

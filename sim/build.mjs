@@ -1,5 +1,5 @@
 // Builds the simulation: the real frontend (vite build, unchanged) plus the stand-ins of sim/src and the demo data
-// of sim/data, as a folder of static files that any web host can serve. Usage: node sim/build.mjs [out dir]
+// of sim/demo, as a folder of static files that any web host can serve. Usage: node sim/build.mjs [out dir]
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +21,7 @@ for (const file of ['boot.js', 'pages.js', 'chat.js', 'tour.js', 'tour-meta.js']
 const slug = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const withApplyUrl = posting => { if (posting && posting.id && posting.company && !posting.applyUrl) posting.applyUrl = `https://${slug(posting.company)}.example/careers/${slug(posting.title)}`; };
 for (const lang of ['zh', 'en']) {
-  const file = path.join(root, 'sim', 'data', `${lang}.json`);
+  const file = path.join(root, 'sim', 'demo', `${lang}.json`);
   if (!fs.existsSync(file)) continue;
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
   for (const [at, value] of Object.entries(data.get)) {

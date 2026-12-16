@@ -14,7 +14,7 @@ built-in browser and the model that answers the assistant are all stand-ins. The
 | `src/pages.js` | The web pages of the simulated browser (a careers page with a form for each demo job). |
 | `src/chat.js` | What the assistant says, and what happens in the window while it "works". |
 | `src/tour.js`, `src/tour-meta.js` | The guided steps of each module. |
-| `data/zh.json` | The demo data as a running Dayjob answered it (`tools/capture.mjs`). |
+| `demo/zh.json` | The demo data as a running Dayjob answered it (`tools/capture.mjs`). |
 
 Build: `node sim/build.mjs` writes `sim/out/`, a folder of static files for any web host. Open `index.html` there
 through a web server (`python3 -m http.server --directory sim/out`).
