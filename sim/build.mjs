@@ -35,6 +35,11 @@ for (const lang of ['zh', 'en']) {
     .replace(/ crossorigin/g, '')
     .replace('</body>', '<script src="./sim/tour.js"></script></body>'));
 }
-fs.copyFileSync(path.join(root, 'sim', 'src', 'index.html'), path.join(out, 'index.html'));
+// The page around the window uses the app's own fonts, from the files that are there anyway.
+const css = fs.readdirSync(path.join(out, 'assets')).filter(name => name.endsWith('.css')).map(name => fs.readFileSync(path.join(out, 'assets', name), 'utf8')).join('\n');
+const fonts = (css.match(/@font-face\{[^}]*\}/g) || [])
+  .filter(rule => /nunito-latin-wght|lxgw-975-yuan-sc-(500|700)/.test(rule))
+  .map(rule => rule.replace(/url\(\.\//g, 'url(./assets/').replace(/font-display:\w+/, 'font-display:swap'));
+fs.writeFileSync(path.join(out, 'index.html'), fs.readFileSync(path.join(root, 'sim', 'src', 'index.html'), 'utf8').replace('/*FONTS*/', fonts.join('\n')));
 const size = dir => fs.readdirSync(dir, { withFileTypes: true }).reduce((sum, entry) => sum + (entry.isDirectory() ? size(path.join(dir, entry.name)) : fs.statSync(path.join(dir, entry.name)).size), 0);
 console.log(out, `${(size(out) / 1048576).toFixed(1)} MB`);

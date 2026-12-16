@@ -10,7 +10,9 @@
   const tr = (zh, en) => (LANG === 'en' ? en : zh);
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const clone = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
-  const SIM = window.__SIM = { lang: LANG, tr, wait, misses: [], writes: [], speed: Number(new URLSearchParams(location.search).get('speed')) || 1 };
+  // ?speed=3 plays the tour faster and ?theme=dark starts at night: both for checks and pictures.
+  const ask = new URLSearchParams(location.search);
+  const SIM = window.__SIM = { lang: LANG, tr, wait, misses: [], writes: [], speed: Number(ask.get('speed')) || 1 };
 
   // ---- Storage: every visit starts from the same state, and nothing of it stays in the visitor's browser. ----
   const store = seed => {
@@ -21,7 +23,7 @@
   const module = (window.SIM_TOUR?.modules || []).find(item => item.id === location.hash.slice(1)) || null;
   SIM.module = module;
   const stores = {
-    localStorage: store({ 'dayjob-guide': '99', 'dayjob-theme': module?.theme || 'light', 'dayjob-theme-clock': '1', 'dayjob-language': LANG,
+    localStorage: store({ 'dayjob-guide': '99', 'dayjob-theme': ask.get('theme') === 'dark' ? 'dark' : module?.theme || 'light', 'dayjob-theme-clock': '1', 'dayjob-language': LANG,
       'dayjob-groove': JSON.stringify({ opening: false, sound: false, waveStyle: 'beam' }) }),
     sessionStorage: store({ 'dayjob-view': module?.view || 'home', 'dayjob-opened': '1' }),
   };

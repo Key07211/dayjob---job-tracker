@@ -3,47 +3,75 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dayjob 模拟演示</title>
-<meta name="claude:search" content="Dayjob 求职追踪软件的可操作模拟演示。页面里是真实的 Dayjob 界面，接在内置的演示数据上，助手的对话是预先写好的。演示分成几个模块，用上一页和下一页切换，每个模块由指针自动演示，也可以自己点。An interactive product tour and simulation of the Dayjob job tracker.">
+<title>Dayjob · 求职追踪</title>
+<meta name="description" content="Dayjob：每天自动抓岗位、按简历打分、投出后接着追踪的 Windows 求职软件。Dayjob: a Windows job tracker that fetches jobs daily, scores them against your resume and keeps tracking every application.">
+<meta name="claude:search" content="Dayjob 求职追踪软件的说明页：上面是简短的介绍和 Windows 下载地址，下面是可以操作的产品模拟。模拟里是真实的 Dayjob 界面，接在内置的演示数据上，助手的对话是预先写好的；分成九个模块，用上一页和下一页切换，每个模块由指针自动演示，也可以自己点。The Dayjob job tracker's page: a short introduction and Windows downloads on top, an interactive simulation of the product in nine modules underneath.">
 <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
-/* Layout: one screen. A slim bar of modules on top, the Dayjob window scaled to fit in the middle, one line about
-   the current step with the page-turn buttons underneath. */
+/*FONTS*/
+/* Layout: a narrow column of text on top (what Dayjob is, the downloads), then the demo, which is wider than the
+   text and holds the Dayjob window, the module tabs and one line about the step being shown. Everything a click
+   does happens in place: the page never goes anywhere else. */
 :root {
-  --ground: #e6eef6; --panel: #ffffff; --ink: #1f2a37; --muted: #5a6b7d; --line: #c9d7e6;
-  --accent: #34719f; --on-accent: #ffffff; --warm: #f2b63c;
-  --display: "Nunito", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
-  --body: "Nunito", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --ground: #e6eef6; --panel: #ffffff; --ink: #1f2a37; --muted: #53657a; --line: #c9d7e6; --well: #d8e4f0;
+  --accent: #2c5f8a; --on-accent: #ffffff; --warm: #f2b63c; --on-warm: #2a2319;
+  --font: "Nunito Variable", "LXGW 975 Yuan SC", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --ground: #26221e; --panel: #332e29; --ink: #f3ede3; --muted: #b5aa9a; --line: #4a433b; --accent: #f2b63c; --on-accent: #2a2319; --warm: #f2b63c; color-scheme: dark; }
+  :root { --ground: #26221e; --panel: #332e29; --ink: #f3ede3; --muted: #b9ae9e; --line: #4a433b; --well: #1e1b18;
+    --accent: #f2b63c; --on-accent: #2a2319; --warm: #f2b63c; --on-warm: #2a2319; color-scheme: dark; }
 }
-:root[data-theme="dark"] { --ground: #26221e; --panel: #332e29; --ink: #f3ede3; --muted: #b5aa9a; --line: #4a433b; --accent: #f2b63c; --on-accent: #2a2319; --warm: #f2b63c; color-scheme: dark; }
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
-body { background: var(--ground); color: var(--ink); font-family: var(--body); display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 14px; overflow: hidden; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--ground); color: var(--ink); font-family: var(--font); font-size: 16px; line-height: 1.55; -webkit-text-size-adjust: 100%; }
+a { color: var(--accent); text-underline-offset: 3px; }
 button { font: inherit; color: inherit; cursor: pointer; }
-button:focus-visible { outline: 3px solid var(--warm); outline-offset: 2px; }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--warm); outline-offset: 2px; border-radius: 6px; }
 
-.top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-height: 40px; }
-.brand { display: flex; align-items: baseline; gap: 8px; font-family: var(--display); font-weight: 800; font-size: 19px; letter-spacing: -.01em; }
-.brand small { font-weight: 700; font-size: 13px; color: var(--muted); }
-.modules { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
-.modules button { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 6px 14px 6px 8px; font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+/* ---- The text ---- */
+.intro { max-width: 760px; margin: 0 auto; padding: 20px 20px 26px; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -.01em; }
+.brand img { width: 34px; height: 34px; display: block; }
+.lang { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--panel); }
+.lang button { border: 0; background: none; padding: 6px 14px; font-weight: 700; font-size: 13.5px; }
+.lang button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+h1 { margin: 26px 0 10px; font-size: clamp(27px, 4.6vw, 40px); line-height: 1.16; font-weight: 800; letter-spacing: -.015em; text-wrap: balance; }
+.lede { margin: 0; font-size: 17px; color: var(--muted); max-width: 62ch; text-wrap: pretty; }
+.get { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.btn { display: inline-flex; flex-direction: column; gap: 1px; padding: 10px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); text-decoration: none; font-weight: 800; font-size: 16px; line-height: 1.25; }
+.btn small { font-weight: 600; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary small { color: inherit; opacity: .82; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(1.08); }
+.fine { margin: 12px 0 0; font-size: 13.5px; color: var(--muted); }
+.facts { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.facts li { border-top: 2px solid var(--line); padding-top: 9px; font-size: 14px; color: var(--muted); }
+.facts b { display: block; color: var(--ink); font-size: 15px; font-weight: 800; }
+.more { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14.5px; font-weight: 700; }
+@media (max-width: 640px) { .facts { grid-template-columns: 1fr; } }
+
+/* ---- The demo ---- */
+.demo { background: var(--well); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 18px 20px 20px; }
+.demo-in { max-width: 1400px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.demo-head { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; }
+.demo-head h2 { margin: 0; font-size: 21px; font-weight: 800; letter-spacing: -.01em; }
+.demo-head p { margin: 0; font-size: 14px; color: var(--muted); flex: 1 1 320px; }
+.ghost { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 5px 13px; font-weight: 700; font-size: 13px; white-space: nowrap; }
+.modules { display: flex; gap: 6px; flex-wrap: wrap; }
+.modules button { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 5px 13px 5px 6px; font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 7px; }
 .modules button b { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--ground); color: var(--muted); font-variant-numeric: tabular-nums; }
 .modules button[aria-current="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .modules button[aria-current="true"] b { background: var(--on-accent); color: var(--accent); }
-
-.stage { flex: 1; min-height: 0; display: grid; place-items: center; }
+.stage { display: grid; place-items: center; }
 .window { position: relative; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 0 var(--line), 0 18px 44px rgba(20, 40, 70, .22); background: #dfe9f3; }
-.window iframe { position: absolute; left: 0; top: 0; width: 1440px; height: 900px; border: 0; transform-origin: 0 0; }
+.window iframe { position: absolute; left: 0; top: 0; width: 1440px; height: 900px; border: 0; transform-origin: 0 0; transition: opacity .25s; }
 .window.turning iframe { opacity: 0; }
-.window iframe { transition: opacity .25s; }
-
-.bottom { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; min-height: 52px; }
+.window .wait { position: absolute; inset: 0; display: grid; place-items: center; color: #53657a; font-weight: 700; font-size: 15px; }
+.bottom { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; }
 .turn { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 10px 16px; font-weight: 800; font-size: 15px; white-space: nowrap; }
 .turn:disabled { opacity: .4; cursor: default; }
 .turn.next { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -51,103 +79,249 @@ button:focus-visible { outline: 3px solid var(--warm); outline-offset: 2px; }
 @keyframes nudge { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--warm) 55%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .turn.next.ready { animation: none; box-shadow: 0 0 0 4px var(--warm); } .window iframe { transition: none; } }
 .say { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
-.say p { margin: 0; font-family: var(--display); font-weight: 700; font-size: clamp(15px, 1.7vw, 20px); line-height: 1.3; text-wrap: balance; }
-.say .row { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--muted); }
+.say p { margin: 0; min-height: 2.6em; display: grid; place-items: center; font-weight: 700; font-size: clamp(15px, 1.6vw, 19px); line-height: 1.3; text-wrap: balance; }
+.say .row { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--muted); }
 .dots { display: flex; gap: 5px; }
 .dots i { width: 18px; height: 4px; border-radius: 2px; background: var(--line); }
 .dots i.on { background: var(--accent); }
 .link { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 700; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; }
+.demo:fullscreen { padding: 12px 16px; overflow: auto; display: grid; align-content: center; }
 @media (max-width: 640px) {
-  body { padding: 8px 16px 10px; gap: 8px; }
-  .modules { margin-left: 0; }
+  .demo { padding: 14px 12px 16px; }
   .turn { padding: 9px 12px; }
   .turn span { display: none; }
 }
+
+.foot { max-width: 760px; margin: 0 auto; padding: 18px 20px 36px; font-size: 13.5px; color: var(--muted); }
+.foot p { margin: 0 0 6px; }
 </style>
 </head>
 <body>
-<header class="top">
-  <div class="brand">Dayjob <small id="kind">模拟演示</small></div>
-  <nav class="modules" id="modules" aria-label="模块"></nav>
-</header>
-<main class="stage" id="stage"><div class="window" id="window"></div></main>
-<footer class="bottom">
-  <button class="turn prev" id="prev" type="button" aria-label="上一页">◀ <span>上一页</span></button>
-  <div class="say">
-    <p id="caption" aria-live="polite">正在打开 Dayjob…</p>
-    <div class="row"><span class="dots" id="dots"></span><span id="note">演示数据 · 助手的回答是预设的 · 点一下窗口就能自己操作</span><button class="link" id="replay" type="button">重播这一页</button></div>
+<header class="intro">
+  <div class="bar">
+    <div class="brand"><img src="./favicon.svg" alt="">Dayjob</div>
+    <div class="lang" role="group" aria-label="Language">
+      <button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">English</button>
+    </div>
   </div>
-  <button class="turn next" id="next" type="button" aria-label="下一页"><span>下一页</span> ▶</button>
+  <h1 data-t="h1"></h1>
+  <p class="lede" data-t="lede"></p>
+  <div class="get">
+    <a class="btn primary" href="https://github.com/Key07211/dayjob---job-tracker/releases/latest/download/Dayjob-Setup.exe"><span data-t="setup"></span><small>Dayjob-Setup.exe</small></a>
+    <a class="btn" href="https://github.com/Key07211/dayjob---job-tracker/releases/latest/download/Dayjob-Portable.exe"><span data-t="portable"></span><small>Dayjob-Portable.exe</small></a>
+  </div>
+  <p class="fine" data-t="fine"></p>
+  <ul class="facts">
+    <li><b data-t="f1"></b><span data-t="f1d"></span></li>
+    <li><b data-t="f2"></b><span data-t="f2d"></span></li>
+    <li><b data-t="f3"></b><span data-t="f3d"></span></li>
+  </ul>
+  <nav class="more">
+    <a href="#demo" data-t="toDemo"></a>
+    <a id="guide" target="_blank" rel="noopener" data-t="guide"></a>
+    <a href="https://github.com/Key07211/dayjob---job-tracker/releases" target="_blank" rel="noopener" data-t="releases"></a>
+    <a href="https://github.com/Key07211/dayjob---job-tracker" target="_blank" rel="noopener" data-t="source"></a>
+  </nav>
+</header>
+
+<section class="demo" id="demo">
+  <div class="demo-in">
+    <div class="demo-head">
+      <h2 data-t="demo"></h2>
+      <p data-t="demoNote"></p>
+      <button class="ghost" id="full" type="button" hidden></button>
+    </div>
+    <nav class="modules" id="modules"></nav>
+    <div class="stage" id="stage"><div class="window" id="window"><div class="wait" data-t="loading"></div></div></div>
+    <div class="bottom">
+      <button class="turn prev" id="prev" type="button">◀ <span data-t="prev"></span></button>
+      <div class="say">
+        <p id="caption" aria-live="polite"></p>
+        <div class="row"><span class="dots" id="dots"></span><span data-t="hint"></span><button class="link" id="replay" type="button" data-t="replay"></button></div>
+      </div>
+      <button class="turn next" id="next" type="button"><span data-t="next"></span> ▶</button>
+    </div>
+  </div>
+</section>
+
+<footer class="foot">
+  <p data-t="foot1"></p>
+  <p><a id="guide2" target="_blank" rel="noopener" data-t="foot2"></a></p>
 </footer>
+
 <script src="./sim/tour-meta.js"></script>
 <script>
 (() => {
-  const LANG = 0;
+  const TEXT = {
+    zh: {
+      title: 'Dayjob · 求职追踪',
+      h1: '每天抓岗位，按你的简历打分，投出去之后接着追踪。',
+      lede: 'Dayjob 是一个 Windows 桌面软件。它每天自动抓取你要的岗位，用 AI 对照简历打分；助手能在内置浏览器里替你填表、投递；投过的每一份申请都有人盯着：提醒跟进、发现没回音、检查岗位是否关闭。',
+      setup: '下载 Windows 安装版', portable: '免安装版',
+      fine: 'Windows x64 · 中文 / English · 程序还没有签名，第一次打开时点“更多信息 → 仍要运行”。安装版会自己更新。',
+      f1: '数据只在你的电脑上', f1d: '岗位、简历、投递记录和密码都存在本机的数据库里，Dayjob 没有自己的服务器。',
+      f2: '用你自己的 AI', f2d: '本机登录的 Claude Code 或 Codex 就能用，也可以填自己的 API key。',
+      f3: '提交之前先问你', f3d: '助手填好表会停下来等你点头，也可以改成全权接管。',
+      toDemo: '看产品演示 ↓', guide: '完整说明', releases: '全部版本', source: '源码',
+      demo: '产品演示', demoNote: '下面是真的 Dayjob 界面，接在演示数据上，助手的回答是预先写好的。它会自己演示，你也可以直接上手点。',
+      full: '全屏看', exitFull: '退出全屏', loading: '正在打开 Dayjob…', prev: '上一页', next: '下一页',
+      hint: '点一下窗口就能自己操作', replay: '重播这一页', modules: '模块',
+      free: '现在由你操作，随便点。想接着看，点“重播这一页”或者翻页。',
+      foot1: '演示里的公司、岗位、投递记录和简历都是虚构的；没有请求会离开这个页面，也没有东西会被保存。',
+      foot2: '想知道每个功能的细节，看完整说明。',
+      frame: 'Dayjob：',
+    },
+    en: {
+      title: 'Dayjob · Job tracker',
+      h1: 'Jobs fetched daily, scored against your resume, tracked after you apply.',
+      lede: 'Dayjob is a Windows desktop app. It fetches the jobs you want every day and scores each one against your resume with AI. Its assistant fills in and sends applications in a built-in browser, and every application you send is watched: follow-up reminders, long silences, postings that close.',
+      setup: 'Download for Windows', portable: 'Portable version',
+      fine: 'Windows x64 · 中文 / English · The app is not signed yet: on first start click “More info → Run anyway”. The installed version updates itself.',
+      f1: 'Your data stays on your computer', f1d: 'Jobs, resumes, applications and passwords are stored in a local database. Dayjob has no server of its own.',
+      f2: 'Your own AI', f2d: 'Works with the Claude Code or Codex you are signed in to, or with your own API key.',
+      f3: 'It asks before it submits', f3d: 'The assistant fills in the form and waits for your yes. Full takeover is your choice.',
+      toDemo: 'See the demo ↓', guide: 'Full guide', releases: 'All releases', source: 'Source',
+      demo: 'Product demo', demoNote: 'This is the real Dayjob interface on demo data, with assistant replies written beforehand. It plays by itself, and you can click anything.',
+      full: 'Full screen', exitFull: 'Leave full screen', loading: 'Opening Dayjob…', prev: 'Back', next: 'Next',
+      hint: 'Click the window to take over', replay: 'Replay this page', modules: 'Modules',
+      free: 'It is yours now: click anything. To go on watching, replay this page or turn it.',
+      foot1: 'The companies, jobs, applications and resume in the demo are made up. No request leaves this page and nothing is saved.',
+      foot2: 'For every feature in detail, read the full guide.',
+      frame: 'Dayjob: ',
+    },
+  };
+  const GUIDE = { zh: 'https://github.com/Key07211/dayjob---job-tracker/blob/main/docs/guide.md', en: 'https://github.com/Key07211/dayjob---job-tracker/blob/main/docs/guide.en.md' };
   const W = 1440, H = 900;
   const modules = window.SIM_TOUR.modules;
-  const text = { free: '现在由你操作，随便点。想接着看，点“重播这一页”或者翻页。', last: '看完了', next: '下一页', loading: '正在打开 Dayjob…' };
   const $ = id => document.getElementById(id);
   const frameBox = $('window');
+  const section = $('demo');
+  let lang = 'zh';
   let at = 0;
   let frame = null;
+  let seen = false;      // the demo has come into view once: from then on a page turn loads at once
+  let caption = null;    // what the caption shows: { key } for a text of the page, { text } for a step of the tour
 
-  $('modules').append(...modules.map((module, index) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.innerHTML = `<b>${index + 1}</b>`;
-    button.append(module.title[LANG]);
-    button.addEventListener('click', () => go(index));
-    return button;
-  }));
+  // The address: #today, #en-today or #zh-today. Without a language in it, the browser's language decides.
+  const read = () => {
+    const [, said, id] = /^#?(?:(zh|en)(?:-|$))?(.*)$/.exec(location.hash) || [];
+    const index = modules.findIndex(module => module.id === id);
+    return { lang: said || null, index, demo: id === 'demo' };
+  };
+  const write = () => {
+    const hash = `#${lang}-${modules[at].id}`;
+    try { history.replaceState(null, '', hash); } catch { location.hash = hash; }
+  };
 
+  function words() {
+    const text = TEXT[lang];
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.title = text.title;
+    for (const node of document.querySelectorAll('[data-t]')) node.textContent = text[node.dataset.t];
+    for (const button of document.querySelectorAll('.lang button')) button.setAttribute('aria-pressed', String(button.dataset.lang === lang));
+    $('guide').href = $('guide2').href = GUIDE[lang];
+    $('modules').setAttribute('aria-label', text.modules);
+    $('prev').setAttribute('aria-label', text.prev);
+    $('next').setAttribute('aria-label', text.next);
+    $('full').textContent = document.fullscreenElement ? text.exitFull : text.full;
+    $('modules').replaceChildren(...modules.map((module, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.innerHTML = `<b>${index + 1}</b>`;
+      button.append(module.title[lang === 'zh' ? 0 : 1]);
+      button.setAttribute('aria-current', String(index === at));
+      button.addEventListener('click', () => go(index));
+      return button;
+    }));
+    say(caption);
+  }
+  function say(next) {
+    caption = next;
+    $('caption').textContent = !next ? TEXT[lang].loading : next.key ? TEXT[lang][next.key] : next.text;
+  }
+
+  // The window keeps its 1440 x 900 and is scaled to what the page has room for.
   function fit() {
-    const stage = $('stage').getBoundingClientRect();
-    const scale = Math.min(stage.width / W, stage.height / H, 1);
+    const room = $('stage').getBoundingClientRect().width;
+    const tall = (document.fullscreenElement ? window.innerHeight - 190 : Math.max(window.innerHeight - 216, 340));
+    const scale = Math.min(room / W, tall / H, 1);
     frameBox.style.width = `${Math.floor(W * scale)}px`;
     frameBox.style.height = `${Math.floor(H * scale)}px`;
     if (frame) frame.style.transform = `scale(${scale})`;
   }
   new ResizeObserver(fit).observe($('stage'));
+  window.addEventListener('resize', fit);
 
   function dots(total, index) {
     $('dots').replaceChildren(...Array.from({ length: total }, (_, step) => { const dot = document.createElement('i'); if (step <= index) dot.className = 'on'; return dot; }));
   }
-  function show(index) {
-    at = index;
-    [...$('modules').children].forEach((button, order) => button.setAttribute('aria-current', String(order === at)));
-    $('prev').disabled = at === 0;
-    $('next').disabled = at === modules.length - 1;
-    $('next').classList.remove('ready');
-    $('caption').textContent = text.loading;
-    dots(0, -1);
+  function load() {
     frameBox.classList.add('turning');
     const next = document.createElement('iframe');
-    next.title = `Dayjob：${modules[at].title[LANG]}`;
-    next.src = `./app-zh.html#${modules[at].id}`;
+    next.title = TEXT[lang].frame + modules[at].title[lang === 'zh' ? 0 : 1];
+    next.src = `./app-${lang}.html#${modules[at].id}`;
     next.addEventListener('load', () => setTimeout(() => frameBox.classList.remove('turning'), 350));
     frameBox.replaceChildren(next);
     frame = next;
     fit();
   }
-  function go(index) {
-    const to = Math.max(0, Math.min(modules.length - 1, index));
-    if (location.hash.slice(1) !== modules[to].id) { location.hash = modules[to].id; return; }
-    show(to);
+  function show(index) {
+    at = Math.max(0, Math.min(modules.length - 1, index));
+    [...$('modules').children].forEach((button, order) => button.setAttribute('aria-current', String(order === at)));
+    $('prev').disabled = at === 0;
+    $('next').disabled = at === modules.length - 1;
+    $('next').classList.remove('ready');
+    say(null);
+    dots(0, -1);
+    if (seen) load();
   }
-  window.addEventListener('hashchange', () => { const found = modules.findIndex(module => module.id === location.hash.slice(1)); show(found < 0 ? 0 : found); });
+  // A page turn, a module tab, the language: all of it changes what is on this page and leaves the page where it is.
+  function go(index) { show(index); write(); }
+
   window.addEventListener('message', event => {
     const message = event.data;
     if (!message || message.dayjobSim !== true || event.source !== frame?.contentWindow || message.module !== modules[at].id) return;
-    if (message.type === 'step') { $('caption').textContent = message.caption; dots(message.total, message.index); }
+    if (message.type === 'step') { say({ text: message.caption }); dots(message.total, message.index); }
     if (message.type === 'done' && at < modules.length - 1) $('next').classList.add('ready');
-    if (message.type === 'free') { $('caption').textContent = text.free; }
+    if (message.type === 'free') say({ key: 'free' });
   });
   $('prev').addEventListener('click', () => go(at - 1));
   $('next').addEventListener('click', () => go(at + 1));
   $('replay').addEventListener('click', () => show(at));
-  window.addEventListener('keydown', event => { if (event.key === 'ArrowRight') go(at + 1); if (event.key === 'ArrowLeft') go(at - 1); });
-  const first = modules.findIndex(module => module.id === location.hash.slice(1));
-  show(first < 0 ? 0 : first);
+  for (const button of document.querySelectorAll('.lang button')) {
+    button.addEventListener('click', () => { if (button.dataset.lang === lang) return; lang = button.dataset.lang; words(); show(at); write(); });
+  }
+  window.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const box = section.getBoundingClientRect();
+    if (box.bottom < 0 || box.top > window.innerHeight) return;
+    if (event.key === 'ArrowRight') go(at + 1);
+    if (event.key === 'ArrowLeft') go(at - 1);
+  });
+  window.addEventListener('hashchange', () => {
+    const asked = read();
+    if (asked.lang && asked.lang !== lang) { lang = asked.lang; words(); }
+    if (asked.index >= 0) { show(asked.index); section.scrollIntoView(); }
+  });
+  if (document.fullscreenEnabled && section.requestFullscreen) {
+    $('full').hidden = false;
+    $('full').addEventListener('click', () => { if (document.fullscreenElement) void document.exitFullscreen(); else section.requestFullscreen().catch(() => {}); });
+    document.addEventListener('fullscreenchange', () => { $('full').textContent = document.fullscreenElement ? TEXT[lang].exitFull : TEXT[lang].full; fit(); });
+  }
+
+  const asked = read();
+  lang = asked.lang || (/^zh\b/i.test(navigator.language || '') ? 'zh' : 'en');
+  words();
+  show(asked.index < 0 ? 0 : asked.index);
+  // The first module starts playing when the window has come into view, not while it is still below the fold.
+  const watch = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    watch.disconnect();
+    seen = true;
+    load();
+  }, { threshold: 0.3 });
+  watch.observe(frameBox);
+  if (asked.index >= 0 || asked.demo) section.scrollIntoView();
 })();
 </script>
 </body>
