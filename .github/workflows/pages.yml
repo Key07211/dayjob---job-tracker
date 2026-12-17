@@ -1,0 +1,73 @@
+name: Demo page
+
+# Builds the interactive demo (sim/: the real interface on demo data) and publishes it with GitHub Pages at
+# https://key07211.github.io/dayjob---job-tracker/, the page the README's cover picture links to.
+# Pages has to be switched on once by the owner: Settings > Pages > Source: GitHub Actions. Until then the page is
+# still built on every run, and the publish is skipped with a notice instead of failing.
+on:
+  push:
+    branches: [main]
+    paths: ['sim/**', 'src/**', 'public/**', 'index.html', 'vite.config.*', 'package.json', 'package-lock.json', '.github/workflows/pages.yml']
+  pull_request:
+    paths: ['sim/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.pages.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      # Only the interface is built here: no Electron, no Python.
+      - run: npm ci --ignore-scripts
+      - run: node sim/build.mjs _site
+      - name: Is Pages switched on?
+        id: pages
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kind=$(gh api "repos/${{ github.repository }}/pages" --jq .build_type 2>/dev/null || true)
+          if [ "$kind" = "workflow" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The demo page was built but not published: switch GitHub Pages on (Settings > Pages > Source: GitHub Actions), then run this workflow again."
+          fi
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.publish == 'true'
+        with:
+          path: _site
+
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deploy
