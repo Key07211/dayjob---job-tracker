@@ -124,11 +124,21 @@ test('the state: one notice per spell, cleared by an answer or a new sign-in, no
   answer = { loggedIn: true, mark: 'x' };
   await state.check({ refresh: true });
   assert.equal(state.signedOut, false);
+  // Another Claude Code chosen in Settings while it is out: its own first answer is no new sign-in.
+  answer = { loggedIn: true, mark: 'a', source: 'first' };
+  await state.check({ refresh: true });
+  state.failed({ by: 'score' });
+  answer = { loggedIn: true, mark: 'b', source: 'second' };
+  await state.check({ refresh: true });
+  assert.equal(state.signedOut, true, 'another Claude Code');
+  answer = { loggedIn: true, mark: 'c', source: 'second' };
+  await state.check({ refresh: true });
+  assert.equal(state.signedOut, false, 'a new sign-in of that one');
   // Any answer from Claude Code ends a spell.
   state.failed({ by: 'assistant' });
   state.answered();
   assert.equal(state.signedOut, false);
-  assert.equal(notices.length, 3);
+  assert.equal(notices.length, 4);
   assert.equal(signedIn.at(-1).by, 'answer');
 });
 

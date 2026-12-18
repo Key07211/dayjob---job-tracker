@@ -31,15 +31,16 @@ const FRESH = 5 * 60 * 1000;
 const POLL = 4000;
 const WATCH = 5 * 60 * 1000;
 
-// check(): -> { loggedIn: true | false | null, mark } with no model; mark changes when the sign-in does (the status
-// text and the time its credentials were written). Claude Code can say loggedIn while the sign-in it holds has
-// expired, so after a call that failed, a check only clears the state once its mark has changed.
+// check(): -> { loggedIn: true | false | null, mark, source } with no model; mark changes when the sign-in does (the
+// status text and the time its credentials were written), source is the Claude Code that was asked. Claude Code can
+// say loggedIn while the sign-in it holds has expired, so after a call that failed, a check only clears the state once
+// the mark of the same Claude Code has changed (another Claude Code, chosen in Settings, starts a new comparison).
 // notify({ by }): once, when a spell starts. onSignedIn({ by }): when it ends.
 export function createSignInState({ check = async () => ({ loggedIn: null, mark: '' }), notify = () => {}, onSignedIn = () => {}, now = () => Date.now(), log = () => {},
   freshMs = FRESH, pollMs = POLL, watchMs = WATCH } = {}) {
   let out = null; // { since, by, userTriedAt, byCall }
-  let baseline = null; // the check's mark when the spell started
-  let last = null; // { at, loggedIn, mark }
+  let baseline = null; // { source, mark }: the check's answer when the spell started
+  let last = null; // { at, loggedIn, mark, source }
   let checking = null;
   let watch = null; // { startedAt, timer }
   let phase = 'idle'; // 'waiting' (after the press), 'timeout' (5 minutes and still out), 'signed-in' (just now)
@@ -49,7 +50,7 @@ export function createSignInState({ check = async () => ({ loggedIn: null, mark:
     const call = by !== 'check';
     if (!out) {
       out = { since: now(), by, userTriedAt: user ? now() : null, byCall: call };
-      baseline = last && last.loggedIn === true && now() - last.at < 60 * 1000 ? last.mark : null;
+      baseline = last && last.loggedIn === true && now() - last.at < 60 * 1000 ? { source: last.source, mark: last.mark } : null;
       signedInAt = null;
       if (phase === 'signed-in') phase = 'idle';
       if (call && baseline === null) void checkNow({ refresh: true, baselineOnly: true });
@@ -69,12 +70,12 @@ export function createSignInState({ check = async () => ({ loggedIn: null, mark:
     try { onSignedIn({ by }); } catch (error) { log(`[dayjob] after sign-in: ${error.message}`); }
     return true;
   }
-  function apply({ loggedIn, mark }, baselineOnly) {
+  function apply({ loggedIn, mark, source }, baselineOnly) {
     if (loggedIn === false) { if (!baselineOnly) signedOut({ by: 'check' }); return; }
     if (loggedIn !== true || !out) return;
     if (!out.byCall) { if (!baselineOnly) signedIn('check'); return; }
-    if (baseline === null) { baseline = mark; return; }
-    if (!baselineOnly && mark !== baseline) signedIn('check');
+    if (baseline === null || baseline.source !== source) { baseline = { source, mark }; return; }
+    if (!baselineOnly && mark !== baseline.mark) signedIn('check');
   }
   function checkNow({ refresh = false, baselineOnly = false } = {}) {
     if (!refresh && last && now() - last.at < freshMs) return Promise.resolve(last.loggedIn);
@@ -83,7 +84,7 @@ export function createSignInState({ check = async () => ({ loggedIn: null, mark:
       let result;
       try { result = await check(); } catch (error) { log(`[dayjob] claude auth status: ${error.message}`); result = null; }
       const loggedIn = typeof result?.loggedIn === 'boolean' ? result.loggedIn : null;
-      last = { at: now(), loggedIn, mark: String(result?.mark ?? '') };
+      last = { at: now(), loggedIn, mark: String(result?.mark ?? ''), source: String(result?.source ?? '') };
       apply(last, baselineOnly);
       return loggedIn;
     })().finally(() => { checking = null; });

@@ -4908,7 +4908,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         steps.signInShows = await until(async () => (await ui(phase)) === 'ask', 8000);
         steps.signInOneNotice = notices('claude-signed-out') === 1 && notices('error') === errorsBefore || `${notices('claude-signed-out')} / ${notices('error') - errorsBefore}`;
         await ui("document.querySelector('.status-line .icon-button').click(); true");
-        steps.signInStatusLine = await until(() => ui("document.querySelector('.status-line')?.classList.contains('off') && Boolean(document.querySelector('.claude-sign-in-line [data-claude-sign-in]'))"), 8000);
+        steps.signInStatusLine = await until(() => ui("document.querySelector('.status-line')?.classList.contains('off') && Boolean(document.querySelector('.claude-sign-in-line [data-claude-sign-in]'))"), 8000)
+          || JSON.stringify(service.claudeSignIn.view());
         // 稍后: a background run that meets it again does not bring the popup back; the user's own press does.
         await ui("[...document.querySelectorAll('.claude-sign-in-actions .button')].at(-1).click(); true");
         await until(async () => !(await ui(phase)), 3000);

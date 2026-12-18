@@ -93,7 +93,7 @@ export function createClaudeAuth({ getSettings, detect = detectClaude, run = exe
       const folder = read.folder || path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude');
       let written = '';
       try { written = String(stat(path.join(folder, '.credentials.json')).mtimeMs); } catch { /* kept elsewhere, such as the macOS keychain */ }
-      return { loggedIn: read.loggedIn, mark: `${answer.stdout.trim()}\n${written}` };
+      return { loggedIn: read.loggedIn, mark: `${answer.stdout.trim()}\n${written}`, source: result.command };
     },
     async loginPlan() {
       const { result, commands } = await found();
