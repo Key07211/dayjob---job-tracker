@@ -114,9 +114,10 @@ test('Claude Code provider falls back for older CLIs and reports failures', asyn
 
   const failing = fakeSpawn([{ code: 1, stderr: 'Invalid API key · Please run /login' }]);
   const broken = createClaudeCliProvider({ getSettings: settings(), spawn: failing.spawn, detect: async () => ({ available: true, command: 'claude', version: 'x' }) });
-  await assert.rejects(broken.score({ resume: 'r', posting: { title: 'x' } }), /not signed in/);
+  await assert.rejects(broken.score({ resume: 'r', posting: { title: 'x' } }), /signed out/);
   assert.equal((await broken.status()).available, false);
-  assert.equal((await broken.status(true)).available, true);
+  // A check that knows nothing (no `claude auth status` here) does not end it; Claude Code answering does.
+  assert.equal((await broken.status(true)).signedOut, true);
   const missing = createClaudeCliProvider({ getSettings: settings(), detect: async () => ({ available: false }) });
   assert.equal((await missing.status()).available, false);
   await assert.rejects(missing.score({ resume: 'r', posting: { title: 'x' } }), /Claude Code was not found/);

@@ -52,5 +52,6 @@ npm run desktop:preview   # 桌面版：构建界面并用 Electron 打开
 ## 更多
 
 - **[完整说明](docs/guide.md)**：每个功能的细节，包括 [第一次使用](docs/guide.md#第一次使用)、[AI 打分](docs/guide.md#ai-打分)、[助手](docs/guide.md#助手)、[定时](docs/guide.md#定时)、[内置浏览器](docs/guide.md#内置浏览器)、[数据保存在哪里](docs/guide.md#数据保存在哪里)、[测试](docs/guide.md#测试)和[发布新版本](docs/guide.md#发布新版本)。
+- **不能打分了？** 多半是 Claude Code 的登录过期了：Dayjob 会弹出“Claude Code 登录已过期”，点 **去终端登录** 重新登录即可，见[第一次使用](docs/guide.md#第一次使用)。
 - Dayjob 是 [Daylight](https://github.com/Key07211/daylight) 的求职模式，先作为独立项目开发，功能全部完成并验证后再合并进 Daylight。
 - 抓取逻辑参考了 [JobSpy](https://github.com/speedyapply/JobSpy)（MIT）。安装包里带的 Python、JobSpy 和它用到的包，各自的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

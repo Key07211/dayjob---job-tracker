@@ -1297,3 +1297,21 @@ button.skill-row:hover { background: var(--soft); }
 .fold-body { display: flex; flex-direction: column; gap: 12px; }
 .fold-body.unfold { animation: form-in 390ms cubic-bezier(.2, .8, .2, 1) both; transform-origin: top; }
 @media (prefers-reduced-motion: reduce) { .fold-body.unfold { animation: none; } }
+
+/* Claude Code 登录过期 (ClaudeSignIn.jsx): a card at the top of the window, above the pages, until it is answered. */
+.claude-sign-in {
+  position: fixed; top: calc(var(--titlebar) + 16px); left: 50%; transform: translateX(-50%); z-index: 40; width: min(460px, calc(100vw - 32px));
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--float-shadow); padding: 16px 18px;
+  display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; line-height: 1.55; animation: fade-in .2s ease-out;
+}
+.claude-sign-in h2 { display: flex; gap: 8px; align-items: flex-start; font-size: 15px; line-height: 1.4; }
+.claude-sign-in h2 svg { flex: none; margin-top: 2px; color: var(--orange); }
+.claude-sign-in p { color: var(--muted); }
+.claude-sign-in-wait { display: flex; gap: 8px; align-items: center; }
+.claude-sign-in-done { display: flex; gap: 8px; align-items: center; color: var(--green) !important; font-weight: 600; }
+.claude-sign-in-copy { display: flex; gap: 6px; align-items: center; background: var(--surface); border-radius: 8px; padding: 6px 8px; }
+.claude-sign-in-copy code { flex: 1; overflow-x: auto; white-space: nowrap; font-size: 12.5px; }
+.claude-sign-in-error { color: var(--red, #C0392B) !important; }
+.claude-sign-in-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.claude-sign-in-line { margin: -4px 0 12px; }
+.notification-action { margin: 0 14px 8px 42px; }
