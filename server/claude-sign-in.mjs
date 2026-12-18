@@ -30,15 +30,20 @@ export function readAuthStatus(stdout) {
 const FRESH = 5 * 60 * 1000;
 const POLL = 4000;
 const WATCH = 5 * 60 * 1000;
+const RETRY = 30 * 60 * 1000;
 
 // check(): -> { loggedIn: true | false | null, mark, source } with no model; mark changes when the sign-in does (the
 // status text and the time its credentials were written), source is the Claude Code that was asked. Claude Code can
 // say loggedIn while the sign-in it holds has expired, so after a call that failed, a check only clears the state once
-// the mark of the same Claude Code has changed (another Claude Code, chosen in Settings, starts a new comparison).
+// the mark of the same Claude Code has changed (another Claude Code, chosen in Settings, starts a new comparison), or
+// once it said loggedIn false in the spell and now says true (the user's computer on 12-18 said false while out).
+// When the check cannot show it (an old Claude Code, a mark that never changes), a real call is let through: the
+// user's own press at once, a background run once the last failed call is 30 minutes old (mayTry).
 // notify({ by }): once, when a spell starts. onSignedIn({ by }): when it ends.
 export function createSignInState({ check = async () => ({ loggedIn: null, mark: '' }), notify = () => {}, onSignedIn = () => {}, now = () => Date.now(), log = () => {},
-  freshMs = FRESH, pollMs = POLL, watchMs = WATCH } = {}) {
-  let out = null; // { since, by, userTriedAt, byCall }
+  freshMs = FRESH, pollMs = POLL, watchMs = WATCH, retryMs = RETRY } = {}) {
+  let out = null; // { since, by, userTriedAt, byCall, saidFalse: the Claude Code whose check said loggedIn false }
+  let failedAt = 0; // the last call that failed signed out
   let baseline = null; // { source, mark }: the check's answer when the spell started
   let last = null; // { at, loggedIn, mark, source }
   let checking = null;
@@ -48,8 +53,9 @@ export function createSignInState({ check = async () => ({ loggedIn: null, mark:
 
   function signedOut({ by = 'score', user = false } = {}) {
     const call = by !== 'check';
+    if (call) failedAt = now();
     if (!out) {
-      out = { since: now(), by, userTriedAt: user ? now() : null, byCall: call };
+      out = { since: now(), by, userTriedAt: user ? now() : null, byCall: call, saidFalse: null };
       baseline = last && last.loggedIn === true && now() - last.at < 60 * 1000 ? { source: last.source, mark: last.mark } : null;
       signedInAt = null;
       if (phase === 'signed-in') phase = 'idle';
@@ -71,9 +77,14 @@ export function createSignInState({ check = async () => ({ loggedIn: null, mark:
     return true;
   }
   function apply({ loggedIn, mark, source }, baselineOnly) {
-    if (loggedIn === false) { if (!baselineOnly) signedOut({ by: 'check' }); return; }
+    if (loggedIn === false) {
+      if (!baselineOnly) signedOut({ by: 'check' });
+      if (out) out.saidFalse = source;
+      return;
+    }
     if (loggedIn !== true || !out) return;
-    if (!out.byCall) { if (!baselineOnly) signedIn('check'); return; }
+    // From "not logged in" to "logged in", by the same Claude Code: a new sign-in, whatever the mark.
+    if (!out.byCall || out.saidFalse === source) { if (!baselineOnly) signedIn('check'); return; }
     if (baseline === null || baseline.source !== source) { baseline = { source, mark }; return; }
     if (!baselineOnly && mark !== baseline.mark) signedIn('check');
   }
@@ -122,6 +133,14 @@ export function createSignInState({ check = async () => ({ loggedIn: null, mark:
     answered: () => signedIn('answer'),
     // The user tried while it is signed out (a press that was refused before any call): the popup comes back.
     tried() { if (out) out.userTriedAt = now(); },
+    // Whether a call may go to Claude Code while it is out: never while its own check says loggedIn false; the user's
+    // own press at once; anything else once the last failed call is retryMs old. A call that answers ends the spell,
+    // one that fails stops its batch again (the same spell: no new notice).
+    mayTry({ user = false } = {}) {
+      if (!out) return true;
+      if (last?.loggedIn === false) return false;
+      return user || now() - failedAt >= retryMs;
+    },
     // Whether Claude Code is signed in, by its own words (no model). refresh: ask now, not from the last answer.
     // Without refresh, an old answer starts a new check and the old one is given back at once.
     check({ refresh = false } = {}) {

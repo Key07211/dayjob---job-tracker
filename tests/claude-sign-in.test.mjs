@@ -142,6 +142,45 @@ test('the state: one notice per spell, cleared by an answer or a new sign-in, no
   assert.equal(signedIn.at(-1).by, 'answer');
 });
 
+test('the PC on 12-18: calls fail, auth status says not logged in, then logged in: over, whatever the mark', async () => {
+  let answer = { loggedIn: true, mark: 'm', source: 'claude' };
+  const signedIn = [];
+  const state = createSignInState({ check: async () => answer, onSignedIn: event => signedIn.push(event) });
+  await state.check({ refresh: true });
+  state.failed({ by: 'score' });
+  answer = { loggedIn: false, mark: 'm', source: 'claude' };
+  await state.check({ refresh: true });
+  assert.equal(state.signedOut, true);
+  assert.equal(state.mayTry({ user: true }), false, 'no call while Claude Code says it is signed out');
+  answer = { loggedIn: true, mark: 'm', source: 'claude' };
+  await state.check({ refresh: true });
+  assert.equal(state.signedOut, false, 'false to true is a new sign-in');
+  assert.deepEqual(signedIn, [{ by: 'check' }]);
+  // The call fails first and the check lands after it, saying false: the same.
+  state.failed({ by: 'score' });
+  answer = { loggedIn: false, mark: 'm', source: 'claude' };
+  await state.check({ refresh: true });
+  answer = { loggedIn: true, mark: 'm', source: 'claude' };
+  state.watch();
+  await state.check({ refresh: true });
+  assert.equal(state.signedOut, false);
+  assert.equal(state.view().phase, 'signed-in');
+});
+
+test('when the check cannot show it, a call goes through: the user\'s press at once, a background run after 30 minutes', () => {
+  let time = 1000;
+  const state = createSignInState({ now: () => time });
+  state.failed({ by: 'score' });
+  assert.equal(state.mayTry(), false, 'not at once in the background');
+  assert.equal(state.mayTry({ user: true }), true, 'the user\'s own press');
+  time += 29 * 60 * 1000;
+  assert.equal(state.mayTry(), false);
+  time += 60 * 1000;
+  assert.equal(state.mayTry(), true, '30 minutes after the last failed call');
+  state.failed({ by: 'score' });
+  assert.equal(state.mayTry(), false, 'a failed try waits again');
+});
+
 test('after the press the state waits for the sign-in, and says when five minutes pass without one', async () => {
   let answer = { loggedIn: true, mark: 'old' };
   const state = createSignInState({ check: async () => answer, pollMs: 5, watchMs: 40 });
@@ -189,6 +228,32 @@ test('a batch of 38 against a signed-out Claude Code tries one, and ends with th
   assert.equal(calls.length, 1);
 });
 
+test('a mark that never changes: the user\'s press and a run 30 minutes later each make one call, and an answer ends it', async () => {
+  const { repo } = memoryRepo();
+  const ids = [];
+  for (let index = 1; index <= 5; index += 1) ids.push(repo.upsertPosting(posting({ site: 'linkedin', externalId: String(index), title: `Job ${index}`, company: 'Acme', jobUrl: `https://www.linkedin.com/jobs/view/${index}` })).id);
+  repo.addResume({ name: 'r', mime: 'text/plain', size: 1, text: 'resume' });
+  let out = true;
+  let time = Date.parse('2026-12-18T05:00:00Z');
+  const { spawn, calls } = fakeSpawn(() => (out ? signedOutReply() : scoreReply()));
+  const notices = [];
+  // An old Claude Code: its check never knows (null).
+  const signIn = createSignInState({ now: () => time, notify: event => notices.push(event), check: async () => ({ loggedIn: null, mark: '' }) });
+  const scorer = createScorer({ repo, log: () => {}, signIn, providers: ({ getSettings }) => ({ 'claude-cli': createClaudeCliProvider({ getSettings, spawn, detect: found, signIn }) }) });
+  await scorer.scoreBatch(ids, { limit: 5 });
+  assert.equal(calls.length, 1);
+  assert.equal((await scorer.scoreBatch(ids, { limit: 5 })).signedOut, true);
+  assert.equal(calls.length, 1, 'a background run right after: no call');
+  assert.equal((await scorer.scoreBatch(ids, { limit: 5, user: true })).signedOut, true);
+  assert.equal(calls.length, 2, 'the user\'s press: one call, which fails');
+  assert.equal(notices.length, 1, 'still the same spell');
+  time += 31 * 60 * 1000;
+  out = false;
+  const back = await scorer.scoreBatch(ids, { limit: 5 });
+  assert.equal(back.scored, 5, 'half an hour later the run goes through, the first call answers and the rest follow');
+  assert.equal(signIn.signedOut, false);
+});
+
 test('the app: status says signed out, one notification, and the left postings are scored after the sign-in', async () => {
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-'));
   let out = true;
@@ -199,6 +264,7 @@ test('the app: status says signed out, one notification, and the left postings a
     detectJobspy: async () => ({ available: false }),
     claudeAuth: { status: async () => auth, loginPlan: async () => ({ command: 'claude', args: ['auth', 'login'], typeLogin: false }) },
     providers: ({ getSettings, signIn }) => ({ 'claude-cli': createClaudeCliProvider({ getSettings, spawn, detect: found, signIn }) }) });
+  const url = await app.listen(0);
   try {
     const { repo } = app;
     repo.addResume({ name: 'r', mime: 'text/plain', size: 1, text: 'resume' });
@@ -219,13 +285,24 @@ test('the app: status says signed out, one notification, and the left postings a
     assert.equal(app.claudeSignIn.view().signedOut, false);
     for (let index = 0; index < 50 && repo.unscoredPostingIds(10).length; index += 1) await wait(20);
     assert.equal(repo.unscoredPostingIds(10).length, 0, 'the postings left are scored');
+    // 重新检测 when the check knows nothing new: one posting goes to a real call as the user's press.
+    out = true;
+    repo.upsertPosting(posting({ site: 'linkedin', externalId: '9', title: 'Job 9', company: 'Acme', jobUrl: 'https://www.linkedin.com/jobs/view/9' }));
+    await app.scorer.scoreBatch();
+    assert.equal(app.claudeSignIn.view().signedOut, true);
+    const before = calls.length;
+    out = false;
+    const { csrfToken } = await (await fetch(`${url}/api/bootstrap`)).json();
+    const checked = await (await fetch(`${url}/api/claude/check`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dayjob-token': csrfToken }, body: '{}' })).json();
+    assert.equal(calls.length, before + 1);
+    assert.equal(checked.signedOut, false);
   } finally {
     await app.close();
     fs.rmSync(distDir, { recursive: true, force: true });
   }
 });
 
-test('the terminal is built from the found path: spaces, a .cmd shim, unsafe characters, no auth login', () => {
+test('the terminal is built from the found path: spaces, a .cmd shim, unsafe characters, no auth login', async () => {
   const file = 'C:\\Users\\Some One\\AppData\\Roaming\\Dayjob\\claude-sign-in.cmd';
   const exe = windowsLaunch({ command: 'C:\\Users\\Some One\\.local\\bin\\claude.exe', args: ['auth', 'login'], file });
   assert.match(exe.script, /^"C:\\Users\\Some One\\\.local\\bin\\claude\.exe" auth login\r$/m);
@@ -243,16 +320,22 @@ test('the terminal is built from the found path: spaces, a .cmd shim, unsafe cha
   assert.match(typed.script, /^"claude\.exe"\r$/m);
   // A refused path, and any other system: nothing is started, the command is there to copy.
   let spawned = 0;
-  const refused = launchSignIn({ command: 'C:\\R&D\\claude.exe', args: ['auth', 'login'] }, { platform: 'win32', file, spawn: () => { spawned += 1; }, write: () => {} });
+  const refused = await launchSignIn({ command: 'C:\\R&D\\claude.exe', args: ['auth', 'login'] }, { platform: 'win32', file, spawn: () => { spawned += 1; }, write: () => {} });
   assert.deepEqual(refused, { launched: false, refused: true, copy: 'C:\\R&D\\claude.exe auth login' });
-  assert.deepEqual(launchSignIn({ command: '/home/u/.local/bin/claude', args: ['auth', 'login'] }, { platform: 'linux', spawn: () => { spawned += 1; } }), { launched: false, copy: '/home/u/.local/bin/claude auth login' });
+  assert.deepEqual(await launchSignIn({ command: '/home/u/.local/bin/claude', args: ['auth', 'login'] }, { platform: 'linux', spawn: () => { spawned += 1; } }), { launched: false, copy: '/home/u/.local/bin/claude auth login' });
   assert.equal(spawned, 0);
   assert.equal(commandText({ command: 'C:\\Users\\Some One\\claude.exe', args: ['auth', 'login'] }, 'win32'), '"C:\\Users\\Some One\\claude.exe" auth login');
   let given = null;
   const written = {};
-  const launched = launchSignIn({ command: 'C:\\Users\\Some One\\claude.exe', args: ['auth', 'login'] }, { platform: 'win32', file,
-    write: (name, text) => { written[name] = text; }, spawn: (command, args, options) => { given = { command, args, options }; return { on() {}, unref() {} }; } });
+  const child = () => { const made = new EventEmitter(); made.unref = () => {}; return made; };
+  const launched = await launchSignIn({ command: 'C:\\Users\\Some One\\claude.exe', args: ['auth', 'login'] }, { platform: 'win32', file,
+    write: (name, text) => { written[name] = text; }, spawn: (command, args, options) => { given = { command, args, options }; const made = child(); setImmediate(() => made.emit('spawn')); return made; } });
   assert.equal(launched.launched, true);
+  assert.match(written[file], /^@echo off\r\nchcp 65001 >nul\r\n/, 'a UTF-8 file read as UTF-8');
+  // cmd.exe that could not start: not launched, the command to copy.
+  const broken = await launchSignIn({ command: 'C:\\Users\\Some One\\claude.exe', args: ['auth', 'login'] }, { platform: 'win32', file, write: () => {},
+    spawn: () => { const made = child(); setImmediate(() => made.emit('error', new Error('ENOENT'))); return made; } });
+  assert.deepEqual(broken, { launched: false, failed: true, copy: '"C:\\Users\\Some One\\claude.exe" auth login' });
   assert.ok(written[file].includes('auth login'));
   assert.equal(given.options.windowsVerbatimArguments, true);
   assert.equal(given.options.detached, true);
@@ -260,12 +343,13 @@ test('the terminal is built from the found path: spaces, a .cmd shim, unsafe cha
 
 // The real launcher on Windows: a stand-in claude.cmd in a folder with a space writes the arguments it got.
 test('on Windows the terminal really runs claude auth login', { skip: process.platform !== 'win32' }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob sign in '));
+  // A folder with a space and a Chinese name, as a user name can be.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob 登录 '));
   try {
     const claude = path.join(dir, 'claude.cmd');
     const said = path.join(dir, 'said.txt');
     fs.writeFileSync(claude, '@echo off\r\necho %*> "%~dp0said.txt"\r\n');
-    const result = launchSignIn({ command: claude, args: ['auth', 'login'] }, { platform: 'win32', file: path.join(dir, 'claude-sign-in.cmd'), stay: false });
+    const result = await launchSignIn({ command: claude, args: ['auth', 'login'] }, { platform: 'win32', file: path.join(dir, 'claude-sign-in.cmd'), stay: false });
     assert.equal(result.launched, true);
     for (let index = 0; index < 150 && !fs.existsSync(said); index += 1) await wait(200);
     assert.equal(fs.readFileSync(said, 'utf8').trim(), 'auth login');

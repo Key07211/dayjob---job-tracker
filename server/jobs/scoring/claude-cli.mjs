@@ -67,11 +67,12 @@ export function parseCliOutput(stdout) {
 // Claude Code 登录过期: asked of Claude Code itself, with no model. `auth --help` says once per Claude Code whether it
 // has `auth status` and `auth login` (an old one has neither, and is never asked a command it would take for a prompt).
 // status() -> { loggedIn: true | false | null, mark }; loginPlan() -> { command, args, typeLogin } or null.
-export function createClaudeAuth({ getSettings, detect = detectClaude, run = execFile, stat = fs.statSync, env = process.env } = {}) {
+// What `auth --help` said is read again after 30 minutes (Claude Code updates itself) and on 重新检测 (forget).
+export function createClaudeAuth({ getSettings, detect = detectClaude, run = execFile, stat = fs.statSync, env = process.env, now = () => Date.now() } = {}) {
   let cached = null;
   async function found() {
     const configured = getSettings().ai.claudeCommand || '';
-    if (!cached || cached.configured !== configured) {
+    if (!cached || cached.configured !== configured || now() - cached.at > 30 * 60 * 1000) {
       const result = await detect(configured);
       let commands = { status: false, login: false };
       if (result.available) {
@@ -79,7 +80,7 @@ export function createClaudeAuth({ getSettings, detect = detectClaude, run = exe
         const said = `${help.stdout}\n${help.stderr}`;
         if (help.ok && /Manage authentication|auth \[options\]/i.test(said)) commands = { status: /^\s*status\b/m.test(said), login: /^\s*login\b/m.test(said) };
       }
-      cached = { configured, result, commands };
+      cached = { configured, result, commands, at: now() };
     }
     return cached;
   }

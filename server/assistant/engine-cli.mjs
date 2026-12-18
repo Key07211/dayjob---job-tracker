@@ -16,7 +16,8 @@ const STALE_MS = 24 * 60 * 60 * 1000;
 // How long the probe waits for the user's servers to connect, and how often it asks again while some still are.
 const PROBE_MS = 25000;
 const PROBE_AGAIN_MS = 1500;
-// A sign-in that has expired (claude-sign-in.mjs), or an API key Claude Code was given that is refused.
+// A sign-in that has expired (claude-sign-in.mjs), or an API key Claude Code was given that is refused. Tested on the
+// line Claude Code ended with, not on all it wrote (the user's own MCP servers write there too).
 const SIGNED_OUT = { test: text => isSignedOut(text) || /invalid api key/i.test(String(text ?? '')) };
 // Claude Code compacts a conversation by itself when it nears its auto-compact window. Dayjob's assistant runs with
 // a 200,000-token window (Claude Code then compacts at about 167,000), the same line the Claude API engine keeps:
@@ -177,7 +178,7 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       const said = session.stderr.trim().split('\n').pop() || '';
       fail(session.strictMcp && /strict-mcp-config/i.test(session.stderr) ? Object.assign(new AssistantError('strict-mcp', said), { retryLoose: true })
         : /unknown option|unexpected argument/i.test(session.stderr) ? new AssistantError('old-cli', 'This Claude Code is too old for the assistant. Update Claude Code and try again.')
-          : SIGNED_OUT.test(session.stderr) ? new AssistantError('signed-out', SIGNED_OUT_SENTENCE)
+          : SIGNED_OUT.test(said) || /not logged in|invalid api key/i.test(session.stderr) ? new AssistantError('signed-out', SIGNED_OUT_SENTENCE)
             : new AssistantError('cli-exit', `Claude Code stopped (${code ?? 'no code'})${said ? `: ${said}` : ''}`.slice(0, 400)));
     });
     return session;

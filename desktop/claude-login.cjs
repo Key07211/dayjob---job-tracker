@@ -22,7 +22,8 @@ function commandText({ command, args = [] }, platform = process.platform) {
 function windowsLaunch({ command, args = [], typeLogin = false, file, stay = true }) {
   if (!command || !file || UNSAFE.test(command) || UNSAFE.test(file)) return { refused: true };
   const line = `${needsCall(command) ? 'call ' : ''}"${command}"${args.length ? ` ${args.join(' ')}` : ''}`;
-  const script = ['@echo off', 'title Claude Code',
+  // The file is UTF-8 and cmd.exe reads it in the console's code page: 65001 first, for a user name in Chinese.
+  const script = ['@echo off', 'chcp 65001 >nul', 'title Claude Code',
     typeLogin ? 'echo Type /login and press Enter, then finish signing in in the browser.' : 'echo Finish signing in to Claude Code in the browser that opens.',
     'echo Dayjob sees the new sign-in by itself. You can close this window afterwards.', 'echo.', line, ''].join('\r\n');
   // /s takes off only the outermost pair of quotes and keeps the rest as it is, at both levels, so a folder with
@@ -30,17 +31,22 @@ function windowsLaunch({ command, args = [], typeLogin = false, file, stay = tru
   return { script, args: ['/d', '/s', '/c', `"start "Claude Code" cmd.exe /d /s ${stay ? '/k' : '/c'} ""${file}"""`] };
 }
 
-// -> { launched: true } or { launched: false, refused?, copy }.
-function launchSignIn(plan, { platform = process.platform, file, stay = true, spawn = nodeSpawn, write = fs.writeFileSync } = {}) {
+// -> { launched: true } or { launched: false, refused?, failed?, copy }: launched only once cmd.exe has started.
+async function launchSignIn(plan, { platform = process.platform, file, stay = true, spawn = nodeSpawn, write = fs.writeFileSync } = {}) {
   const copy = commandText(plan, platform);
   if (platform !== 'win32') return { launched: false, copy };
   const built = windowsLaunch({ ...plan, file, stay });
   if (built.refused) return { launched: false, refused: true, copy };
-  write(file, built.script);
-  const child = spawn(process.env.ComSpec || 'cmd.exe', built.args, { windowsVerbatimArguments: true, detached: true, stdio: 'ignore', windowsHide: false });
-  child.on?.('error', () => {});
-  child.unref?.();
-  return { launched: true, copy };
+  try {
+    write(file, built.script);
+    const child = spawn(process.env.ComSpec || 'cmd.exe', built.args, { windowsVerbatimArguments: true, detached: true, stdio: 'ignore', windowsHide: false });
+    const started = await new Promise(resolve => {
+      child.once('spawn', () => resolve(true));
+      child.once('error', () => resolve(false));
+    });
+    child.unref?.();
+    return started ? { launched: true, copy } : { launched: false, failed: true, copy };
+  } catch { return { launched: false, failed: true, copy }; }
 }
 
 module.exports = { UNSAFE, commandText, windowsLaunch, launchSignIn };

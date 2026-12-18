@@ -102,7 +102,8 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
 
   // A batch for a run that is stopped (signal) ends now: the posting it is
   // scoring stops, and the rest wait for a later run.
-  async function runBatch(ids, { limit, signal } = {}) {
+  // user: the user's own press, which may try Claude Code once while its sign-in is out (claude-sign-in.mjs mayTry).
+  async function runBatch(ids, { limit, signal, user = false } = {}) {
     if (!repo.countResumes()) return { scored: 0, failed: 0, skipped: ids?.length || 0, reason: 'no-resume' };
     const max = limit ?? getSettings().ai.maxPerRun;
     const targets = (ids?.length ? ids : repo.unscoredPostingIds(max)).slice(0, max);
@@ -111,7 +112,9 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
       return { scored: 0, failed: 0, skipped: targets.length, paused: true, results: [] };
     }
     const state = await status();
-    if (!state.available) return { scored: 0, failed: 0, skipped: targets.length, reason: state.detail, ...(state.signedOut ? { signedOut: true } : {}) };
+    if (!state.available && !(state.signedOut && signIn.mayTry({ user }))) {
+      return { scored: 0, failed: 0, skipped: targets.length, reason: state.detail, ...(state.signedOut ? { signedOut: true } : {}) };
+    }
     let scored = 0;
     let failed = 0;
     let lastError = '';
@@ -157,7 +160,7 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
     async ask({ kind = 'ask', postingId = null, ...request }) {
       const current = provider();
       const state = await current.status();
-      if (!state.available) throw Object.assign(new Error(state.detail), state.signedOut ? { signedOut: true } : {});
+      if (!state.available && !(state.signedOut && signIn.mayTry())) throw Object.assign(new Error(state.detail), state.signedOut ? { signedOut: true } : {});
       const startedAt = Date.now();
       const reply = await current.ask({ ...request, kind });
       record(kind, reply, startedAt, postingId);

@@ -169,9 +169,10 @@ export async function createApp(options = {}) {
       perPosting: skillsEstimate([average], choice), run: skillReader.status(), paused: scorer.paused };
     return Object.defineProperty(result, 'ids', { value: unread.map(item => item.id), enumerable: false });
   }
-  function startScoring(ids, limit) {
+  // user: the user's own press (a call may go through while Claude Code's sign-in is out: claude-sign-in.mjs).
+  function startScoring(ids, limit, { user = false } = {}) {
     if (!scoringBatch) {
-      scoringBatch = scorer.scoreBatch(ids, { limit }).then(result => {
+      scoringBatch = scorer.scoreBatch(ids, { limit, user }).then(result => {
         const language = repo.getSettings().language;
         if (result.paused && !result.scored) return result;
         if (result.scored) notify({ kind: 'scored', ...message(language, 'scored', result) });
@@ -501,8 +502,16 @@ export async function createApp(options = {}) {
     }
     if (pathname === '/api/scoring/pause' && method === 'POST') return scorer.pause();
     // 重新检测 in the Claude Code sign-in popup: asks Claude Code itself (claude auth status), with no model.
+    // When Claude Code's own check says nothing new (an old Claude Code, a sign-in it keeps saying is there), the
+    // postings left go to one real call, as the user's own press: it answers (over) or fails (still out).
     if (pathname === '/api/claude/check' && method === 'POST') {
-      await signIn.check({ refresh: true });
+      claudeAuth.forget?.();
+      const loggedIn = await signIn.check({ refresh: true });
+      if (signIn.signedOut && loggedIn !== false && (repo.getSettings().ai.provider || 'claude-cli') === 'claude-cli' && !scoringBatch) {
+        const { maxPerRun, scoreMode } = repo.getSettings().ai;
+        const ids = repo.countResumes() && (scoreMode === 'auto' || scoreMode === 'saved') ? repo.unscoredPostingIds(maxPerRun, { savedOnly: scoreMode === 'saved' }) : [];
+        if (ids.length) await startScoring(ids.slice(0, 1), 1, { user: true });
+      }
       return signIn.view();
     }
     if (pathname === '/api/scoring/resume' && method === 'POST') {
@@ -525,9 +534,10 @@ export async function createApp(options = {}) {
       const ids = Array.isArray(input.postingIds) ? input.postingIds.filter(id => typeof id === 'string').slice(0, 200) : undefined;
       const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit, 1), 200) : undefined;
       const already = Boolean(scoringBatch);
-      // The user's own press while signed out: it is refused before any call, and the popup comes back.
+      // The user's own press while signed out: one call goes through unless Claude Code itself says it is signed out
+      // (then none, and the popup comes back); if that call fails the popup comes back too.
       if (signIn.signedOut && (repo.getSettings().ai.provider || 'claude-cli') === 'claude-cli') signIn.tried();
-      void startScoring(ids, limit);
+      void startScoring(ids, limit, { user: true });
       return [202, { started: !already, paused: scorer.paused }];
     }
     if (pathname === '/api/postings' && method === 'POST') {

@@ -195,7 +195,7 @@ function setupIpc() {
     const plan = await service.claudeSignIn.plan();
     if (!plan) throw new Error('Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
     const result = smoke ? (smokeStates.signIns.push(plan), { launched: true, copy: [plan.command, ...plan.args].join(' ') })
-      : launchSignIn(plan, { file: path.join(dataDir, 'claude-sign-in.cmd') });
+      : await launchSignIn(plan, { file: path.join(dataDir, 'claude-sign-in.cmd') });
     service.claudeSignIn.watch();
     return { ...result, typeLogin: plan.typeLogin };
   });
@@ -4871,7 +4871,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     await signInSteps();
 
     // Claude Code 登录过期: a stand-in Claude Code that says what the user's said on 2026-12-18 to every call and
-    // keeps saying loggedIn to `auth status` (as the real one can with a sign-in that has expired). The popup shows by
+    // loggedIn false to `auth status`, as the user's did; signing in turns both (the mark rule has unit tests). The popup shows by
     // itself, the 简历与 AI line has the button, a batch stops at its first posting, 稍后 keeps the popup away from a
     // background run but not from the user's own press, the press records `auth login` (no terminal opens in the
     // smoke) and the popup waits; the stand-in then signs in, the popup closes and the postings left are scored.
@@ -6249,8 +6249,8 @@ const smokeWindowSeen = [];
 // the smoke opens for the stand-in to go on.
 // A gate opened before the stand-in comes to it lets it straight through.
 // Claude Code 登录过期 in the smoke: a stand-in Claude Code (run by Electron as Node). It logs each call, answers
-// --version and `auth --help`, keeps saying loggedIn to `auth status`, and to a prompt says the line seen on the user's
-// computer until a file named signed-in is in its folder; then it gives a score.
+// --version and `auth --help`, says loggedIn false to `auth status` (exit 1, as on the user's computer) and to a prompt
+// the line seen there, until a file named signed-in is in its folder; then loggedIn true, and a score.
 const SMOKE_CLAUDE = `const fs = require('fs');
 const path = require('path');
 const args = process.argv.slice(2);
@@ -6260,7 +6260,11 @@ if (args[0] === 'auth' && args[1] === '--help') {
   process.stdout.write('Usage: claude auth [options] [command]\\n\\nManage authentication\\n\\nCommands:\\n  login [options]   Sign in to your Anthropic account\\n  status [options]  Show authentication status\\n');
   process.exit(0);
 }
-if (args[0] === 'auth' && args[1] === 'status') { process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', configDirectory: __dirname })); process.exit(0); }
+if (args[0] === 'auth' && args[1] === 'status') {
+  const loggedIn = fs.existsSync(path.join(__dirname, 'signed-in'));
+  process.stdout.write(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', configDirectory: __dirname }));
+  process.exit(loggedIn ? 0 : 1);
+}
 if (args[0] !== '-p') process.exit(2);
 process.stdin.resume();
 process.stdin.on('end', () => {
