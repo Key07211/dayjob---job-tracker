@@ -445,10 +445,16 @@ test('the check runs by itself once a day, a little after Dayjob starts, and can
 
   // A check that fails when it ran by itself tells the user, since nobody was looking at the card.
   time = new Date(2026, 10, 24, 9, 0).getTime();
-  engine.plan = () => [{ fail: 'signed-out' }];
+  engine.plan = () => [{ fail: 'cli-exit' }];
   await until(() => engine.seen.length === 3, 'the third day\'s check');
   await over();
   assert.deepEqual(notes.map(note => [note.kind, note.title]), [['error', '申请状态检查没有完成']]);
+  // Claude Code signed out: the sign-in's own notice instead (one for the spell), not a second one.
+  time = new Date(2026, 10, 25, 9, 0).getTime();
+  engine.plan = () => [{ fail: 'signed-out' }];
+  await until(() => engine.seen.length === 4, 'the fourth day\'s check');
+  await over();
+  assert.deepEqual(notes.map(note => [note.kind, note.title]), [['error', '申请状态检查没有完成'], ['claude-signed-out', 'Claude Code 登录已过期']]);
 });
 
 test('a status check that goes on and on holds the other schedules only so long; it goes on in the background', async t => {

@@ -16,6 +16,8 @@ import { findCompanyBoards } from './jobs/company-finder.mjs';
 import { companyJobMatches } from './jobs/matching.mjs';
 import { createSearchRunner } from './jobs/search-runner.mjs';
 import { createScorer } from './jobs/scoring/index.mjs';
+import { createClaudeAuth } from './jobs/scoring/claude-cli.mjs';
+import { createSignInState } from './claude-sign-in.mjs';
 import { scoringChoice } from './jobs/scoring/models.mjs';
 import { createTracker } from './jobs/tracker.mjs';
 import { createScheduler, localDay } from './jobs/scheduler.mjs';
@@ -108,7 +110,21 @@ export async function createApp(options = {}) {
   }
   const bridge = () => (options.createBridge || createJobspyBridge)({ command: jobspyCommand(), builtIn: usesBuiltIn() });
   const runner = createSearchRunner({ repo, http: httpClient, bridge, now, log });
-  const scorer = options.scorer || createScorer({ repo, providers: options.providers, log });
+  // Claude Code 登录过期: one state for the app. Any call through Claude Code that fails signed out sets it (one
+  // notification for the spell), any that answers clears it, and so does `claude auth status` once it shows a new
+  // sign-in (claude-sign-in.mjs). Postings left unscored are scored then, in the automatic modes.
+  const claudeAuth = options.claudeAuth || createClaudeAuth({ getSettings: () => repo.getSettings() });
+  const signIn = createSignInState({ check: () => claudeAuth.status(), log,
+    notify: () => notify({ kind: 'claude-signed-out', ...message(repo.getSettings().language, 'claudeSignedOut', {}) }),
+    onSignedIn: () => {
+      const { scoreMode, maxPerRun } = repo.getSettings().ai;
+      if (scoreMode !== 'auto' && scoreMode !== 'saved') return;
+      const ids = repo.unscoredPostingIds(maxPerRun, { savedOnly: scoreMode === 'saved' });
+      if (!ids.length || !repo.countResumes()) return;
+      if (scoringBatch) void scoringBatch.finally(() => { void startScoring(ids, ids.length); });
+      else void startScoring(ids, ids.length);
+    } });
+  const scorer = options.scorer || createScorer({ repo, providers: options.providers, log, signIn });
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
@@ -139,7 +155,7 @@ export async function createApp(options = {}) {
   }
   async function status() {
     return { version: VERSION, serverTime: now().toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      stats: repo.stats(), scheduler: schedulerState(), scoring: await scorer.status(), runs: repo.listRuns(5) };
+      stats: repo.stats(), scheduler: schedulerState(), scoring: await scorer.status(), claude: signIn.view(), runs: repo.listRuns(5) };
   }
   // 技能需求, read by the model, for one group (resume, state, days, minScore): on, the model, the unread count, the
   // estimate for them and for one posting of average length, and the run. ids stay on the server.
@@ -153,13 +169,15 @@ export async function createApp(options = {}) {
       perPosting: skillsEstimate([average], choice), run: skillReader.status(), paused: scorer.paused };
     return Object.defineProperty(result, 'ids', { value: unread.map(item => item.id), enumerable: false });
   }
-  function startScoring(ids, limit) {
+  // user: the user's own press (a call may go through while Claude Code's sign-in is out: claude-sign-in.mjs).
+  function startScoring(ids, limit, { user = false } = {}) {
     if (!scoringBatch) {
-      scoringBatch = scorer.scoreBatch(ids, { limit }).then(result => {
+      scoringBatch = scorer.scoreBatch(ids, { limit, user }).then(result => {
         const language = repo.getSettings().language;
         if (result.paused && !result.scored) return result;
         if (result.scored) notify({ kind: 'scored', ...message(language, 'scored', result) });
-        else if (result.reason && result.reason !== 'no-resume') notify({ kind: 'error', ...message(language, 'scoringFailed', result) });
+        // A sign-in that has expired has a notification of its own, once for the spell.
+        else if (result.reason && result.reason !== 'no-resume' && !result.signedOut) notify({ kind: 'error', ...message(language, 'scoringFailed', result) });
         return result;
       }).catch(error => log(`[dayjob] scoring: ${error.message}`)).finally(() => { scoringBatch = null; });
     }
@@ -261,10 +279,11 @@ export async function createApp(options = {}) {
       return { csrfToken, version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
         stats: repo.stats(), searches: repo.listSearches(), companies: repo.listCompanies(), sites: await sites(), resumes: repo.listResumes(),
         transcripts: transcripts.list().map(item => ({ id: item.id, name: item.name, note: item.note, isDefault: item.isDefault })),
-        scoring: await scorer.status(), scheduler: schedulerState(), runs: repo.listRuns(10), applicationStatuses: APPLICATION_STATUSES,
+        scoring: await scorer.status(), claude: signIn.view(), scheduler: schedulerState(), runs: repo.listRuns(10), applicationStatuses: APPLICATION_STATUSES,
         countries: Object.keys(COUNTRIES) };
     }
     if (pathname === '/api/status') return status();
+    if (pathname === '/api/claude') return signIn.view();
     if (pathname === '/api/sites') return sites(flag(params.get('refresh')));
     if (pathname === '/api/scoring/status') return scorer.status(flag(params.get('refresh')));
     if (pathname === '/api/scoring/usage') return repo.usageSummary(now());
@@ -482,6 +501,19 @@ export async function createApp(options = {}) {
       return [202, { started: true }];
     }
     if (pathname === '/api/scoring/pause' && method === 'POST') return scorer.pause();
+    // 重新检测 in the Claude Code sign-in popup: asks Claude Code itself (claude auth status), with no model.
+    // When Claude Code's own check says nothing new (an old Claude Code, a sign-in it keeps saying is there), the
+    // postings left go to one real call, as the user's own press: it answers (over) or fails (still out).
+    if (pathname === '/api/claude/check' && method === 'POST') {
+      claudeAuth.forget?.();
+      const loggedIn = await signIn.check({ refresh: true });
+      if (signIn.signedOut && loggedIn !== false && (repo.getSettings().ai.provider || 'claude-cli') === 'claude-cli' && !scoringBatch) {
+        const { maxPerRun, scoreMode } = repo.getSettings().ai;
+        const ids = repo.countResumes() && (scoreMode === 'auto' || scoreMode === 'saved') ? repo.unscoredPostingIds(maxPerRun, { savedOnly: scoreMode === 'saved' }) : [];
+        if (ids.length) await startScoring(ids.slice(0, 1), 1, { user: true });
+      }
+      return signIn.view();
+    }
     if (pathname === '/api/scoring/resume' && method === 'POST') {
       const ids = await scorer.resume();
       if (scoringBatch) await scoringBatch;
@@ -502,7 +534,10 @@ export async function createApp(options = {}) {
       const ids = Array.isArray(input.postingIds) ? input.postingIds.filter(id => typeof id === 'string').slice(0, 200) : undefined;
       const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit, 1), 200) : undefined;
       const already = Boolean(scoringBatch);
-      void startScoring(ids, limit);
+      // The user's own press while signed out: one call goes through unless Claude Code itself says it is signed out
+      // (then none, and the popup comes back); if that call fails the popup comes back too.
+      if (signIn.signedOut && (repo.getSettings().ai.provider || 'claude-cli') === 'claude-cli') signIn.tried();
+      void startScoring(ids, limit, { user: true });
       return [202, { started: !already, paused: scorer.paused }];
     }
     if (pathname === '/api/postings' && method === 'POST') {
@@ -544,7 +579,7 @@ export async function createApp(options = {}) {
         const choice = { provider: input.provider, model: input.model, effort: input.effort };
         // Said at once, not after the scores that are waiting their turn.
         try { scoringChoice(repo.getSettings().ai, choice); } catch (error) { throw new HttpError(400, error.message); }
-        try { await scorer.score(posting.id, { force: input.force === true, choice }); }
+        try { await scorer.score(posting.id, { force: input.force === true, choice, user: true }); }
         catch (error) { throw new HttpError(error.status || 502, error.message); }
         return repo.getPosting(posting.id);
       }
@@ -690,7 +725,7 @@ export async function createApp(options = {}) {
   }
 
   // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
-  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines,
+  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, signIn,
     companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },
@@ -905,6 +940,8 @@ export async function createApp(options = {}) {
     server, db, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts, skillReader,
     // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
     jobspy: (refresh = false) => jobspyStatus(refresh),
+    // Claude Code 登录过期, for the desktop app's 去终端登录: what to run (plan), then waiting for the sign-in (watch).
+    claudeSignIn: { plan: () => claudeAuth.loginPlan(), watch: () => signIn.watch(), view: () => signIn.view(), state: signIn },
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
       listening = true;
@@ -913,6 +950,7 @@ export async function createApp(options = {}) {
       return `http://127.0.0.1:${server.address().port}`;
     },
     async close() {
+      signIn.stopWatch();
       schedules.close();
       skillReader.stop();
       // A search still going is stopped, as "click again to stop" does: what it found stays, and the Python that

@@ -23,6 +23,10 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   getClaudeStatus: () => ipcRenderer.invoke('dayjob:claude-status'),
   checkClaude: () => ipcRenderer.invoke('dayjob:check-claude'),
   connectClaude: () => ipcRenderer.invoke('dayjob:connect-claude'),
+  // Claude Code 登录过期: opens a terminal on `claude auth login` (nothing is sent: the command is Dayjob's own), and
+  // the notification's click asking for the popup.
+  claudeSignIn: () => ipcRenderer.invoke('dayjob:claude-sign-in'),
+  onClaudeSignInAsk: callback => listen('dayjob:claude-sign-in-ask', callback),
   browser: Object.freeze({
     getState: () => ipcRenderer.invoke('dayjob:browser-state'),
     onState: callback => listen('dayjob:browser-state', callback),

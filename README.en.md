@@ -52,5 +52,6 @@ npm run desktop:preview   # desktop app: builds the interface and opens it in El
 ## More
 
 - **[The full guide](docs/guide.en.md)**: every feature in detail, including [First steps](docs/guide.en.md#first-steps), [AI scoring](docs/guide.en.md#ai-scoring), [Schedules](docs/guide.en.md#schedules) and [Where the data lives](docs/guide.en.md#where-the-data-lives).
+- **Scoring stopped?** Most likely Claude Code's sign-in has expired: Dayjob shows "Claude Code's sign-in has expired"; press **Sign in in a terminal** to sign in again. See [First steps](docs/guide.en.md#first-steps).
 - Dayjob is the job-search mode of [Daylight](https://github.com/Key07211/daylight). It is developed as a separate project first and will be merged into Daylight once every feature is finished and verified.
 - The scrapers follow [JobSpy](https://github.com/speedyapply/JobSpy) (MIT). The licenses of the Python, JobSpy and packages inside the installer are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

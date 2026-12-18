@@ -176,7 +176,7 @@ const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return 
 // usageDir: the folder of the token bills (bill.mjs; none: no bills are written). tokenCounter: { ready(), count({ model,
 // text, signal }) } that counts tool results for a bill on the Claude API engine (by default the API's own, see
 // engine-api.mjs, except when the engines are stand-ins); countTimeoutMs: how long counting may take.
-export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, now = () => new Date(), log = console.warn }) {
+export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
@@ -1080,6 +1080,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       conversation.context = outcome.context || null;
       // Counted with the rest of the AI usage where Dayjob records it.
       counted = true;
+      // Claude Code answered: its sign-in works (claude-sign-in.mjs).
+      if (engineId === 'claude-cli') signIn?.answered();
       try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: outcome.model, usage: outcome.usage, turns: outcome.rounds, durationMs: Date.now() - started }); } catch { /* optional */ }
     } catch (error) {
       if (controller.signal.aborted) {
@@ -1092,6 +1094,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         if (!known) log(`[dayjob] assistant: ${error.stack || error.message}`);
         turn.error = known ? error.message : 'The assistant ran into a problem. Try again.';
         turn.errorCode = known ? error.code : 'internal';
+        // Claude Code 登录过期: the app's state, with the popup again when it was the user's own message.
+        if (turn.errorCode === 'signed-out') signIn?.failed({ by: conversation.check ? 'status' : 'assistant', user: !conversation.task && !conversation.check && !conversation.run?.batch });
       }
     } finally {
       // 追加消息: what the model never got goes back to the user's draft (the end event carries it).
@@ -1200,7 +1204,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const moved = changes.filter(change => change.status);
     try {
       if (moved.length) notify({ kind: 'status-check', ...message(language, 'statusNews', { count: moved.length, names: moved.slice(0, 3).map(change => `${change.company} ${change.title}`.trim()) }), refId: moved[0].applicationId });
-      else if (check.state === 'failed' && check.trigger === 'start') notify({ kind: 'error', ...message(language, 'statusCheckFailed', { reason: turn.error }) });
+      // A sign-in that has expired has a notification of its own, once for the spell.
+      else if (check.state === 'failed' && check.trigger === 'start' && turn.errorCode !== 'signed-out') notify({ kind: 'error', ...message(language, 'statusCheckFailed', { reason: turn.error }) });
     } catch (error) { log(`[dayjob] status check: ${error.message}`); }
   }
   // Starts a check, unless one is running. It goes on in the background; checkView() says how it stands.
@@ -1228,7 +1233,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (conversation.flight === controller) conversation.flight = null;
       if (checking === conversation) checking = null;
       checks.record({ ...stamp, ...none, state: controller.signal.aborted ? 'stopped' : 'failed', mail: conversation.check.mail, error: text, errorCode: code });
-      if (trigger === 'start' && !controller.signal.aborted) {
+      if (code === 'signed-out') signIn?.failed({ by: 'status' });
+      else if (trigger === 'start' && !controller.signal.aborted) {
         try { notify({ kind: 'error', ...message(repo.getSettings().language, 'statusCheckFailed', { reason: text }) }); } catch { /* a toast is extra */ }
       }
       release(conversation);

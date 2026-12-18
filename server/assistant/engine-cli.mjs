@@ -7,6 +7,7 @@ import { needsShell, stopProcess } from '../jobs/scoring/cli-process.mjs';
 import { detectClaude } from '../jobs/scoring/claude-cli.mjs';
 import { MCP_SERVER_NAME } from './mcp-http.mjs';
 import { AssistantError } from './prompt.mjs';
+import { isSignedOut, SIGNED_OUT_SENTENCE } from '../claude-sign-in.mjs';
 
 const IDLE_MS = 10 * 60 * 1000;
 const QUIET_MS = 4 * 60 * 1000;
@@ -15,7 +16,9 @@ const STALE_MS = 24 * 60 * 60 * 1000;
 // How long the probe waits for the user's servers to connect, and how often it asks again while some still are.
 const PROBE_MS = 25000;
 const PROBE_AGAIN_MS = 1500;
-const SIGNED_OUT = /not logged in|\/login|invalid api key|authentication_error/i;
+// A sign-in that has expired (claude-sign-in.mjs), or an API key Claude Code was given that is refused. Tested on the
+// line Claude Code ended with, not on all it wrote (the user's own MCP servers write there too).
+const SIGNED_OUT = { test: text => isSignedOut(text) || /invalid api key/i.test(String(text ?? '')) };
 // Claude Code compacts a conversation by itself when it nears its auto-compact window. Dayjob's assistant runs with
 // a 200,000-token window (Claude Code then compacts at about 167,000), the same line the Claude API engine keeps:
 // a long conversation is read again in full with every message, so the model's whole window is not filled up.
@@ -175,7 +178,7 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       const said = session.stderr.trim().split('\n').pop() || '';
       fail(session.strictMcp && /strict-mcp-config/i.test(session.stderr) ? Object.assign(new AssistantError('strict-mcp', said), { retryLoose: true })
         : /unknown option|unexpected argument/i.test(session.stderr) ? new AssistantError('old-cli', 'This Claude Code is too old for the assistant. Update Claude Code and try again.')
-          : SIGNED_OUT.test(session.stderr) ? new AssistantError('signed-out', 'Claude Code is not signed in. Run claude in a terminal and type /login.')
+          : SIGNED_OUT.test(said) || /not logged in|invalid api key/i.test(session.stderr) ? new AssistantError('signed-out', SIGNED_OUT_SENTENCE)
             : new AssistantError('cli-exit', `Claude Code stopped (${code ?? 'no code'})${said ? `: ${said}` : ''}`.slice(0, 400)));
     });
     return session;
@@ -334,7 +337,7 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
       if (event.is_error) {
         const said = String(event.result || event.subtype || 'error');
         end(id, session);
-        turn.reject(SIGNED_OUT.test(said) ? new AssistantError('signed-out', 'Claude Code is not signed in. Run claude in a terminal and type /login.')
+        turn.reject(SIGNED_OUT.test(said) ? new AssistantError('signed-out', SIGNED_OUT_SENTENCE)
           : new AssistantError('cli-error', `Claude Code: ${said.slice(0, 300)}`));
         return;
       }
