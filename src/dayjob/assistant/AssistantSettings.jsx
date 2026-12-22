@@ -77,7 +77,7 @@ function Memory({ notes, pointed }) {
 }
 
 // 跑腿模型: the model the routine filling-in of a form is handed to, or off (server/assistant/helper.mjs).
-const HELPER_CHOICES = [['off', '关', 'Off'], ['claude-haiku-5-5', 'Claude Haiku 5.5（默认）', 'Claude Haiku 5.5 (default)'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'Claude Sonnet 5.5']];
+const HELPER_CHOICES = [['off', '关', 'Off'], ['claude-haiku-5-5', 'Claude Haiku 5.5（默认）', 'Claude Haiku 5.5 (default)'], ['claude-sonnet-5-6', 'Claude Sonnet 5.6', 'Claude Sonnet 5.6'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'Claude Sonnet 5.5']];
 
 // Settings → Assistant: which engine answers in the pane, and with which model.
 export function AssistantSettings({ hasKey, focus, focusAt = 0 }) {

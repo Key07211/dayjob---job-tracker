@@ -352,7 +352,7 @@ function AiSettings({ boot, reload, status, openItem }) {
             {provider.models.map(item => <option key={item.id} value={item.id}>{item.name}{item.tag ? ` · ${t(...MODEL_TAGS[item.tag])}` : ''}</option>)}
             <option value={CUSTOM}>{t('其他（输入模型 ID）', 'Other (type a model id)')}</option>
           </Select>
-          {custom ? <input value={form.model} onChange={event => set('model', event.target.value)} placeholder={provider.family === 'claude' ? 'claude-opus-5-5' : 'gpt-6.1-sol'}
+          {custom ? <input value={form.model} onChange={event => set('model', event.target.value)} placeholder={provider.family === 'claude' ? 'claude-opus-5-6' : 'gpt-6.1-sol'}
             maxLength={100} aria-label={t('模型 ID', 'Model id')} autoFocus /> : null}
         </label>
         <label>{t('推理强度', 'Reasoning effort')}

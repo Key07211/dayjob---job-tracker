@@ -39,7 +39,7 @@ const HELPER_NOTE = 'Helper model: on. When you fill in a form, browser_fill_pla
 // it keeps in its list before the oldest that are over make room.
 export const PARALLEL = { min: 1, max: 5, default: 3 };
 // 跑腿模型: the model the routine filling-in of a form is handed to (helper.mjs), or off.
-export const HELPER_MODELS = ['off', 'claude-haiku-5-5', 'claude-sonnet-5-5'];
+export const HELPER_MODELS = ['off', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
 export const HELPER_DEFAULT = 'claude-haiku-5-5';
 const MAX_RUNS = 40;
 const MAX_LIVE = 8;
@@ -227,7 +227,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (!input.models || typeof input.models !== 'object' || Array.isArray(input.models)) throw new HttpError(400, 'models must be an object.');
       for (const [id, value] of Object.entries(input.models)) {
         if (!ENGINES.includes(id)) throw new HttpError(400, `Unknown engine ${id}.`);
-        if (typeof value !== 'string' || value.length > 100 || (value && !/^[\w.:[\]-]+$/.test(value))) throw new HttpError(400, 'Model must be a model id such as claude-opus-5-5.');
+        if (typeof value !== 'string' || value.length > 100 || (value && !/^[\w.:[\]-]+$/.test(value))) throw new HttpError(400, 'Model must be a model id such as claude-opus-5-6.');
         models[id] = value;
       }
     }

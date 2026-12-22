@@ -40,16 +40,22 @@ export function createApiProvider({ getSettings, createClient = options => new A
       const request = apiRequest({ ai, system, prompt, schema });
       const client = createClient(clientOptions(key, { maxRetries: 2, timeout: (request.max_tokens > 16000 ? 10 : 5) * 60 * 1000 }));
       let response;
-      try {
-        response = await client.beta.messages.create(request, { signal });
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        // A key and its workspace come first: the API's own words for those are no help to the person reading them.
-        if (keyProblem(error)) throw new Error(keyProblemText(keyProblem(error)));
-        if (error instanceof Anthropic.RateLimitError) throw new Error('The Claude API is rate limiting requests; scoring will resume on the next run.');
-        if (error instanceof Anthropic.APIError) throw new Error(`Claude API error ${error.status}: ${apiDetail(error)}`);
-        throw error;
+      // Claude Opus 5.6 and Sonnet 5.6 may end a reply that does not match the schema (schema_enforcement_failed):
+      // that reply is thrown away and the question asked once more.
+      for (let tries = 0; tries < 2; tries += 1) {
+        try {
+          response = await client.beta.messages.create(request, { signal });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          // A key and its workspace come first: the API's own words for those are no help to the person reading them.
+          if (keyProblem(error)) throw new Error(keyProblemText(keyProblem(error)));
+          if (error instanceof Anthropic.RateLimitError) throw new Error('The Claude API is rate limiting requests; scoring will resume on the next run.');
+          if (error instanceof Anthropic.APIError) throw new Error(`Claude API error ${error.status}: ${apiDetail(error)}`);
+          throw error;
+        }
+        if (response.stop_reason !== 'schema_enforcement_failed') break;
       }
+      if (response.stop_reason === 'schema_enforcement_failed') throw new Error('The Claude reply did not match the score format twice.');
       if (response.stop_reason === 'refusal') throw new Error('Claude declined this request.');
       if (response.stop_reason === 'max_tokens') throw new Error('The Claude reply was cut off.');
       const text = response.content.filter(block => block.type === 'text').map(block => block.text).join('');

@@ -142,7 +142,7 @@ export function settingsPatch(input) {
     codexCommand: item => text(item, 'Codex path', { max: 1024, optional: true }),
     model: item => {
       const model = text(item, 'Model', { max: 100, optional: true });
-      if (model && !/^[\w.:[\]-]+$/.test(model)) fail('Model must be a model id such as claude-opus-5-5.');
+      if (model && !/^[\w.:[\]-]+$/.test(model)) fail('Model must be a model id such as claude-opus-5-6.');
       return model;
     },
     apiKey: item => (item === null ? '' : text(item, 'API key', { max: 400 })),
