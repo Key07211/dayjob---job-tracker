@@ -480,7 +480,7 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
     assert.deepEqual(tool.inputSchema.required, ['id'], 'only the posting has to be named');
     assert.deepEqual(tool.inputSchema.properties.provider.enum, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api']);
     assert.deepEqual(tool.inputSchema.properties.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max']);
-    assert.match(tool.inputSchema.properties.model.description, /claude-opus-5-5, claude-fable-5-2.*gpt-6\.1-sol/s, 'the models Dayjob lists are named');
+    assert.match(tool.inputSchema.properties.model.description, /claude-opus-5-6, claude-fable-5-2.*gpt-6\.1-sol/s, 'the models Dayjob lists are named');
     assert.match(tool.inputSchema.properties.effort.description, /claude-haiku-4-5 takes none/);
     assert.match(tool.description, /settings stay as they are/i);
 

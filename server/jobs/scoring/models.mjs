@@ -9,10 +9,12 @@ const UP_TO_HIGH = ['low', 'medium', 'high'];
 // fallback: the Claude API may retry a declined request on another model.
 // tag: recommended | top | fast | older, shown next to the name.
 export const CLAUDE_MODELS = [
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: UP_TO_MAX, fallback: true, tag: 'recommended' },
+  { id: 'claude-opus-5-6', name: 'Claude Opus 5.6', efforts: UP_TO_MAX, fallback: true, tag: 'recommended' },
   { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', efforts: UP_TO_MAX, fallback: true, tag: 'top' },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', efforts: UP_TO_MAX, fallback: true },
+  { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6', efforts: UP_TO_MAX, fallback: true },
   { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', efforts: UP_TO_MAX, tag: 'fast' },
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: UP_TO_MAX, fallback: true, tag: 'older' },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', efforts: UP_TO_MAX, fallback: true, tag: 'older' },
   { id: 'claude-fable-5-1', name: 'Claude Fable 5.1', efforts: UP_TO_MAX, fallback: true, tag: 'older' },
   { id: 'claude-fable-5', name: 'Claude Fable 5', efforts: UP_TO_MAX, fallback: true, tag: 'older' },
   { id: 'claude-opus-5', name: 'Claude Opus 5', efforts: UP_TO_MAX, fallback: true, tag: 'older' },
@@ -44,7 +46,7 @@ export const OPENAI_MODELS = [
 // defaultModel '' leaves the choice to the CLI's own setting.
 export const PROVIDERS = {
   'claude-cli': { family: 'claude', models: CLAUDE_MODELS, defaultModel: '' },
-  'anthropic-api': { family: 'claude', models: CLAUDE_MODELS, defaultModel: 'claude-opus-5-5' },
+  'anthropic-api': { family: 'claude', models: CLAUDE_MODELS, defaultModel: 'claude-opus-5-6' },
   'codex-cli': { family: 'openai', models: CODEX_MODELS, defaultModel: '' },
   'openai-api': { family: 'openai', models: OPENAI_MODELS, defaultModel: 'gpt-6.1-sol' },
 };
@@ -68,7 +70,7 @@ export function scoringChoice(ai, { provider, model, effort } = {}) {
   const refuse = message => { throw Object.assign(new Error(message), { status: 400 }); };
   if (asked(provider) && !PROVIDER_IDS.includes(provider)) refuse(`provider must be one of: ${PROVIDER_IDS.join(', ')}.`);
   const chosen = asked(provider) ? provider : PROVIDER_IDS.includes(ai.provider) ? ai.provider : 'claude-cli';
-  if (asked(model) && (typeof model !== 'string' || model.length > 100 || !/^[\w.:[\]-]+$/.test(model))) refuse('model must be a model id such as claude-opus-5-5.');
+  if (asked(model) && (typeof model !== 'string' || model.length > 100 || !/^[\w.:[\]-]+$/.test(model))) refuse('model must be a model id such as claude-opus-5-6.');
   const { family, models } = PROVIDERS[chosen];
   // A model of the other family can only fail; one that is in no list (a newer one) is let through.
   const other = asked(model) && [...CLAUDE_MODELS, ...OPENAI_MODELS].some(item => item.id === model) && !models.some(item => item.id === model);

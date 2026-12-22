@@ -111,7 +111,7 @@ The first time Dayjob opens, the assistant shows you around every page (see “[
 | Option | Notes |
 | --- | --- |
 | Claude Code on this computer (default) | Runs `claude -p` on your Claude plan; no API key. If `claude` is not found, enter its full path under Resume & AI. A score runs with no tools and starts none of the MCP servers set up in Claude Code. |
-| Claude API | Your own Anthropic API key, default model `claude-opus-5-5`, billed by usage. Server-side fallback is on for models that have it, such as Opus, Fable and Sonnet 5.5: if the chosen model declines a request, Anthropic retries it once with a fallback model. |
+| Claude API | Your own Anthropic API key, default model `claude-opus-5-6`, billed by usage. Server-side fallback is on for models that have it, such as Opus, Fable and Sonnet 5.6 / 5.5: if the chosen model declines a request, Anthropic retries it once with a fallback model. |
 | Codex on this computer (ChatGPT) | Runs `codex exec` on the Codex allowance of your ChatGPT plan; no API key. Install Codex, run `codex` in a terminal and choose Sign in with ChatGPT. Codex runs in a read-only sandbox from an empty folder, without your Codex config or MCP servers. |
 | OpenAI API | Your own OpenAI API key (Responses API), default model `gpt-6.1-sol`, billed by usage; requests are not stored by OpenAI. |
 | Claude through MCP | Ask Claude Code or Claude Desktop to "analyse this job against my resume"; Claude reads both and saves the result with `dayjob_save_analysis`. |
@@ -124,7 +124,7 @@ Once you pick a provider under **AI scoring** in Resume & AI, the **Model** list
 
 | Provider | Models |
 | --- | --- |
-| Claude Code / Claude API | Claude Opus 5.5 (recommended), Fable 5.2 (most capable), Sonnet 5.5, Haiku 5.5 (fast, cheap), and older Fable 5.1, Fable 5, Opus 5, Sonnet 5, Opus 4.8 / 4.7 / 4.6, Sonnet 4.6 and Haiku 4.5. Claude Code also offers "Claude Code's own setting" (the default). |
+| Claude Code / Claude API | Claude Opus 5.6 (recommended), Fable 5.2 (most capable), Sonnet 5.6, Haiku 5.5 (fast, cheap), and older Opus 5.5, Sonnet 5.5, Fable 5.1, Fable 5, Opus 5, Sonnet 5, Opus 4.8 / 4.7 / 4.6, Sonnet 4.6 and Haiku 4.5. Claude Code also offers "Claude Code's own setting" (the default). |
 | Codex | GPT-6.1 Sol (recommended), GPT-6 Astra (most capable), GPT-6 Sol, GPT-6 Luna (fast, cheap), or "Codex's own setting". On ChatGPT Free and Go, Codex offers GPT-6 Luna only. |
 | OpenAI API | The four GPT-6 models above, plus GPT-5.6 Sol / Terra / Luna, GPT-5.5 and GPT-5 mini. |
 
@@ -440,11 +440,11 @@ Applying for you exists in the desktop app only (it needs the Dayjob browser). A
 Most of filling in a form is routine: your name from the application profile, a country from a long list, the button to the next page. Every step sends the whole conversation again, and doing that on Claude Opus 5.5 is costly. So by default the conversation's model directs and a cheaper helper model does the legwork:
 
 1. The conversation's model reads the page as before and writes a **fill plan**: what each field gets (by its label and ref, an option exactly as the list writes it), which files go in, and the button to the form's next page (never one that sends).
-2. The plan goes to a cheaper helper model, in a short conversation of its own on the same engine. It has only the tools to read the page and a list's options, answer, type, choose, tick, scroll and attach the resume or a transcript; in code it cannot send or submit, follow a link, sign in, or touch the password vault, the memory or the application profile. It chooses an option only when it is the plan's answer as written (case, spaces, accents and punctuation aside); otherwise it leaves the field and reports the closest options. It has 25 rounds and 4 minutes; when it breaks off (an error, its rounds used up, nothing filled in), Claude Sonnet 5.5 tries once more, and then what is left goes back to the conversation's model.
+2. The plan goes to a cheaper helper model, in a short conversation of its own on the same engine. It has only the tools to read the page and a list's options, answer, type, choose, tick, scroll and attach the resume or a transcript; in code it cannot send or submit, follow a link, sign in, or touch the password vault, the memory or the application profile. It chooses an option only when it is the plan's answer as written (case, spaces, accents and punctuation aside); otherwise it leaves the field and reports the closest options. It has 25 rounds and 4 minutes; when it breaks off (an error, its rounds used up, nothing filled in), Claude Sonnet 5.6 tries once more (not when the helper is a Sonnet already), and then what is left goes back to the conversation's model.
 3. When the helper is done, Dayjob reads the form's values back itself and compares them with the plan, field by field, at no token cost: when all match it says one line ("all 14 match") and clicks on to the next page; otherwise it lists only what differs (planned and actual), required fields the plan left out, and attachments whose file name the page does not show. Typed text is compared loosely (case, spaces, phone and date shapes), choices exactly.
 4. What differs, the questions for you, the cover letter, accounts and the decision to send stay with the conversation's model, as before.
 
-**Settings → Assistant → Helper model**: **Off**, **Claude Haiku 5.5** (default) or **Claude Sonnet 5.5**. Off, everything is as before. Every request of the helper is a row of its own in a reply's steps, marked as the helper's with its model (see [Tokens for every step](#tokens-for-every-step)). The values typed into a form go neither into the feedback file nor into the bill.
+**Settings → Assistant → Helper model**: **Off**, **Claude Haiku 5.5** (default), **Claude Sonnet 5.6** or **Claude Sonnet 5.5**. Off, everything is as before. Every request of the helper is a row of its own in a reply's steps, marked as the helper's with its model (see [Tokens for every step](#tokens-for-every-step)). The values typed into a form go neither into the feedback file nor into the bill.
 
 A long list (hundreds of countries) no longer goes to the model whole: reading the options with a wanted value gives back only the 3 to 5 closest and how many there are in all, and an option that is not there is refused with the closest ones. Dayjob itself only ever chooses the option that is the answer as written, never "the closest" on its own.
 
@@ -597,7 +597,7 @@ Choose the engine under **Settings → Assistant**. You can switch at any time a
 | Engine | Notes |
 | --- | --- |
 | Claude Code (default) | Uses the Claude Code signed in on this computer: no API key, and it draws on your subscription. Each conversation starts one `claude -p` process with every built-in tool switched off and only Dayjob's own tools connected. It does not load the other MCP servers you set up in Claude Code and leaves no session behind there. |
-| Claude API | Uses your own Anthropic API key (entered under **Settings → API key**), billed by use. The default model is Claude Opus 5.5 and can be changed in the same place. The prompt and what has already been said go through prompt caching, so a running conversation costs less. |
+| Claude API | Uses your own Anthropic API key (entered under **Settings → API key**), billed by use. The default model is Claude Opus 5.6 and can be changed in the same place. The prompt and what has already been said go through prompt caching, so a running conversation costs less. |
 
 The assistant is not the "Browser assistant" panel inside the browser, which handles autofill and passwords (when it applies for you, it uses the autofill and the vault behind that panel). It is also separate from "Connect Claude (MCP)" below: that lets a Claude Code or Claude Desktop outside Dayjob use it, while the assistant lives in the Dayjob window and needs no setup.
 

@@ -115,7 +115,7 @@ npm run package:win       # 打包 Windows 安装版和便携版到 release/
 | 方式 | 说明 |
 | --- | --- |
 | 本机 Claude Code（默认） | 调用 `claude -p`，用你的 Claude 订阅额度，不需要 API key。找不到 `claude` 时可以在“简历与 AI”里填完整路径。打分时不带工具，也不启动你在 Claude Code 里配置的 MCP 服务。 |
-| Claude API | 用你自己的 Anthropic API key，默认模型 `claude-opus-5-5`，按用量计费。Opus、Fable、Sonnet 5.5 等模型开启了服务器端回退：如果所选模型拒绝了某次请求，Anthropic 会自动换用备用模型重试一次。 |
+| Claude API | 用你自己的 Anthropic API key，默认模型 `claude-opus-5-6`，按用量计费。Opus、Fable、Sonnet 5.6 / 5.5 等模型开启了服务器端回退：如果所选模型拒绝了某次请求，Anthropic 会自动换用备用模型重试一次。 |
 | 本机 Codex（ChatGPT） | 调用 `codex exec`，用你 ChatGPT 方案里的 Codex 额度，不需要 API key。先安装 Codex，在终端运行 `codex` 并选择用 ChatGPT 登录。Codex 在只读沙盒和空文件夹里运行，不加载你的 Codex 配置和 MCP。 |
 | OpenAI API | 用你自己的 OpenAI API key（Responses API），默认模型 `gpt-6.1-sol`，按用量计费，请求不在 OpenAI 那边保存。 |
 | 通过 MCP 让 Claude 分析 | 在 Claude Code 或 Claude Desktop 里说“对照我的简历分析这个岗位”，Claude 读取岗位和简历后用 `dayjob_save_analysis` 把结果写回 Dayjob。 |
@@ -128,7 +128,7 @@ Anthropic 的 key 有两种。限定在一个工作区的 key 填进 **设置 �
 
 | 方式 | 模型 |
 | --- | --- |
-| Claude Code / Claude API | Claude Opus 5.5（推荐）、Fable 5.2（最强）、Sonnet 5.5、Haiku 5.5（快、省），以及 Fable 5.1、Fable 5、Opus 5、Sonnet 5、Opus 4.8 / 4.7 / 4.6、Sonnet 4.6、Haiku 4.5 等旧版。Claude Code 还可以选“跟随 Claude Code 的设置”（默认）。 |
+| Claude Code / Claude API | Claude Opus 5.6（推荐）、Fable 5.2（最强）、Sonnet 5.6、Haiku 5.5（快、省），以及 Opus 5.5、Sonnet 5.5、Fable 5.1、Fable 5、Opus 5、Sonnet 5、Opus 4.8 / 4.7 / 4.6、Sonnet 4.6、Haiku 4.5 等旧版。Claude Code 还可以选“跟随 Claude Code 的设置”（默认）。 |
 | Codex | GPT-6.1 Sol（推荐）、GPT-6 Astra（最强）、GPT-6 Sol、GPT-6 Luna（快、省），或“跟随 Codex 的设置”。ChatGPT Free 和 Go 方案在 Codex 里只能用 GPT-6 Luna。 |
 | OpenAI API | 上面四个 GPT-6 模型，以及 GPT-5.6 Sol / Terra / Luna、GPT-5.5、GPT-5 mini。 |
 
@@ -444,11 +444,11 @@ Handshake 的岗位页有两个坑：职位描述默认只显示开头，要点 
 填表里大部分是例行活：照申请资料填名字、在长列表里选国家、点“下一页”。每一步都把整段对话再发一遍，用 Claude Opus 5.5 做这些不划算。所以默认是“Opus 指挥，Haiku 跑腿”：
 
 1. 对话用的模型照常读页面，写一份**填写计划**：每一栏填什么（按页面上的标签和编号，选项照列表里的原话）、附哪份文件、填完点哪个按钮去下一页（从不是提交）。
-2. 计划交给一个便宜的跑腿模型，在同一个引擎上另开一段很短的对话照着填。它只有读页面、读选项、填写、选择、勾选、滚动和附简历/成绩单这几样工具；在代码里它就发不出提交、点不了链接、登不了录、碰不到密码箱、记忆和申请资料。下拉框只有和计划里的原话一致（不计大小写、空格、重音和标点）才会选上，否则留着不选，把最接近的几项报回去。它最多 25 轮、4 分钟；中途出错、轮数用完或什么都没填上，就换 Claude Sonnet 5.5 再试一次，还不行就交还给对话的模型。
+2. 计划交给一个便宜的跑腿模型，在同一个引擎上另开一段很短的对话照着填。它只有读页面、读选项、填写、选择、勾选、滚动和附简历/成绩单这几样工具；在代码里它就发不出提交、点不了链接、登不了录、碰不到密码箱、记忆和申请资料。下拉框只有和计划里的原话一致（不计大小写、空格、重音和标点）才会选上，否则留着不选，把最接近的几项报回去。它最多 25 轮、4 分钟；中途出错、轮数用完或什么都没填上，就换 Claude Sonnet 5.6 再试一次（选的已经是 Sonnet 时不再试），还不行就交还给对话的模型。
 3. 跑腿模型填完，Dayjob 自己把表单的值读回来，和计划逐项对照，不花 token：全对就只回一句“14 项都对”，并替它点“下一页”；不对就只列出不一样的那几项（计划的值和实际的值）、没写进计划的必填项、以及页面上看不到文件名的附件。宽松比较打的字（大小写、空格、电话和日期的写法），选项则要一字不差。
 4. 不一样的地方、要问你的问题、求职信、账号和最后要不要提交，仍由对话的模型来做，和以前一样。
 
-**设置 → 助手 → 跑腿模型** 可以选 **关**、**Claude Haiku 5.5**（默认）或 **Claude Sonnet 5.5**。关掉后一切和以前一样。跑腿模型的每次请求在回复的每一步明细里单独一行，标着“跑腿”和它的模型（见[每一步的 token](#每一步的-token)）。表单里填的值不写进问题反馈文件和账单。
+**设置 → 助手 → 跑腿模型** 可以选 **关**、**Claude Haiku 5.5**（默认）、**Claude Sonnet 5.6** 或 **Claude Sonnet 5.5**。关掉后一切和以前一样。跑腿模型的每次请求在回复的每一步明细里单独一行，标着“跑腿”和它的模型（见[每一步的 token](#每一步的-token)）。表单里填的值不写进问题反馈文件和账单。
 
 长列表（几百个国家）不再整张发给模型：读选项时给一个想要的值，只回最接近的 3 到 5 项和一共多少项；选不上时，错误里也只列最接近的几项。Dayjob 自己只选和原话一致的那一项，从不替模型挑“最接近的”。
 
@@ -601,7 +601,7 @@ Claude Code 引擎自己管理它的上下文，中间两项对它不适用；�
 | 引擎 | 说明 |
 | --- | --- |
 | Claude Code（默认） | 用这台电脑上已登录的 Claude Code，不需要 API key，用的是订阅额度。每段对话启动一个 `claude -p` 进程：内置工具全部关掉，只接 Dayjob 自己的工具，不加载你在 Claude Code 里配的其他 MCP 服务器，也不在 Claude Code 里留下会话记录。 |
-| Claude API | 用你自己的 Anthropic API key（在 **设置 → API key** 里填），按量计费。默认模型是 Claude Opus 5.5，可以在同一处换。提示词和已经聊过的内容走提示缓存，连续对话更省。 |
+| Claude API | 用你自己的 Anthropic API key（在 **设置 → API key** 里填），按量计费。默认模型是 Claude Opus 5.6，可以在同一处换。提示词和已经聊过的内容走提示缓存，连续对话更省。 |
 
 助手和浏览器里管自动填写、密码的“浏览器助手”栏不是一回事（替你投递时它用的就是那一栏背后的自动填写和密码箱），和下面的“连接 Claude（MCP）”也是两回事：那个是让外面的 Claude Code / Claude Desktop 来用 Dayjob，助手就在 Dayjob 窗口里，不用另外配置。
 

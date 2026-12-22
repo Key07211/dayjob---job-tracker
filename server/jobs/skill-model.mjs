@@ -17,7 +17,7 @@ export const YEARS = ['0-1', '2-3', '4-5', '6+', 'none'];
 export const AUTHS = ['no-sponsorship', 'citizen', 'clearance'];
 // The helper models a reading may use with a Claude provider; anything else (or the helper turned off) reads with the
 // first. With Codex or the OpenAI API, the scoring model reads.
-export const READ_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'];
+export const READ_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
 const CLAUDE_PROVIDERS = ['claude-cli', 'anthropic-api'];
 // What an answer is taken to be for the estimate: a reading of 40 short names is about this many tokens.
 export const OUTPUT_TOKENS = 400;

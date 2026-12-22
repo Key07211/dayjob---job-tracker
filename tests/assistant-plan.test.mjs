@@ -323,7 +323,7 @@ test('the helper cannot send, nor use a tool that is not its own', async t => {
   assert.deepEqual(browser.calls.map(item => item.action).filter(action => !['values'].includes(action)), ['click', 'answers'], 'nothing else reached the browser');
 });
 
-test('a helper that breaks off is tried once more with Claude Sonnet 5.5, and one that runs out of rounds counts as broken off', async t => {
+test('a helper that breaks off is tried once more with Claude Sonnet 5.6, and one that runs out of rounds counts as broken off', async t => {
   const { browser } = formBrowser();
   const engine = playing(async ({ callTool, onStep, onText, model, signal }) => {
     if (model === 'claude-haiku-5-5') {
@@ -343,14 +343,14 @@ test('a helper that breaks off is tried once more with Claude Sonnet 5.5, and on
   t.after(() => app.close());
   const { reply } = await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
   const result = last({ 'claude-cli': engine }).value;
-  assert.deepEqual(engine.helpers.map(item => item.model), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
-  assert.deepEqual(result.helper.map(item => [item.model, item.ended, item.rounds]), [['claude-haiku-5-5', 'broke', 25], ['claude-sonnet-5-5', 'done', 3]]);
+  assert.deepEqual(engine.helpers.map(item => item.model), ['claude-haiku-5-5', 'claude-sonnet-5-6']);
+  assert.deepEqual(result.helper.map(item => [item.model, item.ended, item.rounds]), [['claude-haiku-5-5', 'broke', 25], ['claude-sonnet-5-6', 'done', 3]]);
   assert.match(result.helper[0].why, /25 rounds/);
   assert.equal(result.check, 'all 4 match');
   const helperSteps = reply.steps.filter(step => step.kind === 'helper');
   assert.equal(helperSteps.length, 28);
   assert.equal(new Set(helperSteps.map(step => step.run)).size, 2, 'each run of a helper is told apart');
-  assert.deepEqual([...new Set(helperSteps.map(step => step.model))], ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+  assert.deepEqual([...new Set(helperSteps.map(step => step.model))], ['claude-haiku-5-5', 'claude-sonnet-5-6']);
 });
 
 test('a helper that did nothing, or failed, is tried again with Sonnet; a Sonnet helper is not tried twice', async t => {
@@ -366,7 +366,7 @@ test('a helper that did nothing, or failed, is tried again with Sonnet; a Sonnet
   t.after(() => app.close());
   await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
   let result = last({ 'claude-cli': engine }).value;
-  assert.deepEqual(result.helper.map(item => [item.model, item.ended, item.why]), [['claude-haiku-5-5', 'broke', 'it did nothing'], ['claude-sonnet-5-5', 'broke', 'it did nothing']]);
+  assert.deepEqual(result.helper.map(item => [item.model, item.ended, item.why]), [['claude-haiku-5-5', 'broke', 'it did nothing'], ['claude-sonnet-5-6', 'broke', 'it did nothing']]);
   assert.equal(result.check, '0 of 4 match');
   mode = 'error';
   await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'claude-sonnet-5-5' } });

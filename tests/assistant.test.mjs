@@ -95,7 +95,7 @@ test('the assistant reports its engines, its models and tools that stay away fro
   assert.equal(body.browser, false, 'no Dayjob browser outside the desktop app');
   assert.equal(body.engines['claude-cli'].available, true);
   assert.equal(body.engines['anthropic-api'].available, true);
-  assert.deepEqual(body.defaultModels, { 'claude-cli': '', 'anthropic-api': 'claude-opus-5-5' });
+  assert.deepEqual(body.defaultModels, { 'claude-cli': '', 'anthropic-api': 'claude-opus-5-6' });
   assert.ok(body.models.some(model => model.id === 'claude-opus-5-5'));
   assert.deepEqual(body.kept, []);
   const tiers = Object.fromEntries(body.tools.map(tool => [tool.name, tool.tier]));
@@ -871,7 +871,7 @@ test('the Claude API engine runs the tool loop itself and keeps the conversation
   assert.equal(clients[0].apiKey, 'sk-ant-test');
 
   const [one, two] = requests.map(request => request.body);
-  assert.equal(one.model, 'claude-opus-5-5', 'the default model');
+  assert.equal(one.model, 'claude-opus-5-6', 'the default model');
   assert.deepEqual(one.thinking, { type: 'adaptive' });
   assert.deepEqual(one.cache_control, { type: 'ephemeral' });
   assert.equal(one.system, 'Be brief.');
