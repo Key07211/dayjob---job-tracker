@@ -13,7 +13,7 @@ import { AssistantError } from './prompt.mjs';
 //   refused before the user is ever asked, a link is not followed, and an option is chosen only when it is the
 //   answer as written;
 // - it has HELPER_ROUNDS requests and HELPER_MS to do it in, and the parent's stop button stops it;
-// - when it breaks off (an error, too many rounds, nothing done), it is tried once more with Claude Sonnet 5.5,
+// - when it breaks off (an error, too many rounds, nothing done), it is tried once more with Claude Sonnet 5.6,
 //   and then what is left goes back to the main model.
 
 export const HELPER_TOOLS = ['browser_read', 'browser_options', 'browser_answers', 'browser_type', 'browser_select', 'browser_click', 'browser_scroll', 'browser_upload_resume', 'browser_upload_transcript'];
@@ -21,7 +21,7 @@ export const HELPER_TOOLS = ['browser_read', 'browser_options', 'browser_answers
 const FILLING = new Set(['browser_answers', 'browser_type', 'browser_select', 'browser_click', 'browser_upload_resume', 'browser_upload_transcript']);
 export const HELPER_ROUNDS = 25;
 export const HELPER_MS = 4 * 60 * 1000;
-export const FALLBACK_MODEL = 'claude-sonnet-5-5';
+export const FALLBACK_MODEL = 'claude-sonnet-5-6';
 
 export const HELPER_SYSTEM = [
   'You are a helper inside Dayjob, a job application tracker that runs on the user\'s own computer. The assistant the user talks to has read a job application form in the Dayjob browser and written a plan: what each field gets. Your one job is to carry that plan out, exactly, on the page that is open.',
@@ -111,10 +111,10 @@ export async function runHelper({ engine, model, plan, signal, definitions = [],
   }
 }
 
-// The helper run as browser_fill_plan has it: the chosen model, and once more with Claude Sonnet 5.5 when it broke
-// off (unless it was that model already; never after the user wrote, status 'cut'). -> [runs, as runHelper returns them]
+// The helper run as browser_fill_plan has it: the chosen model, and once more with Claude Sonnet 5.6 when it broke
+// off (unless it was a Sonnet already; never after the user wrote, status 'cut'). -> [runs, as runHelper returns them]
 export async function fillWithHelper({ model, fallback = FALLBACK_MODEL, ...rest }) {
   const first = await runHelper({ ...rest, model });
-  if (first.status !== 'broke' || !fallback || model === fallback) return [first];
+  if (first.status !== 'broke' || !fallback || model === fallback || /sonnet/.test(model)) return [first];
   return [first, await runHelper({ ...rest, model: fallback })];
 }

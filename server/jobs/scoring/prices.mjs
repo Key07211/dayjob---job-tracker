@@ -1,6 +1,6 @@
 // What a call costs, from the list prices the services publish: US dollars for a million tokens.
 // Read on 2026-11-13 from https://platform.claude.com/docs/en/about-claude/pricing and
-// https://developers.openai.com/api/docs/pricing (standard tier). Prices change; PRICES_AS_OF is shown beside every sum.
+// https://developers.openai.com/api/docs/pricing (standard tier). Claude Opus 5.6 and Sonnet 5.6 added 2026-12-22 (same prices as 5.5). Prices change; PRICES_AS_OF is shown beside every sum.
 //
 //   input   input that was not read from a cache
 //   read    input read from a cache
@@ -20,12 +20,14 @@ const PRICES = {
   'claude-fable-5-2': claude(8, 40, 0.2),
   'claude-fable-5-1': claude(10, 50, 0.25),
   'claude-fable-5': claude(10, 50, 1),
+  'claude-opus-5-6': claude(4, 20, 0.2),
   'claude-opus-5-5': claude(4, 20, 0.2),
   'claude-opus-5': claude(5, 25, 0.5),
   'claude-opus-4-8': claude(5, 25, 0.5),
   'claude-opus-4-7': claude(5, 25, 0.5),
   'claude-opus-4-6': claude(5, 25, 0.5),
   'claude-opus-4-5': claude(5, 25, 0.5),
+  'claude-sonnet-5-6': claude(2, 10, 0.1),
   'claude-sonnet-5-5': claude(2, 10, 0.1),
   'claude-sonnet-5': claude(2, 10, 0.2),
   'claude-sonnet-4-6': claude(3, 15, 0.3),

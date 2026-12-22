@@ -13,6 +13,7 @@ const M = 1e6;
 test('a model is priced by its id, whatever snapshot date or mark an engine adds to it', () => {
   assert.match(PRICES_AS_OF, /^\d{4}-\d{2}-\d{2}$/);
   assert.deepEqual(priceOf('claude-opus-5-5'), { input: 4, output: 20, read: 0.2, write: 5 });
+  assert.deepEqual([priceOf('claude-opus-5-6'), priceOf('claude-sonnet-5-6')], [{ input: 4, output: 20, read: 0.2, write: 5 }, { input: 2, output: 10, read: 0.1, write: 2.5 }], 'the 5.6 models cost what the 5.5 ones do');
   assert.equal(priceOf('claude-haiku-4-5-20251001').input, 1);
   assert.equal(priceOf('claude-opus-5-5[1m]').output, 20);
   assert.equal(priceOf(' Claude-Sonnet-5-5 ').input, 2);
