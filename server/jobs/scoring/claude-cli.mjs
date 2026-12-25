@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
-import { detectCommand, needsShell, runInTempFolder, stopProcess } from './cli-process.mjs';
+import { detectCommand, needsShell, runInTempFolder, runOnce, stopProcess } from './cli-process.mjs';
+import { createSignInState, isSignedOut, readAuthStatus, signedOutError, SIGNED_OUT_SENTENCE } from '../../claude-sign-in.mjs';
 import { effortFor } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore, parseJsonText, withSchema } from './prompt.mjs';
 import { formulaOf } from './formula.mjs';
@@ -63,14 +64,51 @@ export function parseCliOutput(stdout) {
   return { value: parseJsonText(envelope.result), ...spent };
 }
 
-// Scores through the user's signed-in Claude Code, so no API key is needed.
-// Tools are off and the working folder is an empty temp folder.
-const SIGNED_OUT_REPLY = /not logged in|\/login/i;
-
-export function createClaudeCliProvider({ getSettings, spawn = nodeSpawn, detect = detectClaude, timeoutMs = TIMEOUT_MS, stop = stopProcess }) {
+// Claude Code 登录过期: asked of Claude Code itself, with no model. `auth --help` says once per Claude Code whether it
+// has `auth status` and `auth login` (an old one has neither, and is never asked a command it would take for a prompt).
+// status() -> { loggedIn: true | false | null, mark }; loginPlan() -> { command, args, typeLogin } or null.
+// What `auth --help` said is read again after 30 minutes (Claude Code updates itself) and on 重新检测 (forget).
+export function createClaudeAuth({ getSettings, detect = detectClaude, run = execFile, stat = fs.statSync, env = process.env, now = () => Date.now() } = {}) {
   let cached = null;
-  let signedOut = 0;
-  const SIGNED_OUT = 'Claude Code is not signed in. Run claude in a terminal and type /login, then check again.';
+  async function found() {
+    const configured = getSettings().ai.claudeCommand || '';
+    if (!cached || cached.configured !== configured || now() - cached.at > 30 * 60 * 1000) {
+      const result = await detect(configured);
+      let commands = { status: false, login: false };
+      if (result.available) {
+        const help = await runOnce(result.command, ['auth', '--help'], run, 10000);
+        const said = `${help.stdout}\n${help.stderr}`;
+        if (help.ok && /Manage authentication|auth \[options\]/i.test(said)) commands = { status: /^\s*status\b/m.test(said), login: /^\s*login\b/m.test(said) };
+      }
+      cached = { configured, result, commands, at: now() };
+    }
+    return cached;
+  }
+  return {
+    async status() {
+      const { result, commands } = await found();
+      if (!result.available || !commands.status) return { loggedIn: null, mark: '' };
+      const answer = await runOnce(result.command, ['auth', 'status', '--json'], run, 10000);
+      const read = readAuthStatus(answer.stdout);
+      if (read.loggedIn === null) return { loggedIn: null, mark: '' };
+      const folder = read.folder || path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude');
+      let written = '';
+      try { written = String(stat(path.join(folder, '.credentials.json')).mtimeMs); } catch { /* kept elsewhere, such as the macOS keychain */ }
+      return { loggedIn: read.loggedIn, mark: `${answer.stdout.trim()}\n${written}`, source: result.command };
+    },
+    async loginPlan() {
+      const { result, commands } = await found();
+      if (!result.available) return null;
+      return { command: result.command, args: commands.login ? ['auth', 'login'] : [], typeLogin: !commands.login };
+    },
+    forget() { cached = null; },
+  };
+}
+
+// Scores through the user's signed-in Claude Code, so no API key is needed.
+// Tools are off and the working folder is an empty temp folder. signIn: the app's 登录过期 state (claude-sign-in.mjs).
+export function createClaudeCliProvider({ getSettings, spawn = nodeSpawn, detect = detectClaude, timeoutMs = TIMEOUT_MS, stop = stopProcess, signIn = createSignInState() }) {
+  let cached = null;
   async function info(refresh = false) {
     const configured = getSettings().ai.claudeCommand || '';
     if (!cached || refresh || cached.configured !== configured) cached = { configured, result: await detect(configured) };
@@ -80,14 +118,16 @@ export function createClaudeCliProvider({ getSettings, spawn = nodeSpawn, detect
   return {
     id: 'claude-cli',
     async status(refresh = false) {
-      if (refresh) signedOut = 0;
       const found = await info(refresh);
-      if (found.available && signedOut && Date.now() - signedOut < 30 * 60 * 1000) return { available: false, detail: SIGNED_OUT, signedOut: true };
+      if (found.available) {
+        await signIn.check({ refresh });
+        if (signIn.signedOut) return { available: false, detail: SIGNED_OUT_SENTENCE, signedOut: true };
+      }
       const { model } = getSettings().ai;
       return { available: found.available, detail: found.available ? `Claude Code ${found.version}${model ? ` · ${model}` : ''}` : 'Claude Code was not found. Install it and sign in, or set its path in Settings.' };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
-    async ask({ system, prompt, schema, signal, use }) {
+    async ask({ system, prompt, schema, signal, use, kind = 'ask', user = false }) {
       const found = await info();
       if (!found.available) throw new Error('Claude Code was not found. Install it and sign in, or set its path in Settings.');
       const ai = { ...getSettings().ai, ...use };
@@ -108,21 +148,21 @@ export function createClaudeCliProvider({ getSettings, spawn = nodeSpawn, detect
         result = await execute(found.command, cliArgs({ model: ai.model, shell, basic: true }), input, signal);
       }
       if (result.code !== 0 && !result.stdout.trim()) {
-        if (SIGNED_OUT_REPLY.test(result.stderr)) { signedOut = Date.now(); throw new Error(SIGNED_OUT); }
+        if (isSignedOut(result.stderr)) { signIn.failed({ by: kind, user }); throw signedOutError(); }
         throw new Error(`Claude Code exited with ${result.code}: ${result.stderr.trim().split('\n').pop() || 'no output'}`.slice(0, 400));
       }
       let parsed;
       try { parsed = parseCliOutput(result.stdout); } catch (error) {
-        if (SIGNED_OUT_REPLY.test(error.message)) { signedOut = Date.now(); throw new Error(SIGNED_OUT); }
+        if (isSignedOut(error.message)) { signIn.failed({ by: kind, user }); throw signedOutError(); }
         throw error;
       }
-      signedOut = 0;
+      signIn.answered();
       return { value: parsed.value, provider: 'claude-cli', model: parsed.model || ai.model || null, effort: effort || null, usage: parsed.usage, turns: parsed.turns,
         chars: input === prompt ? system.length + prompt.length : input.length };
     },
-    async score({ resume, posting, signal, use }) {
+    async score({ resume, posting, signal, use, user = false }) {
       const { ai } = getSettings();
-      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
+      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use, kind: 'score', user });
       return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };

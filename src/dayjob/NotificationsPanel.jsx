@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, BellRing, CalendarClock, CalendarX, CircleDollarSign, Ghost, Newspaper, Sparkles, TriangleAlert, X } from 'lucide-react';
+import { Bell, BellRing, CalendarClock, CalendarX, CircleDollarSign, Ghost, KeyRound, Newspaper, Sparkles, TriangleAlert, X } from 'lucide-react';
 import { assistant } from './assistant/store.js';
 import { api } from '../api.js';
 import { formatTime } from './format.js';
@@ -7,12 +7,14 @@ import { useI18n } from '../i18n.jsx';
 import { reducedMotion } from './groove/sound.js';
 import { Q, leave } from './groove/fx.js';
 import { BeatLoader } from './groove/BrandMark.jsx';
+import { ClaudeSignInButton, askClaudeSignIn } from './ClaudeSignIn.jsx';
 
 const ICONS = { daily: Sparkles, scored: Sparkles, 'follow-up': BellRing, ghost: Ghost, 'posting-closed': CalendarX, error: TriangleAlert, spend: CircleDollarSign,
-  'assistant-task': CalendarClock, 'scheduled-applying': CalendarClock, digest: Newspaper };
+  'assistant-task': CalendarClock, 'scheduled-applying': CalendarClock, digest: Newspaper, 'claude-signed-out': KeyRound };
 const TARGET = { daily: 'feed', scored: 'feed', 'follow-up': 'applications', ghost: 'applications', 'posting-closed': 'applications', digest: 'home', 'scheduled-applying': 'schedules' };
 
-export function NotificationsPanel({ onClose, onChanged, setView, openItem }) {
+// signedOut: Claude Code is signed out now, so its notice has the 去终端登录 button.
+export function NotificationsPanel({ onClose, onChanged, setView, openItem, signedOut = false }) {
   const { t } = useI18n();
   const [items, setItems] = useState(null);
   const [error, setError] = useState('');
@@ -47,6 +49,8 @@ export function NotificationsPanel({ onClose, onChanged, setView, openItem }) {
       if (item.kind === 'spend') openItem('settings', 'api-spend');
       // A task a schedule had the assistant do: its conversation opens in the side chat.
       else if (item.kind === 'assistant-task' && item.refId) { assistant.setOpen(true); void assistant.openKept(item.refId); }
+      // Claude Code 登录过期: its popup.
+      else if (item.kind === 'claude-signed-out') askClaudeSignIn();
       else if (TARGET[item.kind]) setView(TARGET[item.kind]);
       onClose();
     }, reducedMotion() || item.read ? 0 : Q);
@@ -66,6 +70,7 @@ export function NotificationsPanel({ onClose, onChanged, setView, openItem }) {
                 <Icon size={16} />
                 <div><strong>{item.title}</strong><p>{item.body}</p><time>{formatTime(item.createdAt)}</time></div>
               </button>
+              {item.kind === 'claude-signed-out' && signedOut ? <div className="claude-sign-in-line notification-action"><ClaudeSignInButton className="button small" /></div> : null}
             </li>
           );
         })}

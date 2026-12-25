@@ -70,6 +70,7 @@ const EXACT = {
   'Enter the job title and the company.': '请填上职位和公司。',
   'Claude Code was not found. Install it and sign in, or set its path in Settings.': '没有找到 Claude Code。请安装并登录，或在下面填写路径。',
   'Claude Code is not signed in. Run claude in a terminal and type /login, then check again.': 'Claude Code 还没有登录。在终端运行 claude 并输入 /login，登录后点“重新检测”。',
+  'Claude Code is signed out: its sign-in has expired. Sign in again to score and use the assistant.': 'Claude Code 登录已过期，需要重新登录后才能打分和使用助手。',
   'No Anthropic API key is set.': '还没有设置 Anthropic API key。',
   'Add an Anthropic API key in Settings.': '还没有设置 Anthropic API key。',
   'The Anthropic API key was rejected.': 'Anthropic API key 被拒绝了：可能填错了，或者已经停用、删除或过期。请到“设置”的 API key 里检查。',

@@ -12,6 +12,7 @@ import { guide } from '../guide/store.js';
 import { ResumeLine, RunsStrip, StepUsage } from './Runs.jsx';
 import { ScheduleCard } from './ScheduleCard.jsx';
 import { assistant, useAssistant } from './store.js';
+import { ClaudeSignInButton } from '../ClaudeSignIn.jsx';
 
 const desktopBrowser = typeof window !== 'undefined' ? window.dayjobDesktop?.browser : undefined;
 
@@ -56,7 +57,7 @@ const ERRORS = {
   'too-many-steps': ['这件事步骤太多了，拆成几句小的再说。', 'That took too many steps. Ask again in smaller pieces.'],
   'no-cli': ['没有找到 Claude Code。请先安装并登录，或者在“简历与 AI”里填它的路径。', 'Claude Code was not found. Install it and sign in, or set its path under Resume & AI.'],
   'old-cli': ['这个 Claude Code 版本太旧，助手用不了。更新 Claude Code 后再试。', 'This Claude Code is too old for the assistant. Update Claude Code and try again.'],
-  'signed-out': ['Claude Code 还没有登录。在终端运行 claude，输入 /login 登录后再试。', 'Claude Code is not signed in. Run claude in a terminal and type /login, then try again.'],
+  'signed-out': ['Claude Code 登录已过期，需要重新登录。', 'Claude Code\'s sign-in has expired. Sign in again.'],
   quiet: ['Claude Code 很久没有回应，这次先停下了。再发一次试试。', 'Claude Code stopped responding, so this reply was ended. Send it again.'],
   'mcp-failed': ['Claude Code 没能连上 Dayjob 的工具。再发一次试试。', 'Claude Code could not connect to Dayjob\'s tools. Send it again.'],
   'context-full': ['这段对话太长，模型放不下了。再发一次：助手会从摘要接着来。', 'This conversation grew too long for the model. Send the message again: the assistant will go on from a summary.'],
@@ -249,6 +250,7 @@ function Reply({ turn, busy, openItem }) {
       {waiting ? <i className="asst-dots" role="status" aria-label={t('正在想', 'Thinking')}><b /><b /><b /></i> : null}
       {turn.stopped ? <p className="asst-note">{t('已停止', 'Stopped')}</p> : null}
       {turn.error ? <p className="asst-note error"><TriangleAlert size={14} />{known ? t(...known) : serverText(turn.error)}</p> : null}
+      {turn.errorCode === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
       <StepUsage turn={turn} />
     </div>
   );
@@ -493,6 +495,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
           {asks.map(ask => <ScheduleCard key={ask.id} ask={ask} />)}
         </div>
         {failure ? <p className="notice error asst-failure" role="alert">{failureText}<button type="button" className="icon-button" aria-label={t('关闭', 'Dismiss')} onClick={() => assistant.clearFailure()}><X size={14} /></button></p> : null}
+        {failure?.code === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
         {engineState && !engineState.available ? (
           <p className="asst-engine-off"><TriangleAlert size={14} />
             {engine === 'claude-cli' ? t('没有找到 Claude Code。', 'Claude Code was not found.') : t('还没有 Anthropic API key。', 'There is no Anthropic API key yet.')}

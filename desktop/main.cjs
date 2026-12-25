@@ -13,6 +13,7 @@ const { createUpdater } = require('./updater.cjs');
 const { freeInstallFolder } = require('./install-lock.cjs');
 const nowPlaying = require('./now-playing.cjs');
 const { createAssistantRoom } = require('./assistant-room.cjs');
+const { launchSignIn } = require('./claude-login.cjs');
 
 app.setName('Dayjob');
 app.setAppUserModelId('com.dayjob.tracker');
@@ -139,7 +140,11 @@ function verifiedSender(event) {
 function desktopNotification(item) {
   if (smoke || !Notification.isSupported()) return;
   const toast = new Notification({ title: item.title, body: item.body, icon, silent: false });
-  toast.on('click', showWindow);
+  toast.on('click', () => {
+    showWindow();
+    // Claude Code 登录过期: the window comes forward with its popup.
+    if (item.kind === 'claude-signed-out' && window && !window.isDestroyed()) window.webContents.send('dayjob:claude-sign-in-ask');
+  });
   toast.show();
 }
 
@@ -183,6 +188,17 @@ function setupIpc() {
     return claude.ensure();
   });
   const handle = (channel, work) => ipcMain.handle(channel, (event, ...args) => { verifiedSender(event); return work(...args); });
+  // Claude Code 登录过期 -> 去终端登录: a terminal of its own on `claude auth login`, built here from the Claude Code
+  // Dayjob found (the page sends nothing). Then Dayjob asks Claude Code every few seconds, with no model, whether the
+  // sign-in is back. In the smoke nothing opens: the plan is recorded instead.
+  handle('dayjob:claude-sign-in', async () => {
+    const plan = await service.claudeSignIn.plan();
+    if (!plan) throw new Error('Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
+    const result = smoke ? (smokeStates.signIns.push(plan), { launched: true, copy: [plan.command, ...plan.args].join(' ') })
+      : await launchSignIn(plan, { file: path.join(dataDir, 'claude-sign-in.cmd') });
+    service.claudeSignIn.watch();
+    return { ...result, typeLogin: plan.typeLogin };
+  });
   handle('dayjob:title-bar', colors => paintTitleBar(colors));
   // 助手的位置: the window grows to the right for the side chat and goes back when it closes (assistant-room.cjs).
   handle('dayjob:assistant-room', (open, options) => assistantRoom.set(open === true, { instant: options?.instant === true, color: HEX_COLOR.test(String(options?.color || '')) ? String(options.color) : '' }));
@@ -4852,6 +4868,79 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     }
     await batchSteps();
     await skillsSteps();
+    await signInSteps();
+
+    // Claude Code 登录过期: a stand-in Claude Code that says what the user's said on 2026-12-18 to every call and
+    // loggedIn false to `auth status`, as the user's did; signing in turns both (the mark rule has unit tests). The popup shows by
+    // itself, the 简历与 AI line has the button, a batch stops at its first posting, 稍后 keeps the popup away from a
+    // background run but not from the user's own press, the press records `auth login` (no terminal opens in the
+    // smoke) and the popup waits; the stand-in then signs in, the popup closes and the postings left are scored.
+    async function signInSteps() {
+      const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
+      const ui = code => window.webContents.executeJavaScript(code);
+      const dir = path.join(dataDir, 'smoke-claude');
+      fs.mkdirSync(dir, { recursive: true });
+      const standIn = path.join(dir, 'claude-stand-in.js');
+      fs.writeFileSync(standIn, SMOKE_CLAUDE);
+      const command = path.join(dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
+      fs.writeFileSync(command, process.platform === 'win32' ? `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" "${standIn}" %*\r\n`
+        : `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "${process.execPath}" "${standIn}" "$@"\n`, { mode: 0o755 });
+      const credentials = path.join(dir, '.credentials.json');
+      fs.writeFileSync(credentials, '{}');
+      const calls = () => { try { return fs.readFileSync(path.join(dir, 'calls.txt'), 'utf8').split('\n').filter(line => line.startsWith('-p')).length; } catch { return 0; } };
+      const notices = kind => service.repo.listNotifications(500).filter(item => item.kind === kind).length;
+      const before = service.repo.getSettings().ai;
+      const errorsBefore = notices('error');
+      const resume = service.repo.countResumes() ? null : service.repo.addResume({ name: 'smoke-sign-in.txt', mime: 'text/plain', size: 20, text: 'Python SQL analyst resume' });
+      const made = [1, 2, 3].map(index => service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-sign-in-${index}`, title: `Smoke sign-in analyst ${index}`,
+        company: 'Smoke Co', description: 'Python and SQL.', jobUrl: `${base}/posting/sign-in-${index}` })).id);
+      const phase = "document.querySelector('.claude-sign-in')?.dataset.phase || ''";
+      const look = () => ui("window.dispatchEvent(new Event('focus')); true");
+      try {
+        service.repo.updateSettings({ ai: { ...before, provider: 'claude-cli', claudeCommand: command, scoreMode: 'auto', maxPerRun: 20 } });
+        await ui("document.querySelector('.pkey[data-view=resume]').click(); true");
+        await until(() => ui("[...document.querySelectorAll('.card-section .button')].some(button => button.dataset.fx === 'sparkle')"), 5000);
+        const scoreButton = "[...document.querySelectorAll('.card-section .button[data-fx=sparkle]')].at(-1)";
+        await ui(`${scoreButton}.click(); true`);
+        await until(() => service.claudeSignIn.view().signedOut && !service.scorer.pending, 20000);
+        steps.signInBatchStops = calls() === 1 && made.every(id => !service.repo.getPosting(id).score) || `calls ${calls()}`;
+        await look();
+        steps.signInShows = await until(async () => (await ui(phase)) === 'ask', 8000);
+        steps.signInOneNotice = notices('claude-signed-out') === 1 && notices('error') === errorsBefore || `${notices('claude-signed-out')} / ${notices('error') - errorsBefore}`;
+        await ui("document.querySelector('.status-line .icon-button').click(); true");
+        steps.signInStatusLine = await until(() => ui("document.querySelector('.status-line')?.classList.contains('off') && Boolean(document.querySelector('.claude-sign-in-line [data-claude-sign-in]'))"), 8000)
+          || JSON.stringify(service.claudeSignIn.view());
+        // 稍后: a background run that meets it again does not bring the popup back; the user's own press does.
+        await ui("[...document.querySelectorAll('.claude-sign-in-actions .button')].at(-1).click(); true");
+        await until(async () => !(await ui(phase)), 3000);
+        await service.scorer.scoreBatch(made, { limit: 3 });
+        await look();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        const stayedAway = !(await ui(phase));
+        await ui(`${scoreButton}.click(); true`);
+        await until(() => service.claudeSignIn.view().userTriedAt, 5000);
+        await look();
+        steps.signInLaterKept = stayedAway && await until(async () => (await ui(phase)) === 'ask', 8000) && calls() === 1 || `away ${stayedAway}, calls ${calls()}`;
+        // The press: Dayjob's own plan is recorded, and the popup waits for the sign-in.
+        await ui("document.querySelector('.claude-sign-in [data-claude-sign-in]').click(); true");
+        await until(() => smokeStates.signIns.length > 0, 5000);
+        const plan = smokeStates.signIns.at(-1);
+        steps.signInLaunched = Boolean(plan) && plan.command === command && plan.args.join(' ') === 'auth login' && await until(async () => (await ui(phase)) === 'waiting', 5000)
+          && service.claudeSignIn.view().phase === 'waiting' || JSON.stringify({ plan, phase: await ui(phase) });
+        // Signed in: Claude Code writes its credentials again and answers; the popup closes and the postings are scored.
+        fs.writeFileSync(path.join(dir, 'signed-in'), '1');
+        fs.writeFileSync(credentials, '{"new":true}');
+        fs.utimesSync(credentials, new Date(), new Date(Date.now() + 10000));
+        const seen = await until(() => !service.claudeSignIn.view().signedOut, 20000);
+        const closed = seen && await until(async () => (await ui(phase)) === 'done', 8000) && await until(async () => !(await ui(phase)), 8000);
+        const scored = await until(() => made.every(id => service.repo.getPosting(id).score), 30000);
+        steps.signInBackScores = seen && closed && scored || JSON.stringify({ seen, closed, scored, view: service.claudeSignIn.view() });
+      } finally {
+        service.repo.updateSettings({ ai: before });
+        for (const id of made) service.repo.removePosting(id);
+        if (resume) service.repo.deleteResume(resume.id);
+      }
+    }
 
     // 技能需求: two made-up resumes, each with postings of its own (in every state), counted on the page reached from
     // the home card. Exact shares (A: 25 postings; SQL 25, Excel 13, Python 5, Looker 2, Tableau 1 = 100, 52, 20, 8,
@@ -6058,7 +6147,7 @@ const SMOKE_REQUIRED = {
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runLive404NotGone', 'runResume', 'runResumeAll',
     'runStatesShown', 'runStatesStill',
   ],
-  schedules: ['schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
+  schedules: ['signInBatchStops', 'signInShows', 'signInOneNotice', 'signInStatusLine', 'signInLaterKept', 'signInLaunched', 'signInBackScores', 'schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
     'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced', 'batchFullFactsHeld', 'batchFullResets', 'batchFullOpens', 'batchAccessShown',
     'batchResetOnce', 'batchLimitedNoReset', 'batchFullHumanHeld', 'batchFullMailOff', 'batchLimitedMailOff',
@@ -6159,7 +6248,35 @@ const smokeWindowSeen = [];
 // 助手的状态 in the smoke: each tool call of the "State <Kind> Analyst" jobs (again: in a resumed reply), and gates
 // the smoke opens for the stand-in to go on.
 // A gate opened before the stand-in comes to it lets it straight through.
-const smokeStates = { seen: [], gates: new Map(), opened: new Set(),
+// Claude Code 登录过期 in the smoke: a stand-in Claude Code (run by Electron as Node). It logs each call, answers
+// --version and `auth --help`, says loggedIn false to `auth status` (exit 1, as on the user's computer) and to a prompt
+// the line seen there, until a file named signed-in is in its folder; then loggedIn true, and a score.
+const SMOKE_CLAUDE = `const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(__dirname, 'calls.txt'), args.join(' ').slice(0, 60) + '\\n');
+if (args[0] === '--version') { process.stdout.write('2.1.307 (Claude Code)\\n'); process.exit(0); }
+if (args[0] === 'auth' && args[1] === '--help') {
+  process.stdout.write('Usage: claude auth [options] [command]\\n\\nManage authentication\\n\\nCommands:\\n  login [options]   Sign in to your Anthropic account\\n  status [options]  Show authentication status\\n');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  const loggedIn = fs.existsSync(path.join(__dirname, 'signed-in'));
+  process.stdout.write(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', configDirectory: __dirname }));
+  process.exit(loggedIn ? 0 : 1);
+}
+if (args[0] !== '-p') process.exit(2);
+process.stdin.resume();
+process.stdin.on('end', () => {
+  if (!fs.existsSync(path.join(__dirname, 'signed-in'))) {
+    process.stdout.write(JSON.stringify({ type: 'result', is_error: true, result: 'Failed to authenticate: OAuth session expired and could not be refreshed' }));
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify({ type: 'result', is_error: false, structured_output: { score: 81, verdict: 'good', summary: 'Smoke.', strengths: ['Python'], gaps: [], missing_keywords: [] } }));
+  process.exit(0);
+});
+`;
+const smokeStates = { seen: [], gates: new Map(), opened: new Set(), signIns: [],
   gate(name) { if (this.opened.delete(name)) return Promise.resolve(); return new Promise(resolve => { this.gates.set(name, resolve); }); },
   open(name) { const waiting = this.gates.get(name); if (waiting) { waiting(); this.gates.delete(name); } else this.opened.add(name); } };
 // 技能需求 read by the model, in the smoke: a stand-in for the provider that lists the made-up postings' words (never a

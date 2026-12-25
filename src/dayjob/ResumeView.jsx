@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Download, FileUp, LoaderCircle, Paperclip, Plus, RefreshCw, Sparkles, Trash2, UserRound } from 'lucide-react';
 import { api } from '../api.js';
+import { ClaudeSignInButton } from './ClaudeSignIn.jsx';
 import { formatTime, usd } from './format.js';
 import { useI18n } from '../i18n.jsx';
 import { serverText } from './server-text.js';
@@ -323,6 +324,7 @@ function AiSettings({ boot, reload, status, openItem }) {
         {scoring.available ? <CheckCircle2 size={15} ref={statusIcon} /> : null}{serverText(scoring.detail)}
         <button type="button" className="icon-button" ref={check} title={t('重新检测', 'Check again')} onClick={() => refresh({ loud: true })} disabled={checking}>{checking ? <span className="dots" aria-hidden="true"><i /><i /><i /></span> : <RefreshCw size={14} />}</button>
       </p>
+      {scoring.signedOut && scoring.provider === 'claude-cli' ? <div className="claude-sign-in-line"><ClaudeSignInButton className="button small" /></div> : null}
       {PROVIDER_GROUPS.map(group => (
         <div key={group.name} className="provider-group">
           <h3 className="choice-title">{group.name}</h3>

@@ -14,6 +14,7 @@ import { SkillsView } from './dayjob/SkillsView.jsx';
 import { ResumeView } from './dayjob/ResumeView.jsx';
 import { SettingsView } from './dayjob/SettingsView.jsx';
 import { paneLimits, panesFor } from './dayjob/panes.js';
+import { ClaudeSignIn } from './dayjob/ClaudeSignIn.jsx';
 import { NotificationsPanel } from './dayjob/NotificationsPanel.jsx';
 import { BrowserView, hasBrowser, useBrowserState } from './dayjob/BrowserView.jsx';
 import { UpdateItem, useUpdateState } from './dayjob/UpdateButton.jsx';
@@ -224,7 +225,7 @@ function App() {
       }
       adopted.current = true;
       setBoot(value);
-      setStatus({ stats: value.stats, scheduler: value.scheduler, scoring: value.scoring, runs: value.runs });
+      setStatus({ stats: value.stats, scheduler: value.scheduler, scoring: value.scoring, claude: value.claude, runs: value.runs });
       setError('');
       return value;
     } catch (failure) { setError(failure.message); return null; }
@@ -519,7 +520,8 @@ function App() {
         </div>
       </aside>
       <Metronome active={scoringNow} done={scoring.progress?.done || 0} total={scoring.progress?.total || 0} />
-      {showNotifications ? <NotificationsPanel onClose={() => setShowNotifications(false)} onChanged={shared.refreshStatus} setView={goTo} openItem={openItem} /> : null}
+      <ClaudeSignIn claude={status?.claude} onChanged={shared.refreshStatus} />
+      {showNotifications ? <NotificationsPanel onClose={() => setShowNotifications(false)} onChanged={shared.refreshStatus} setView={goTo} openItem={openItem} signedOut={Boolean(status?.claude?.signedOut)} /> : null}
       <main inert={tour.on} className={`main${browserOpen ? ` with-browser${wide ? ' wide' : ''}${folded ? ' folded' : ''}` : ''}${assistantOpen ? ' with-assistant' : ''}${assistantFull ? ' assistant-full' : ''}${tourDocked ? ' with-guide' : ''}`}>
         <div className="main-view">
           {assistantFull ? <AssistantPane form="full" onForm={assistant.setForm} onClose={() => assistant.setForm('closed')} openItem={openItem} browser={browser} /> : (
