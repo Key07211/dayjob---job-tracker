@@ -135,7 +135,8 @@ test('a job in the Today list gets an application of its own: its conversation, 
   assert.match(engine.seen[0].text, new RegExp(`<dayjob_note>[^<]*one application[^<]*posting ${job.id} \\(Company one · Data Analyst one\\)[^<]*tab of its own[^<]*report_application`));
   assert.equal(engine.seen[0].said, '申请这个岗位：Company one · Data Analyst one');
   // Its steps in the Dayjob browser say whose they are: this conversation, in a tab of its own.
-  assert.deepEqual(browser.calls[0].context.run, { key: run.id, own: true, job: 'Company one · Data Analyst one', postingId: job.id });
+  assert.deepEqual(browser.calls[0].context.run, { key: run.id, own: true, job: 'Company one · Data Analyst one', postingId: job.id,
+    group: { id: `conv-${run.id}`, conversationId: run.id, kind: 'application', name: 'Company one · Data Analyst one', keepName: true } });
   const midway = (await call(`/api/assistant/conversations/${run.id}`)).body;
   assert.equal(midway.busy, true);
   assert.equal(midway.run.state, 'working');
@@ -515,4 +516,24 @@ test('one call starts up to fifteen applications: a few work at once and the res
     engine.open(job.id);
   }
   await until(async () => (await runs()).length === 15 && (await runs()).every(run => run.state === 'done'), 'all fifteen ending');
+});
+
+test('a plain reply groups its pages, ends once and retracts an archived title even after leaving memory', async t => {
+  const { app, chat, engine, browser, call } = await start();
+  t.after(() => app.close());
+  const ended = [];
+  const names = [];
+  browser.endReply = id => ended.push(id);
+  browser.nameGroup = (id, options) => names.push({ id, ...options });
+  engine.plan = () => [{ step: step(10, 5) }, { call: ['browser_open', { url: 'https://example.test/' }] }, { say: 'Opened.' }];
+  const { id } = await chat('Open a page');
+  assert.deepEqual(ended, [id]);
+  const { group } = browser.calls[0].context.run;
+  assert.deepEqual(group, { id: `conv-${id}`, conversationId: id, kind: 'conversation', name: 'Open a page', keepName: false });
+  const path = `/api/assistant/conversations/${id}`;
+  await call(`${path}/archive`, { method: 'POST', body: { archived: true } });
+  assert.deepEqual(names.at(-1), { id, keep: true, name: group.name });
+  await call(`${path}/close`, { method: 'POST' });
+  await call(path, { method: 'DELETE' });
+  assert.deepEqual(names.at(-1), { id, keep: false, name: '' });
 });

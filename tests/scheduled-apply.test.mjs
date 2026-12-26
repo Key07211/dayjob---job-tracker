@@ -352,7 +352,10 @@ test('the desktop browser ends a batch\'s application at a stop sign, a human ch
   // The page that sends a batch's application says so, and nothing in the HTTP API can make a call a batch's.
   assert.match(BROWSER_SOURCE, /const autoNote = context => \(context\?\.batch \? BATCH_NOTE/);
   const app = fs.readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(app, /try \{ return await options\.browser\.run\(match\[1\], action\); \}/, 'the browser API passes no context');
+  assert.deepEqual(app.match(/options\.browser\.run\([^\n]+?\);/g), [
+    'options.browser.run(match[1], action);',
+    "options.browser.run(match[1], action, { group: { id: conversation, kind: 'external' }, conversation });",
+  ], 'only an external label may cross the HTTP bridge, never by, batch, run or takeover');
 });
 
 // ---------- 5. a fact of the user is never guessed ----------

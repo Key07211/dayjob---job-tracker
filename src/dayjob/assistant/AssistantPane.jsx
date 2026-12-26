@@ -9,6 +9,7 @@ import { cue, reducedMotion } from '../groove/sound.js';
 import { APPLY_STEPS, applyRun, stepStates } from './apply.js';
 import { Gramophone } from './Gramophone.jsx';
 import { guide } from '../guide/store.js';
+import { pageOf, pagesOf } from './pages.js';
 import { ResumeLine, RunsStrip, StepUsage } from './Runs.jsx';
 import { ScheduleCard } from './ScheduleCard.jsx';
 import { assistant, useAssistant } from './store.js';
@@ -359,6 +360,15 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
   const approvals = (browser?.approvals || (browser?.approval ? [browser.approval] : [])).filter(item => item.by === 'assistant');
   const approval = approvals.find(item => item.run && item.run === conversation?.id) || (conversation?.run ? null : approvals.find(item => !runs.some(entry => entry.id === item.run))) || null;
   const queued = conversation?.run?.state === 'queued' && !busy;
+  const count = pagesOf(browser, conversation?.id).length;
+  const pageLabel = t(`浏览器里有 ${count} 个网页`, `${count} ${count === 1 ? 'page' : 'pages'} in the browser`);
+  const showPages = id => {
+    const tab = pageOf(browser, id);
+    if (!tab || !desktopBrowser) return;
+    openItem('browser');
+    // BrowserView always unfolds the active tab's group.
+    desktopBrowser.command('switch', tab.id).catch(() => {});
+  };
   const showPage = approval?.tabId && desktopBrowser ? () => { desktopBrowser.command('switch', approval.tabId).catch(() => {}); openItem('browser'); } : null;
   const run = applyRun(turns);
   const showRun = run && run.turn >= turns.length - 3;
@@ -440,12 +450,14 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
             : <button type="button" className="icon-button" title={t('全屏', 'Full page')} aria-label={t('全屏', 'Full page')} onClick={() => onForm('full')}><Maximize2 size={16} /></button>}
           <button type="button" className="icon-button" title={t('收起助手', 'Close the assistant')} aria-label={t('收起助手', 'Close the assistant')} onClick={onClose}><X size={18} /></button>
         </header>
+        {count ? <button type="button" className="asst-pages" title={pageLabel} aria-label={pageLabel} data-pages={conversation.id} onClick={() => showPages(conversation.id)}>
+          <Globe size={14} /><span>{pageLabel}</span></button> : null}
         {showHistory ? (
           <div className="asst-history">
             <HistoryList kept={info?.kept || []} currentId={conversation?.id} onPick={pick} />
           </div>
         ) : null}
-        <RunsStrip approvals={approvals} currentId={conversation?.id || null} />
+        <RunsStrip browser={browser} showPages={showPages} approvals={approvals} currentId={conversation?.id || null} />
         {showRun ? <ApplySteps run={run} asking={Boolean(approval)} busy={busy} /> : null}
         {turns.length ? (
           <div className={`asst-keep${archived ? ' archived' : conversation.kept ? ' kept' : ''}`}>

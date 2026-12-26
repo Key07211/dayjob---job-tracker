@@ -416,7 +416,9 @@ export const assistant = {
     } catch (failure) { set({ failure: failure.message }); }
   },
   async openKept(id) {
-    if ((state.busy && !background(state.conversation)) || state.conversation?.id === id) return;
+    if (state.form === 'closed') assistant.setOpen(true);
+    if (state.conversation?.id === id) return;
+    if (state.busy && !background(state.conversation)) { set({ failure: { code: 'busy-here', message: 'The assistant is still answering here.' } }); return; }
     const leaving = state.conversation;
     try {
       const conversation = await api(`/api/assistant/conversations/${id}`);

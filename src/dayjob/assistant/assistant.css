@@ -4,7 +4,7 @@
    the order is the page, the chat, the browser: the browser is always the one at the window's edge (main.jsx). */
 .main.with-assistant.with-browser.wide .main-view { display: none; }
 .assistant-pane { width: 360px; flex-shrink: 0; min-height: 0; display: flex; background: var(--card); border-left: 1px solid var(--line); }
-.asst-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.asst-main { container: chat / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
 /* 助手的位置 (room.js): the side chat's place. The chat is held at its right edge and whatever does not fit is cut off
    at the left, so as the place opens the card comes out from behind the page, and goes back behind it as it closes.
@@ -100,6 +100,9 @@
 /* The gramophone gives its size (--gram-w, --gram-h): the title and the buttons sit beside it, along the bottom. */
 .asst-head { position: relative; flex: none; display: flex; align-items: flex-end; gap: 6px; height: var(--gram-h, 80px); padding: 0 10px 9px calc(var(--gram-w, 84px) + 6px); }
 .asst-title { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.25; }
+.asst-pages { display: flex; align-items: center; gap: 6px; align-self: flex-start; margin: 0 14px 6px; font-size: 12px; color: var(--green); }
+.asst-pages:hover { text-decoration: underline; }
+@container chat (max-width: 310px) { .asst-pages span { display: none; } }
 .asst-title strong { font-size: 15px; }
 .asst-title small { font-size: 12px; color: var(--muted); }
 .asst-title small:empty { display: none; }

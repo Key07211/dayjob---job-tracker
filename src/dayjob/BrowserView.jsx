@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, Hourglass, KeyRound, Layers, Moon, LoaderCircle, Lock, LockOpen, Maximize2,
-  PanelRightOpen, Plus, RotateCw, ShieldAlert, Square, WandSparkles, X } from 'lucide-react';
+  MessageSquare, PanelRightOpen, Plus, RotateCw, ShieldAlert, Square, WandSparkles, X } from 'lucide-react';
+import { assistant, useAssistant } from './assistant/store.js';
+import { conversationPlace, groupLabel, orderedStrip } from './assistant/pages.js';
 import { api } from '../api.js';
 import { formatDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
@@ -877,6 +879,32 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
   // folded unless the user unfolded it or the tab on show is in it.
   const [unfoldedIds, setUnfolded] = useState(() => new Set());
   const [closingGroup, setClosingGroup] = useState('');
+  const chat = useAssistant();
+  // A scheduled application can start while the assistant pane is closed.
+  const owner = active?.conversation;
+  useEffect(() => { if (owner && !owner.startsWith('mcp-')) void assistant.refresh(); }, [owner]);
+  const conversationButton = id => {
+    const place = conversationPlace(id, chat);
+    if (!place) return null;
+    const open = () => {
+      assistant.setOpen(true);
+      if (place === 'run') void assistant.openRun(id);
+      if (place === 'kept') void assistant.openKept(id);
+      if (place === 'check') void assistant.openCheck(id);
+    };
+    const label = t('打开对话', 'Open conversation');
+    return <button type="button" className="icon-button" title={label} aria-label={label} data-conversation={id} onClick={open}><MessageSquare size={14} /></button>;
+  };
+  const kinds = {
+    schedule: [Layers, t('定时投递', 'Scheduled applications')], application: [BriefcaseBusiness, t('申请', 'Application')],
+    conversation: [MessageSquare, t('对话', 'Conversation')], task: [Hourglass, t('定时任务', 'Scheduled task')],
+    check: [CircleCheck, t('状态检查', 'Status check')], external: [Bot, t('外部 Claude', 'External Claude')],
+  };
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
   const groupsById = new Map((state?.groups || []).map(group => [group.id, group]));
   const activeGroup = (state?.tabs || []).find(tab => tab.id === state?.activeId)?.group || '';
   const unfolded = new Set([...unfoldedIds, ...(activeGroup ? [activeGroup] : [])]);
@@ -889,7 +917,10 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     if (!group) { stripItems.push({ tab }); continue; }
     const there = stripItems.find(item => item.group?.id === group.id);
     if (there) there.tabs.push(tab);
-    else stripItems.push({ group, tabs: [tab] });
+    else {
+      const [Icon, label] = kinds[group.kind] || kinds.conversation;
+      stripItems.push({ group, tabs: [tab], Icon, label, caption: groupLabel(group, now, label) });
+    }
   }
   const tabItem = tab => (
     <div key={tab.id} className={`browser-tab${tab.id === state.activeId ? ' active' : ''}${seenTabs.current?.has(tab.id) ? '' : ' fresh'}${tab.stuck ? ' stuck' : ''}${tab.asleep ? ' asleep' : ''}`}
@@ -951,18 +982,19 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
     <section ref={section} className={`browser-page${arriving ? ' arriving' : ''}`}>
       <div className="browser-tabs">
         <div className="browser-tab-list">
-          {stripItems.map(item => (item.group ? (
+          {orderedStrip(stripItems).map(item => (item.group ? (
             <div key={`group-${item.group.id}`} className={`browser-group${unfolded.has(item.group.id) ? ' open' : ''}${item.group.working ? ' working' : ''}`} data-group={item.group.id}>
               {/* 标签页分组: one chip per 定时投递 run; a click unfolds its tabs in place. */}
               <button className="browser-group-chip" aria-expanded={unfolded.has(item.group.id)} onClick={() => foldGroup(item.group.id)}
-                title={item.group.working ? t('这次定时投递还在进行', 'This scheduled applying run is still going') : t(`${item.group.asleep} 个在休眠，点开后点一个就唤醒它`, `${item.group.asleep} asleep; unfold and click one to wake it`)}>
-                {item.group.working ? <LoaderCircle size={13} className="spin" /> : <Layers size={13} />}
-                <span>{item.group.name}</span>
+                title={item.group.working ? t(`${item.caption.text} · ${item.label}还在进行`, `${item.caption.text} · ${item.label} in progress`) : item.caption.text}>
+                {item.group.working ? <LoaderCircle size={13} className="spin" /> : <item.Icon size={13} />}
+                <time>{item.caption.time} ·</time><span>{item.caption.name}</span>
                 <em>{item.group.count}</em>
               </button>
+              {conversationButton(item.group.conversationId)}
               {closingGroup === item.group.id ? (
                 <span className="browser-group-ask">
-                  <span>{item.group.working ? t(`这次投递还在进行，正在填的申请会被打断。关闭这 ${item.group.count} 个？`, `This run is still going: the applications at work in it are cut off. Close these ${item.group.count}?`) : t(`关闭这 ${item.group.count} 个？`, `Close these ${item.group.count}?`)}</span>
+                  <span>{item.group.working ? t(`${item.label}还在进行，关闭会打断它。关闭这 ${item.group.count} 个？`, `Closing will interrupt ${item.label}. Close these ${item.group.count}?`) : t(`关闭这 ${item.group.count} 个？`, `Close these ${item.group.count}?`)}</span>
                   <button className="link-button" onClick={() => { setClosingGroup(''); command('closeGroup', item.group.id); }}>{t('关闭整组', 'Close the group')}</button>
                   <button className="link-button" onClick={() => setClosingGroup('')}>{t('取消', 'Cancel')}</button>
                 </span>
@@ -988,6 +1020,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
           : <button type="button" className="icon-button" data-fx="refresh" title={t('刷新', 'Reload')} disabled={!active} onClick={() => command('reload')}><RotateCw size={15} /></button>}
         <input ref={address} className="browser-address" value={typed ?? shownUrl} spellCheck={false} placeholder={t('输入网址或搜索', 'Enter an address or search')}
           onChange={event => setTyped(event.target.value)} onBlur={() => setTyped(null)} onFocus={event => event.target.select()} />
+        {conversationButton(active?.conversation)}
       </form>
       {asking ? (
         <div className="browser-offer browser-close-ask" role="alertdialog" aria-live="polite">

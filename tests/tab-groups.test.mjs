@@ -141,7 +141,7 @@ test('a run\'s tries are given its group, named for the schedule and the minute 
   const batches = createBatches({ db: place.db, repo: place.repo, applications: apps, now, log: () => {}, say: (key, params) => message('en', key, params) });
   const result = await batches.run({ schedule: schedule({ count: 3 }), runId: 42 });
   assert.equal(started.length, 3);
-  for (const each of started) assert.deepEqual(each.batch.group, { id: 'run-batch-1-42', name: 'Every morning · 12-14 09:05', scheduleId: 'batch-1', runId: '42' });
+  for (const each of started) assert.deepEqual(each.batch.group, { id: 'run-batch-1-42', name: 'Every morning · 12-14 09:05', scheduleId: 'batch-1', runId: '42', startedAt: now().getTime() });
   assert.equal(result.group, 'run-batch-1-42');
   const restedIds = rested.flatMap(item => item.ids);
   assert.deepEqual(restedIds.sort(), ['c2', 'c3'], 'the unconfirmed one and the failed one sleep; the sent one does not (it is closed)');
@@ -224,9 +224,9 @@ test('the browser: 50 tabs with sleeping ones counted, nothing closed for room, 
   assert.match(wake, /run\.tabs\.push\(tab\)/);
   // Kept over a restart: group and job with each tab, the groups.
   assert.match(BROWSER, /\.\.\.\(item\.applying\?\.postingId \? \{ posting: item\.applying\.postingId, run: item\.applying\.run \|\| '' \} : \{\}\)/);
-  assert.match(BROWSER, /const applying = posting \? \{ postingId: posting, batch: Boolean\(group\), run \} : null;/);
+  assert.match(BROWSER, /const \{ conversation, applying \} = restoredOwner\(item\);/);
   // A group goes GROUP_DAYS after its run ended.
   assert.match(BROWSER, /const old = Date\.now\(\) - GROUP_DAYS \* 24 \* 3600e3;/);
   // An application a schedule sends wakes only its own sleeping tabs.
-  assert.match(BROWSER, /if \(sleeping && context\?\.batch && sleeping\.run !== context\.run\?\.key\) fail\(409/);
+  assert.match(BROWSER, /if \(target && context\?\.batch && target\.conversation !== context\.run\?\.key\) fail\(409/);
 });

@@ -191,7 +191,11 @@ test('a schedule\'s unconfirmed application is listed as to be checked, its remi
   // An application to check that the browser then sees confirmed is confirmed by it.
   const fourth = add('fourth');
   const held = app.repo.createApplication({ postingId: fourth.id, company: 'C', title: 'T', followUpDays: 7, source: 'auto', toCheck: true });
+  const pending = app.trackApplied({ urls: [fourth.jobUrl] });
+  assert.equal(pending.status, 'already');
+  assert.equal(pending.confirmed, false);
   const seen = app.trackApplied({ postingId: fourth.id, by: 'assistant' });
+  assert.equal(seen.confirmed, true);
   assert.deepEqual([seen.status, seen.application.id, app.repo.getApplication(held.id).toCheckAt], ['recorded', held.id, null]);
   // Applications of the user's own runs are not marked: an unconfirmed one of theirs makes no application.
   const own = add('own');
@@ -223,7 +227,7 @@ test('the list, the application\'s page and the run\'s tries show 待核实 with
 test('the desktop browser gives a run\'s posting to what it records, and records a schedule\'s sends whatever 自动收录 says', () => {
   const browser = source('desktop/browser.cjs');
   // Who sent it comes from the context Dayjob gives a tool (index.mjs), never from the page or the model.
-  assert.match(source('server/assistant/index.mjs'), /\.\.\.\(conversation\.run\?\.postingId \? \{ postingId: conversation\.run\.postingId \} : \{\}\), \.\.\.\(conversation\.run\?\.group \? \{ group: conversation\.run\.group \} : \{\}\) \} \};/);
+  assert.match(source('server/assistant/index.mjs'), /\.\.\.\(conversation\.run\?\.postingId \? \{ postingId: conversation\.run\.postingId \} : \{\}\), group: groupFor\(conversation\) \} \};/);
   assert.match(browser, /tab\.applying = context\?\.run\?\.postingId \? \{ postingId: String\(context\.run\.postingId\), batch: Boolean\(context\.batch\), run: String\(context\.run\.key \|\| ''\) \} : null;/);
   assert.match(browser, /const tracks = tab => Boolean\(track && tab && \(autoTrack \|\| tab\.applying\?\.batch\)\);/);
   assert.match(browser, /async function watchAppliedNow\(tab = active, own = false\) \{\n    if \(!tracks\(tab\) \|\|/);

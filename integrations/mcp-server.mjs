@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -5,6 +6,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLAUDE_MODELS, CODEX_MODELS, EFFORTS, OPENAI_MODELS, PROVIDER_IDS } from '../server/jobs/scoring/models.mjs';
 
+const session = randomUUID();
 const id = z.string().min(1).max(200);
 const dateTime = z.string().datetime({ offset: true });
 const SITES = ['linkedin', 'indeed', 'glassdoor', 'zip_recruiter', 'google'];
@@ -63,6 +65,7 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
         headers: {
           Accept: 'application/json',
           'X-Dayjob-Client': 'mcp',
+          ...(path.startsWith('/api/browser/') ? { 'X-Dayjob-Session': session } : {}),
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
           ...(method !== 'GET' && token ? { 'X-Dayjob-Token': token } : {}),
         },
@@ -297,7 +300,7 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
   const web = { openWorldHint: true };
   const webRead = { readOnlyHint: true, openWorldHint: true };
 
-  tool('dayjob_browser_open', 'Open a web page in the Dayjob browser (inside the Dayjob window, with the user\'s own sign-ins), for example a posting\'s jobUrl or applyUrl. Loads it in the current tab unless newTab is true, and returns once it has loaded.', {
+  tool('dayjob_browser_open', 'Open a web page in the Dayjob browser (inside the Dayjob window, with the user\'s own sign-ins), for example a posting\'s jobUrl or applyUrl. Opens in this connection’s group without replacing a user page. Use newTab for a separate tab.', {
     url: z.string().url().max(2048), newTab: z.boolean().optional(),
   }, input => browser('open', input), web);
 

@@ -714,7 +714,12 @@ export async function createApp(options = {}) {
       // options.browser is the desktop app's browser; plain `npm start` has none.
       if (!options.browser) throw new HttpError(503, 'The Dayjob browser is part of the Dayjob desktop app. Ask the user to open Dayjob from the Start menu.');
       const action = browserInput(match[1], input);
-      try { return await options.browser.run(match[1], action); }
+      const session = request.headers['x-dayjob-session'];
+      const conversation = typeof session === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(session) ? `mcp-${session}` : '';
+      try {
+        if (!conversation) return await options.browser.run(match[1], action);
+        return await options.browser.run(match[1], action, { group: { id: conversation, kind: 'external' }, conversation });
+      }
       catch (error) { throw new HttpError(error.status || 500, error.status ? error.message : `The Dayjob browser failed: ${error.message}`); }
     }
     if (pathname === '/api/notifications/read' && method === 'POST') {
@@ -818,7 +823,7 @@ export async function createApp(options = {}) {
     // Without the pages' words (a caller that knows the job) there is nothing to check against.
     const about = item => words === undefined || says(item.company) || says(item.title);
     const brief = application => ({ id: application.id, company: application.company, title: application.title, appliedAt: application.appliedAt });
-    const already = (application, posting) => ({ status: 'already', application: brief(application), posting: { id: posting.id } });
+    const already = (application, posting) => ({ status: 'already', confirmed: !application.toCheckAt, application: brief(application), posting: { id: posting.id } });
     if (postingId) {
       const own = repo.getPosting(String(postingId));
       if (!own) return { status: 'unknown' };
@@ -826,7 +831,7 @@ export async function createApp(options = {}) {
       if (existing) {
         if (!existing.toCheckAt) return already(existing, own);
         const confirmed = repo.confirmApplication(existing.id, { note: repo.getSettings().language === 'zh' ? '已核实：Dayjob 浏览器看到网页显示申请已收到。' : 'Confirmed: the page in the Dayjob browser said the application was received.', source: 'auto' });
-        return { status: 'recorded', created: false, application: brief(confirmed), posting: { id: own.id } };
+        return { status: 'recorded', confirmed: !confirmed.toCheckAt, created: false, application: brief(confirmed), posting: { id: own.id } };
       }
       return record(own, false);
     }
@@ -870,7 +875,7 @@ export async function createApp(options = {}) {
       const note = chinese ? `自动收录：${who}在 Dayjob 浏览器里提交后，网页显示申请已收到。` : `Recorded automatically: after ${who} sent it in the Dayjob browser, the page said the application was received.`;
       const application = repo.createApplication({ postingId: item.id, company: item.company || 'Unknown company', title: item.title, jobUrl: item.applyUrl || item.jobUrl,
         note, resumeId: item.resumeId, followUpDays: repo.getSettings().tracking.followUpDays, source: 'auto' });
-      return { status: 'recorded', created, application: brief(application), posting: { id: item.id } };
+      return { status: 'recorded', confirmed: !application.toCheckAt, created, application: brief(application), posting: { id: item.id } };
     }
   }
 

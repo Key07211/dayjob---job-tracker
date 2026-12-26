@@ -101,6 +101,7 @@ export function guideSteps({ browser = true } = {}) {
       title: ['浏览器', 'Browser'],
       say: [
         { text: ['Dayjob 自带的浏览器，点这个键就打开，和其他页面一样占满整页；想让它和页面并排，点它右上角的“切出”。在里面看招聘页，一键把你的资料填进申请表，并附上合适的简历。', 'Dayjob\'s own browser: this key opens it as a page of its own, as large as any other. To have it beside a page, click “Put at the side” at its top right. Read job pages in it, fill an application form with your details in one click, and attach the resume that fits.'] },
+        { text: ['助手打开的网页按对话分组，按开始时间从早到晚排列。点地址栏旁的对话按钮回到助手，点助手里的地球图标回到网页。', 'Pages open in conversation groups, earliest start first. Use the chat button beside the address to return to the assistant, or the globe in chat to see the pages.'] },
         { text: ['网站密码只保存在这台电脑上，登录时自动填好，不会交给任何 AI。', 'Site passwords stay on this computer and are filled in when you sign in. They are never given to any AI.'] },
       ],
       where: [
