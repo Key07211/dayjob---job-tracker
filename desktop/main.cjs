@@ -5618,6 +5618,24 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         browser.command('switch', strip().find(item => item.url === plainAt)?.id);
         const goes = await until(() => !strip().some(item => item.url === shownAt), 3000);
         steps.groupSentShownCloses = Boolean(shownTab) && stays && goes || JSON.stringify({ shownTab: shownTab || null, stays, goes, strip: strip() });
+        // A restart assigns fresh tab ids, including the user's page.
+        const restoredPlain = strip().find(item => item.url === plainAt);
+        // The manual send above has now left the screen. The unfinished application still links both ways.
+        const handGone = await until(() => !strip().some(item => item.id === sleeper?.id), 8000);
+        const findId = unsureKept.run;
+        const toChat = `.browser-bar [data-conversation="${findId}"]`;
+        const toPage = `.asst-pages[data-pages="${findId}"]`;
+        const pressLink = selector => until(() => ui(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b) return false; b.click(); return true; })()`), 6000);
+        if (againTab) browser.command('switch', againTab.id);
+        const openedChat = await pressLink(toChat);
+        browser.command('switch', restoredPlain.id);
+        const openedPage = openedChat && await pressLink(toPage);
+        const found = openedPage && await until(() => browser.state().activeId === againTab?.id, 5000);
+        steps.convFind = Boolean(handGone && found && againTab.conversation === findId) || JSON.stringify({ handGone, openedChat, openedPage, found, findId, againTab });
+        browser.command('switch', restoredPlain.id);
+        // Keep the two-page close test: the manual page is gone, so open a second page for the unfinished one.
+        await browser.agent('open', { url: at('more', '/groups/saved'), newTab: true }, again);
+        browser.endRun(unsureKept.run);
         // 关闭整组, on the strip: asked once, then the group and its tabs go; the user's page stays.
         const chip = `document.querySelector('.browser-group[data-group=${JSON.stringify(groupId)}]')`;
         await until(() => ui(`Boolean(${chip}?.querySelector('.browser-tab-close'))`), 5000);
@@ -5629,6 +5647,59 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const chipGone = await until(() => ui(`!${chip}`), 5000);
         steps.groupClosed = asked && stillThere && closed && chipGone && strip().some(item => item.url === plainAt)
           || JSON.stringify({ asked, stillThere, closed, chipGone, strip: strip() });
+        // 对话分组: the connection works on the page on show, but opening a URL never borrows it.
+        const contextFor = (key, own = false) => ({ by: 'assistant', takeover: true, run: { key, own,
+          group: { id: `conv-${key}`, kind: own ? 'application' : 'conversation', name: 'Private question', conversationId: key } } });
+        const first = contextFor('first');
+        const second = contextFor('second');
+        const other = contextFor('other', true);
+        const firstAt = at('first', '/groups/saved');
+        const firstPage = (await browser.agent('open', { url: firstAt }, first)).page;
+        const secondPage = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
+        const stillPlain = () => strip().some(item => item.id === restoredPlain.id && item.url === plainAt && !item.conversation);
+        steps.convGroups = stillPlain() && firstPage.group === 'conv-first' && secondPage.group === 'conv-second' && strip().some(item => item.id === firstPage.id && item.url === firstAt)
+          || JSON.stringify(strip());
+        browser.endReply('first');
+        browser.setAutoTrack(true);
+        const send = async () => {
+          // A plain chat has no posting key. Give its form the three visible fields required for automatic tracking.
+          await tabAt(url => url === jobs.sent[1]).executeJavaScript(`document.querySelector('form').insertAdjacentHTML('afterbegin',
+            '<label>Email <input type="email" name="email"></label><label>Phone <input type="tel" name="phone"></label>'); true`);
+          await browser.agent('read', {}, second);
+          return browser.agent('click', { text: 'Submit application' }, second);
+        };
+        const sentAgain = await send();
+        const keptDuring = browser.keptNow().tabs.some(item => item.conversation === 'second');
+        browser.endReply('second');
+        const shownStill = strip().some(item => item.id === secondPage.id);
+        const snapshot = browser.keptNow();
+        const onDisk = () => fs.readFileSync(path.join(profileDir, 'browser.json'), 'utf8');
+        const privateAtStart = !onDisk().includes('Private question');
+        browser.nameGroup('first', { name: 'Kept question', keep: true });
+        const named = onDisk().includes('Kept question');
+        browser.nameGroup('first', { name: '', keep: false });
+        const retracted = !onDisk().includes('Kept question');
+        browser.command('switch', firstPage.id);
+        steps.convSentCloses = Boolean(sentAgain.recorded && keptDuring && shownStill && !strip().some(item => item.id === secondPage.id) && strip().some(item => item.id === firstPage.id))
+          || JSON.stringify({ sentAgain, keptDuring, shownStill, strip: strip() });
+        const next = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
+        const submitted = await send();
+        browser.endReply('second');
+        const takenAt = at('taken', '/groups/saved');
+        browser.go(takenAt);
+        const taken = await settled(url => url === takenAt);
+        browser.command('switch', firstPage.id);
+        steps.convTakenOver = Boolean(submitted.recorded && taken && strip().some(item => item.id === next.id && item.url === takenAt && !item.conversation && !item.group))
+          || JSON.stringify({ submitted, taken, strip: strip() });
+        const own = (await browser.agent('open', { url: at('other', '/groups/saved') }, other)).page;
+        await browser.agent('tabs', { action: 'switch', tabId: restoredPlain.id }, other);
+        browser.endRun('other', { close: true });
+        steps.convUserTabStays = stillPlain() && !strip().some(item => item.id === own.id) || JSON.stringify(strip());
+        browser.restoreKept(snapshot);
+        await until(() => strip().some(item => item.url === plainAt), 10000);
+        steps.convRestart = privateAtStart && named && retracted && !JSON.stringify(snapshot).includes('Private question') && strip().some(item => item.group === 'conv-first' && item.conversation === 'first')
+          && !strip().some(item => item.conversation === 'second') && strip().some(item => item.url === plainAt) || JSON.stringify({ privateAtStart, named, retracted, snapshot, strip: strip() });
+        browser.setAutoTrack(switchBefore);
         // Forty asleep (a group read back as at a start) hold no page: no renderer more than none.
         browser.restoreKept({});
         await delay(2500);
@@ -5681,7 +5752,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         // Seven days after its run, a group goes by itself (here when read back at a start); one of six days stays.
         const day = 24 * 3600e3;
         browser.restoreKept({ tabs: [{ url: at('old', '/groups/saved?k=old'), title: 'Old', group: 'smoke-old' }, { url: at('young', '/groups/saved?k=young'), title: 'Young', group: 'smoke-young' }],
-          activeTab: -1, groups: [{ id: 'smoke-old', name: 'Old', endedAt: Date.now() - 8 * day }, { id: 'smoke-young', name: 'Young', endedAt: Date.now() - 6 * day }] });
+          activeTab: -1, groups: [{ id: 'smoke-old', kind: 'schedule', name: 'Old', endedAt: Date.now() - 8 * day }, { id: 'smoke-young', kind: 'schedule', name: 'Young', endedAt: Date.now() - 6 * day }] });
         const left = browser.state();
         steps.groupExpires = !left.groups.some(item => item.id === 'smoke-old') && left.groups.some(item => item.id === 'smoke-young') && left.tabs.length === 1 && /gyoung/.test(left.tabs[0].url)
           || JSON.stringify({ groups: left.groups, tabs: left.tabs });
@@ -6153,7 +6224,8 @@ const SMOKE_REQUIRED = {
     'batchResetOnce', 'batchLimitedNoReset', 'batchFullHumanHeld', 'batchFullMailOff', 'batchLimitedMailOff',
     'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill',
     'skillsModelOff', 'skillsModelAsk', 'skillsModelStop', 'skillsModelRun', 'skillsModelNew'],
-  groups: ['batchRecordsSwitchOff', 'runRecordsOwnPosting', 'batchToCheckListed', 'batchToCheckConfirmed', 'batchToCheckRemoved', 'runStayNotRecorded', 'runTabLaterSend', 'runTabHandFinish',
+  groups: ['convGroups', 'convSentCloses', 'convTakenOver', 'convUserTabStays', 'convRestart', 'convFind',
+    'batchRecordsSwitchOff', 'runRecordsOwnPosting', 'batchToCheckListed', 'batchToCheckConfirmed', 'batchToCheckRemoved', 'runStayNotRecorded', 'runTabLaterSend', 'runTabHandFinish',
     'groupMade', 'groupSleepsAtEnd', 'groupOnPage', 'groupSurvivesRestart', 'groupWakes', 'groupKeepsPosting', 'groupResumeReads', 'groupSentShownCloses', 'groupClosed', 'groupSleepFree', 'fiftyTabs',
     'batchWaitsForRoom', 'batchStartsWhenRoom', 'batchEndsOnRoom', 'groupExpires'],
   records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
@@ -6833,6 +6905,9 @@ async function boot() {
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined,
     browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
+      nameGroup: (key, options) => browser?.nameGroup(key, options),
+      beginReply: (key, signal) => browser?.beginReply(key, signal),
+      endReply: (key, signal) => browser?.endReply(key, signal),
       endRun: (key, options) => browser?.endRun(key, options),
       // 定时投递: the tabs of a batch's applications that did not go through, asleep at the end of its run.
       restRuns: (keys, options) => browser?.restRuns(keys, options),
@@ -6905,6 +6980,7 @@ app.on('before-quit', event => {
   if (shutdownStarted) return;
   shutdownStarted = true;
   logApp('quitting');
+  browser?.holdTabs();
   updates?.stop();
   music?.stop();
   // A quit must never leave Dayjob running without its window or tray: the local service gets a few seconds to close,

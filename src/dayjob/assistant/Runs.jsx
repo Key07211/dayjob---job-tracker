@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, CircleCheck, CircleSlash, FileText, FolderOpen, Hourglass, RotateCcw, ShieldAlert, Square, TriangleAlert, Undo2, X } from 'lucide-react';
+import { Check, ChevronRight, CircleCheck, CircleSlash, FileText, FolderOpen, Globe, Hourglass, RotateCcw, ShieldAlert, Square, TriangleAlert, Undo2, X } from 'lucide-react';
 import { api } from '../../api.js';
 import { useI18n } from '../../i18n.jsx';
 import { Select } from '../groove/Picker.jsx';
 import { assistant, useAssistant } from './store.js';
+import { pageOf } from './pages.js';
 import { Gramophone } from './Gramophone.jsx';
 import { Tip } from '../Tip.jsx';
 import { billLine } from './bill.js';
@@ -138,7 +139,7 @@ export function ResumeLine({ run }) {
 // In the pane: every application, with how it stands and what it has used. A press opens its conversation; one at
 // work or waiting can be stopped, one that is over taken off the list, an unfinished one resumed (全部恢复 when two
 // or more are), and one whose job was found gone has 撤销, which opens the posting again.
-export function RunsStrip({ approvals = [], currentId = null }) {
+export function RunsStrip({ browser, showPages, approvals = [], currentId = null }) {
   const { t } = useI18n();
   const { runs } = useAssistant();
   const [folded, setFolded] = useState(false);
@@ -171,6 +172,8 @@ export function RunsStrip({ approvals = [], currentId = null }) {
                   <span className="asst-run-job">{run.job}</span>
                   <small>{small}{used ? ` · ${used}` : ''}</small>
                 </button>
+                {pageOf(browser, run.id) ? <button type="button" className="icon-button" title={t('在浏览器里看', 'Show in the browser')} data-run-pages={run.id}
+                  onClick={() => showPages(run.id)}><Globe size={14} /></button> : null}
                 {status === 'unfinished' && over ? <ResumeButton run={run} small /> : null}
                 {status === 'gone' && run.dropped ? <button type="button" className="icon-button run-reopen" title={t('撤销：把这个岗位重新打开', 'Undo: open this job again')} aria-label={t(`撤销：${run.job}`, `Undo: ${run.job}`)} onClick={() => assistant.reopenRun(run.id)}><Undo2 size={13} /></button> : null}
                 {over ? <button type="button" className="icon-button" title={t('从列表里拿掉', 'Take off the list')} aria-label={t(`从列表里拿掉：${run.job}`, `Take off the list: ${run.job}`)} onClick={() => assistant.dismissRun(run.id)}><X size={14} /></button>

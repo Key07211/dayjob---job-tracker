@@ -95,7 +95,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     const began = now();
     const two = value => String(value).padStart(2, '0');
     const group = { id: `run-${schedule.id}-${runId ?? began.getTime()}`, name: `${String(schedule.name || '').slice(0, 80)} · ${two(began.getMonth() + 1)}-${two(began.getDate())} ${two(began.getHours())}:${two(began.getMinutes())}`,
-      scheduleId: String(schedule.id), runId: String(runId ?? '') };
+      scheduleId: String(schedule.id), runId: String(runId ?? ''), startedAt: began.getTime() };
     const roomLeft = () => { try { const room = applications.room?.(); return room ? room.free : Infinity; } catch { return Infinity; } };
 
     // The tries that ended since last looked at: their rows, the counts, and the sites paused.

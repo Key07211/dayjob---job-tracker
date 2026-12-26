@@ -691,7 +691,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
     {
       name: 'browser_open', tier: 'browser', view: 'browser',
-      description: 'Open a web page in the Dayjob browser (inside the Dayjob window, with the user\'s own sign-ins). For a posting Dayjob has, use open_application instead.',
+      description: 'Open a web page in the Dayjob browser (inside the Dayjob window, with the user\'s own sign-ins). Open in this conversation’s group without replacing a user page. For a posting Dayjob has, use open_application instead.',
       shape: { url: z.string().max(2048), newTab: z.boolean().optional() },
       label: (input, result) => [`打开了网页：${siteOf(result.page?.url) || '…'}`, `Opened ${siteOf(result.page?.url) || 'a page'}`],
       async run(input, context) {

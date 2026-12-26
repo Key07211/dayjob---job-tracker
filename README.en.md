@@ -38,6 +38,13 @@ Windows x64. The programs are not signed yet: on first start click "More info", 
 
 The companies, jobs, applications and resume in the demo are made up. How the demo page is built: [sim/](sim/README.md).
 
+## Browser conversation groups
+
+The assistant opens pages in its own group. Each scheduled application run has a separate group. Groups show their start time, earliest first.
+Use the chat button beside the address to return to an available conversation, or the globe in chat to see its pages.
+After a submission is recorded, the page in view closes when you switch away. Keep browsing there to keep the page.
+Ordinary conversation pages never expire by age. Restart Claude Code to group new external connections separately.
+
 ## Run from source
 
 Needs Node.js 22.13 or newer.

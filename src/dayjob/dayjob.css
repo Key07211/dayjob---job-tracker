@@ -533,7 +533,8 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .browser-group { display: flex; align-items: center; flex: none; gap: 2px; border-radius: 9px 9px 0 0; }
 .browser-group.open { background: color-mix(in srgb, var(--blue) 8%, transparent); padding-right: 2px; }
 .browser-group-chip { display: flex; align-items: center; gap: 6px; max-width: 220px; margin-bottom: 4px; padding: 4px 6px 4px 9px; border-radius: 999px; font-size: 12.5px; color: var(--text); background: var(--card); border: 1px solid var(--line); }
-.browser-group-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-group-chip time, .browser-group-chip svg, .browser-group-chip em { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.browser-group-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-group-chip em { font-style: normal; font-variant-numeric: tabular-nums; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--soft); color: var(--muted); text-align: center; }
 .browser-group.working .browser-group-chip { border-color: var(--green); }
 .browser-group > .browser-tab-close { margin-bottom: 4px; }

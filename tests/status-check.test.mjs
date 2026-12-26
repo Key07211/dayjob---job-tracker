@@ -311,7 +311,8 @@ test('a check reads mail and pages, records what it finds, and every change can 
   for (const item of browser.calls) {
     assert.equal(item.context.unattended, true);
     assert.equal(item.context.takeover, false);
-    assert.deepEqual(item.context.run, { key: started.body.running.conversationId, own: true, job: '申请状态检查' });
+    assert.deepEqual(item.context.run, { key: started.body.running.conversationId, own: true, job: '申请状态检查',
+      group: { id: `conv-${started.body.running.conversationId}`, conversationId: started.body.running.conversationId, kind: 'check', name: '申请状态检查', keepName: false } });
   }
   engine.open('look');
   await over();

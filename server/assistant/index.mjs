@@ -369,6 +369,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error, ...(outcome.silent ? { silent: true } : {}),
     summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
     ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) });
+  function groupFor(conversation) {
+    const { id, run, task, check, title, kept } = conversation;
+    if (run?.group) return { ...run.group, kind: 'schedule', keepName: true };
+    const kind = run ? 'application' : task ? 'task' : check ? 'check' : 'conversation';
+    return { id: `conv-${id}`, conversationId: id, kind, name: run ? run.job : title, keepName: Boolean(kept || run) };
+  }
+  function nameGroup(id, conversation) {
+    const keep = Boolean(conversation?.kept);
+    browser?.nameGroup?.(id, { keep, name: keep ? conversation.run?.job || conversation.title : '' });
+  }
   async function runTool(conversation, name, input, { helper = null } = {}) {
     const live = conversation.live;
     if (!live) return { ok: false, content: JSON.stringify({ error: 'No reply is in progress.' }) };
@@ -407,7 +417,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ...(conversation.run ? { endsWith: (outcome, why) => endRun(conversation, outcome, why) } : {}),
       // postingId: an application's own run. What it sends is recorded for that posting alone (app.mjs trackApplied).
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : ''),
-        ...(conversation.run?.postingId ? { postingId: conversation.run.postingId } : {}), ...(conversation.run?.group ? { group: conversation.run.group } : {}) } };
+        ...(conversation.run?.postingId ? { postingId: conversation.run.postingId } : {}), group: groupFor(conversation) } };
     // The step of the reply that asked for this tool: the request made last.
     const step = live.turn.steps?.at(-1) || null;
     step?.tools.push(name);
@@ -839,7 +849,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     conversation.run = { postingId: posting.id, job, state: 'queued', outcome: null, reason: '', at: iso(), startedAt: null, endedAt: null, parent, text, used: NO_USE(),
       ...(batch ? { batch: { id: String(batch.id), scheduleId: String(batch.scheduleId), signUp: batch.signUp === true, access: batch.access === 'full' ? 'full' : 'limited' } } : {}),
       // 标签页分组: the run's group of tabs in the Dayjob browser, kept when the user takes the application over.
-      ...(batch?.group?.id ? { group: { id: String(batch.group.id), name: String(batch.group.name || ''), scheduleId: String(batch.group.scheduleId || ''), runId: String(batch.group.runId || '') } } : {}) };
+      ...(batch?.group?.id ? { group: { id: String(batch.group.id), name: String(batch.group.name || ''), scheduleId: String(batch.group.scheduleId || ''), runId: String(batch.group.runId || ''),
+        startedAt: batch.group.startedAt } } : {}) };
     conversation.title = titleOf(text);
     conversation.notes.push(RUN_NOTE(posting));
     saveRun(conversation);
@@ -952,6 +963,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const turn = { role: 'assistant', text: '', tools: [], steps: [], at, engine: engineId, model: null };
     conversation.turns.push(turn);
     conversation.replying = true;
+    if (!run && !conversation.check) browser?.beginReply?.(conversation.id, controller.signal);
     emit({ type: 'start', conversation: { id: conversation.id, title: conversation.title, kept: conversation.kept, run: runView(conversation) }, engine: engineId });
     // 每一步的 token: a step is one request to the model, with the tools it then ran. It is written to the database
     // once the next one begins (its tools are known by then), and the last one when the reply is over.
@@ -1132,6 +1144,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         const parent = run.parent ? conversations.get(run.parent) : null;
         if (parent) parent.notes.push(`The application you started for ${run.job} has ended: ${ENDED[run.outcome] || run.outcome}${run.reason ? ` (${run.reason})` : ''}.`);
       }
+      if (!run && !conversation.check) browser?.endReply?.(conversation.id, controller.signal);
       if (conversation.check?.state === 'running') {
         try { finishCheck(conversation, turn); } catch (error) { log(`[dayjob] status check: ${error.stack || error.message}`); }
       }
@@ -1503,6 +1516,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       conversation.kept = input.keep;
       if (!input.keep) conversation.archivedAt = null;
       if (input.keep) persist(conversation); else store.remove(conversation.id);
+      nameGroup(conversation.id, conversation);
       return respond(response, 200, { conversation: view(conversation), kept: store.list() });
     }
     // Archiving the open conversation also keeps it. One that is only in the database is changed there and not
@@ -1516,6 +1530,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         if (input.archived) conversation.kept = true;
         persist(conversation);
       } else need(store.archive(match[1], at));
+      nameGroup(match[1], conversation || { kept: true, title: store.get(match[1])?.title });
       return respond(response, 200, { conversation: conversation ? view(conversation) : null, kept: store.list() });
     }
     // Leaving a conversation: one that is not kept is forgotten, a kept one only leaves memory.
@@ -1533,6 +1548,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (conversation?.run) { try { runStore.remove(conversation.id); } catch { /* gone already */ } }
       if (conversation) release(conversation);
       const removed = store.remove(match[1]);
+      nameGroup(match[1], null);
       return respond(response, 200, { ok: Boolean(conversation) || removed, kept: store.list() });
     }
     throw new HttpError(404, 'API endpoint not found.');

@@ -139,6 +139,8 @@ const EXACT = {
   'Enter the user name or email for this password.': '请填写这个密码对应的用户名或邮箱。',
   'Type a message first.': '先写点什么再发送。',
   'A message can be up to 8000 characters.': '一条消息最多 8000 个字符。',
+  'The assistant is still answering here.': '助手还在这里回答，请稍等。',
+  'That tab belongs to another application. An application a schedule sends works only in its own tabs.': '定时投递只能操作本次申请自己的标签页。',
   'The assistant is still answering.': '助手还在回答，等它说完，或者先点停止。',
   'This can no longer be undone.': '这一步已经不能撤销了。',
   'This was changed again afterwards, so it cannot be put back automatically.': '这一条之后又被改过，不能自动恢复了。',

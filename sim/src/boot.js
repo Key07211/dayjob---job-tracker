@@ -348,7 +348,8 @@
         if (name === 'new') openTab('about:blank');
         else if (name === 'switch' && browser.tabs.has(id)) browser.state.activeId = id;
         else if (name === 'close' && tab) closeTab(tab.id);
-        else if (name === 'closeAll' || name === 'closeGroup') for (const key of [...browser.tabs.keys()]) closeTab(key);
+        else if (name === 'closeGroup') { for (const item of browser.state.tabs.filter(each => each.group === id)) closeTab(item.id); }
+        else if (name === 'closeAll') for (const key of [...browser.tabs.keys()]) closeTab(key);
         else if (name === 'back' && tab && tab.at > 0) { tab.at -= 1; go(tab, tab.history[tab.at], true); }
         else if (name === 'forward' && tab && tab.at < tab.history.length - 1) { tab.at += 1; go(tab, tab.history[tab.at], true); }
         else if (name === 'reload' && tab) go(tab, tab.url, true);
