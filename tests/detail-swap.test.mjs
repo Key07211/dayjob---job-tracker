@@ -1,6 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { settle } from '../src/dayjob/detail-swap.js';
+import { holdPage, settle } from '../src/dayjob/detail-swap.js';
+
+test('a self-scrolling detail starts at the top without resizing or moving the page', () => {
+  const pane = { scrollTop: 490, style: { removeProperty: name => cleared.push(name) },
+    closest: () => assert.fail('an independent detail must leave the page alone') };
+  const cleared = [];
+  const before = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = node => {
+    assert.equal(node, pane);
+    return { overflowY: 'auto' };
+  };
+  try {
+    holdPage(pane, 0);
+    assert.equal(pane.scrollTop, 0);
+    assert.deepEqual(cleared, ['--held-height']);
+  } finally {
+    if (before) globalThis.getComputedStyle = before;
+    else delete globalThis.getComputedStyle;
+  }
+});
 
 // The Today page in a 992-high view: the pane begins 173 down the page, the list beside it stays 46 under the
 // top once the page is scrolled 127, and 28 of padding follow the pane.

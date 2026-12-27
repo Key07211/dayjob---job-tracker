@@ -184,7 +184,25 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .split { display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .posting-list {
   background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: auto;
-  max-height: calc(var(--page-h) - 190px); position: sticky; top: 20px;
+  --list-top: 20px;
+  --list-height: calc(var(--page-h) - var(--page-top) - var(--list-top) - var(--page-bottom));
+  max-height: var(--list-height); position: sticky; top: var(--list-top);
+}
+/* Measure the space after the header, notices and however many lines the filters need.
+   When short, the split keeps its natural height and scrolls with the page. */
+@container view (width > 700px) {
+  .applications .posting-list { height: var(--list-height); }
+  .feed { display: flex; flex-direction: column; height: 100%; }
+  .feed > * { flex: none; }
+  .feed > .feed-room { flex: 1 0 0; min-height: 0; container: jobs / size; }
+}
+@container jobs (min-height: 420px) {
+  .split { height: 100%; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .split > .posting-list { position: static; max-height: none; }
+  .split > .posting-list, .split > .detail-pane {
+    min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  }
+  .detail-pane > .posting-detail, .detail-pane > .detail-empty { min-height: 100%; }
 }
 .posting-row {
   display: flex; gap: 11px; align-items: flex-start; width: 100%; text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line);
@@ -228,7 +246,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .score-badge.landed::after { content: ""; position: absolute; inset: -2px; border-radius: inherit; border: 2px solid var(--green); opacity: 0; animation: note-ring 625ms cubic-bezier(.2, .8, .2, 1) 120ms; }
 @keyframes note-land { 0% { opacity: 0; transform: translateY(-10px) scale(.8); } 100% { opacity: 1; transform: none; } }
 @keyframes note-ring { 0% { opacity: .6; transform: scale(1); } 100% { opacity: 0; transform: scale(1.45); } }
-.detail-pane { min-width: 0; }
+.detail-pane { min-width: 0; min-height: var(--held-height, auto); }
 .detail-empty { display: grid; place-items: center; min-height: 300px; color: var(--muted); background: var(--card); border: 1px dashed var(--line); border-radius: 12px; }
 
 .posting-detail, .application-detail {
@@ -437,6 +455,14 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .usage-list dt { color: var(--muted); }
 .usage-list dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .provider-group { display: flex; flex-direction: column; gap: 8px; }
+.scoring-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.scoring-settings input { min-width: 0; }
+.score-limit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.score-limit input:disabled { background: var(--soft); }
+.score-limit .check { flex-direction: row; align-items: center; min-height: 36px; cursor: pointer; }
+@container view (max-width: 540px) {
+  .scoring-settings { grid-template-columns: minmax(0, 1fr); }
+}
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; padding: 2px; align-self: flex-start; }
 .segmented button { padding: 5px 14px; border-radius: 7px; font-size: 13.5px; color: var(--muted); }
 .segmented button.active { background: var(--green-soft); color: var(--green); font-weight: 600; }

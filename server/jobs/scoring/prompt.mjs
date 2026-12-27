@@ -1,6 +1,12 @@
 import { DEFAULT_ADJUST_MAX, DEFAULT_WEIGHTS, SCORE_PARTS, cleanAdjust, cleanParts, totalScore, verdictFor } from './formula.mjs';
+import { localDay } from '../scheduler.mjs';
 
 export const VERDICTS = ['strong', 'good', 'stretch', 'weak'];
+
+// Shared by the system prompt, structured replies and dayjob_save_analysis.
+export const DEGREE_RULE = `If the resume shows a degree in progress with expected graduation within 12 months of today, count it as held. Rate education as if complete, with no degree gap and never a blocker. If the degree is required when applying or the job starts before graduation, lower logistics and name the timing issue under gaps. Keep blocker false for that issue. Rate a degree further off as in progress. A current student meets a posting's requirement for current students.`;
+
+export const BLOCKER_RULE = `Set blocker to true only when BOTH conditions hold. The posting explicitly states a must (exclude "preferred", "a plus", "ideally" and "or equivalent experience"), and the resume itself shows the candidate cannot meet it. Only these qualify: citizenship, work authorization or clearance, a licence the job cannot be done without, a degree level neither held nor covered by the degree rule, or a level plainly out of reach (staff, principal, director or 8+ years required of a student or new graduate). List any blocker first under gaps. Otherwise keep blocker false. What the resume does not say, a missing skill or tool, fewer years than asked on their own, a related field of study and location are not blockers. Lower the relevant part and name the issue under gaps.`;
 
 // What each part of a score rates (formula.mjs has the sum). Sent to the AI as the schema's descriptions.
 const PART_MEANS = {
@@ -8,8 +14,8 @@ const PART_MEANS = {
   experience: 'The amount and kind of experience asked for: years, comparable work or projects.',
   level: 'Seniority asked for (intern, new grad, mid, senior, lead) against where the candidate stands.',
   domain: 'The industry or subject area the job works in.',
-  education: 'Degree, field of study, licences or certificates asked for.',
-  logistics: 'Location, onsite or remote rules, start date, and work authorization.',
+  education: `Degree, field of study, licences or certificates asked for. ${DEGREE_RULE}`,
+  logistics: 'Location, onsite or remote rules, start date, degree timing and work authorization.',
 };
 
 // The JSON shape every provider must return. Bounds (0-100, or -1 for a part the posting does not speak of) are
@@ -27,7 +33,7 @@ export const SCORE_SCHEMA = {
       description: 'Each part from 0 (clearly unmet) to 100 (fully met), or -1 when the posting says nothing that bears on it.',
       properties: Object.fromEntries(SCORE_PARTS.map(part => [part, { type: 'integer', description: PART_MEANS[part] }])),
     },
-    blocker: { type: 'boolean', description: 'True only when a hard requirement stated in the posting is clearly unmet.' },
+    blocker: { type: 'boolean', description: BLOCKER_RULE },
     adjust: { type: 'integer', description: 'Points to add to (positive) or take from (negative) the formula\'s total, only for a special statement in the posting that the formula gets wrong; 0 otherwise.' },
     adjust_reason: { type: 'string', description: 'One sentence naming the statement of the posting the adjustment rests on; empty when adjust is 0.' },
     summary: { type: 'string', description: 'Two or three sentences on the overall fit.' },
@@ -57,7 +63,9 @@ Scoring guide, for every part:
 - 0-39: clearly unmet, or the wrong field or level.
 Give a part -1 when the posting says nothing that bears on it (no degree named, no location rule); do not guess a number for it.
 
-Set blocker to true only when a hard requirement the posting states is clearly unmet: a statement such as "US citizenship required" or "no visa sponsorship" that the resume shows the candidate cannot meet, a required licence or clearance, a required degree, or a level the candidate is plainly not at. When the resume does not say (work authorization is often not on a resume), leave blocker false, lower logistics, and name it under gaps as something to check. List any blocker first under gaps.
+${DEGREE_RULE}
+
+${BLOCKER_RULE}
 
 The formula is a reference, not a rule. When the posting itself says something special that the weights would get wrong, move the total with adjust: points to add (positive) or take away (negative), within the range score_formula gives. Use it when the posting names what matters most or least to it ("above all", "the key requirement", "a plus, not needed") and the weights say otherwise; when it states a preference, a bonus or a condition that none of the six parts carries; or when it describes an unusual kind of role (a rotation programme, one open to career changers, one that trains on the job) that makes the usual reading of a part too harsh or too kind. In adjust_reason say in one sentence which statement of the posting it rests on. Without such a statement adjust is 0 and adjust_reason is empty: it is not for a general impression, and it is never a way round a blocker.
 
@@ -86,9 +94,9 @@ export function formulaText({ weights = DEFAULT_WEIGHTS, adjustMax = DEFAULT_ADJ
   return `total = (${SCORE_PARTS.map(part => `${weights[part]} x ${part}`).join(' + ')}) / ${sum}, then adjust. A part given -1 or weighted 0 is left out, and the others share its weight. ${range}`;
 }
 
-export function buildUserPrompt({ resume, posting, language = 'zh', formula }) {
+export function buildUserPrompt({ resume, posting, language = 'zh', formula, now = () => new Date() }) {
   const write = language === 'en' ? 'Write summary, strengths and gaps in English.' : 'Write summary, strengths and gaps in Simplified Chinese; keep skill names and job terms in their original English.';
-  return `<resume>\n${resume.slice(0, MAX_RESUME)}\n</resume>\n\n<job_posting>\n${postingText(posting)}\n</job_posting>\n\n<score_formula>\n${formulaText(formula)}\n</score_formula>\n\nRate how well this resume fits this job. ${write}`;
+  return `<resume>\n${resume.slice(0, MAX_RESUME)}\n</resume>\n\n<job_posting>\n${postingText(posting)}\n</job_posting>\n\n<today>${localDay(now())}</today>\n\n<score_formula>\n${formulaText(formula)}\n</score_formula>\n\nRate how well this resume fits this job. ${write}`;
 }
 
 // A provider that enforces the reply shape itself (structured outputs,

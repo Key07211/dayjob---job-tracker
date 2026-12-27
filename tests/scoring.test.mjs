@@ -7,7 +7,7 @@ import { PassThrough, Writable } from 'node:stream';
 import Anthropic from '@anthropic-ai/sdk';
 import { memoryRepo } from './helpers.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
-import { buildUserPrompt, normalizeScore, parseScoreText, SCORE_SCHEMA, withSchema } from '../server/jobs/scoring/prompt.mjs';
+import { buildUserPrompt, normalizeScore, parseScoreText, SCORE_SCHEMA, SYSTEM_PROMPT, withSchema } from '../server/jobs/scoring/prompt.mjs';
 import { anthropicUsage, claudeCodeUsage, openAiUsage } from '../server/jobs/scoring/usage.mjs';
 import { claudeCandidates, cliArgs, createClaudeCliProvider, detectClaude, parseCliOutput, stopProcess } from '../server/jobs/scoring/claude-cli.mjs';
 import { apiRequest, createApiProvider } from '../server/jobs/scoring/anthropic-api.mjs';
@@ -45,6 +45,33 @@ test('score replies are validated and clamped', () => {
   assert.match(prompt, /no description/);
   assert.match(prompt, /in English/);
   assert.ok(prompt.length < 26000, 'long resumes are trimmed');
+});
+
+test('all four providers send the injected local day and the same degree and blocker rules', async () => {
+  const degree = SCORE_SCHEMA.properties.parts.properties.education.description;
+  const blocker = SCORE_SCHEMA.properties.blocker.description;
+  assert.match(degree, /within 12 months of today.*as held.*as if complete.*no degree gap.*never a blocker/);
+  assert.match(degree, /when applying.*starts before graduation.*lower logistics.*gaps.*blocker false/);
+  assert.match(degree, /further off as in progress.*current student meets/);
+  assert.match(blocker, /BOTH.*must.*preferred.*a plus.*ideally.*or equivalent experience.*resume itself shows/);
+  assert.match(blocker, /citizenship.*work authorization.*clearance.*licence.*degree level.*staff.*principal.*director.*8\+ years.*new graduate/);
+  assert.match(blocker, /does not say.*skill or tool.*fewer years.*related field.*location.*not blockers/);
+  assert.ok(SYSTEM_PROMPT.includes(blocker));
+  assert.ok(SYSTEM_PROMPT.includes(degree.slice(degree.indexOf('If the resume'))));
+  for (const make of [createClaudeCliProvider, createCodexCliProvider, createApiProvider, createOpenAiProvider]) {
+    let day = 27;
+    const provider = make({ getSettings: settings(), now: () => new Date(2026, 11, day, 23, 59) });
+    const prompts = [];
+    provider.ask = async ({ prompt, system, schema }) => {
+      prompts.push(prompt);
+      assert.equal(system, SYSTEM_PROMPT);
+      assert.deepEqual(schema, SCORE_SCHEMA);
+      return { value: PARTS_RESULT, provider: provider.id };
+    };
+    for (; day <= 28; day += 1) await provider.score({ resume: 'r', posting: { title: 'DS' } });
+    assert.match(prompts[0], /<today>2026-12-27<\/today>/);
+    assert.match(prompts[1], /<today>2026-12-28<\/today>/);
+  }
 });
 
 test('Claude Code output envelopes', () => {

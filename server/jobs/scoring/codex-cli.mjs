@@ -47,7 +47,7 @@ const NO_TOOLS = 'Answer from the text below alone. Do not run commands, read fi
 
 // Asks through the user's signed-in Codex CLI (a ChatGPT plan), so no API key
 // is needed. The sandbox is read-only and the folder is empty.
-export function createCodexCliProvider({ getSettings, spawn = nodeSpawn, detect = detectCodex, run = execFile, timeoutMs = TIMEOUT_MS, stop = stopProcess }) {
+export function createCodexCliProvider({ getSettings, now, spawn = nodeSpawn, detect = detectCodex, run = execFile, timeoutMs = TIMEOUT_MS, stop = stopProcess }) {
   let cached = null;
   let signedOut = 0;
   async function info(refresh = false) {
@@ -102,7 +102,7 @@ export function createCodexCliProvider({ getSettings, spawn = nodeSpawn, detect 
     },
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();
-      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
+      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ now, resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
       return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };

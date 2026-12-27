@@ -106,6 +106,8 @@ The first time Dayjob opens, the assistant shows you around every page (see “[
 4. Browse **Today**, save jobs or mark them not interested. To have the assistant apply, open the job and click **Apply for me** at the top right of its details, beside the title (see [Several applications at once](#several-applications-at-once)). To apply yourself, click "Company apply page" in a job's details; it opens in Dayjob's browser, where **Autofill** fills in the application form. After applying, click **I applied** (or **Mark applied** in the browser's assistant panel); everything after that happens in **Applications**.
 5. Come back to **Home** for the overall picture: how much you have applied, what needs a follow-up and which strong matches are still waiting.
 
+In **Today** and **Saved**, the header and filters stay in place while the list and details scroll separately. Pick another job to read it from the top. In a short window or a single column, the whole page scrolls. **Applications** keeps page scrolling so you can scroll past the funnel. The list then fills the available height.
+
 ## AI scoring
 
 | Option | Notes |
@@ -134,9 +136,14 @@ Each scored job is one AI call and uses your Claude Code or Codex allowance (or 
 
 | Option | When jobs are scored |
 | --- | --- |
-| After every search (default) | Each run scores up to 40 jobs (adjustable): new jobs first, then older unscored ones. |
+| After every search (default) | New jobs first, then older unscored ones. |
 | Only jobs I save | A job is scored when you save it; searches only catch up on saved jobs that are still unscored. |
 | Only when I ask | Click **Score with AI** on a job, or tick a few in Today and click **Score N picked jobs** at the top right. |
+
+Under **Resume & AI → AI scoring**, two settings sit below the model and reasoning effort.
+
+- **Scores per run** defaults to 40 and keeps your saved value on upgrade. Choose 1–1,000 or tick **No limit**. The button in Today shows how many jobs will be scored this time. Hover over it to see how many in this list will be left. Every job you tick by hand is scored regardless of the limit.
+- **At the same time** defaults to 4 and accepts 1–8. Each batch sends one job first. The rest can start once it answers, even if that one reply was unreadable. If your sign-in expires, your key is rejected or the command-line tool is missing, the batch stops sending new requests and keeps scores from calls already running. A single job you ask to score gets the next free slot.
 
 If you had turned off "Score after each search" in 0.2.0 or earlier, you get "Only when I ask" after updating.
 
@@ -164,7 +171,9 @@ total = min(total, cap)                  when a hard requirement is unmet
 - **Where to change it**: the **AI scoring** card under Resume & AI has a **Score formula** block. Each weight is a whole number from 0 to 100, and they need not add up to 100. The formula line above and the percentage beside each box both show what the part comes to once the weights are shared out (with Location & authorization changed from 10 to 5, the line reads 31.6% × Skills + 26.3% × Experience + …), so changing one box moves the whole line. Saved with the card's **Save** button. **Restore the default weights** puts the table above back.
 - **A weight set to 0 goes to the other parts**: a part weighted 0 is left out, and the others share what it had in proportion to their own weights (with Education at 0, Skills goes from 30% to 33% and Experience from 25% to 28%). A part the posting says nothing about is treated the same way: when a posting names no degree, Education is not rated, and the other parts share its weight.
 - **The formula is a reference**: when the posting says something the weights cannot show (which requirement matters most, a stated preference or bonus, an unusual kind of role such as a rotation programme or one open to career changers), the AI adds or takes away a few points from what the formula gives and names the statement of the posting it rests on. Without such a statement it changes nothing, and an adjustment with no reason does not count. How far it may go is set below the formula: 15 points by default, 30 at most, and 0 keeps to the formula. A job's page says "The formula gives 82; the AI adds 6: …".
-- **The cap for a hard requirement**: when the posting states a requirement you clearly cannot meet ("US citizenship required", "no visa sponsorship", a required licence or degree), the total is no more than the cap, 39 by default (a weak match). The cap can be changed; 100 means none. The AI's adjustment cannot lift a total past it. What the resume does not say (work authorization is often not on a resume) does not count as unmet: it only lowers Location & authorization, and is named under the gaps for you to check.
+- **Degrees in progress** use today's local date. If your resume shows graduation within the next 12 months, Education counts the degree as complete, with no degree gap or cap. If you must already hold it when applying or the job starts before graduation, the timing lowers only Location & authorization and is listed under gaps. A degree further away counts as in progress. A current student meets a requirement to be a current student.
+- **The cap for a hard requirement** defaults to 39. Set it to 100 to remove it. The posting must make the condition mandatory and the resume itself must show you cannot meet it. The cap covers citizenship, work authorization or clearance, an indispensable licence, a degree level you lack after applying the rule above, or a level plainly out of reach. Examples include a staff, principal or director role or a requirement for 8+ years when you are a student or new graduate. The AI's adjustment cannot lift a score past the cap.
+- Preferences, bonuses and requirements allowing equivalent experience do not trigger the cap. Missing information, a missing skill or tool, an ordinary shortfall in years, a related field of study or a location mismatch lower their respective parts and appear under gaps. MCP analysis uses the same rules.
 - **No scoring again after a change**: once saved, the scores you have are worked out again by the new formula, with no AI call and no allowance used. Scores from before 0.53.0 have no parts and stay as they are; score a job again to get its parts.
 - **Have the assistant change it** (from 0.54.0): tell the assistant how you want scores worked out ("skills should count for half", "ignore education", "be stricter about visa sponsorship", "no AI adjusting"), and it sets the weights, the cap or the range to match, then says what each part now comes to and how many scores changed. The scores you have are worked out again at once, with no AI call, and the line in the chat can be undone. The assistant does not change the formula on its own.
 - **Reading a score**: 85 and up is a strong match, 65 a good match, 40 a stretch, below 40 a weak match. These four bands are fixed.
@@ -182,7 +191,7 @@ total = min(total, cap)                  when a hard requirement is unmet
 
 One notification says when 15% is left and another when it is used up. Claude Code and Codex on this computer run on a subscription and cost no API money; what the same usage would cost at API prices is shown beside the sums for reference. The figures are Dayjob's own count: only calls made in Dayjob (not the same key's use elsewhere), at the standard prices of 2026-11-13 (5-minute cache writes, OpenAI's standard tier, the higher rates for a call over the long-context threshold), without volume discounts or tax. The service's bill is what counts. Calls recorded since 0.22.0 are priced too; a model that is not in the price list is left out, and the card says how many calls that was.
 
-While scoring runs, the bottom left shows "AI is scoring 3/12" and a **Pause scoring** button. Pausing stops the job being scored at once (the Claude Code or Codex process ends too, so it uses no more allowance) and keeps the rest waiting; new jobs from searches and scores you ask for wait as well. **Resume scoring** carries on, skipping jobs you have since marked not interested or applied to. Dayjob stays paused after a restart.
+While scoring runs, the bottom left shows "AI is scoring 3/12" and a **Pause scoring** button. Pausing stops all active scoring calls and keeps unfinished jobs in order. New jobs from searches and scores you ask for wait as well. **Resume scoring** carries on, skipping jobs you have since marked not interested or applied to. The queue and pause survive a restart.
 
 **Remove jobs under 60** at the top right of **Today** moves every new job scoring under 60 to Not interested in one go. Saved, applied and unscored jobs stay. Click **Undo** right after to bring them back.
 
