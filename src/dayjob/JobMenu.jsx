@@ -36,7 +36,8 @@ export function JobMenu({ at, title, items, onClose, returnFocus }) {
   useEffect(() => { if (place) buttons()[0]?.focus({ preventScroll: true }); }, [place]);
   useEffect(() => {
     const away = event => { if (!panel.current?.contains(event.target)) close(); };
-    const left = () => close();
+    // Selecting a row by right-click can reset the neighbouring detail to its top.
+    const left = event => { if (event.target?.scrollTop !== 0 || !event.target.classList?.contains('detail-pane')) close(); };
     const escape = event => { if (event.key === 'Escape' && !panel.current?.contains(event.target)) { event.preventDefault(); close(true); } };
     document.addEventListener('pointerdown', away, true);
     document.addEventListener('keydown', escape, true);

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLAUDE_MODELS, CODEX_MODELS, EFFORTS, OPENAI_MODELS, PROVIDER_IDS } from '../server/jobs/scoring/models.mjs';
+import { SCORE_SCHEMA } from '../server/jobs/scoring/prompt.mjs';
 
 const session = randomUUID();
 const id = z.string().min(1).max(200);
@@ -162,7 +163,7 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
 
   const part = means => z.number().int().min(-1).max(100).describe(`${means} 0-100, or -1 when the posting says nothing that bears on it.`);
   tool('dayjob_save_analysis', 'Store your own fit analysis of a posting against its matched resume. It replaces any earlier score and is shown in the app. '
-    + 'With parts, Dayjob works the total out from them with the weights the user set (their score formula), and your score is only the fallback.', {
+    + 'Use the local date from dayjob_status for graduation timing. With parts, Dayjob works the total out from them with the weights the user set (their score formula), and your score is only the fallback.', {
     id,
     score: z.number().int().min(0).max(100).describe('85-100 strong, 65-84 good, 40-64 stretch, 0-39 weak.'),
     verdict: z.enum(['strong', 'good', 'stretch', 'weak']),
@@ -171,10 +172,10 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
       experience: part('The amount and kind of experience asked for.'),
       level: part('Seniority asked for against where the candidate stands.'),
       domain: part('The industry or subject area.'),
-      education: part('Degree, field of study, licences or certificates asked for.'),
-      logistics: part('Location, onsite or remote rules, start date, work authorization.'),
+      education: part(SCORE_SCHEMA.properties.parts.properties.education.description),
+      logistics: part(SCORE_SCHEMA.properties.parts.properties.logistics.description),
     }).optional().describe('The fit part by part: how well the resume meets what the posting requires of each kind.'),
-    blocker: z.boolean().optional().describe('True only when a hard requirement the posting states is clearly unmet; the total is then capped.'),
+    blocker: z.boolean().optional().describe(SCORE_SCHEMA.properties.blocker.description),
     adjust: z.number().int().min(-30).max(30).optional().describe('With parts: points to add to or take from the formula\'s total, only for a special statement in the posting that the weights get wrong (what it says matters most, a stated preference, an unusual kind of role). Counted within the range the user allows. Needs adjustReason.'),
     adjustReason: z.string().max(300).optional().describe('One sentence naming the statement of the posting the adjustment rests on.'),
     summary: z.string().min(1).max(1200),

@@ -40,7 +40,7 @@ import { normalizeScore } from './jobs/scoring/prompt.mjs';
 import { formulaOf } from './jobs/scoring/formula.mjs';
 import { checkKey } from './jobs/scoring/anthropic-key.mjs';
 import { apiKeyInput, applicationPatch, applyInput, BROWSER_ACTIONS, browserInput, goalInput, goalLogInput, goalsInput, manualApplication, manualPosting, monthParam,
-  companySearch, postingStatus, publicApiKey, publicSettings, recommendInput, recommendView, searchInput, settingsPatch } from './validation.mjs';
+  companySearch, postingStatus, publicApiKey, publicSettings, recommendInput, recommendView, scoringInput, searchInput, settingsPatch } from './validation.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const VERSION = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
@@ -140,7 +140,7 @@ export async function createApp(options = {}) {
       if (scoringBatch) void scoringBatch.finally(() => { void startScoring(ids, ids.length); });
       else void startScoring(ids, ids.length);
     } });
-  const scorer = options.scorer || createScorer({ repo, providers: options.providers, log, signIn });
+  const scorer = options.scorer || createScorer({ repo, providers: options.providers, log, signIn, now });
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
@@ -581,8 +581,7 @@ export async function createApp(options = {}) {
     }
     if (pathname === '/api/scores' && method === 'POST') {
       if (!repo.countResumes()) throw new HttpError(409, 'Upload a resume first.');
-      const ids = Array.isArray(input.postingIds) ? input.postingIds.filter(id => typeof id === 'string').slice(0, 200) : undefined;
-      const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit, 1), 200) : undefined;
+      const { ids, limit } = scoringInput(input);
       const already = Boolean(scoringBatch);
       // The user's own press while signed out: one call goes through unless Claude Code itself says it is signed out
       // (then none, and the popup comes back); if that call fails the popup comes back too.

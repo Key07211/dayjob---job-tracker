@@ -149,7 +149,8 @@ export function settingsPatch(input) {
     openaiApiKey: item => (item === null ? '' : text(item, 'OpenAI API key', { max: 400 })),
     scoreMode: item => oneOf(item, SCORE_MODES, 'Scoring mode'),
     language: item => oneOf(item, ['zh', 'en'], 'Language'),
-    maxPerRun: item => integer(item, 'Scores per run', 1, 200),
+    maxPerRun: item => integer(item, 'Scores per run', 0, 1000),
+    parallel: item => integer(item, 'Scores at the same time', 1, 8),
     effort: item => (item === '' ? '' : oneOf(item, EFFORTS, 'Effort')),
     // 评分公式: a weight for every part, at least one of them above zero, and the most a score with a hard
     // requirement unmet can be.
@@ -299,6 +300,15 @@ export function recommendInput(input) {
 
 export function recommendView(input) {
   return { hidden: boolean(input.hidden, 'Hidden') };
+}
+
+export function scoringInput(input) {
+  const limit = has(input, 'limit') ? integer(input.limit, 'Scores per run', 0, 1000) : undefined;
+  if (!has(input, 'postingIds')) return { limit };
+  if (!Array.isArray(input.postingIds) || !input.postingIds.length || input.postingIds.length > 1000) {
+    fail('Choose between 1 and 1000 postings.');
+  }
+  return { ids: input.postingIds.map(id => text(id, 'Posting id', { min: 1 })), limit };
 }
 
 export function postingStatus(input) {

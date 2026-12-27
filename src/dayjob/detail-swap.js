@@ -23,6 +23,11 @@ export function settle({ top, height, paneTop, below, sticky = false, stickyTop 
 
 // Puts the page right after the pane's content has changed. heldTop: where it stood just before.
 export function holdPage(pane, heldTop) {
+  if (pane && getComputedStyle(pane).overflowY === 'auto') {
+    pane.style.removeProperty('--held-height');
+    pane.scrollTop = 0;
+    return;
+  }
   const page = pane?.closest('.main-view');
   const row = pane?.parentElement;
   const section = page && [...page.children].find(child => child.contains(pane));
@@ -35,7 +40,7 @@ export function holdPage(pane, heldTop) {
   // A list that stays in view stays its own `top` under the scroller's padding.
   const stickyTop = (parseFloat(room.paddingTop) || 0) + (parseFloat(look?.top) || 0);
   const { top, minHeight } = settle({ top: heldTop, height: page.clientHeight, paneTop, below, sticky: look?.position === 'sticky', stickyTop });
-  pane.style.minHeight = minHeight ? `${minHeight}px` : '';
+  pane.style.setProperty('--held-height', minHeight ? `${minHeight}px` : '');
   if (page.scrollTop !== top) page.scrollTop = top;
 }
 
@@ -53,7 +58,7 @@ export function usePageHold(node, key) {
   }, [key]);
   // The height kept for the page belongs to the window's size at the time: it goes when that changes, and with the detail.
   useEffect(() => {
-    const clear = () => { if (pane.current) pane.current.style.minHeight = ''; };
+    const clear = () => pane.current?.style.removeProperty('--held-height');
     window.addEventListener('resize', clear);
     return () => { window.removeEventListener('resize', clear); clear(); };
   }, []);

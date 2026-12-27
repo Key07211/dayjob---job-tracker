@@ -12,6 +12,7 @@ import { createApp } from '../server/app.mjs';
 import { createDayjobServer, localBaseUrl } from '../integrations/mcp-server.mjs';
 import { extractResumeText } from '../server/jobs/resume.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
+import { SCORE_SCHEMA } from '../server/jobs/scoring/prompt.mjs';
 import { fakeHttp, fixture } from './helpers.mjs';
 
 const RESUME = `Jane Doe — Data Scientist\n${'Python, SQL, PyTorch, experimentation, forecasting. '.repeat(12)}`;
@@ -422,6 +423,9 @@ test('the MCP bridge exposes Dayjob to Claude', async () => {
   try {
     const { tools } = await client.listTools();
     assert.equal(tools.length, 39);
+    const analysis = tools.find(tool => tool.name === 'dayjob_save_analysis').inputSchema.properties;
+    assert.equal(analysis.blocker.description, SCORE_SCHEMA.properties.blocker.description);
+    assert.ok(analysis.parts.properties.education.description.includes(SCORE_SCHEMA.properties.parts.properties.education.description));
     assert.ok(tools.find(tool => tool.name === 'dayjob_list_postings').annotations.readOnlyHint);
     assert.ok(tools.find(tool => tool.name === 'dayjob_find_company_board').annotations.readOnlyHint);
     const goals = await call('dayjob_set_goal', { metric: 'custom', name: 'Coffee chats', target: 8 });
@@ -545,6 +549,26 @@ test('removing low matches moves only new jobs under the line, and can be undone
   } finally {
     await app.close();
   }
+});
+
+test('the scores API accepts 1000 ids, honors zero and rejects invalid limits and overly long lists', async () => {
+  const { app, call } = await start();
+  try {
+    app.repo.addResume({ name: 'r.txt', mime: 'text/plain', size: 10, text: RESUME });
+    const ids = Array.from({ length: 1000 }, (_, i) => `job-${i}`);
+    const score = body => call('/api/scores', { method: 'POST', body });
+    for (const limit of [-1, 1001, 0.5, null, '1']) assert.equal((await score({ limit })).status, 400);
+    for (const postingIds of [[], [''], [...ids, 'extra']]) assert.equal((await score({ postingIds })).status, 400);
+    // Pausing exposes the exact list accepted without sending any of it.
+    app.scorer.pause();
+    assert.equal((await score({ postingIds: ids, limit: 1 })).status, 202);
+    assert.deepEqual(app.repo.getMeta('scoringPaused').ids, ids.slice(0, 1));
+    assert.equal((await score({ postingIds: ids, limit: 1000 })).status, 202);
+    assert.deepEqual(app.repo.getMeta('scoringPaused').ids, ids);
+    const more = ids.map(id => `more-${id}`);
+    assert.equal((await score({ postingIds: more, limit: 0 })).status, 202);
+    assert.deepEqual(app.repo.getMeta('scoringPaused').ids, [...ids, ...more]);
+  } finally { await app.close(); }
 });
 
 test('GET /api/scoring/usage reports what scoring has used', async () => {

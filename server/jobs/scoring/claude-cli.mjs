@@ -107,7 +107,7 @@ export function createClaudeAuth({ getSettings, detect = detectClaude, run = exe
 
 // Scores through the user's signed-in Claude Code, so no API key is needed.
 // Tools are off and the working folder is an empty temp folder. signIn: the app's 登录过期 state (claude-sign-in.mjs).
-export function createClaudeCliProvider({ getSettings, spawn = nodeSpawn, detect = detectClaude, timeoutMs = TIMEOUT_MS, stop = stopProcess, signIn = createSignInState() }) {
+export function createClaudeCliProvider({ getSettings, now, spawn = nodeSpawn, detect = detectClaude, timeoutMs = TIMEOUT_MS, stop = stopProcess, signIn = createSignInState() }) {
   let cached = null;
   async function info(refresh = false) {
     const configured = getSettings().ai.claudeCommand || '';
@@ -162,7 +162,7 @@ export function createClaudeCliProvider({ getSettings, spawn = nodeSpawn, detect
     },
     async score({ resume, posting, signal, use, user = false }) {
       const { ai } = getSettings();
-      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use, kind: 'score', user });
+      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ now, resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use, kind: 'score', user });
       return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };

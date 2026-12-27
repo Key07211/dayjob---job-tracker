@@ -9,7 +9,7 @@ const PARTS = {
   experience: { name: ['经验', 'Experience'], means: ['岗位要求的经验年限和类型：做过类似的工作或项目吗。', 'The amount and kind of experience asked for: years, comparable work or projects.'] },
   level: { name: ['级别', 'Level'], means: ['岗位的级别（实习、应届、中级、高级、负责人）和你现在的位置是否对得上。', 'The seniority asked for (intern, new grad, mid, senior, lead) against where you stand.'] },
   domain: { name: ['领域', 'Domain'], means: ['岗位所在的行业或业务领域。', 'The industry or subject area the job works in.'] },
-  education: { name: ['学历', 'Education'], means: ['要求的学位、专业、执照或证书。', 'The degree, field of study, licences or certificates asked for.'] },
+  education: { name: ['学历', 'Education'], means: ['要求的学位、专业、执照或证书。简历写明预计在未来 12 个月内毕业，学历按已取得计算。', 'Required degree, field of study, licences or certificates. A degree due within 12 months counts as complete for education.'] },
   logistics: { name: ['地点与身份', 'Location & authorization'], means: ['工作地点、到岗或远程的要求、入职时间、工作许可。', 'Location, onsite or remote rules, start date, and work authorization.'] },
 };
 export const partName = (t, part) => t(...PARTS[part].name);
@@ -71,8 +71,8 @@ export function ScoreFormula({ value, onChange }) {
         <span>{t('硬性条件不满足时，总分不超过', 'With a hard requirement unmet, the total is no more than')}</span>
         <input type="number" min={0} max={100} step={1} inputMode="numeric" value={value.blockerCap} onChange={event => onChange({ ...value, blockerCap: event.target.value })}
           aria-label={t('硬性条件不满足时的总分上限', 'Score cap with a hard requirement unmet')} />
-        <Tip>{t('硬性条件指岗位写明、而你明确达不到的要求，例如“必须是美国公民”“不提供签证担保”、必需的执照或学位。填 100 等于不设上限。',
-          'A hard requirement is one the posting states and you clearly cannot meet, such as "US citizenship required", "no visa sponsorship", or a required licence or degree. 100 means no cap.')}</Tip>
+        <Tip>{t('只有岗位明确要求、简历又明确显示无法满足的身份或许可、必要执照、学位层次或明显超出当前阶段的职级才触发上限。简历没写的情况不触发上限。填 100 等于不设上限。',
+          'The job must require it and your resume must show you cannot meet it. This covers citizenship, authorization, clearance, essential licences, degree level and clearly out-of-reach seniority. Missing information never triggers the cap. Set 100 for no cap.')}</Tip>
       </label>
       <label className="formula-cap formula-adjust">
         <Scale size={15} />

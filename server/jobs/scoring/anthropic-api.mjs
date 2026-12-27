@@ -23,7 +23,7 @@ export function apiRequest({ ai, system, prompt, schema }) {
 
 // Scores with the Claude API using the user's own key. Structured outputs keep
 // the reply schema-valid.
-export function createApiProvider({ getSettings, createClient = options => new Anthropic(options) }) {
+export function createApiProvider({ getSettings, now, createClient = options => new Anthropic(options) }) {
   return {
     id: 'anthropic-api',
     status() {
@@ -64,7 +64,7 @@ export function createApiProvider({ getSettings, createClient = options => new A
     },
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();
-      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
+      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ now, resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
       return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };

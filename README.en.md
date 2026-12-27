@@ -38,6 +38,14 @@ Windows x64. The programs are not signed yet: on first start click "More info", 
 
 The companies, jobs, applications and resume in the demo are made up. How the demo page is built: [sim/](sim/README.md).
 
+## Browsing and scoring jobs
+
+In **Today** and **Saved**, the list and details scroll independently when the window has room. Pick another job to read it from the top.
+
+Under **Resume & AI → AI scoring**, the defaults are 40 jobs per run and 4 at a time. Choose 1–1,000 jobs or **No limit**, and 1–8 at a time. Every job you tick by hand is scored. Each job uses one AI call against your allowance.
+
+A degree due within 12 months counts as complete for education. The default 39-point cap applies only to specific mandatory requirements your resume clearly shows you cannot meet. See the [scoring rules](docs/guide.en.md#ai-scoring).
+
 ## Browser conversation groups
 
 The assistant opens pages in its own group. Each scheduled application run has a separate group. Groups show their start time, earliest first.

@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS = {
   sources: DEFAULT_SOURCES,
   // effort '' is the model's own default.
   // scoreWeights, blockerCap, scoreAdjust: the score formula (scoring/formula.mjs).
-  ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', scoreMode: 'auto', language: 'zh', maxPerRun: 40, effort: '',
+  ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', scoreMode: 'auto', language: 'zh', maxPerRun: 40, parallel: 4, effort: '',
     scoreWeights: { ...DEFAULT_WEIGHTS }, blockerCap: DEFAULT_BLOCKER_CAP, scoreAdjust: DEFAULT_ADJUST_MAX },
   tracking: { followUpDays: 7, ghostDays: 21, checkClosed: true },
   notifications: { desktop: true, minScore: 75 },
@@ -652,7 +652,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   function unscoredPostingIds(limit, { savedOnly = false } = {}) {
     return q(`SELECT p.id FROM postings p WHERE p.status IN (${savedOnly ? "'saved'" : "'new', 'saved'"}) AND p.duplicate_of IS NULL AND p.closed_at IS NULL
       AND p.resume_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM scores s WHERE s.posting_id = p.id AND s.resume_id = p.resume_id)
-      ORDER BY p.first_seen_at DESC LIMIT ?`).all(limit).map(row => row.id);
+      ORDER BY p.first_seen_at DESC LIMIT ?`).all(limit === 0 ? -1 : limit).map(row => row.id);
   }
 
   // ---------- AI usage ----------

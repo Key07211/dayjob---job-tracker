@@ -32,7 +32,7 @@ export function openAiReply(data) {
 }
 
 // Scores with the OpenAI API using the user's own key, billed by usage.
-export function createOpenAiProvider({ getSettings, fetch = globalThis.fetch, timeoutMs = 10 * 60 * 1000 }) {
+export function createOpenAiProvider({ getSettings, now, fetch = globalThis.fetch, timeoutMs = 10 * 60 * 1000 }) {
   const keyOf = ai => ai.openaiApiKey || process.env.OPENAI_API_KEY;
   return {
     id: 'openai-api',
@@ -64,7 +64,7 @@ export function createOpenAiProvider({ getSettings, fetch = globalThis.fetch, ti
     },
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();
-      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
+      const reply = await this.ask({ system: SYSTEM_PROMPT, prompt: buildUserPrompt({ now, resume, posting, language: ai.language, formula: formulaOf(ai) }), schema: SCORE_SCHEMA, signal, use });
       return { ...normalizeScore(reply.value, formulaOf(ai)), provider: reply.provider, model: reply.model, effort: reply.effort, usage: reply.usage, turns: reply.turns, chars: reply.chars };
     },
   };

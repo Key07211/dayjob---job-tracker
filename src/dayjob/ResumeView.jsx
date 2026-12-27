@@ -137,9 +137,9 @@ function Resumes({ resumes, reload }) {
 
 const SCORE_MODES = [
   { id: 'auto', label: ['每次抓取后自动打分', 'After every search'],
-    detail: ['新岗位一抓到就打分（每次最多按上面的上限）。最省事，用量最多。', 'New jobs are scored as they arrive, up to the limit above. Easiest, and uses the most.'] },
+    detail: ['先给新岗位打分，再补以前没打分的岗位，直到达到每次上限。', 'Score new jobs first, then older unscored jobs, up to the limit you set.'] },
   { id: 'saved', label: ['只给收藏的岗位打分', 'Only jobs I save'],
-    detail: ['收藏一个岗位时才给它打分，抓取时不打分。', 'A job is scored when you save it. Searches score nothing.'] },
+    detail: ['收藏时打分。每次抓取后只补打还没打分的收藏岗位。', 'Score a job when you save it. After a search, catch up on unscored saved jobs only.'] },
   { id: 'manual', label: ['只在我点的时候打分', 'Only when I ask'],
     detail: ['在岗位详情点“AI 打分”，或在列表里勾选几个一起打分。', 'Click “Score with AI” on a job, or tick a few in the list and score them together.'] },
 ];
@@ -239,7 +239,9 @@ function AiSettings({ boot, reload, status, openItem }) {
   const { t } = useI18n();
   const ai = boot.settings.ai;
   const [form, setForm] = useState({ provider: ai.provider, claudeCommand: ai.claudeCommand, codexCommand: ai.codexCommand || '', model: ai.model,
-    effort: ai.effort || '', language: ai.language, scoreMode: ai.scoreMode, maxPerRun: ai.maxPerRun });
+    effort: ai.effort || '', language: ai.language, scoreMode: ai.scoreMode, maxPerRun: ai.maxPerRun || 40, noLimit: ai.maxPerRun === 0, parallel: ai.parallel });
+  const limit = form.noLimit ? 0 : Number(form.maxPerRun);
+  const validLimit = form.noLimit || (Number.isInteger(limit) && limit >= 1 && limit <= 1000);
   // 评分公式: the weights and the cap as typed, saved with the rest of this card.
   const [formula, setFormula] = useState(() => formulaForm(ai));
   // The formula changed somewhere else (the assistant set it): the boxes show it, so that saving this card does
@@ -290,7 +292,7 @@ function AiSettings({ boot, reload, status, openItem }) {
     setError('');
     setMessage('');
     const body = { provider: form.provider, claudeCommand: form.claudeCommand, codexCommand: form.codexCommand, model: form.model.trim(), effort: form.effort,
-      language: form.language, scoreMode: form.scoreMode, maxPerRun: Number(form.maxPerRun) };
+      language: form.language, scoreMode: form.scoreMode, maxPerRun: limit, parallel: Number(form.parallel) };
     // A box that does not hold a usable number: the formula says so itself, and nothing is saved.
     const typed = formulaFrom(formula);
     if (!typed) return;
@@ -304,7 +306,7 @@ function AiSettings({ boot, reload, status, openItem }) {
   }
   async function scoreAll() {
     setMessage('');
-    try { await api('/api/scores', { method: 'POST', body: { limit: Number(form.maxPerRun) } }); setMessage(t('已开始给未打分的岗位打分。', 'Scoring the unscored jobs.')); }
+    try { await api('/api/scores', { method: 'POST', body: { limit } }); setMessage(t('已开始给未打分的岗位打分。', 'Scoring the unscored jobs.')); }
     catch (failure) { setError(failure.message); }
   }
 
@@ -338,7 +340,7 @@ function AiSettings({ boot, reload, status, openItem }) {
           </div>
         </div>
       ))}
-      <div className="form-grid">
+      <div className="form-grid scoring-settings">
         {usesKey ? (
           <div className="key-in-use">{form.provider === 'anthropic-api' ? 'Anthropic API key' : 'OpenAI API key'}
             <strong>{keyInUse ? `${keyInUse.name ? `${keyInUse.name} · ` : ''}${keyInUse.hint}` : keyFromEnv ? t(`使用环境变量 ${keyFromEnv}`, `Using ${keyFromEnv} from the environment`) : t('还没有 key', 'No key yet')}</strong>
@@ -348,6 +350,11 @@ function AiSettings({ boot, reload, status, openItem }) {
           <label>{cliPath.label}<input value={form[cliPath.key]} onChange={event => set(cliPath.key, event.target.value)} placeholder={t(`自动查找 ${cliPath.find}`, `Finds ${cliPath.find} automatically`)} maxLength={1024} />
             <Tip>{t(`找不到时填写，例如 ${cliPath.example.replace('{you}', '你')}`, `Fill in if it is not found, e.g. ${cliPath.example.replace('{you}', 'you')}`)}</Tip></label>
         )}
+        <label>{t('分析语言', 'Analysis language')}
+          <Select value={form.language} onChange={event => set('language', event.target.value)}>
+            <option value="zh">中文</option><option value="en">English</option>
+          </Select>
+        </label>
         <label>{t('模型', 'Model')}
           <Select value={modelValue} onChange={event => chooseModel(event.target.value)}>
             {CLI_DEFAULT[form.provider] ? <option value="">{t(...CLI_DEFAULT[form.provider])}</option> : null}
@@ -364,12 +371,17 @@ function AiSettings({ boot, reload, status, openItem }) {
           </Select>
           <Tip>{t('越高分析越细，但更慢、用量更多。', 'Higher looks closer, but is slower and uses more.')}</Tip>
         </label>
-        <label>{t('分析语言', 'Analysis language')}
-          <Select value={form.language} onChange={event => set('language', event.target.value)}>
-            <option value="zh">中文</option><option value="en">English</option>
-          </Select>
+        <div className="score-limit">
+          <label>{t('每次最多打分', 'Scores per run')}
+            <input type="number" min={1} max={1000} required disabled={form.noLimit} value={form.noLimit ? '' : form.maxPerRun} onChange={event => set('maxPerRun', event.target.value)} />
+            <Tip>{t('每次抓取或批量打分可设为 1 到 1000 个。手动勾选的岗位会全部打分。', 'Choose 1–1000 jobs per search or batch. Every job you tick by hand is scored.')}</Tip>
+          </label>
+          <label className="check"><input type="checkbox" checked={form.noLimit} onChange={event => set('noLimit', event.target.checked)} />{t('不限', 'No limit')}</label>
+        </div>
+        <label>{t('同时打几个', 'At the same time')}
+          <input type="number" min={1} max={8} required value={form.parallel} onChange={event => set('parallel', event.target.value)} />
+          <Tip>{t('可设为 1 到 8 个。每个岗位调用一次 AI，消耗你的订阅额度或 API 余额。', 'Choose 1–8 jobs at a time. Each job uses one AI call against your plan allowance or API credit.')}</Tip>
         </label>
-        <label>{t('每次最多打分', 'Scores per run')}<input type="number" min={1} max={200} value={form.maxPerRun} onChange={event => set('maxPerRun', event.target.value)} /><Tip>{t('一次抓取或一次批量打分最多打这么多个。', 'The most jobs scored by one search or one batch.')}</Tip></label>
       </div>
       <h3 className="choice-title">{t('什么时候打分', 'When to score')}</h3>
       <div className="choice-row three">
@@ -394,7 +406,7 @@ function AiSettings({ boot, reload, status, openItem }) {
       {error ? <p className="notice error">{error}</p> : null}
       {message ? <p className="notice">{message}</p> : null}
       <div className="form-actions">
-        <button type="button" className="button" data-fx="sparkle" onClick={scoreAll} disabled={!boot.resumes.length} title={boot.resumes.length ? undefined : t('先上传简历', 'Upload a resume first')}><Sparkles size={15} />{t('给未打分的岗位打分', 'Score unscored jobs')}</button>
+        <button type="button" className="button" data-fx="sparkle" onClick={scoreAll} disabled={!boot.resumes.length || !validLimit} title={boot.resumes.length ? undefined : t('先上传简历', 'Upload a resume first')}><Sparkles size={15} />{t('给未打分的岗位打分', 'Score unscored jobs')}</button>
         <button type="submit" className="button primary"><SavedLabel saved={saved}>{t('保存', 'Save')}</SavedLabel></button>
       </div>
     </form>

@@ -4869,7 +4869,73 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     }
     await batchSteps();
     await skillsSteps();
+    await jobPaneSteps();
     await signInSteps();
+
+    // Two long details rule out a reset caused only by the next card being short.
+    async function jobPaneSteps() {
+      const jobs = [], applications = [];
+      const zoom = window.webContents.getZoomFactor();
+      const open = async view => {
+        await ui(`document.querySelector('.pkey[data-view=${view}]').click(); true`);
+        await until(() => ui(`Boolean(document.querySelector('.pkey[data-view=${view}].on'))`), 5000);
+      };
+      const pick = async (selector, title) => {
+        if (!await until(() => ui(`Boolean(document.querySelector('${selector}'))`), 5000)) return false;
+        await ui(`document.querySelector('${selector}').click(); true`);
+        return until(() => ui(`document.querySelector('.detail-pane h2')?.textContent === ${JSON.stringify(title)}`), 5000);
+      };
+      try {
+        // Give the two-column layout room even on a small test display.
+        const scale = await ui('Math.min(1, innerWidth / 1250, innerHeight / 880)');
+        if (scale < 1) window.webContents.setZoomFactor(zoom * scale);
+        for (let n = 0; n < 30; n += 1) {
+          const title = `Pane job ${n}`, company = `Pane company ${n}`;
+          const id = service.repo.upsertPosting(posting({ site: 'manual', externalId: `pane-${n}`, title, company,
+            jobUrl: `${base}/pane/${n}`, description: 'Stand-in job description.\n\n'.repeat(n < 2 ? 100 : 1) })).id;
+          jobs.push(id);
+          service.repo.setPostingStatus(id, 'saved');
+          applications.push(service.repo.createApplication({ title: `Pane application ${n}`, company }).id);
+        }
+        for (let n = 0; n < 40; n += 1) service.repo.addEvent(applications[0], { type: 'note', note: `Timeline entry ${n}` });
+        const measurements = {};
+        for (const view of ['feed', 'saved']) {
+          await open(view);
+          const row = n => `.feed [data-id="${jobs[n]}"] .posting-row`;
+          const first = await pick(row(0), 'Pane job 0');
+          const scrolled = first && await until(() => ui(`(() => {
+            const page = document.querySelector('.main-view'), list = page.querySelector('.posting-list'), detail = page.querySelector('.detail-pane');
+            detail.scrollTop = 220;
+            list.scrollTop = 80;
+            page.scrollTop = 180;
+            return detail.scrollTop > 100 && list.scrollTop > 40 && page.scrollTop === 0
+              && Math.abs(list.getBoundingClientRect().bottom - detail.getBoundingClientRect().bottom) < 2
+              && Math.abs(detail.getBoundingClientRect().bottom + parseFloat(getComputedStyle(page).paddingBottom) - page.getBoundingClientRect().bottom) < 2;
+          })()`), 4000);
+          const second = await pick(row(1), 'Pane job 1');
+          const reset = second && await ui(`(() => {
+            const page = document.querySelector('.main-view'), detail = page.querySelector('.detail-pane');
+            return page.scrollTop === 0 && detail.scrollTop === 0 && detail.scrollHeight > detail.clientHeight && page.querySelector('.posting-list').scrollTop > 40;
+          })()`);
+          measurements[view] = { first, scrolled, second, reset };
+        }
+        await open('applications');
+        const selected = await pick(`.applications [data-id="${applications[0]}"]`, 'Pane application 0');
+        const filled = selected && await until(() => ui(`(() => {
+          const page = document.querySelector('.main-view'), list = page.querySelector('.posting-list');
+          page.scrollTop = page.scrollHeight;
+          const gap = page.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+          return page.scrollTop > 200 && list.scrollHeight > list.clientHeight && Math.abs(gap - parseFloat(getComputedStyle(page).paddingBottom)) < 2;
+        })()`), 4000);
+        steps.jobPaneScroll = filled && Object.values(measurements).every(check => check.scrolled && check.reset)
+          || JSON.stringify({ measurements, selected, filled });
+      } finally {
+        window.webContents.setZoomFactor(zoom);
+        for (const id of applications) service.repo.deleteApplication(id);
+        for (const id of jobs) service.repo.removePosting(id);
+        await open('home');
+      }
+    }
 
     // Claude Code 登录过期: a stand-in Claude Code that says what the user's said on 2026-12-18 to every call and
     // loggedIn false to `auth status`, as the user's did; signing in turns both (the mark rule has unit tests). The popup shows by

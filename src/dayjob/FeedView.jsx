@@ -5,6 +5,7 @@ import { Bookmark, BookmarkMinus, CircleCheck, EyeOff, Globe, Inbox, RefreshCw, 
 import { api, query } from '../api.js';
 import { label, recentTime, relativeDay, salaryText } from './format.js';
 import { feedNote } from './run-outcome.js';
+import { scoreBatchFor } from './score-batch.js';
 import { useI18n } from '../i18n.jsx';
 import { ScoreBadge } from './ScoreBadge.jsx';
 import { PostingDetail } from './PostingDetail.jsx';
@@ -115,7 +116,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   // A finished or paused batch refreshes the data; its "scoring started" note is then out of date.
   useEffect(() => { setScoringMessage(''); }, [dataVersion]);
   const sites = useMemo(() => [...new Set(result.items.map(item => item.site))], [result.items]);
-  const unscored = result.items.filter(item => !item.score).length;
+  const batch = scoreBatchFor(result.items, picked, boot.settings.ai.maxPerRun, t);
   const low = mode === 'active' ? result.items.filter(item => item.status === 'new' && item.score && item.score.score < LOW_SCORE).length : 0;
   useEffect(() => {
     setPicked(current => {
@@ -167,10 +168,10 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
     void refreshStatus();
   }
 
-  async function scoreJobs(ids) {
+  async function scoreJobs() {
     setScoringMessage('');
     try {
-      const { started, paused } = await api('/api/scores', { method: 'POST', body: { postingIds: ids } });
+      const { started, paused } = await api('/api/scores', { method: 'POST', body: { postingIds: batch.ids, limit: batch.ids.length } });
       if (paused) {
         setScoringMessage(t('AI 打分已暂停。点左下角的“继续打分”后，会给这些岗位打分。', 'AI scoring is paused. These jobs are scored once you click “Resume scoring” at the bottom left.'));
         setPicked(new Set());
@@ -225,7 +226,6 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
       void refreshStatus();
     } catch (failure) { setScoringMessage(failure.message); } finally { setMovingJobs(false); }
   }
-  const scoreAll = () => scoreJobs(result.items.filter(item => !item.score).map(item => item.id));
 
   // 收藏, 取消收藏 and 删去 from the right-click menu, as the buttons in the detail pane do them.
   async function setStatus(item, status) {
@@ -285,8 +285,8 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
           <h1>{mode === 'saved' ? t('已收藏', 'Saved') : t('今日岗位', 'Today')}</h1>
         </div>
         <div className="header-actions">
-          {picked.size ? <button className="button primary" data-fx="sparkle" onClick={() => scoreJobs([...picked])}><Sparkles size={15} />{t('给选中的 ', 'Score ')}<Roll value={picked.size} />{t(' 个岗位打分', picked.size === 1 ? ' picked job' : ' picked jobs')}</button>
-            : unscored && hasResume && scoreAllShown ? <button className="button" data-fx="sparkle" onClick={scoreAll}><Sparkles size={15} />{t(`给 ${unscored} 个岗位打分`, `Score ${unscored} ${unscored === 1 ? 'job' : 'jobs'}`)}</button> : null}
+          {batch.ids.length && picked.size ? <button className="button primary" data-fx="sparkle" onClick={scoreJobs} title={batch.title}><Sparkles size={15} />{t('给选中的 ', 'Score ')}<Roll value={batch.ids.length} />{t(' 个岗位打分', batch.ids.length === 1 ? ' picked job' : ' picked jobs')}</button>
+            : batch.ids.length && hasResume && scoreAllShown ? <button className="button" data-fx="sparkle" onClick={scoreJobs} title={batch.title}><Sparkles size={15} />{batch.label}</button> : null}
           {low ? <button className="button" disabled={movingJobs} onClick={removeLow} title={t(`把所有低于 ${LOW_SCORE} 分的新岗位移到“不感兴趣”，已收藏的不动`, `Move every new job scoring under ${LOW_SCORE} to Not interested; saved jobs stay`)}>
             <EyeOff size={15} />{t(`剔除低于 ${LOW_SCORE} 分的岗位`, `Remove jobs under ${LOW_SCORE}`)}</button> : null}
           <button className="icon-button" data-fx="refresh" title={t('刷新', 'Refresh')} onClick={() => { setWave(value => value + 1); setReloadKey(key => key + 1); }}><RefreshCw size={16} /></button>
@@ -336,7 +336,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
       {error ? <p className="notice error">{error}</p> : null}
       {menu ? <JobMenu key={menu.n} at={menu.at} title={[menu.item.title, menu.item.company].filter(Boolean).join(' · ')} items={menuItems(menu.item)} returnFocus={menu.row}
         onClose={() => setMenu(current => (current?.n === menu.n ? null : current))} /> : null}
-      <div className="split">
+      <div className="feed-room"><div className="split">
         <div className="posting-list" role="list" ref={list}>
           {loading && !result.items.length ? <div className="list-empty"><BeatLoader /></div> : null}
           {empty ? (
@@ -388,7 +388,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
           {selected ? <PostingDetail id={selected} onChanged={onChanged} setView={setView} hasResume={hasResume} mode={mode} scoreMode={scoreMode} ai={boot.settings.ai} version={detailVersion} applyAsk={applyAsk} approvals={approvals} />
             : <div className="detail-empty">{t('选择左侧的岗位查看详情', 'Pick a job on the left to see it here')}</div>}
         </div>
-      </div>
+      </div></div>
     </section>
   );
 }
