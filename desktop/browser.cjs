@@ -1,3 +1,4 @@
+const { ordinary, openOrdinary, started, navigationBudget, within } = require('./navigation-budget.cjs');
 const { app, BrowserWindow, WebContentsView, Menu, clipboard, session, shell } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -225,8 +226,27 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, newTabMs = NEW_TAB_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, newTabMs = NEW_TAB_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
   const browserSession = session.fromPartition(PARTITION);
+  const navigation = navigationBudget();
+  const traffic = process.env.DAYJOB_TRAFFIC === '1' ? require('./browser-traffic.cjs').measureTraffic(browserSession) : null;
+  browserSession.cookies.on('changed', navigation.changed);
+  const intervals = [];
+  let disposed = false;
+  let readerEpoch = 0;
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    readerEpoch++;
+    traffic?.dispose();
+    intervals.forEach(clearInterval);
+    clearInterval(expiring);
+    clearTimeout(pending);
+    browserSession.cookies.removeListener('changed', navigation.changed);
+    for (const item of approvals.values()) item.resolve(false);
+    for (const tab of [...readers]) if (tabs.includes(tab)) closeTab(tab.id);
+    recorder?.flush();
+  }
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
   browserSession.setPermissionRequestHandler((_contents, permission, callback) => callback(PERMISSIONS.has(permission)));
@@ -531,7 +551,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (pending) return;
     pending = setTimeout(() => {
       pending = null;
-      if (!window.isDestroyed()) window.webContents.send('dayjob:browser-state', state());
+      if (!window.isDestroyed()) {
+        window.webContents.send('dayjob:browser-state', state());
+        onView?.();
+      }
     }, 30);
   }
 
@@ -1308,7 +1331,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
     } finally { checking = false; }
   }
-  if (vault) setInterval(() => { void checkLogin(); }, LOGIN_MS);
+  if (vault) intervals.push(setInterval(() => { void checkLogin(); }, LOGIN_MS));
   // The user picked a sign-in in the side panel: it replaces what is in the form.
   // With 自动登录 on, it is sent too, even after one that did not go through.
   async function fillLogin(id) {
@@ -1371,7 +1394,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // webContents: a window the page opened itself (see popup), taken in as the tab as it is: the page keeps its handle
   // to it and sends it where it likes, so nothing is loaded here. woken: a sleeping tab made a tab again (its id, its
   // place in the strip, its group), which takes no more room than it had.
-  function openTab(url, { activate = true, from = null, asleep = null, webContents = null, woken = null, group = null, conversation = '' } = {}) {
+  function openTab(url, { manual = false, activate = true, from = null, asleep = null, webContents = null, woken = null, group = null, conversation = '' } = {}) {
     halt();
     if (!woken && !room()) fail(409, `The Dayjob browser already has ${limits.tabs} tabs open, sleeping ones included. Close one first (dayjob_browser_tabs).`);
     const view = new WebContentsView({ ...(webContents ? { webContents } : {}), webPreferences: tabPreferences() });
@@ -1388,7 +1411,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     for (const name of ['did-start-loading', 'did-stop-loading', 'page-title-updated', 'did-navigate-in-page', 'render-process-gone']) contents.on(name, broadcast);
     // A new document starts a fresh isolated world, so refs read before it are gone.
     // status: what the server answered for the page now in the tab (工作已不在: a 404 or 410 there is a sign).
-    contents.on('did-navigate', (_event, address, code) => { tab.documents += 1; tab.status = Number(code) || 0; fit(tab); remember(tab, address); broadcast(); });
+    contents.on('did-start-navigation', details => {
+      if (details.isMainFrame) { started(tab, details.url); tab.failedOpen = false; }
+    });
+    contents.on('did-fail-load', (_event, code, _description, url, main) => {
+      if (main && code !== -3 && (!tab.pendingOpen || tab.pendingOpen.target === url)) {
+        tab.pendingOpen = null;
+        tab.failedOpen = true;
+      }
+    });
+    contents.on('did-redirect-navigation', details => { if (details.isMainFrame) tab.pendingOpen = null; });
+    contents.on('did-navigate', (_event, address, code) => { tab.pendingOpen = null; tab.documents += 1; tab.status = Number(code) || 0; fit(tab); remember(tab, address); broadcast(); });
     // Once more when the page is there: the factor Chromium keeps for a site is put back as the page goes to it.
     contents.on('dom-ready', () => fit(tab));
     contents.on('did-navigate-in-page', (_event, address, isMainFrame) => { if (isMainFrame) remember(tab, address); });
@@ -1428,7 +1461,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // 标签页分组: the user left a tab that was to sleep once left.
     if (activate) setTimeout(drowse, 0).unref?.();
     if (tab.asleep || webContents) return { tab, loading: Promise.resolve() };
-    const loading = contents.loadURL(url);
+    const loading = manual ? openOrdinary(tab, url) : contents.loadURL(url);
     loading.catch(() => { /* the tab shows the failure */ });
     return { tab, loading };
   }
@@ -1500,7 +1533,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (!tab?.waking) return;
     const waking = tab.waking;
     tab.waking = null;
-    await Promise.race([waking, delay(limits.load)]);
+    await within(waking, limits.load);
     if (tabs.includes(tab)) await settle(tab);
   }
   // 用户接手: a page the user navigates away with must survive every later cleanup of its old run.
@@ -1548,15 +1581,24 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // Opens a page for the user: an existing tab with that page, or a new one.
   function show(url, { newTab = true } = {}) {
     const target = pageUrl(url) || fail(400, 'Only web pages (http or https) can be opened.');
-    const existing = tabs.find(tab => addressOf(tab) === target) || sleepers.find(item => item.url === target);
+    const free = tab => !tab.failedOpen && !tab.conversation && !tab.group && !tab.applying && !tab.engaged && !tab.sentAt
+      && !tab.linkSettling && !waitingOn(tab) && !pendingSend(tab) && !readers.has(tab)
+      && ![...runs.values()].some(run => run.tabs.includes(tab));
+    const existing = ordinary(target) && (tabs.find(tab => free(tab) && (tab.pendingOpen
+      ? tab.pendingOpen.target === target : addressOf(tab) === target))
+      || sleepers.find(item => free(item) && item.url === target)
+      // Manual handoff after a schedule ended must wake its original page,
+      // including the posting association used by automatic tracking.
+      || sleepers.find(item => item.url === target && item.applying && groups.get(item.group)?.endedAt
+        && !replies.has(item.conversation) && !runs.get(item.conversation)?.busy));
     if (existing) return info(switchTab(existing.id));
     if (!newTab && active) {
       takeOver(active);
       active.asleep = null;
-      active.view.webContents.loadURL(target).catch(() => {});
+      openOrdinary(active, target).catch(() => {});
       return info(active);
     }
-    return info(openTab(target).tab);
+    return info(openTab(target, { manual: true }).tab);
   }
 
   async function page(tab, method, args = {}) {
@@ -1943,6 +1985,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // sends, signs up or fetches a code, whatever auto-submit and takeover say, and the user is not asked.
     if (context.helper || context.noSend) fail(403, `Nothing happened: “${String(name || action).slice(0, 80)}” would send or submit something, and this step only fills in. Sending is the assistant's, not the helper's.`);
     // 追加消息: nothing is sent while a message the user wrote has not been read, with full takeover too.
+    if (context.current) await context.current();
     if (context.unread?.()) fail(409, 'Nothing happened: the user has written to you and you have not read it yet. Read their message first, then decide whether to send.');
     // 定时投递: the schedule is the user's consent to send, for its own applications only (context.batch, which
     // Dayjob gives them, never a request, a tool's input or the model). They send without asking, whatever the
@@ -2003,6 +2046,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       fail(408, `The user did not answer in Dayjob within ${minutes} minutes, so nothing happened. Ask them in the chat before trying again.`);
     }
     if (!allowed) fail(409, 'The user declined this in Dayjob, so nothing happened.');
+    if (context.current) await context.current();
     return false;
   }
   function answer(id, allowed) {
@@ -2628,7 +2672,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     }
     return { attached: false, reason: 'by-hand', ...(menu || {}) };
   }
-  // 来源菜单: what an upload button opened is shut again. First by the button, when it says it is open; else by the
+  // 来源菜单: after attachment prefer Close. Otherwise first the expanded button, else the
   // menu's own close item; else by Escape, only while the focus is inside the menu (pressed elsewhere it could
   // shut a dialog the whole form is in, and many menus hear it only inside themselves); else by the button once
   // more, when it says nothing of how it stands. kept: a file went in, and only what cannot undo that is used: the
@@ -2647,10 +2691,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       return true;
     };
     let now = await state();
+    // A successful chooser can hide its own menu while other controls
+    // appear in its place. Do not toggle the uploader back open.
+    if (kept && now.expanded === false) return { shut: true, pressed: false };
     const closer = pickCloser(opened.items, { kept });
     const ways = [
+      // After attachment prefer an explicit, safe Close over a second
+      // press on the upload button, which can reopen a native chooser.
+      ...(kept && closer ? [() => pressOn(closer.ref)] : []),
       () => now.expanded === true && pressOn(spot.ref),
-      () => Boolean(closer) && pressOn(closer.ref),
+      ...(!kept && closer ? [() => pressOn(closer.ref)] : []),
       ...(kept ? [] : [
         async () => { if (!now.inside) return false; press(tab.view.webContents, 'Escape'); pressed = true; await delay(250); return true; },
         () => now.expanded === null && pressOn(spot.ref),
@@ -2664,6 +2714,20 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   // The menu an upload button opened, for the by-hand words (see byHand).
   const menuOf = done => (done.menu ? { menu: true, ...(done.item ? { item: done.item } : {}) } : {});
+  // File selection and lookup may finish after the user navigated or the
+  // application changed hands. Check again after the network watcher attaches.
+  function uploadGuard(tab) {
+    const { documents, generation, conversation, group } = tab;
+    const contents = tab.view.webContents;
+    const address = contents.getURL();
+    return attach => taken(tab, () => {
+      halt();
+      if (disposed || !tabs.includes(tab) || contents.isDestroyed() || contents.getURL() !== address
+        || tab.documents !== documents || tab.generation !== generation || tab.conversation !== conversation
+        || tab.group !== group || contents.isLoadingMainFrame()) return { attached: false, reason: 'failed' };
+      return attach();
+    });
+  }
   // 上传成绩单. Attaches a transcript to the form's transcript field, the same way: the file goes from the
   // transcript folder into the page, and whoever asked gets its name, its note and the field's label only. ids:
   // the transcripts to attach (several only into a field that takes several); without them Dayjob picks one.
@@ -2671,6 +2735,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   // no-transcript (none kept), unknown (an id that is not a transcript), one-only (several asked for, and the
   // field takes one), type, failed.
   async function attachTranscript(tab, ids = null, name = `dayjobAutofill${randomUUID().replace(/-/g, '')}`, roots = formRoots(tab)) {
+    const upload = uploadGuard(tab);
     const fields = await fileFields(tab, name, roots);
     const target = fields.length ? pickFileField(fields, 'transcript') : null;
     if (!target) {
@@ -2679,31 +2744,32 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const none = fields.length ? { attached: false, reason: prefillOnly(fields) ? 'prefill-only' : 'other-field', fields: fields.map(fieldName).filter(Boolean).slice(0, 8) } : { attached: false, reason: 'no-field' };
       if (!spot) return none;
       const field = spot.name || 'Transcript';
-      const picked = transcripts ? transcripts.pick({ label: `${spot.name} ${spot.about}`, section: '', ids }) : { transcripts: [], reason: 'none' };
+      const picked = transcripts ? await transcripts.pick({ label: `${spot.name} ${spot.about}`, section: '', ids }) : { transcripts: [], reason: 'none' };
       if (!picked.transcripts.length) return { attached: false, reason: picked.reason === 'unknown' ? 'unknown' : 'no-transcript', field, others: picked.others || [] };
-      const files = picked.transcripts.map(item => transcripts.file(item.id)).filter(Boolean);
+      const files = (await Promise.all(picked.transcripts.map(item => transcripts.file(item.id)))).filter(Boolean);
       if (files.length !== picked.transcripts.length) return { attached: false, reason: 'no-transcript', field, others: picked.others || [] };
-      const done = await taken(tab, () => giveFile(tab, spot, files));
+      const done = await upload(() => giveFile(tab, spot, files));
       if (!done.attached) return { attached: false, reason: done.reason, field, button: spot.ref ? spot.name : '', needed: neededFile(spot, 'transcript'), ...menuOf(done), transcripts: picked.transcripts, others: picked.others || [] };
       return { attached: true, field, via: done.via, shown: done.shown, ...(done.leftOpen ? { leftOpen: done.leftOpen } : {}), transcripts: picked.transcripts, by: picked.reason, others: picked.others || [] };
     }
     const field = fieldName(target) || 'Transcript';
     if (target.filled) return { attached: false, reason: 'already', field };
-    const picked = transcripts ? transcripts.pick({ label: field, section: target.section || '', ids }) : { transcripts: [], reason: 'none' };
+    const picked = transcripts ? await transcripts.pick({ label: field, section: target.section || '', ids }) : { transcripts: [], reason: 'none' };
     if (!picked.transcripts.length) return { attached: false, reason: picked.reason === 'unknown' ? 'unknown' : 'no-transcript', field, others: picked.others || [] };
     if (picked.transcripts.length > 1 && !target.multiple) return { attached: false, reason: 'one-only', field };
-    const files = picked.transcripts.map(item => transcripts.file(item.id)).filter(Boolean);
+    const files = (await Promise.all(picked.transcripts.map(item => transcripts.file(item.id)))).filter(Boolean);
     if (files.length !== picked.transcripts.length) return { attached: false, reason: 'no-transcript', field, others: picked.others || [] };
     const refused = files.find(file => !acceptsFile(target.accept, file));
     if (refused) return { attached: false, reason: 'type', field, accept: target.accept, transcript: { id: refused.id, name: refused.name } };
     const [first, ...more] = files.map(file => ({ name: file.name, mime: file.mime, data: file.data.toString('base64') }));
-    const done = await taken(tab, () => inFrame(tab, roots[target.frame], name, 'attach', { index: target.index, ...first, more }));
+    const done = await upload(() => inFrame(tab, roots[target.frame], name, 'attach', { index: target.index, ...first, more }));
     if (!done?.attached) return { attached: false, reason: 'failed', field };
     return { attached: true, field, transcripts: picked.transcripts, by: picked.reason, others: picked.others || [] };
   }
   // loose: asked for by name (not while a form is being filled in), so the page's only upload button is taken for
   // the resume's even when nothing says so.
   async function attachResume(tab, choice = 'auto', name = `dayjobAutofill${randomUUID().replace(/-/g, '')}`, roots = formRoots(tab), { loose = false } = {}) {
+    const upload = uploadGuard(tab);
     const fields = await fileFields(tab, name, roots);
     const labels = fields.map(fieldName).filter(Boolean).slice(0, 8);
     const target = fields.length ? pickFileField(fields, 'resume') : null;
@@ -2714,9 +2780,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const field = spot.name || 'Resume';
       const picked = await resumeFor(tab, choice);
       if (!picked.resume) return { attached: false, reason: picked.reason === 'no-resume' || picked.reason === 'unknown' ? 'no-resume' : 'no-file', field, better: picked.better };
-      const file = resumes.file(picked.resume.id);
+      const file = await resumes.file(picked.resume.id);
       if (!file) return { attached: false, reason: 'no-file', field };
-      const done = await taken(tab, () => giveFile(tab, spot, [file]));
+      const done = await upload(() => giveFile(tab, spot, [file]));
       const told = { field, resume: { id: file.id, name: file.name }, ...(picked.better ? { better: picked.better } : {}) };
       if (!done.attached) return { attached: false, reason: done.reason, button: spot.ref ? spot.name : '', needed: neededFile(spot, 'resume'), ...menuOf(done), ...told };
       return { attached: true, via: done.via, shown: done.shown, ...(done.leftOpen ? { leftOpen: done.leftOpen } : {}), by: picked.reason, ...(picked.posting ? { posting: picked.posting } : {}), ...told };
@@ -2725,10 +2791,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     if (target.filled) return { attached: false, reason: 'already', field };
     const picked = await resumeFor(tab, choice);
     if (!picked.resume) return { attached: false, reason: picked.reason === 'no-resume' || picked.reason === 'unknown' ? 'no-resume' : 'no-file', field, better: picked.better };
-    const file = resumes.file(picked.resume.id);
+    const file = await resumes.file(picked.resume.id);
     if (!file) return { attached: false, reason: 'no-file', field };
     if (!acceptsFile(target.accept, file)) return { attached: false, reason: 'type', field, accept: target.accept, resume: { id: file.id, name: file.name } };
-    const done = await taken(tab, () => inFrame(tab, roots[target.frame], name, 'attach', { index: target.index, name: file.name, mime: file.mime.split(';')[0], data: file.data.toString('base64') }));
+    const done = await upload(() => inFrame(tab, roots[target.frame], name, 'attach', { index: target.index, name: file.name, mime: file.mime.split(';')[0], data: file.data.toString('base64') }));
     if (!done?.attached) return { attached: false, reason: 'failed', field };
     return { attached: true, field, resume: { id: file.id, name: file.name }, by: picked.reason, ...(picked.posting ? { posting: picked.posting } : {}),
       ...(picked.better ? { better: picked.better } : {}) };
@@ -2836,7 +2902,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       }
     } finally { ticking = false; }
   }
-  if (recorder) setInterval(() => { void recordTick().catch(() => {}); }, RECORD_CAPS.idleEveryMs);
+  if (recorder) intervals.push(setInterval(() => { void recordTick().catch(() => {}); }, RECORD_CAPS.idleEveryMs));
   function setFormRecords(value) {
     formRecords = Boolean(value);
     if (!formRecords) {
@@ -3166,7 +3232,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       return outcome || null;
     } finally { tab.confirming = false; watching = false; }
   }
-  if (track) setInterval(() => { void watchApplied().catch(() => {}); }, WATCH_MS);
+  if (track) intervals.push(setInterval(() => { void watchApplied().catch(() => {}); }, WATCH_MS));
   // The user named the job of an application Dayjob saw go through but could not name itself (true: record it;
   // false: it was not an application), or closed the note.
   async function answerApplied(answer) {
@@ -3305,7 +3371,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       applyingFrom(tab, context);
       // 工作已不在: the status is told only for a page this open loaded, never one the tab had before.
       const documents = tab.documents;
-      const outcome = await Promise.race([loading.then(() => null, error => error), delay(limits.load).then(() => 'timeout')]);
+      const outcome = await within(loading.then(() => null, error => error), limits.load);
       if (outcome instanceof Error && !aborted(outcome)) {
         fail(502, `The page did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || outcome.message}).`);
       }
@@ -3343,10 +3409,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       await reveal(context);
       await delay(120);
       const image = await veiledCapture(tab);
-      const scaled = image.getSize().width > 1280 ? image.resize({ width: 1280 }) : image;
-      // A click at a point is a point of this picture: its size, the window's, and where the page stood.
-      const { width, height } = scaled.getSize();
+      // capturePage can include the display scale (800 px for a 640 DIP
+      // view at 125%). Store the size of the JPEG actually used for clicks.
       const view = tab.view.getBounds();
+      const limit = Math.min(1280, view.width || 1280);
+      const scaled = image.getSize().width > limit ? image.resize({ width: limit }) : image;
+      const { width, height } = scaled.getSize();
       const position = await page(tab, 'position').catch(() => null);
       tab.shot = { width, height, view: { width: view.width, height: view.height }, documents: tab.documents, scrollY: position?.scrollY ?? 0 };
       return { image: scaled.toJPEG(72).toString('base64'), mimeType: 'image/jpeg', width, height, page: info(tab) };
@@ -4294,7 +4362,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       tab.linkSettling = true;
       const loading = tab.view.webContents.loadURL(target);
       engage(tab);
-      const outcome = await Promise.race([loading.then(() => null, error => error), delay(limits.load).then(() => 'timeout')]);
+      const outcome = await within(loading.then(() => null, error => error), limits.load);
       if (outcome instanceof Error && !aborted(outcome)) { tab.linkSettling = false; fail(502, `The page of the reset link did not load (${/ERR_[A-Z_]+/.exec(outcome.message)?.[0] || 'it failed'}).`); }
       await settle(tab);
       tab.linkSettling = false;
@@ -4372,7 +4440,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       tab.linkSettling = true;
       if (run) { run.tabs.push(tab); layout(); }
       engage(tab);
-      const outcome = await Promise.race([loading.then(() => null, error => error), delay(limits.load).then(() => 'timeout')]);
+      const outcome = await within(loading.then(() => null, error => error), limits.load);
       if (outcome instanceof Error && !aborted(outcome)) {
         tab.linkSettling = false;
         closeTab(tab.id);
@@ -4597,9 +4665,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
       const found = [];
       let worker = null;
       let visits = 0;
+      const epoch = readerEpoch;
+      const stopped = () => disposed || !agentControl || epoch !== readerEpoch || context.signal?.aborted || context.late?.aborted;
+      const batch = navigation.batch();
       try {
         for (const item of items.slice(0, JOBS_MAX)) {
-          if (context.signal?.aborted) { found.push({ error: 'stopped' }); continue; }
+          if (stopped()) { found.push({ error: 'stopped' }); continue; }
           let url = item.url ? pageUrl(item.url) : null;
           if (item.url && !url) { found.push({ error: 'bad-link' }); continue; }
           if (!url && item.ref) {
@@ -4629,9 +4700,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             found.push({ ...(await page(here, 'job')), url: here.view.webContents.getURL(), here: true });
             continue;
           }
+          if (stopped()) { found.push({ error: 'stopped' }); continue; }
+          // Keep the original query and fragment even when Handshake canonicalizes the job.
+          const key = asked === url ? url : null;
+          const hit = key && batch.get(key);
+          if (hit) { found.push(hit); continue; }
           // Not one page after another without a breath; and while it waits, others take their turn.
           if (visits) await context.hold.away(delay(JOBS_PAUSE[0] + Math.random() * (JOBS_PAUSE[1] - JOBS_PAUSE[0])));
-          if (context.signal?.aborted) { found.push({ error: 'stopped' }); continue; }
+          if (stopped()) { found.push({ error: 'stopped' }); continue; }
+          const revision = batch.revision();
           visits += 1;
           let loading;
           halt();
@@ -4643,19 +4720,35 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
             readers.add(worker);
             layout();
           }
-          const outcome = await Promise.race([loading.then(() => null, error => error), delay(20000).then(() => 'timeout')]);
+          navigation.observe(loading);
+          const outcome = await within(loading.then(() => null, error => error), 20000);
+          if (stopped()) { found.push({ error: 'stopped' }); continue; }
+          if (outcome === 'timeout' || !tabs.includes(worker)) {
+            if (tabs.includes(worker) && readers.has(worker)) worker.view.webContents.stop();
+            found.push({ url, error: 'not-loaded' });
+            continue;
+          }
           if (outcome instanceof Error && !aborted(outcome)) { found.push({ url, error: 'not-loaded' }); continue; }
           await settle(worker);
+          const doc = worker.documents;
+          const rememberResult = result => {
+            if (stopped()) { found.push({ error: 'stopped' }); return; }
+            if (key && outcome === null && worker.documents === doc && tabs.includes(worker)
+              && worker.view.webContents.getURL() === url && !worker.view.webContents.isLoadingMainFrame()) {
+              batch.keep(key, result, revision, worker.status);
+            }
+            found.push(result);
+          };
           if (shake) {
             // Where the tab ended up says whether Handshake showed the job or asked to sign in first.
             const job = await handshakeRead(worker);
             const landed = tabs.includes(worker) ? worker.view.webContents.getURL() || url : url;
             const away = handshakePage(landed, handshakeHosts)?.id !== shake.id;
-            found.push(job ? { ...handshakeSeen(job), ...(away ? { gate: true, structured: false } : {}), url: away ? landed : shake.url, asked: asked || shake.url } : { url, error: 'not-loaded' });
+            rememberResult(job ? { ...handshakeSeen(job), ...(away ? { gate: true, structured: false } : {}), url: away ? landed : shake.url, asked: asked || shake.url } : { url, error: 'not-loaded' });
             continue;
           }
           const seen = await grown(worker);
-          found.push(seen ? { ...seen, url: tabs.includes(worker) ? worker.view.webContents.getURL() || url : url, asked: url } : { url, error: 'not-loaded' });
+          rememberResult(seen ? { ...seen, url: tabs.includes(worker) ? worker.view.webContents.getURL() || url : url, asked: url } : { url, error: 'not-loaded' });
         }
       } finally {
         if (worker) {
@@ -4835,7 +4928,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     // 关闭整组: a group's tabs, awake and asleep.
     if (name === 'closeGroup') { closeGroup(String(id || '')); return null; }
     // 关闭浏览器，确定: every tab goes, asleep ones and groups too, so nothing is kept for the next time either.
-    if (name === 'closeAll') { for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); broadcast(); keepTabs(); return null; }
+    if (name === 'closeAll') { readerEpoch++; for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); broadcast(); keepTabs(); return null; }
     if (!contents) return null;
     wake(active);
     if (name === 'reload' || (name === 'back' && contents.navigationHistory.canGoBack()) || (name === 'forward' && contents.navigationHistory.canGoForward())) userNavigation(contents, name);
@@ -4854,7 +4947,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   function setAgentControl(value) {
     agentControl = Boolean(value);
     saveSettings();
-    if (!agentControl) for (const item of approvals.values()) item.resolve(false);
+    if (!agentControl) { readerEpoch++; for (const item of approvals.values()) item.resolve(false); }
     broadcast();
     return state();
   }
@@ -4869,6 +4962,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
     return page(tab, 'extract');
   }
   async function clearData() {
+    readerEpoch++;
+    navigation.changed();
     for (const tab of [...tabs]) closeTab(tab.id);
     sleepers.length = 0;
     groups.clear();
@@ -4915,7 +5010,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, getProfile = () 
   }
   restoreKept(kept);
 
-  return { setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, beginReply, endReply, nameGroup, restRuns, runPages, runAddress, command,
+  return { dispose, navigationStats: navigation.stats, traffic: () => traffic?.snapshot(), setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, beginReply, endReply, nameGroup, restRuns, runPages, runAddress, command,
     // 标签页分组: how much room there is (T7), and the kept tabs read again as at a start (the smoke test's restart).
     space, restoreKept: saved => { for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); restoreKept(saved || {}); },
     keptNow: () => { keepTabs(); return JSON.parse(JSON.stringify(kept)); }, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,

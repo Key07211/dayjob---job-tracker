@@ -203,9 +203,29 @@ export function buildBill(input) {
 // total then shared among its calls by length), or estimated from the length. Never throws and never waits longer
 // than timeoutMs; whatever was not counted in time is estimated.
 // calls: [{ id, name, chars, tokens (the estimate) }]; held: Map id -> the result's text (only while counting).
-export async function measure(calls, { held = new Map(), counter = null, model = '', requests = COUNT.requests, timeoutMs = COUNT.timeoutMs, log = () => {} } = {}) {
+const counters = new WeakMap();
+async function countedRequest(counter, options) {
+  let gate = counters.get(counter);
+  if (!gate) { gate = { active: 0, waiting: [] }; counters.set(counter, gate); }
+  const { signal } = options;
+  if (gate.active >= 2) {
+    await new Promise((resolve, reject) => {
+      const ready = () => { signal.removeEventListener('abort', stop); resolve(); };
+      const stop = () => { gate.waiting.splice(gate.waiting.indexOf(ready), 1); reject(signal.reason); };
+      gate.waiting.push(ready);
+      signal.addEventListener('abort', stop, { once: true });
+    });
+  } else gate.active++;
+  try { signal.throwIfAborted(); return await counter.count(options); }
+  finally {
+    if (gate.waiting.length) gate.waiting.shift()();
+    else gate.active--;
+  }
+}
+
+export async function measure(calls, { signal, held = new Map(), counter = null, model = '', requests = COUNT.requests, timeoutMs = COUNT.timeoutMs, log = () => {} } = {}) {
   const sized = calls.map(call => ({ ...call, basis: 'estimated' }));
-  if (!counter || !held.size) return sized;
+  if (!counter || !held.size || signal?.aborted) return sized;
   const groups = new Map();
   for (const call of sized) {
     const text = held.get(call.id);
@@ -218,17 +238,25 @@ export async function measure(calls, { held = new Map(), counter = null, model =
   const chosen = [...groups.values()].filter(group => group.heldChars > 0).sort((a, b) => b.chars - a.chars).slice(0, requests);
   const controller = new AbortController();
   let timer;
-  const deadline = new Promise(resolve => { timer = setTimeout(() => { controller.abort(); resolve('late'); }, timeoutMs); });
+  let stop;
+  const deadline = new Promise(resolve => {
+    stop = () => { controller.abort(); resolve('late'); };
+    timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
   const counted = new Map();
   const asks = chosen.map(async group => {
     try {
-      const tokens = await counter.count({ model, text: group.texts.join('\n'), signal: controller.signal });
+      const tokens = await countedRequest(counter, { model, text: group.texts.join('\n'), signal: controller.signal });
       if (Number.isFinite(tokens) && tokens > 0 && !controller.signal.aborted) counted.set(group.name, tokens);
     } catch (error) { log(`[dayjob] assistant: could not count the results of ${group.name}: ${error.message}`); }
   });
-  await Promise.race([Promise.all(asks), deadline]);
-  clearTimeout(timer);
-  controller.abort();
+  try { await Promise.race([Promise.all(asks), deadline]); }
+  finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+    controller.abort();
+  }
   for (const group of chosen) {
     const tokens = counted.get(group.name);
     if (!tokens) continue;

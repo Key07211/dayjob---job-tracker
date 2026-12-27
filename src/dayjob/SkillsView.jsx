@@ -1,3 +1,4 @@
+import { pollAfter } from '../requests/read-queue.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChartColumn, Check, CircleStop, EyeOff, Minus, Play, RefreshCw, Sparkles, Table2, X } from 'lucide-react';
 import { api, query } from '../api.js';
@@ -325,25 +326,38 @@ function ModelPanel({ report, group, filters, onChanged, onSwitch, saving }) {
   const [busy, setBusy] = useState(false);
   const seen = useRef(null);
   const params = { resume: group?.id || 'all', state: filters.state, days: filters.days, minScore: filters.minScore };
-  const load = () => api(`/api/skills/model${query(params)}`).then(value => { setInfo(value); return value; });
+  const generation = useRef(0);
+  const load = async () => {
+    const own = ++generation.current;
+    const value = await api(`/api/skills/model${query(params)}`);
+    if (own === generation.current) setInfo(value);
+  };
   useEffect(() => {
     let cancelled = false;
     setAsking(false);
+    setInfo(null);
     load().then(() => { if (!cancelled) setError(''); }).catch(failure => { if (!cancelled) setError(failure.message); });
-    return () => { cancelled = true; };
-  }, [params.resume, params.state, params.days, params.minScore, report]);
+    return () => { cancelled = true; generation.current++; };
+  }, [params.resume, params.state, params.days, params.minScore, group?.modelRead?.total, report?.modelOn, saving]);
   const running = info?.run?.state === 'running';
   useEffect(() => {
     if (!running) return undefined;
-    const timer = setInterval(() => {
-      load().then(value => {
-        const run = value.run;
-        const mark = `${run?.id}:${run?.done}:${run?.state}`;
-        if (seen.current !== mark) { seen.current = mark; onChanged(); }
-      }).catch(() => {});
+    let last = Date.now();
+    seen.current = info.run.done;
+    return pollAfter(async live => {
+      const value = await api('/api/skills/model/progress', { low: true });
+      if (!live()) return;
+      setInfo(current => current && { ...current, ...value });
+      if (value.run?.state !== 'running') {
+        onChanged();
+        await load();
+      } else if (seen.current !== value.run.done && Date.now() - last >= 5000) {
+        last = Date.now();
+        seen.current = value.run.done;
+        onChanged();
+      }
     }, 1500);
-    return () => clearInterval(timer);
-  }, [running]);
+  }, [running, info?.run?.id, params.resume, params.state, params.days, params.minScore]);
   if (!info) return error ? <p className="notice error">{error}</p> : null;
   const read = group?.modelRead;
   const run = info.run && info.run.resume === params.resume ? info.run : info.run?.state === 'running' ? info.run : null;
@@ -432,8 +446,10 @@ export function SkillsView({ boot, dataVersion, setView, reload = null, browser 
       .then(value => {
         if (cancelled) return;
         setReport(value);
+        if (pick.a && !value.groups.some(group => group.id === pick.a)) {
+          setPick({ mode: 'one', a: value.groups[0]?.id || 'all', b: null });
+        }
         setError('');
-        if (!pick.a) setPick(current => ({ ...current, a: value.groups[0].id }));
       })
       .catch(failure => { if (!cancelled) setError(failure.message); });
     return () => { cancelled = true; };
@@ -461,7 +477,7 @@ export function SkillsView({ boot, dataVersion, setView, reload = null, browser 
   const choose = value => {
     setPicked(null);
     if (value === 'compare') {
-      const first = pick.a || resumes[0]?.id || 'all';
+      const first = pick.a || report?.groups[0]?.id || resumes[0]?.id || 'all';
       setPick({ mode: 'compare', a: first, b: resumes.find(item => item.id !== first)?.id || 'all' });
     } else setPick({ mode: 'one', a: value, b: null });
   };
@@ -504,7 +520,7 @@ export function SkillsView({ boot, dataVersion, setView, reload = null, browser 
       {!report ? (error ? null : <div className="list-empty"><BeatLoader /></div>) : (
         <>
           <div className="filters skills-filters">
-            <Select value={pick.mode === 'compare' ? 'compare' : pick.a || ''} onChange={event => choose(event.target.value)} aria-label={t('简历', 'Resume')} data-pick="resume">{options('a')}</Select>
+            <Select value={pick.mode === 'compare' ? 'compare' : pick.a || report.groups[0]?.id || ''} onChange={event => choose(event.target.value)} aria-label={t('简历', 'Resume')} data-pick="resume">{options('a')}</Select>
             {pick.mode === 'compare' ? (
               <>
                 <Select value={pick.a || ''} onChange={event => { setPicked(null); setPick(current => ({ ...current, a: event.target.value })); }} aria-label={t('第一份', 'First')} data-pick="first">{options('b')}</Select>

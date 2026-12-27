@@ -23,11 +23,11 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
   const settings = () => repo.getSettings().tracking;
   const text = (key, params) => message(repo.getSettings().language, key, params);
 
-  async function isOpen(posting, cache) {
-    if (BOARD_SCRAPERS[posting.site]?.checkOpen) return BOARD_SCRAPERS[posting.site].checkOpen(posting, { http });
-    if (COMPANY_SITES.includes(posting.site)) return checkCompanyJob(posting, { http, cache });
+  async function isOpen(posting, cache, signal) {
+    if (BOARD_SCRAPERS[posting.site]?.checkOpen) return BOARD_SCRAPERS[posting.site].checkOpen(posting, { http, signal });
+    if (COMPANY_SITES.includes(posting.site)) return checkCompanyJob(posting, { http, cache, signal });
     // Other boards: only a definite 404/410 counts as closed, and not one that came from a sign-in page.
-    const response = await http.request(posting.jobUrl, { allowStatus: [404, 410] });
+    const response = await http.request(posting.jobUrl, { signal, allowStatus: [404, 410] });
     if (wentToSignIn(posting.jobUrl, response.url)) return null;
     return response.status === 404 || response.status === 410 ? false : null;
   }
@@ -38,36 +38,23 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
   //                 today, or every one not closed (dismissed ones aside)
   //   recheckHours  one checked, or listed by a search, this recently is not asked again
   //   reopenDays    applied and saved postings found closed within so many days are asked about again
-  function dueForCheck({ scope = ['applied', 'saved'], recheckHours = RECHECK_HOURS, reopenDays = 0 } = {}) {
+  function* dueForCheck({ scope = ['applied', 'saved'], recheckHours = RECHECK_HOURS, reopenDays = 0 } = {}) {
     const at = now().getTime();
-    const cutoff = at - recheckHours * 3600e3;
-    // A job a search listed since the cutoff is still open, without asking the site again.
-    const fresh = item => !(Date.parse(item.lastCheckedAt) >= cutoff) && !(Date.parse(item.lastSeenAt) >= cutoff);
-    // Followed company boards are re-read in full by every search run.
-    const followed = new Set(repo.listCompanies().filter(company => company.enabled).map(company => `${company.ats}:${company.slug}`));
-    const coveredBySearch = posting => COMPANY_SITES.includes(posting.site)
-      && followed.has(`${posting.site}:${splitCompanyId(posting.site, posting.externalId)?.slug}`);
-    const closedLately = posting => posting.closedAt && Date.parse(posting.closedAt) >= at - reopenDays * DAY;
-    const lists = [];
-    if (scope.includes('applied') || scope.includes('open')) {
-      lists.push(repo.listApplications({ open: true }).filter(item => item.postingId).map(item => repo.postingForScoring(item.postingId)).filter(Boolean)
-        .map(posting => ({ posting, again: scope.includes('applied') })));
+    const followed = new Set(repo.listCompanies().filter(c => c.enabled).map(c => c.ats + ':' + c.slug));
+    const filter = { scope, cutoff: new Date(at - recheckHours * 3600e3).toISOString(),
+      reopenSince: reopenDays ? new Date(at - reopenDays * DAY).toISOString() : null,
+      today: new Date(startOfToday()).toISOString() };
+    let after;
+    for (;;) {
+      const page = repo.duePostingPage({ ...filter, after });
+      for (const item of page) {
+        if (COMPANY_SITES.includes(item.site) && followed.has(item.site + ':' + splitCompanyId(item.site, item.externalId)?.slug)) continue;
+        yield item;
+      }
+      if (page.length < 100) return;
+      const last = page.at(-1);
+      after = [last.lastCheckedAt || '', last.id];
     }
-    if (scope.includes('saved')) lists.push(repo.listPostings({ status: 'saved', includeClosed: reopenDays > 0, limit: 500 }).items.map(posting => ({ posting, again: true })));
-    if (scope.includes('new_today')) {
-      const today = startOfToday();
-      lists.push(repo.listPostings({ status: 'active', includeClosed: false, sort: 'seen', limit: 500 }).items
-        .filter(posting => Date.parse(posting.firstSeenAt) >= today).map(posting => ({ posting, again: false })));
-    }
-    if (scope.includes('open')) lists.push(repo.listPostings({ status: 'active', includeClosed: false, limit: 2000 }).items.map(posting => ({ posting, again: false })));
-    const seen = new Set();
-    return lists.flat().filter(({ posting, again }) => {
-      if (seen.has(posting.id) || !fresh(posting) || coveredBySearch(posting)) return false;
-      if (posting.closedAt && !(again && closedLately(posting))) return false;
-      seen.add(posting.id);
-      return true;
-    }).map(({ posting }) => posting)
-      .sort((a, b) => (Date.parse(a.lastCheckedAt || 0) || 0) - (Date.parse(b.lastCheckedAt || 0) || 0));
   }
 
   // Asks the sites whether postings are still open. Only a site's own answer changes a posting: a timeout, a
@@ -85,12 +72,15 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       // A job board refuses as one; other sites go by their address.
       const asker = BOARD_SCRAPERS[posting.site] || COMPANY_SITES.includes(posting.site) ? posting.site : hostOf(posting.jobUrl) || posting.site;
       if (refused.has(asker)) continue;
-      if (report.tried) await http.sleep(jitter(CHECK_DELAY));
+      if (report.tried) {
+        try { await http.sleep(jitter(CHECK_DELAY), signal); } catch (error) { if (signal?.aborted) break; throw error; }
+      }
       if (signal?.aborted) break;
       report.tried += 1;
       let open = null;
-      try { open = await isOpen(posting, cache); }
+      try { open = await isOpen(posting, cache, signal); }
       catch (error) {
+        if (signal?.aborted) break;
         log(`[dayjob] check ${posting.id}: ${error.message}`);
         report.errors += 1;
         if (error.blocked) {
@@ -100,6 +90,8 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
           continue;
         }
       }
+      if (signal?.aborted) break;
+      if (!repo.stillCurrent(posting)) continue;
       report.checked += 1;
       if (open !== true && open !== false) report.unknown += 1;
       const change = repo.markChecked(posting.id, open);
@@ -156,7 +148,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
         const found = await checkPostings({ signal });
         Object.assign(report, { checked: found.checked, errors: found.errors, closed: found.closed, warnings: found.warnings });
       }
-      repo.setMeta('lastTracking', { ...report, at: now().toISOString() });
+      if (!signal?.aborted) repo.setMeta('lastTracking', { ...report, at: now().toISOString() });
       return report;
     },
     // The posting check of the 定时 page (kind posting_check). scope: CHECK_SCOPES; limit: CHECK_LIMIT. A posting
@@ -167,11 +159,12 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
     // a sure site, or a page that is gone with a 404 or 410; never one behind a sign-in) and the posting was not
     // found open within freshDays. A closed one is put down as the posting check does. -> true (open), false
     // (closed), null (not asked, or the site said nothing).
-    async checkOne(posting, { freshDays = 3 } = {}) {
-      if (!posting || closeCheck(posting) === 'none') return null;
+    async checkOne(posting, { freshDays = 3, signal } = {}) {
+      if (signal?.aborted || !posting || closeCheck(posting) === 'none') return null;
       if (posting.openConfirmedAt && Date.parse(posting.openConfirmedAt) >= now().getTime() - freshDays * DAY) return null;
       let open = null;
-      try { open = await isOpen(posting, new Map()); } catch (error) { log(`[dayjob] check ${posting.id}: ${error.message}`); return null; }
+      try { open = await isOpen(posting, new Map(), signal); } catch (error) { log(`[dayjob] check ${posting.id}: ${error.message}`); return null; }
+      if (signal?.aborted || !repo.stillCurrent(posting)) return null;
       if (open === true || open === false) repo.markChecked(posting.id, open);
       return open === true || open === false ? open : null;
     },

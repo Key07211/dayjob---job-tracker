@@ -155,7 +155,7 @@ function paceText(goal, report, t) {
 }
 
 // The home page's goals: this week's tasks, the month so far, and each week.
-export function GoalsPanel({ version }) {
+export function GoalsPanel({ version, onSaved }) {
   const { t, lang } = useI18n();
   const goalName = useGoalName();
   const [month, setMonth] = useState(null);
@@ -235,7 +235,7 @@ export function GoalsPanel({ version }) {
       </header>
       {error ? <p className="notice error">{error}</p> : null}
       {collapsed ? null : editing ? (
-        <GoalEditor key={report.month} report={report} onCancel={() => setEditing(false)} onSaved={value => { setReport(value); setEditing(false); setJustSet(true); cue('note'); }} />
+        <GoalEditor key={report.month} report={report} onCancel={() => setEditing(false)} onSaved={value => { onSaved?.(); setReport(value); setEditing(false); setJustSet(true); cue('note'); }} />
       ) : !report.goals.length ? (
         <div className="goals-empty">
           <p>{t('设定每月想投递多少份、拿到几次面试，或者自己的目标（比如刷题），Dayjob 会分成每周任务，并在这里画出进度。',
@@ -258,7 +258,7 @@ export function GoalsPanel({ version }) {
                     </div>
                     {goal.metric === 'custom' ? (
                       <div className="goal-log">
-                        <button className="icon-button" title={t('撤回一次', 'Take one back')} onClick={event => logProgress(goal, -1, event.currentTarget)} disabled={busy === goal.id || !goal.done}><Minus size={14} /></button>
+                        <button className="icon-button" title={t('撤回一次', 'Take one back')} onClick={event => logProgress(goal, -1, event.currentTarget)} disabled={busy === goal.id || goal.thisWeek.done <= 0}><Minus size={14} /></button>
                         <button className="icon-button" title={t('完成一次', 'Log one')} onClick={event => logProgress(goal, 1, event.currentTarget)} disabled={busy === goal.id}><Plus size={14} /></button>
                       </div>
                     ) : null}

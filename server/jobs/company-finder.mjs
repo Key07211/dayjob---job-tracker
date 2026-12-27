@@ -1,3 +1,5 @@
+import { parseBoardSnapshot } from './scrapers/company-boards.mjs';
+import { checkInOrder } from './scrapers/request-budget.mjs';
 // Finds the job board a company keeps on Greenhouse, Lever or Ashby, which Dayjob can then follow every day:
 // from a link to the board or to one of its jobs, from the careers page on the company's own website (the page
 // names the board it uses), or from the company's name.
@@ -63,7 +65,7 @@ async function readBoard({ ats, slug }, name, { http }) {
   let body;
   try { body = JSON.parse(response.body); } catch { return null; }
   if (!body || typeof body !== 'object') return null;
-  const jobs = BOARDS[ats].parse({ ats, slug, name: name || slug }, body);
+  const jobs = parseBoardSnapshot({ ats, slug, name: name || slug }, body);
   // Greenhouse says whose board it is; the others are known by their address only.
   const own = ats === 'greenhouse' ? body.jobs?.find(job => job.company_name)?.company_name : null;
   return { ats, slug, name: own || name || slug, jobs };
@@ -100,7 +102,7 @@ export async function findCompanyBoards(input, { http, searches = [], companies 
   }
   // By name: each kind of board, trying the usual ids in turn until one exists.
   if (!targets.length && name) targets = ATS.map(ats => slugCandidates(name).map(slug => ({ ats, slug })));
-  const boards = (await Promise.all(targets.map(async candidates => {
+  const boards = (await checkInOrder(targets, list => list[0]?.ats, async candidates => {
     for (const candidate of candidates) {
       try {
         const board = await readBoard(candidate, name, { http });
@@ -109,10 +111,11 @@ export async function findCompanyBoards(input, { http, searches = [], companies 
       } catch (error) {
         looked.push(`${candidate.ats}/${candidate.slug}: ${error.message}`);
         log(`[dayjob] board ${candidate.ats}/${candidate.slug}: ${error.message}`);
+        if (error.blocked) break;
       }
     }
     return null;
-  }))).filter(Boolean);
+  })).filter(Boolean);
   const seen = new Set();
   const out = [];
   for (const board of boards) {

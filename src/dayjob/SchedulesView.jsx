@@ -1,3 +1,4 @@
+import { pollAfter } from '../requests/read-queue.js';
 import { useEffect, useRef, useState } from 'react';
 import { CircleStop, Layers, List, MessageSquare, Pencil, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
@@ -337,8 +338,7 @@ export function SchedulesView({ setView, dataVersion, browserGroups = [] }) {
   // While something runs or waits its turn, the page follows it closely; otherwise now and then, for "next run".
   const busy = Boolean(data?.schedules.some(item => item.running || item.queued));
   useEffect(() => {
-    const timer = setInterval(() => { void load(); }, busy ? 2000 : 30000);
-    return () => clearInterval(timer);
+    return pollAfter(load, busy ? 2000 : 30000);
   }, [busy]);
   const act = async (work, sound, item = null) => {
     setError('');

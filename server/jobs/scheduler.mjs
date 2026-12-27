@@ -17,6 +17,29 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
   let phase = null;
   let flight = null;
   let stopper = null;
+  let tracking = null, sequence = 0;
+  function track() {
+    if (tracking) return tracking.promise;
+    const controller = new AbortController();
+    const previous = flight;
+    const task = { id: ++sequence, controller, queued: Boolean(previous) };
+    tracking = task;
+    task.promise = Promise.resolve().then(async () => {
+      const { signal } = controller;
+      if (previous && !signal.aborted) {
+        let cancel;
+        try {
+          await Promise.race([previous.catch(() => {}), new Promise(resolve => {
+            cancel = resolve;
+            signal.addEventListener('abort', cancel, { once: true });
+          })]);
+        } finally { signal.removeEventListener('abort', cancel); }
+      }
+      task.queued = false;
+      return signal.aborted ? { cancelled: true } : tracker.run({ signal });
+    }).finally(() => { tracking = null; });
+    return task.promise;
+  }
 
   function summarize(run, scoring, minScore) {
     const strong = (scoring.results || []).filter(item => item.score >= minScore).sort((a, b) => b.score - a.score);
@@ -105,11 +128,17 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     // Manual runs search and score; the daily run also updates applications.
     // searchIds, companyIds: only those searches and followed companies; such a part run leaves the applications alone.
     runNow: ({ searchIds, companyIds, track = !searchIds?.length && !companyIds?.length } = {}) => start({ trigger: 'manual', searchIds, companyIds, track }),
-    async track() {
-      if (flight) await flight.catch(() => {});
-      phase = 'track';
-      try { return await tracker.run(); } finally { phase = null; }
+    track,
+    get tracking() {
+      return { running: Boolean(tracking), queued: Boolean(tracking?.queued), id: tracking?.id ?? null,
+        stopping: Boolean(tracking?.controller.signal.aborted) };
     },
-    wait: () => flight?.catch(() => {}) ?? Promise.resolve(),
+    cancelTracking() {
+      if (!tracking || tracking.controller.signal.aborted) return false;
+      tracking.controller.abort();
+      return true;
+    },
+    waitSearch: () => flight?.catch(() => {}) ?? Promise.resolve(),
+    wait: () => Promise.allSettled([flight, tracking?.promise]),
   };
 }

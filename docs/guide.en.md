@@ -780,6 +780,13 @@ npm run live-check -- --jobspy              # plus the JobSpy in your own Python
 npm run live-check -- --past                # plus a second LinkedIn and Indeed search that reads past the jobs of the first
 ```
 
+## Bulk undo and progress
+
+- Removing low matches covers every eligible new job, including jobs outside the visible list. Undo skips groups with later edits, deletions or changes in duplicate relationships. Receipts last for the current session and cover the eight most recent batches.
+- Within a month, each application counts once for an online assessment and once for an interview, in the week it first reached each stage. Undoing a manual entry this week only subtracts from this week's count.
+- On Windows with fractional scaling, opening and closing the assistant uses the window's content dimensions. A batch may reuse a complete job reading only for an identical link in the same unchanged session. Sign-in and verification pages are read again.
+- This version upgrades the local database to schema 21 and adds an index for duplicate jobs. To back up before upgrading, fully exit Dayjob and copy the entire data directory. Older versions cannot open the upgraded database.
+
 ## Tests
 
 ```bash

@@ -29,7 +29,7 @@ function stoppable(http, signal) {
       if (signal.aborted) { reject(signal.reason); return; }
       const stop = () => reject(signal.reason);
       signal.addEventListener('abort', stop, { once: true });
-      http.sleep(ms).then(() => { signal.removeEventListener('abort', stop); resolve(); });
+      http.sleep(ms, signal).then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
     }),
   };
 }
@@ -83,7 +83,8 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
       if (index) { try { await http.sleep(COMPANY_DELAY_MS); } catch { return; } }
       const source = `${company.name} · ${company.ats}`;
       try {
-        const jobs = await fetchCompanyBoard(company, { http, log: message => log(`[dayjob] ${message}`) });
+        const since = now().toISOString();
+        const jobs = await fetchCompanyBoard(company, { http, signal, log: message => log(`[dayjob] ${message}`) });
         let kept = 0;
         let fresh = 0;
         const seenIds = [];
@@ -92,12 +93,12 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
           const matches = searches.filter(search => companyJobMatches(item, search, now()));
           if (!matches.length) continue;
           // The first search to store it says whether the job is new; the others only add their name to it.
-          const [stored] = matches.map(search => repo.upsertPosting(item, search.id));
+          const stored = repo.upsertPostingWithSearches(item, matches.map(search => search.id));
           tally(totals, stored);
           kept += 1;
           if (stored.isNew) { fresh += 1; newIds.add(stored.id); }
         }
-        const closed = repo.markUnseenCompanyJobsClosed(company.ats, company.slug, seenIds);
+        const closed = repo.markUnseenCompanyJobsClosed(company.ats, company.slug, seenIds, since);
         detail.push({ source, found: kept, new: fresh, listed: jobs.length, closed: closed.length });
       } catch (error) {
         if (signal?.aborted) return;

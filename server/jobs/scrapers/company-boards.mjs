@@ -58,13 +58,38 @@ export const BOARDS = {
   ashby: { label: 'Ashby', url: slug => `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}?includeCompensation=true`, parse: ashby },
 };
 
-export async function fetchCompanyBoard(company, { http, log = () => {} }) {
+// Only complete public listings can establish absence. Never turn an
+// upstream error, partial page or malformed id into an empty board.
+export function parseBoardSnapshot(company, body) {
+  const { ats } = company;
+  const rows = ats === 'lever' ? body : body?.jobs;
+  const invalid = () => { throw Object.assign(new Error('Invalid or incomplete company job board.'), { code: 'INCOMPLETE_BOARD' }); };
+  if (!Array.isArray(rows) || body.error || (body.errors && (!Array.isArray(body.errors) || body.errors.length)) || body.success === false) invalid();
+  for (const part of [body, body.meta, body.pagination, body.pageInfo].filter(Boolean)) {
+    if (part.hasMore || part.has_more || part.next || part.nextPage || part.next_page || part.nextCursor || part.next_cursor || part.hasNextPage || part.truncated
+      || (part.total != null && Number(part.total) !== rows.length)) invalid();
+  }
+  const ids = new Set();
+  for (const job of rows) {
+    const id = job?.id;
+    const title = ats === 'lever' ? job?.text : job?.title;
+    const link = ats === 'lever' ? job?.hostedUrl : ats === 'ashby' ? job?.jobUrl : job?.absolute_url;
+    if (!['number', 'string'].includes(typeof id) || (typeof id === 'number' && !Number.isSafeInteger(id))
+      || splitCompanyId(ats, 'board-' + id)?.slug !== 'board' || ids.has(String(id))
+      || typeof title !== 'string' || !title.trim() || !/^https?:\/\//i.test(link) || !URL.canParse(link)) invalid();
+    ids.add(String(id));
+  }
+  return BOARDS[ats].parse(company, body);
+}
+
+export async function fetchCompanyBoard(company, { http, log = () => {}, signal }) {
   const board = BOARDS[company.ats];
-  if (!board) throw new Error(`Unknown board type ${company.ats}.`);
-  const response = await http.request(board.url(company.slug), { headers: HEADERS, expect: 'json' });
-  const postings = [];
-  for (const item of board.parse(company, response.body)) postings.push(item);
-  if (!postings.length) log(`${company.ats}/${company.slug}: no open jobs`);
+  if (!board) throw new Error('Unknown board type ' + company.ats + '.');
+  const response = await http.request(board.url(company.slug), { headers: HEADERS, expect: 'json', signal });
+  signal?.throwIfAborted();
+  if (response.status != null && response.status !== 200) throw new Error('Incomplete company job board response.');
+  const postings = parseBoardSnapshot(company, response.body);
+  if (!postings.length) log(company.ats + '/' + company.slug + ': no open jobs');
   return postings;
 }
 
@@ -97,7 +122,7 @@ export function splitCompanyId(site, externalId) {
 }
 
 // true: still listed; false: removed from the board; null: could not tell.
-export async function checkCompanyJob(item, { http, cache = new Map() }) {
+export async function checkCompanyJob(item, { http, cache = new Map(), signal }) {
   const parts = splitCompanyId(item.site, item.externalId);
   if (!parts) return null;
   const { slug, id } = parts;
@@ -105,14 +130,19 @@ export async function checkCompanyJob(item, { http, cache = new Map() }) {
     const url = item.site === 'greenhouse'
       ? `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs/${id}`
       : `https://api.lever.co/v0/postings/${encodeURIComponent(slug)}/${id}`;
-    const response = await http.request(url, { headers: HEADERS, expect: 'text', allowStatus: [404, 410] });
-    return response.status === 200;
+    const response = await http.request(url, { headers: HEADERS, expect: 'text', signal, allowStatus: [404, 410] });
+    return response.status === 200 ? true : [404, 410].includes(response.status) ? false : null;
   }
   if (item.site === 'ashby') {
     // Ashby has no single-job endpoint; one board fetch answers every job of that company.
     if (!cache.has(slug)) {
-      const response = await http.request(BOARDS.ashby.url(slug), { headers: HEADERS, expect: 'json' });
-      cache.set(slug, new Set((response.body.jobs || []).filter(job => job.isListed !== false).map(job => String(job.id))));
+      try {
+        const jobs = await fetchCompanyBoard({ ats: 'ashby', slug }, { http, signal });
+        cache.set(slug, new Set(jobs.map(job => job.externalId.slice(slug.length + 1))));
+      } catch (error) {
+        if (error.code === 'INCOMPLETE_BOARD') return null;
+        throw error;
+      }
     }
     return cache.get(slug).has(id);
   }

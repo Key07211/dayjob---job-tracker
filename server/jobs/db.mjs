@@ -406,6 +406,7 @@ const migrations = [
   `
   ALTER TABLE applications ADD COLUMN to_check_at TEXT;
   `,
+  `CREATE INDEX postings_duplicate_of ON postings(duplicate_of);`,
 ];
 
 export const SCHEMA_VERSION = migrations.length;
@@ -423,11 +424,16 @@ export function openDatabase(directory) {
     db.close();
     throw new Error(`This database was created by a newer Dayjob (schema ${current}). Update Dayjob before opening it.`);
   }
-  for (let version = current; version < migrations.length; version += 1) {
-    transaction(db, () => {
-      db.exec(migrations[version]);
-      db.exec(`PRAGMA user_version = ${version + 1}`);
-    });
+  try {
+    for (let version = current; version < migrations.length; version += 1) {
+      transaction(db, () => {
+        db.exec(migrations[version]);
+        db.exec(`PRAGMA user_version = ${version + 1}`);
+      });
+    }
+  } catch (error) {
+    db.close();
+    throw error;
   }
   return { db, filename };
 }

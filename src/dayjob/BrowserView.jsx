@@ -1,3 +1,4 @@
+import { RemoteImage } from './RemoteImage.jsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, Hourglass, KeyRound, Layers, Moon, LoaderCircle, Lock, LockOpen, Maximize2,
   MessageSquare, PanelRightOpen, Plus, RotateCw, ShieldAlert, Square, WandSparkles, X } from 'lucide-react';
@@ -403,12 +404,13 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
   useEffect(() => {
     if (!url) { setLookup(null); return undefined; }
     let live = true;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      api(`/api/postings/lookup?url=${encodeURIComponent(url)}`).then(value => { if (live) setLookup({ url, posting: value.posting }); }).catch(() => {});
+      api(`/api/postings/lookup?url=${encodeURIComponent(url)}`, { signal: controller.signal }).then(value => { if (live) setLookup({ tabId: active?.id, url, posting: value.posting }); }).catch(() => {});
     }, 250);
-    return () => { live = false; clearTimeout(timer); };
-  }, [url, lookupKey, dataVersion]);
-  const posting = lookup?.url === url ? lookup.posting : undefined;
+    return () => { live = false; controller.abort(); clearTimeout(timer); };
+  }, [active?.id, active?.loading, url, lookupKey, dataVersion]);
+  const posting = lookup?.url === url && lookup?.tabId === active?.id ? lookup.posting : undefined;
   // A resume that was chosen and then deleted (or lost its file) goes back to the automatic choice.
   const choice = resumeChoice === 'auto' || resumeChoice === 'none' || resumeFiles.some(resume => resume.id === resumeChoice) ? resumeChoice : 'auto';
   useEffect(() => { setAttached(null); }, [active?.id, url]);
@@ -416,11 +418,11 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
     if (!url || choice !== 'auto' || !resumeKey) { setResumePick(null); return undefined; }
     let live = true;
     const timer = setTimeout(() => {
-      desktop.resumeFor('auto').then(value => { if (live) setResumePick({ url, ...value }); }).catch(() => {});
+      desktop.resumeFor('auto').then(value => { if (live) setResumePick({ url, tabId: active?.id, ...value }); }).catch(() => {});
     }, 600);
     return () => { live = false; clearTimeout(timer); };
-  }, [url, choice, resumeKey, dataVersion]);
-  const autoPick = resumePick?.url === url ? resumePick : null;
+  }, [active?.id, active?.loading, url, choice, resumeKey, dataVersion]);
+  const autoPick = resumePick?.url === url && resumePick?.tabId === active?.id ? resumePick : null;
 
   async function startSave(apply) {
     setError('');
@@ -929,7 +931,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
         {/* 页面不应答: a page that did not answer Dayjob in its time, until it answers again. 标签页分组: one asleep. */}
         {tab.stuck ? <Hourglass size={13} className="tab-stuck" aria-label={t('没有响应', 'Not answering')} />
           : tab.asleep ? <Moon size={13} className="tab-asleep" aria-label={t('休眠中', 'Asleep')} />
-            : tab.loading ? <LoaderCircle size={13} className="spin" /> : tab.favicon ? <img src={tab.favicon} alt="" referrerPolicy="no-referrer" /> : <Globe size={13} />}
+            : tab.loading ? <LoaderCircle size={13} className="spin" /> : tab.favicon ? <RemoteImage src={tab.favicon} priority={tab.id === state.activeId} fallback={<Globe size={13} />} /> : <Globe size={13} />}
         <span>{tab.title || hostOf(tab.url) || t('新标签页', 'New tab')}</span>
       </button>
       <button className="browser-tab-close" title={t('关闭标签页', 'Close tab')} onClick={event => leave(event.currentTarget.closest('.browser-tab'), 'narrow', () => command('close', tab.id))}><X size={12} /></button>

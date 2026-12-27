@@ -23,6 +23,7 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
     'codex-cli': createCodexCliProvider({ getSettings }),
     'openai-api': createOpenAiProvider({ getSettings }),
   };
+  const closing = new AbortController();
   let queue = Promise.resolve();
   let pending = 0;
   // Pausing stops the posting being scored and holds it, with the rest of
@@ -78,6 +79,7 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
       const state = await chosen.status();
       if (!state.available) throw Object.assign(new Error(state.detail), { status: 409 });
     }
+    closing.signal.throwIfAborted();
     const controller = new AbortController();
     inFlight = controller;
     const startedAt = Date.now();
@@ -86,6 +88,9 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
     catch (error) { throw controller.signal.aborted ? pausedError() : error; }
     finally { if (inFlight === controller) inFlight = null; }
     record('score', result, startedAt, postingId);
+    if (repo.postingForScoring(postingId)?.resumeId !== resume.id || !repo.getResume(resume.id)) {
+      throw Object.assign(new Error('The resume changed during scoring.'), { status: 409 });
+    }
     const saved = repo.saveScore(postingId, resume.id, result);
     landedSeq += 1;
     landed = [...landed, { seq: landedSeq, id: postingId, score: saved.score, verdict: saved.verdict }].slice(-20);
@@ -95,7 +100,7 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
   // Serialized: a manual "score" click waits behind a running batch.
   function enqueue(work) {
     pending += 1;
-    const next = queue.then(work).finally(() => { pending -= 1; });
+    const next = queue.then(() => { closing.signal.throwIfAborted(); return work(); }).finally(() => { pending -= 1; });
     queue = next.catch(() => {});
     return next;
   }
@@ -125,7 +130,7 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
     signal?.addEventListener('abort', stop, { once: true });
     const stopped = () => ({ scored, failed, skipped: targets.length - scored - failed, cancelled: true, results });
     for (const [index, id] of targets.entries()) {
-      if (signal?.aborted) return stopped();
+      if (closing.signal.aborted || signal?.aborted) return stopped();
       try {
         const score = await enqueue(async () => {
           signal?.throwIfAborted();
@@ -135,7 +140,7 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
         scored += 1;
         results.push({ id, score: score.score });
       } catch (error) {
-        if (signal?.aborted) return stopped();
+        if (closing.signal.aborted || signal?.aborted) return stopped();
         if (error.paused) {
           hold(targets.slice(index));
           return { scored, failed, skipped: targets.length - scored - failed, paused: true, results };
@@ -153,6 +158,11 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
 
   return {
     status,
+    async close() {
+      closing.abort();
+      inFlight?.abort();
+      await Promise.allSettled([queue, ...batches]);
+    },
     get pending() { return pending; },
     get paused() { return paused; },
     // Any other single question for the same provider, outside the scoring
@@ -162,7 +172,9 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
       const state = await current.status();
       if (!state.available && !(state.signedOut && signIn.mayTry())) throw Object.assign(new Error(state.detail), state.signedOut ? { signedOut: true } : {});
       const startedAt = Date.now();
-      const reply = await current.ask({ ...request, kind });
+      closing.signal.throwIfAborted();
+      const signal = request.signal ? AbortSignal.any([request.signal, closing.signal]) : closing.signal;
+      const reply = await current.ask({ ...request, signal, kind });
       record(kind, reply, startedAt, postingId);
       return reply;
     },

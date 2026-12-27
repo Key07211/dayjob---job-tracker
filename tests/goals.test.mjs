@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createDashboard } from '../server/jobs/dashboard.mjs';
 import { clock, memoryRepo } from './helpers.mjs';
 import { createGoals, monthWeeks, splitTarget } from '../server/jobs/goals.mjs';
 
@@ -85,4 +86,47 @@ test('a new month starts with last month\'s goals once, and Claude can set one g
 
   const future = goals.report('2026-12');
   assert.deepEqual([future.current, future.elapsedDays, future.goals.length], [false, 0, 0], 'other months are not filled in by looking');
+});
+
+test('a correction cannot spend progress logged in an earlier week', t => {
+  const now = clock(local('2026-10-04'));
+  const { db, repo } = memoryRepo(now);
+  t.after(() => db.close());
+  const goals = createGoals({ db, repo, now });
+  const { id } = goals.save('2026-10', [{ metric: 'custom', name: 'Practice', target: 9 }]).goals[0];
+  goals.log(id, 4);
+  now.set(local('2026-10-05'));
+  assert.throws(() => goals.log(id, -1), /Nothing logged/);
+  assert.equal(goals.report().goals[0].thisWeek.done, 0);
+  assert.equal(goals.report().goals[0].done, 4);
+});
+
+test('a repeated interview or OA counts in the first week it reached that stage in the month', t => {
+  const now = clock(local('2026-10-30'));
+  const { db, repo } = memoryRepo(now);
+  t.after(() => db.close());
+  const id = repo.createApplication({ company: 'Example', title: 'Analyst', appliedAt: local('2026-10-01').toISOString() }).id;
+  for (const [day, status] of [['02','oa'], ['07','interview'], ['15','oa'], ['26','interview']]) {
+    repo.updateApplication(id, { status, statusAt: local('2026-10-' + day).toISOString() });
+  }
+  const goals = createGoals({ db, repo, now });
+  const result = goals.save('2026-10', [{ metric: 'interviews', target: 4 }]).goals[0];
+  assert.deepEqual(result.weeks.map(w => w.done), [1, 1, 0, 0, 0]);
+  assert.equal(result.done, 2);
+  const trend = createDashboard({ db, now }).report({ weeks: 5 });
+  assert.deepEqual(trend.weeks.map(w => w.interviews), result.weeks.map(w => w.done));
+});
+
+test('changing metric by id updates how the goal is counted without erasing manual logs', t => {
+  const now = clock(local('2026-10-21'));
+  const { db, repo } = memoryRepo(now);
+  t.after(() => db.close());
+  const goals = createGoals({ db, repo, now });
+  const create = { metric: 'custom', name: 'Practice', target: 8 };
+  const { id } = goals.save('2026-10', [create]).goals[0];
+  goals.log(id, 3);
+  const updated = goals.save('2026-10', [{ id, metric: 'interviews', target: 2, name: '' }]).goals[0];
+  assert.equal(updated.metric, 'interviews');
+  assert.equal(updated.done, 0);
+  assert.equal(goals.save('2026-10', [{ id, ...create }]).goals[0].done, 3);
 });

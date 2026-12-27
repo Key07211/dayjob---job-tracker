@@ -1,7 +1,9 @@
+import { pollAfter } from './requests/read-queue.js';
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Bell, Bookmark, BriefcaseBusiness, FileUser, Globe, Inbox, LayoutDashboard, Pause, Play, Search, Settings, Volume2, VolumeX } from 'lucide-react';
-import { api, setToken } from './api.js';
+import { api, setToken, invalidateReads } from './api.js';
+import { advance, toolTopic, versionFor } from './requests/topics.js';
 import { I18nProvider, LanguageSwitch, currentLanguage, tr, useI18n } from './i18n.jsx';
 import { inOrder } from './dayjob/in-order.js';
 import { formatDay } from './dayjob/format.js';
@@ -193,8 +195,14 @@ function App() {
   const [stopping, setStopping] = useState(false);
   const [deckNote, setDeckNote] = useState('');
   const startedAt = useRef(0);
-  const [dataVersion, setDataVersion] = useState(0);
+  const [versions, setVersions] = useState({});
+  const dataVersion = versionFor(versions, view);
+  const refreshData = useCallback((topic = 'all') => {
+    invalidateReads(topic);
+    setVersions(before => advance(before, topic));
+  }, []);
   const wasRunning = useRef(false);
+  const wasTracking = useRef(false);
   const wasSearching = useRef(false);
   const adopted = useRef(false);
   // Scores that landed since the last poll play one per beat, so a batch sounds like a melody, not a chord.
@@ -241,17 +249,34 @@ function App() {
   }, [moving]);
 
   // Poll quickly while a run is in progress, slowly otherwise.
-  const busy = Boolean(status?.scheduler?.running || status?.scheduler?.scoringBatch);
+  const busy = Boolean(status?.scheduler?.running || status?.scheduler?.scoringBatch || status?.scheduler?.scoringPending);
   useEffect(() => {
     if (!boot) return undefined;
-    const timer = setInterval(async () => {
-      try { setStatus(await api('/api/status')); } catch { /* the next poll retries */ }
-    }, busy ? 3000 : 30000);
-    return () => clearInterval(timer);
-  }, [boot, busy]);
+    return pollAfter(async live => {
+      const next = await api('/api/status', { low: true });
+      if (live()) setStatus(next);
+    }, busy || status?.scheduler?.tracking?.running ? 3000 : 30000);
+  }, [boot, busy, status?.scheduler?.tracking?.running]);
+  // A separate tracking run updates applications, never the search result banner.
+  useEffect(() => {
+    const tracking = Boolean(status?.scheduler?.tracking?.running);
+    if (wasTracking.current && !tracking) refreshData('applications');
+    wasTracking.current = tracking;
+  }, [status?.scheduler?.tracking?.running, refreshData]);
+  useEffect(() => {
+    if (!boot) return undefined;
+    let disposed = false;
+    const visible = () => {
+      if (document.hidden) return;
+      refreshData();
+      api('/api/status').then(next => { if (!disposed) setStatus(next); }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', visible);
+    return () => { disposed = true; document.removeEventListener('visibilitychange', visible); };
+  }, [boot, refreshData]);
   useEffect(() => {
     if (wasRunning.current && !busy) {
-      setDataVersion(version => version + 1);
+      refreshData(wasSearching.current ? 'all' : 'score');
       // Only a search has a result to report; a scoring batch just refreshes the list.
       const run = wasSearching.current ? status?.runs?.[0] : null;
       if (run) setRunMessage(runResult(run, tr));
@@ -300,6 +325,12 @@ function App() {
       const top = landed.reduce((max, item) => Math.max(max, item.seq), 0);
       // What landed before the window opened is not played again.
       if (f.seq === null) f.seq = top;
+      if (top < f.seq || (landed.length && landed[0].seq > f.seq + 1)) {
+        f.seq = top;
+        f.queue.length = 0;
+        setPending(0);
+        refreshData();
+      }
       const fresh = landed.filter(item => item.seq > f.seq).sort((a, b) => a.seq - b.seq);
       if (fresh.length) {
         f.seq = top;
@@ -323,7 +354,7 @@ function App() {
     const id = appliedNote?.id || null;
     if (id === appliedSeen.current) return;
     appliedSeen.current = id;
-    setDataVersion(version => version + 1);
+    refreshData('applications');
     if (id) emit('apply', { postingId: appliedNote.postingId });
     else api('/api/status').then(setStatus).catch(() => {});
   }, [appliedNote?.id]);
@@ -337,7 +368,7 @@ function App() {
       playKey(key.note, theme);
     }
     if (changed) {
-      setDataVersion(version => version + 1);
+      refreshData(applied ? 'applications' : toolTopic(tool?.name));
       api('/api/status').then(setStatus).catch(() => {});
     }
     if (applied) emit('apply', {});
@@ -365,7 +396,7 @@ function App() {
     try {
       await api(`/api/scoring/${pause ? 'pause' : 'resume'}`, { method: 'POST', body: {} });
       setStatus(await api('/api/status'));
-      if (!pause) setDataVersion(version => version + 1);
+      if (!pause) refreshData('score');
     } catch (failure) { setRunMessage(failure.message); }
   }
 
@@ -526,7 +557,7 @@ function App() {
         <div className="main-view">
           {assistantFull ? <AssistantPane form="full" onForm={assistant.setForm} onClose={() => assistant.setForm('closed')} openItem={openItem} browser={browser} /> : (
             <>
-              {view === 'home' ? <HomeView {...shared} openItem={openItem} /> : null}
+              {view === 'home' ? <HomeView {...shared} openItem={openItem} goalsVersion={versionFor(versions, 'goals')} skillsVersion={versionFor(versions, 'skills')} /> : null}
               {view === 'feed' ? <FeedView key={`feed-${focusFor('feed')}`} mode="active" focus={focusFor('feed')} {...shared} browser={browser} lastRun={status?.runs?.find(run => run.finishedAt) || null} /> : null}
               {view === 'saved' ? <FeedView key={`saved-${focusFor('saved')}`} mode="saved" focus={focusFor('saved')} {...shared} browser={browser} /> : null}
               {view === 'applications' ? <ApplicationsView key={`applications-${focusFor('applications')}`} focus={focusFor('applications')} {...shared} /> : null}
@@ -550,7 +581,7 @@ function App() {
             {!wide && !folded ? <div className="pane-resizer" role="separator" aria-orientation="vertical" aria-label={t('拖动调整浏览器宽度', 'Drag to resize the browser')} tabIndex={0}
               onPointerDown={startResize} onKeyDown={nudge} onDoubleClick={() => { setPaneWidth(null); keep(localStorage, 'dayjob-browser-width', ''); }} /> : null}
             <div className={`browser-pane${folded ? ' folded' : ''}`} style={wide || folded ? undefined : { width }}>
-              <BrowserView state={browser} covered={showNotifications || resizing || tour.on} folded={folded} boot={boot} dataVersion={dataVersion} openItem={openItem}
+              <BrowserView state={browser} covered={showNotifications || resizing || tour.on} folded={folded} boot={boot} dataVersion={versionFor(versions, 'browser')} openItem={openItem}
                 docked={docked} canSide={canSide} onDock={dockBrowser} onClose={null} sliding={Boolean(room && room.extra === 0 && room.phase !== 'on')} />
             </div>
           </>

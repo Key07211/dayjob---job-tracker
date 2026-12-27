@@ -45,6 +45,10 @@ Use the chat button beside the address to return to an available conversation, o
 After a submission is recorded, the page in view closes when you switch away. Keep browsing there to keep the page.
 Ordinary conversation pages never expire by age. Restart Claude Code to group new external connections separately.
 
+## Bulk undo and browser tabs
+
+Removing low matches covers all eligible new jobs. Undo restores the batch and preserves later edits. Clicking an ordinary job link twice switches to its opening tab. Sign-in, uploads and submissions keep their existing permission checks.
+
 ## Run from source
 
 Needs Node.js 22.13 or newer.

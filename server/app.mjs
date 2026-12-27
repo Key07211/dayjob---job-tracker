@@ -1,3 +1,4 @@
+import { taskRegistry } from './jobs/task-registry.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,14 +55,28 @@ const BATCH_HOLD_MS = 5 * 60 * 1000;
 
 export const DEFAULT_PORT = 4318;
 
+const visibleIds = input => Array.isArray(input.visibleIds) ? input.visibleIds.slice(0, 200).filter(id => typeof id === 'string') : [];
 const flag = value => value === '1' || value === 'true';
 const number = value => (value === null || value === '' ? undefined : Number.isFinite(Number(value)) ? Number(value) : undefined);
+
+async function waitUntil(work, ms, fallback) {
+  let timer;
+  try { return await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, ms, fallback); })]); }
+  finally { clearTimeout(timer); }
+}
 
 export async function createApp(options = {}) {
   const now = options.now || (() => new Date());
   const dataDir = options.dataDir || process.env.DAYJOB_DATA_DIR || path.join(root, 'data');
   const { db, filename } = openDatabase(dataDir);
   const repo = createRepository(db, { now });
+  const shutdown = new AbortController();
+  const rematches = new Set();
+  function changeResume(change) {
+    const work = repo.changeResume({ ...change, signal: shutdown.signal }).finally(() => rematches.delete(work));
+    rematches.add(work);
+    return work;
+  }
   const goals = createGoals({ db, repo, now });
   // 求职信: beside the database; options.letterPdf lays a letter out as a PDF (the desktop app does).
   const letters = createCoverLetters({ db, repo, now, log: options.log || console.warn, makePdf: options.letterPdf || null,
@@ -77,7 +92,7 @@ export async function createApp(options = {}) {
   const distDir = path.resolve(options.distDir || path.join(root, 'dist'));
   const csrfToken = randomBytes(32).toString('hex');
   const log = options.log || console.warn;
-  const httpClient = options.http || createHttp({ fetch: options.fetch });
+  const httpClient = options.http || createHttp({ fetch: options.fetch, shutdown: shutdown.signal });
   const notify = createNotifier({ repo, desktop: options.notify || nativeNotification });
   repo.priceUsage();
   // Every AI call goes through repo.logUsage. When one takes an API key's allowance under the line, or uses the
@@ -99,14 +114,14 @@ export async function createApp(options = {}) {
   const jobspyCommand = () => (usesBuiltIn() ? jobspyBuiltIn.command : repo.getSettings().jobspy.pythonCommand || (process.platform === 'win32' ? 'python' : 'python3'));
   async function jobspyStatus(refresh = false) {
     const command = jobspyCommand();
-    if (!jobspy || refresh || jobspy.command !== command) {
-      const builtIn = usesBuiltIn();
-      // The one inside the app was started when Dayjob was built, so opening Dayjob does not start Python just to
-      // ask its version. A check the user asks for (refresh) does start it.
-      jobspy = builtIn && !refresh ? { command, builtIn, available: true, version: jobspyBuiltIn.version }
-        : { command, builtIn, ...(await (options.detectJobspy || detectJobspy)(command)) };
-    }
-    return jobspy;
+    const builtIn = usesBuiltIn();
+    if (jobspy && !refresh && jobspy.command === command && jobspy.builtIn === builtIn) return jobspy.result;
+    const result = builtIn && !refresh ? { command, builtIn, available: true, version: jobspyBuiltIn.version }
+      : Promise.resolve((options.detectJobspy || detectJobspy)(command)).then(info => ({ ...info, command, builtIn }));
+    const probe = { command, builtIn, result };
+    jobspy = probe;
+    try { return await result; }
+    catch (error) { if (jobspy === probe) jobspy = null; throw error; }
   }
   const bridge = () => (options.createBridge || createJobspyBridge)({ command: jobspyCommand(), builtIn: usesBuiltIn() });
   const runner = createSearchRunner({ repo, http: httpClient, bridge, now, log });
@@ -117,6 +132,7 @@ export async function createApp(options = {}) {
   const signIn = createSignInState({ check: () => claudeAuth.status(), log,
     notify: () => notify({ kind: 'claude-signed-out', ...message(repo.getSettings().language, 'claudeSignedOut', {}) }),
     onSignedIn: () => {
+      if (shutdown.signal.aborted) return;
       const { scoreMode, maxPerRun } = repo.getSettings().ai;
       if (scoreMode !== 'auto' && scoreMode !== 'saved') return;
       const ids = repo.unscoredPostingIds(maxPerRun, { savedOnly: scoreMode === 'saved' });
@@ -150,7 +166,7 @@ export async function createApp(options = {}) {
         ...(!bridgeState.available && bridgeState.reason ? { reason: bridgeState.reason, command: bridgeState.command } : {}) } : {}) }));
   }
   function schedulerState() {
-    return { running: scheduler.running, stopping: scheduler.stopping, phase: scheduler.phase, nextRunAt: schedules?.builtin('search')?.nextRunAt ?? null, lastDailyRun: repo.getMeta('lastDailyRun'),
+    return { tracking: scheduler.tracking, busy: scheduler.running || scheduler.tracking.running, running: scheduler.running, stopping: scheduler.stopping, phase: scheduler.phase, nextRunAt: schedules?.builtin('search')?.nextRunAt ?? null, lastDailyRun: repo.getMeta('lastDailyRun'),
       lastTracking: repo.getMeta('lastTracking'), scoringBatch: Boolean(scoringBatch), scoringPending: scorer.pending, searchProgress: runner.progress };
   }
   async function status() {
@@ -171,6 +187,7 @@ export async function createApp(options = {}) {
   }
   // user: the user's own press (a call may go through while Claude Code's sign-in is out: claude-sign-in.mjs).
   function startScoring(ids, limit, { user = false } = {}) {
+    if (shutdown.signal.aborted) return Promise.resolve();
     if (!scoringBatch) {
       scoringBatch = scorer.scoreBatch(ids, { limit, user }).then(result => {
         const language = repo.getSettings().language;
@@ -184,11 +201,21 @@ export async function createApp(options = {}) {
     return scoringBatch;
   }
   // In the "saved jobs" scoring mode, saving a job is the request to score it.
-  function scoreIfSaved(postingId) {
+  // A detail pane may wait on the save it just made. Its follow-up
+  // request is read-only, even when the provider failed or scoring paused.
+  const savedScores = new Map();
+  function scoreIfSaved(postingId, posting = null) {
     if (repo.getSettings().ai.scoreMode !== 'saved') return;
-    const posting = repo.getPosting(postingId);
+    posting ??= repo.getPosting(postingId);
     if (posting?.status !== 'saved' || !posting.resumeId || posting.score) return;
-    scorer.score(postingId).catch(error => log(`[dayjob] scoring ${postingId}: ${error.message}`));
+    const ticket = randomBytes(12).toString('hex');
+    const result = scorer.score(postingId).then(() => null, error => {
+      log(`[dayjob] scoring ${postingId}: ${error.message}`);
+      return { status: error.status || 502, message: error.message };
+    });
+    savedScores.set(ticket, { postingId, result });
+    if (savedScores.size > 200) savedScores.delete(savedScores.keys().next().value);
+    return ticket;
   }
   // Jobs the assistant read from a web page are scored the way a fetch's new jobs are: by themselves in the
   // automatic mode, after a batch that is already running. -> whether scoring was started.
@@ -311,7 +338,15 @@ export async function createApp(options = {}) {
       return found;
     }
     let match = pathname.match(/^\/api\/postings\/([^/]+)$/);
-    if (match) return { ...need(repo.getPosting(match[1]), 'Posting'), coverLetter: letters.forPosting(match[1]) };
+    if (match) {
+      const ticket = params.get('savedScore');
+      const pending = ticket && savedScores.get(ticket);
+      if (pending?.postingId === match[1]) {
+        const failure = await pending.result;
+        if (failure) throw new HttpError(failure.status, failure.message);
+      }
+      return { ...need(repo.getPosting(match[1]), 'Posting'), coverLetter: letters.forPosting(match[1]) };
+    }
     if (pathname === '/api/cover-letters') return { folder: letters.folder, samples: letters.samples(), maxSamples: MAX_SAMPLES, letters: letters.list() };
     match = pathname.match(/^\/api\/cover-letters\/([^/]+)$/);
     if (match) return need(letters.get(match[1]), 'Cover letter');
@@ -339,6 +374,7 @@ export async function createApp(options = {}) {
     }
     // 技能需求: ?resume= one id, 'all', or two ids split by a comma (compare); state, days, minScore.
     // 技能需求, read by the model: whether it is on, what reading the group's unread postings would take, the run.
+    if (pathname === '/api/skills/model/progress') return { run: skillReader.status(), paused: scorer.paused };
     if (pathname === '/api/skills/model') return skillsModel(params);
     // A skill's id is its name, and a name can hold a slash (A/B testing, CI/CD, PL/SQL). The path arrives here
     // already decoded, so the id is everything between /api/skills/ and /postings, slashes included.
@@ -347,6 +383,12 @@ export async function createApp(options = {}) {
       const filters = { state: params.get('state') || 'all', days: number(params.get('days')) || 0, minScore: number(params.get('minScore')) || 0,
         source: params.get('source') || undefined };
       const resumes = (params.get('resume') || '').split(',').map(item => item.trim()).filter(Boolean).slice(0, 2);
+      try {
+        await skills.prepare(pathname === '/api/skills/top' ? {} : { resumes, ...filters }, shutdown.signal);
+      } catch {
+        if (shutdown.signal.aborted) throw new HttpError(503, 'Dayjob is closing.');
+        log('[dayjob] skill worker unavailable, reading locally.');
+      }
       if (pathname === '/api/skills') return skills.report({ resumes, ...filters });
       if (pathname === '/api/skills/top') return skills.top({ count: 5 });
       return { postings: skills.postings(skillPostings[1], { resume: resumes[0] || 'all', ...filters }) };
@@ -367,6 +409,7 @@ export async function createApp(options = {}) {
   async function mutate(request, pathname, method, source) {
     const input = await readJson(request, /^\/api\/(resumes(\/[^/]+\/file)?|cover-letters\/samples)$/.test(pathname) ? Math.ceil(MAX_RESUME_BYTES * 1.4) + 4096
       : pathname === '/api/transcripts' ? Math.ceil(MAX_TRANSCRIPT_BYTES * 1.4) + 4096 : undefined);
+    if (shutdown.signal.aborted) throw new HttpError(503, 'Dayjob is closing.');
     if (pathname === '/api/settings' && method === 'PATCH') {
       let settings = repo.updateSettings(settingsPatch(input));
       // The daily search's switch and time, and "check whether postings closed", are their schedules' now.
@@ -423,7 +466,7 @@ export async function createApp(options = {}) {
       try { skillReader.start(current.ids, { resume: input.resume || 'all' }); } catch (error) { throw new HttpError(error.status || 400, error.message); }
       return [202, skillsModel(params)];
     }
-    if (pathname === '/api/skills/model/stop' && method === 'POST') { skillReader.stop(); await Promise.race([skillReader.settled(), new Promise(resolve => setTimeout(resolve, 3000))]); return { run: skillReader.status() }; }
+    if (pathname === '/api/skills/model/stop' && method === 'POST') { skillReader.stop(); await waitUntil(skillReader.settled(), 3000); return { run: skillReader.status() }; }
     if (pathname === '/api/searches' && method === 'POST') return [201, repo.saveSearch(searchInput(input))];
     match = pathname.match(/^\/api\/searches\/([^/]+)$/);
     if (match) {
@@ -462,7 +505,7 @@ export async function createApp(options = {}) {
         return scheduleList();
       }
       if (match[2] === 'run' && method === 'POST') { schedules.runNow(match[1]); return [202, scheduleList()]; }
-      if (match[2] === 'stop' && method === 'POST') { schedules.stop(match[1]); await Promise.race([schedules.wait(), new Promise(resolve => setTimeout(resolve, 3000))]); return scheduleList(); }
+      if (match[2] === 'stop' && method === 'POST') { schedules.stop(match[1]); await waitUntil(schedules.wait(), 3000); return scheduleList(); }
       if (!match[2] && method === 'PATCH') { schedules.update(match[1], input); return scheduleList(); }
       if (!match[2] && method === 'DELETE') { schedules.remove(match[1]); return scheduleList(); }
     }
@@ -492,14 +535,16 @@ export async function createApp(options = {}) {
     // answer can say what it kept.
     if (pathname === '/api/runs/cancel' && method === 'POST') {
       const stopping = scheduler.cancel();
-      if (stopping) await Promise.race([scheduler.wait(), new Promise(resolve => setTimeout(resolve, 8000))]);
+      if (stopping) await waitUntil(scheduler.waitSearch(), 8000);
       const [run] = repo.listRuns(1);
       return { stopped: stopping, run: stopping && run?.status !== 'running' ? run : null, scheduler: schedulerState() };
     }
     if (pathname === '/api/track' && method === 'POST') {
+      const started = !scheduler.tracking.running;
       scheduler.track().catch(error => log(`[dayjob] tracking: ${error.message}`));
-      return [202, { started: true }];
+      return [202, { started, tracking: scheduler.tracking }];
     }
+    if (pathname === '/api/track/cancel' && method === 'POST') return { stopped: scheduler.cancelTracking(), tracking: scheduler.tracking };
     if (pathname === '/api/scoring/pause' && method === 'POST') return scorer.pause();
     // 重新检测 in the Claude Code sign-in popup: asks Claude Code itself (claude auth status), with no model.
     // When Claude Code's own check says nothing new (an old Claude Code, a sign-in it keeps saying is there), the
@@ -523,10 +568,15 @@ export async function createApp(options = {}) {
     if (pathname === '/api/postings/dismiss-low' && method === 'POST') {
       const below = Number.isInteger(input.below) && input.below >= 1 && input.below <= 100 ? input.below : null;
       if (below === null) throw new HttpError(400, 'below must be a whole number from 1 to 100.');
+      if (input.receipt === true) return repo.dismissBatch(below, visibleIds(input));
       return { dismissed: repo.dismissBelowScore(below) };
     }
     if (pathname === '/api/postings/restore' && method === 'POST') {
-      const ids = Array.isArray(input.ids) ? input.ids.filter(id => typeof id === 'string').slice(0, 2000) : [];
+      if (input.batchId !== undefined) {
+        if (typeof input.batchId !== 'string' || !input.batchId) throw new HttpError(400, 'Invalid undo receipt.');
+        return repo.restoreBatch(input.batchId, visibleIds(input));
+      }
+      const ids = Array.isArray(input.ids) ? input.ids.filter(id => typeof id === 'string') : [];
       return { restored: repo.restoreDismissed(ids) };
     }
     if (pathname === '/api/scores' && method === 'POST') {
@@ -561,8 +611,8 @@ export async function createApp(options = {}) {
       if (!match[2] && method === 'PATCH') {
         if (posting.status === 'applied') throw new HttpError(409, 'This job is already tracked as an application.');
         const updated = repo.setPostingStatus(posting.id, postingStatus(input));
-        scoreIfSaved(posting.id);
-        return updated;
+        const savedScore = scoreIfSaved(posting.id, updated);
+        return savedScore ? { ...updated, savedScore } : updated;
       }
       if (match[2] === '/score' && method === 'POST') {
         if (input.result !== undefined) {
@@ -622,7 +672,7 @@ export async function createApp(options = {}) {
       if (typeof input.data !== 'string' || !/^[A-Za-z0-9+/=\s]+$/.test(input.data)) throw new HttpError(400, 'Send the resume file as base64 data.');
       const data = Buffer.from(input.data, 'base64');
       const parsed = await extractResumeText({ name: typeof input.name === 'string' ? input.name.slice(0, 200) : '', mime: typeof input.mime === 'string' ? input.mime : '', data });
-      return [201, repo.addResume({ ...parsed, file: data })];
+      return [201, await changeResume({ add: { ...parsed, file: data } })];
     }
     // The file for a resume that has only its text (saved before files were kept), or a newer file for it. The
     // text stays, so matches and scores stay; a file that reads as a different resume is refused unless forced.
@@ -638,7 +688,7 @@ export async function createApp(options = {}) {
       return repo.setResumeFile(resume.id, { name: parsed.name, mime: parsed.mime, file: data });
     }
     match = pathname.match(/^\/api\/resumes\/([^/]+)$/);
-    if (match && method === 'DELETE') return { ok: need(repo.deleteResume(match[1]), 'Resume') };
+    if (match && method === 'DELETE') return { ok: need(await changeResume({ remove: match[1] }), 'Resume') };
     // 求职信样本: letters of the user's own that the assistant writes from, each as a file (read like a resume) or
     // as text typed in. Only their text is kept.
     if (pathname === '/api/cover-letters/samples' && method === 'POST') {
@@ -784,7 +834,7 @@ export async function createApp(options = {}) {
         run({ schedule, signal, runId }) {
           const going = assistant.batches.run({ schedule, runId, signal });
           const hold = options.batchHoldMs ?? BATCH_HOLD_MS;
-          return Promise.race([going, new Promise(resolve => { const timer = setTimeout(() => resolve({ detached: going, going: true }), hold); timer.unref?.(); })]);
+          return waitUntil(going, hold, { detached: going, going: true });
         },
       },
       // 每日摘要: three numbers in a notification, with no model.
@@ -886,7 +936,12 @@ export async function createApp(options = {}) {
     return posting ? { id: posting.id, title: posting.title, company: posting.company || '' } : null;
   }
 
-  const server = http.createServer(async (request, response) => {
+  const requests = taskRegistry();
+  const server = http.createServer((request, response) => {
+    if (shutdown.signal.aborted) { response.writeHead(503).end(); return; }
+    requests.follow('http', handle(request, response));
+  });
+  async function handle(request, response) {
     try {
       validateRequest(request, response);
       const url = new URL(request.url, `http://${request.headers.host}`);
@@ -929,6 +984,7 @@ export async function createApp(options = {}) {
       if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'Method not allowed.');
       requireToken(request);
       const result = await mutate(request, pathname, method, request.headers['x-dayjob-client'] === 'mcp' ? 'mcp' : 'user');
+      if (/^\/api\/(resumes|transcripts)(\/|$)/.test(pathname)) options.onFiles?.();
       const [code, value] = Array.isArray(result) ? result : [200, result];
       return respond(response, code, value);
     } catch (error) {
@@ -937,10 +993,37 @@ export async function createApp(options = {}) {
       respond(response, error instanceof URIError ? 400 : error.status || 500,
         { error: error instanceof URIError ? 'Malformed URL.' : error.status ? error.message : 'An unexpected server error occurred.', ...(error.status && error.extra ? error.extra : {}) });
     }
-  });
+  }
   server.requestTimeout = 5 * 60 * 1000;
   server.headersTimeout = 15000;
-  let listening = false;
+  let listening = false, closing;
+  async function close() {
+    shutdown.abort();
+    signIn.stopWatch();
+    schedules.close();
+    const reading = skillReader.close();
+    const scoring = scorer.close?.();
+    // A search still going is stopped, as "click again to stop" does: what it found stays, and the Python that
+    // JobSpy runs in ends now instead of minutes later (it would keep an update from replacing Dayjob's files).
+    scheduler.cancel();
+    scheduler.cancelTracking();
+    const conversations = assistant.close();
+    // A request still running (a fetch or a scoring call can take minutes) or stuck halfway would hold the close
+    // forever, since Node stops its request timeouts once the server closes. After a second every connection is dropped.
+    if (listening) {
+      await new Promise(resolve => {
+        const drop = setTimeout(() => server.closeAllConnections(), 1000);
+        server.close(() => { clearTimeout(drop); resolve(); });
+        server.closeIdleConnections();
+      });
+    }
+    listening = false;
+    // Do not close SQLite underneath a late callback. The desktop owns
+    // the overall deadline, including an unresponsive external process.
+    await Promise.allSettled([requests.drain(), conversations, scheduler.wait(), schedules.waitForIdle(), reading, scoring, scoringBatch,
+      recommending, readingProfile, ...rematches]);
+    db.close();
+  }
   return {
     server, db, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts, skillReader,
     // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
@@ -954,28 +1037,7 @@ export async function createApp(options = {}) {
       if (options.startScheduler !== false) schedules.start(options.scheduleTimes);
       return `http://127.0.0.1:${server.address().port}`;
     },
-    async close() {
-      signIn.stopWatch();
-      schedules.close();
-      skillReader.stop();
-      // A search still going is stopped, as "click again to stop" does: what it found stays, and the Python that
-      // JobSpy runs in ends now instead of minutes later (it would keep an update from replacing Dayjob's files).
-      scheduler.cancel();
-      assistant.close();
-      // A request still running (a fetch or a scoring call can take minutes) or stuck halfway would hold the close
-      // forever, since Node stops its request timeouts once the server closes. After a second every connection is dropped.
-      if (listening) {
-        await new Promise(resolve => {
-          const drop = setTimeout(() => server.closeAllConnections(), 1000);
-          server.close(() => { clearTimeout(drop); resolve(); });
-          server.closeIdleConnections();
-        });
-      }
-      listening = false;
-      // Let an in-flight run record its result, but never hold shutdown long.
-      await Promise.race([Promise.all([scheduler.wait(), schedules.wait()]), new Promise(resolve => setTimeout(resolve, 3000))]);
-      try { db.close(); } catch { /* Already closed. */ }
-    },
+    close() { return closing ??= close(); },
   };
 }
 

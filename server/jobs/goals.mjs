@@ -43,12 +43,22 @@ export function createGoals({ db, repo, now = () => new Date() }) {
   function progress(goal, start, end) {
     const range = [start.toISOString(), end.toISOString()];
     if (goal.metric === 'applications') return q('SELECT COUNT(*) AS n FROM applications WHERE applied_at >= ? AND applied_at < ?').get(...range).n;
-    // Each application counts once per stage it reached: an OA, then an interview.
-    if (goal.metric === 'interviews') {
-      return q(`SELECT COUNT(DISTINCT application_id || ':' || to_status) AS n FROM application_events
-        WHERE type = 'status' AND to_status IN ('oa', 'interview') AND at >= ? AND at < ?`).get(...range).n;
-    }
     return q('SELECT COALESCE(SUM(amount), 0) AS n FROM goal_logs WHERE goal_id = ? AND at >= ? AND at < ?').get(goal.id, ...range).n;
+  }
+
+  function stagesByWeek(weeks) {
+    // Deduplicate before splitting the month into weeks. Re-entering the
+    // same stage must not count again just because a Monday intervened.
+    const first = q(`SELECT MIN(at) AS reached FROM application_events
+      WHERE type='status' AND to_status IN ('oa','interview') AND at >= ? AND at < ?
+      GROUP BY application_id, to_status ORDER BY reached`)
+      .all(weeks[0].start.toISOString(), weeks.at(-1).end.toISOString());
+    let index = 0;
+    return weeks.map(week => {
+      const start = index, end = week.end.toISOString();
+      while (index < first.length && first[index].reached < end) index++;
+      return index - start;
+    });
   }
 
   function report(month) {
@@ -68,7 +78,8 @@ export function createGoals({ db, repo, now = () => new Date() }) {
       weeks: weeks.map((week, index) => ({ start: dayKey(week.start), end: dayKey(new Date(week.end.getTime() - 1)), days: week.days, current: index === thisWeek })),
       goals: list(key).map(goal => {
         const targets = splitTarget(goal.target, weeks, days);
-        const done = weeks.map(week => progress(goal, week.start, week.end));
+        const done = goal.metric === 'interviews' ? stagesByWeek(weeks)
+          : weeks.map(week => progress(goal, week.start, week.end));
         const total = done.reduce((sum, value) => sum + value, 0);
         const expected = Math.round((goal.target * elapsed) / days);
         return {
@@ -92,7 +103,8 @@ export function createGoals({ db, repo, now = () => new Date() }) {
       items.forEach((item, position) => {
         const match = existing.find(goal => (item.id ? goal.id === item.id : sameGoal(goal, item)) && !kept.has(goal.id));
         if (match) {
-          q('UPDATE goals SET name = ?, target = ?, position = ? WHERE id = ?').run(match.metric === 'custom' ? item.name : '', item.target, position, match.id);
+          q('UPDATE goals SET metric = ?, name = ?, target = ?, position = ? WHERE id = ?')
+            .run(item.metric, item.metric === 'custom' ? item.name : '', item.target, position, match.id);
           kept.add(match.id);
         } else insert(month, item, position);
       });
@@ -117,11 +129,11 @@ export function createGoals({ db, repo, now = () => new Date() }) {
     const goal = find(id);
     if (!goal) return null;
     if (goal.metric !== 'custom') throw new Error('Applications and interviews are counted automatically.');
-    const total = q('SELECT COALESCE(SUM(amount), 0) AS n FROM goal_logs WHERE goal_id = ?').get(id).n;
-    if (total + amount < 0) throw new Error('Nothing logged to take back.');
     // Logs for another month's goal land on that month's last moment or first, so they count there.
     const { weeks } = monthWeeks(goal.month);
     const at = Math.min(Math.max(now().getTime(), weeks[0].start.getTime()), weeks.at(-1).end.getTime() - 1);
+    const week = weeks.find(item => at >= item.start && at < item.end);
+    if (amount < 0 && progress(goal, week.start, week.end) + amount < 0) throw new Error('Nothing logged to take back.');
     q('INSERT INTO goal_logs (id, goal_id, at, amount) VALUES (?, ?, ?, ?)').run(randomUUID(), id, new Date(at).toISOString(), amount);
     return report(goal.month);
   }

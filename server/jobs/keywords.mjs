@@ -83,3 +83,12 @@ export function rankResumes(posting, resumes) {
   return resumes.map(resume => ({ id: resume.id, uploadedAt: resume.uploadedAt, ...overlap(wanted, resume.terms) }))
     .sort((a, b) => b.overlap - a.overlap || String(b.uploadedAt).localeCompare(String(a.uploadedAt)));
 }
+
+// The resume a posting goes with: the one that shares most of its keywords, unless the user chose one by hand
+// (resume_manual), which stays for as long as that resume is there.
+export function pickResume(row, index) {
+  const ranking = index.length ? rankResumes(row, index) : [];
+  const kept = row.resume_manual ? ranking.find(entry => entry.id === row.resume_id) : null;
+  const best = kept || ranking[0];
+  return [best?.id ?? null, best?.overlap ?? null, kept ? 1 : 0];
+}

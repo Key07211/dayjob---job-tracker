@@ -1,3 +1,4 @@
+import { pollAfter } from '../requests/read-queue.js';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CheckCircle2, Copy, KeyRound, LoaderCircle, RefreshCw, TerminalSquare } from 'lucide-react';
 import { api } from '../api.js';
@@ -63,8 +64,10 @@ export function ClaudeSignIn({ claude, onChanged }) {
   const waiting = out && (now.phase === 'waiting' || Boolean(state.launch && now.phase !== 'timeout'));
   useEffect(() => {
     if (!waiting) return undefined;
-    const timer = setInterval(async () => { try { setLive(await api('/api/claude')); } catch { /* the next look retries */ } }, 3000);
-    return () => clearInterval(timer);
+    return pollAfter(async live => {
+      const next = await api('/api/claude');
+      if (live()) setLive(next);
+    }, 3000);
   }, [waiting]);
   useEffect(() => { if (claude) setLive(null); }, [claude]);
   // Signed in again: 已重新登录 for a moment, then the popup goes.

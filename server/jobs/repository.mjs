@@ -1,8 +1,10 @@
+import { postingBatches, deletePostings } from './posting-batches.mjs';
 import { randomUUID } from 'node:crypto';
 import { closeCheck } from './close-check.mjs';
 import { dedupeKey, postingId } from './normalize.mjs';
 import { transaction } from './db.mjs';
-import { rankResumes, resumeTerms } from './keywords.mjs';
+import { planMatches, revision } from './match-plan.mjs';
+import { pickResume, rankResumes, resumeTerms } from './keywords.mjs';
 import { splitCompanyId } from './scrapers/company-boards.mjs';
 import { DEFAULT_APPLICANT, migrateApplicant } from './applicant.mjs';
 import { costOf, KEY_SERVICE, METERED, PRICES_AS_OF } from './scoring/prices.mjs';
@@ -233,9 +235,15 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   });
 
   function upsertPosting(item, searchId = null) {
+    return upsertPostingWithSearches(item, searchId ? [searchId] : []);
+  }
+  function upsertPostingWithSearches(item, searchIds) {
+    return transaction(db, () => storePosting(item, searchIds));
+  }
+  function storePosting(item, searchIds) {
     const id = postingId(item);
     const at = iso();
-    const existing = q('SELECT id, closed_at, status, duplicate_of FROM postings WHERE id = ?').get(id);
+    const existing = q('SELECT id, closed_at, status, duplicate_of, title, description FROM postings WHERE id = ?').get(id);
     const salary = item.salary || {};
     let isNew = false;
     let reopened = false;
@@ -270,8 +278,11 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       isNew = !twin;
       duplicate = Boolean(twin);
     }
-    if (searchId) q('INSERT OR IGNORE INTO posting_searches (posting_id, search_id, matched_at) VALUES (?, ?, ?)').run(id, searchId, at);
-    matchPosting(id);
+    if (searchIds.length) {
+      const associate = q('INSERT OR IGNORE INTO posting_searches (posting_id, search_id, matched_at) VALUES (?, ?, ?)');
+      for (const searchId of new Set(searchIds)) associate.run(id, searchId, at);
+    }
+    if (!existing || existing.title !== item.title || (item.description ?? existing.description) !== existing.description) matchPosting(id);
     // was: where a job Dayjob already had stood before this sighting (new, saved, dismissed, applied); null for one just added.
     // duplicate: the same job as one from another site, so it is kept out of the lists.
     return { id, isNew, reopened, was: existing?.status ?? null, duplicate };
@@ -365,14 +376,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
   // Takes a posting out again (the undo of one just added). A job another site also lists steps into its place.
   function removePosting(id) {
-    return transaction(db, () => {
-      const heir = q('SELECT id FROM postings WHERE duplicate_of = ? ORDER BY first_seen_at LIMIT 1').get(id);
-      if (heir) {
-        q('UPDATE postings SET duplicate_of = NULL WHERE id = ?').run(heir.id);
-        q('UPDATE postings SET duplicate_of = ? WHERE duplicate_of = ?').run(heir.id, id);
-      }
-      return q('DELETE FROM postings WHERE id = ?').run(id).changes > 0;
-    });
+    return deletePostings(db, 'SELECT id FROM postings WHERE id=?', id) > 0;
   }
   function postingForScoring(id) {
     const row = q('SELECT * FROM postings WHERE id = ?').get(id);
@@ -383,16 +387,28 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     q('UPDATE postings SET status = ? WHERE duplicate_of = ? AND status <> ?').run(status === 'applied' ? 'applied' : status, id, 'applied');
     return getPosting(id);
   }
-  // "Not interested" for every new job scored under the line; saved and
-  // applied jobs stay. Returns the ids so the change can be undone.
-  function dismissBelowScore(score) {
-    const ids = q(`SELECT p.id FROM postings p JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id
-      WHERE p.status = 'new' AND p.duplicate_of IS NULL AND s.score < ?`).all(score).map(row => row.id);
-    for (const id of ids) setPostingStatus(id, 'dismissed');
-    return ids;
+  function duePostingPage({ scope, cutoff, reopenSince, today, after = ['', ''] }) {
+    const applied = scope.includes('applied');
+    const saved = scope.includes('saved');
+    const open = scope.includes('open');
+    const sql = `WITH candidates AS (
+      SELECT p.id, p.site, p.external_id, p.job_url, p.title, p.company, p.last_checked_at, p.closed_at,
+        p.last_seen_at, p.status, p.duplicate_of, p.first_seen_at,
+        EXISTS (SELECT 1 FROM applications a WHERE a.posting_id = p.id AND a.status IN ('applied','oa','interview','offer')) AS tracked
+      FROM postings p WHERE (p.last_checked_at IS NULL OR p.last_checked_at < ?) AND p.last_seen_at < ?
+        AND (COALESCE(p.last_checked_at, ''), p.id) > (?, ?)
+    ) SELECT * FROM candidates WHERE
+      (((? AND tracked) OR (? AND duplicate_of IS NULL AND status = 'saved'))
+        AND (closed_at IS NULL OR closed_at >= ?))
+      OR (closed_at IS NULL AND ((? AND tracked) OR (duplicate_of IS NULL AND status IN ('new','saved')
+        AND (? OR (? AND first_seen_at >= ?)))))
+      ORDER BY COALESCE(last_checked_at, ''), id LIMIT 100`;
+    return q(sql).all(cutoff, cutoff, ...after, +applied, +saved, reopenSince, +open, +open, +scope.includes('new_today'), today).map(postingRow);
   }
-  function restoreDismissed(ids) {
-    return ids.filter(id => q("SELECT status FROM postings WHERE id = ?").get(id)?.status === 'dismissed' && setPostingStatus(id, 'new'));
+  function stillCurrent(item) {
+    const row = q('SELECT status, closed_at, last_checked_at, last_seen_at, job_url FROM postings WHERE id=?').get(item.id);
+    return row && row.status === item.status && row.closed_at === item.closedAt && row.last_checked_at === item.lastCheckedAt
+      && row.last_seen_at === item.lastSeenAt && row.job_url === item.jobUrl;
   }
   function markChecked(id, open) {
     const at = iso();
@@ -410,18 +426,22 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   function reopenPosting(id) {
     return q('UPDATE postings SET closed_at = NULL WHERE id = ? AND closed_at IS NOT NULL').run(id).changes > 0;
   }
-  function markUnseenCompanyJobsClosed(site, slug, seenIds) {
+  function markUnseenCompanyJobsClosed(site, slug, seenIds, since = iso()) {
     const at = iso();
     const seen = new Set(seenIds);
     const rows = q("SELECT id, external_id FROM postings WHERE site = ? AND closed_at IS NULL").all(site);
     const closed = rows.filter(row => splitCompanyId(site, row.external_id)?.slug === slug && !seen.has(row.id)).map(row => row.id);
-    for (const id of closed) q('UPDATE postings SET closed_at = ?, last_checked_at = ? WHERE id = ?').run(at, at, id);
-    return closed;
+    return transaction(db, () => {
+      const update = q(`UPDATE postings SET closed_at = ?, last_checked_at = ? WHERE id = ? AND closed_at IS NULL
+        AND last_seen_at <= ? AND (last_checked_at IS NULL OR last_checked_at <= ?)
+        AND NOT EXISTS (SELECT 1 FROM applications WHERE posting_id = postings.id AND created_at > ?)`);
+      return closed.filter(id => update.run(at, at, id, since, since, since).changes);
+    });
   }
   function purgeOldPostings(days) {
     const cutoff = new Date(now().getTime() - days * 864e5).toISOString();
-    return q(`DELETE FROM postings WHERE status IN ('new', 'dismissed') AND last_seen_at < ?
-      AND id NOT IN (SELECT posting_id FROM applications WHERE posting_id IS NOT NULL)`).run(cutoff).changes;
+    return deletePostings(db, `SELECT id FROM postings WHERE status IN ('new', 'dismissed') AND last_seen_at < ?
+      AND id NOT IN (SELECT posting_id FROM applications WHERE posting_id IS NOT NULL)`, cutoff);
   }
 
   // ---------- runs ----------
@@ -465,14 +485,6 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   let resumeIndex = null;
   const resumes = () => (resumeIndex ??= q('SELECT id, name, uploaded_at, text FROM resumes').all()
     .map(row => ({ id: row.id, name: row.name, uploadedAt: row.uploaded_at, terms: resumeTerms(row.text) })));
-  // The resume a posting goes with: the one that shares most of its keywords, unless the user chose one by hand
-  // (resume_manual), which stays for as long as that resume is there.
-  function pickResume(row, index) {
-    const ranking = index.length ? rankResumes(row, index) : [];
-    const kept = row.resume_manual ? ranking.find(entry => entry.id === row.resume_id) : null;
-    const best = kept || ranking[0];
-    return [best?.id ?? null, best?.overlap ?? null, kept ? 1 : 0];
-  }
   function matchPosting(id) {
     const row = q('SELECT title, description, resume_id, resume_manual FROM postings WHERE id = ?').get(id);
     if (!row) return;
@@ -495,15 +507,24 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
   // After resumes change, every posting picks its resume again; on start only
   // postings without a valid match are looked at.
-  function rematchPostings({ missingOnly = false } = {}) {
+  const matchUpdate = () => q('UPDATE postings SET resume_id = ?, resume_overlap = ?, resume_manual = ? WHERE id = ?');
+  function rematchInside(missingOnly = false) {
     const index = resumes();
-    return transaction(db, () => {
-      const rows = q(`SELECT id, title, description, resume_id, resume_manual FROM postings
-        ${missingOnly ? 'WHERE resume_id IS NULL OR resume_id NOT IN (SELECT id FROM resumes)' : ''}`).all();
-      const update = q('UPDATE postings SET resume_id = ?, resume_overlap = ?, resume_manual = ? WHERE id = ?');
+    const update = matchUpdate();
+    const page = q(`SELECT id, title, description, resume_id, resume_manual FROM postings
+      WHERE id > ? ${missingOnly ? 'AND (resume_id IS NULL OR resume_id NOT IN (SELECT id FROM resumes))' : ''}
+      ORDER BY id LIMIT 150`);
+    let cursor = '', count = 0;
+    for (;;) {
+      const rows = page.all(cursor);
+      if (!rows.length) return count;
       for (const row of rows) update.run(...pickResume(row, index), row.id);
-      return rows.length;
-    });
+      cursor = rows.at(-1).id;
+      count += rows.length;
+    }
+  }
+  function rematchPostings({ missingOnly = false } = {}) {
+    return transaction(db, () => rematchInside(missingOnly));
   }
   function resumeMatch(row) {
     const index = resumes();
@@ -511,12 +532,42 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     return { resumeId: row.resume_id, manual: Boolean(row.resume_manual), ranking: rankResumes(row, index).map(entry => ({ id: entry.id, name: index.find(resume => resume.id === entry.id).name,
       overlap: entry.overlap, matched: entry.matched })) };
   }
-  function addResume({ name, mime, size, text, file = null }) {
-    const id = randomUUID();
-    q('INSERT INTO resumes (id, name, mime, size, text, uploaded_at, file) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, name, mime, file ? file.length : size, text, iso(), file);
-    resumeIndex = null;
-    rematchPostings();
-    return getResume(id);
+  function commitResume({ add, remove, id = randomUUID(), uploadedAt = iso() }, plan) {
+    try {
+      return transaction(db, () => {
+        const current = plan && plan.stamp === revision(db);
+        if (add) {
+          const { name, mime, size, text, file = null } = add;
+          q('INSERT INTO resumes (id, name, mime, size, text, uploaded_at, file) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, name, mime, file ? file.length : size, text, uploadedAt, file);
+        } else if (!q('DELETE FROM resumes WHERE id = ?').run(remove).changes) return false;
+        resumeIndex = null;
+        if (current) {
+          const update = matchUpdate();
+          for (const [key, ...match] of plan.result) update.run(...match, key);
+        } else rematchInside();
+        return add ? getResume(id) : true;
+      });
+    } catch (error) { resumeIndex = null; throw error; }
+  }
+  const addResume = add => commitResume({ add });
+  const deleteResume = remove => commitResume({ remove });
+  // Opt in only after measuring the corpus. A stale or failed plan never
+  // replays the mutation: there is exactly one commit, with an inline fallback.
+  async function changeResume({ add, remove, threaded, signal }) {
+    const proposal = { add, remove, id: randomUUID(), uploadedAt: iso() };
+    let plan;
+    signal?.throwIfAborted();
+    const useWorker = threaded ?? (process.env.DAYJOB_MATCH_WORKER === '1'
+      && Boolean(q('SELECT 1 FROM postings LIMIT 1 OFFSET 99').get()));
+    if (useWorker) {
+      const index = resumes().filter(item => item.id !== remove);
+      if (add) index.push({ id: proposal.id, uploadedAt: proposal.uploadedAt, terms: resumeTerms(add.text) });
+      try { plan = await planMatches(db, index, signal); }
+      catch { signal?.throwIfAborted(); }
+    }
+    signal?.throwIfAborted();
+    if (add && countResumes() >= MAX_RESUMES) throw Object.assign(new Error('Resume limit reached.'), { status: 409 });
+    return commitResume(proposal, plan);
   }
   function listResumes() { return q(`SELECT ${RESUME_COLUMNS} FROM resumes ORDER BY uploaded_at DESC, rowid DESC`).all().map(row => resumeRow(row)); }
   function getResume(id, withText = false) { return resumeRow(q(`SELECT ${RESUME_COLUMNS} FROM resumes WHERE id = ?`).get(id), withText) ?? null; }
@@ -555,13 +606,6 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       ...(best.id !== pick.id ? { better: brief(best) } : {}) };
   }
   function countResumes() { return q('SELECT COUNT(*) AS n FROM resumes').get().n; }
-  function deleteResume(id) {
-    if (!q('DELETE FROM resumes WHERE id = ?').run(id).changes) return false;
-    resumeIndex = null;
-    rematchPostings();
-    return true;
-  }
-
   // ---------- scores ----------
   // parts: what the AI rated part by part, with blocker and its adjustment for a special statement in the posting
   // (scoring/formula.mjs); null for a score that has none.
@@ -877,9 +921,9 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     getSettings, updateSettings, saveSettings, languageChosen, getMeta, setMeta, getApiKey, addApiKey, updateApiKey, deleteApiKey,
     listSearches, getSearch, saveSearch, deleteSearch, touchSearch,
     listCompanies, addCompany, setCompanyEnabled, deleteCompany,
-    upsertPosting, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, dismissBelowScore, restoreDismissed, markChecked, reopenPosting, markUnseenCompanyJobsClosed, purgeOldPostings,
+    upsertPosting, upsertPostingWithSearches, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, ...postingBatches(db), duePostingPage, stillCurrent, markChecked, reopenPosting, markUnseenCompanyJobsClosed, purgeOldPostings,
     startRun, finishRun, updateRunScoring, listRuns, abandonRunningRuns,
-    addResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
+    addResume, changeResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
     saveScore, onScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,
     createApplication, confirmApplication, getApplication, applicationForPosting, listApplications, updateApplication, setApplicationFlags, deleteApplication, addEvent,
     addNotification, listNotifications, markNotificationsRead, stats,

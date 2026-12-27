@@ -1,3 +1,4 @@
+import { RemoteImage } from './RemoteImage.jsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bookmark, BookmarkMinus, CircleCheck, EyeOff, Globe, Inbox, RefreshCw, RotateCcw, Send, SlidersHorizontal, Sparkles, X } from 'lucide-react';
@@ -60,6 +61,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   const [scoringMessage, setScoringMessage] = useState('');
   const [picked, setPicked] = useState(() => new Set());
   // What can be undone: jobs just moved to Not interested, with the bar that offers it rising at the bottom.
+  const [movingJobs, setMovingJobs] = useState(false);
   const [undo, setUndo] = useState(null);
   const [noneLow, setNoneLow] = useState(false);
   // Rows on their way out (low scores, folded from the bottom up) or back (undone, from the top down), by id: their place in the wave.
@@ -90,8 +92,9 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    const controller = new AbortController();
     api(`/api/postings${query({ status: mode, q: text, site: filters.site, minScore: filters.minScore, sort: filters.sort,
-      sinceDays: filters.sinceDays, searchId: filters.searchId, includeClosed: filters.includeClosed ? undefined : '0', limit: 200 })}`)
+      sinceDays: filters.sinceDays, searchId: filters.searchId, includeClosed: filters.includeClosed ? undefined : '0', limit: 200 })}`, { signal: controller.signal })
       .then(value => {
         if (cancelled) return;
         setResult(value);
@@ -100,7 +103,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
       })
       .catch(failure => { if (!cancelled) setError(failure.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [mode, text, filters.site, filters.minScore, filters.sort, filters.sinceDays, filters.searchId, filters.includeClosed, dataVersion, reloadKey]);
 
   useLayoutEffect(() => { flip.play(); }, [result, flip]);
@@ -141,7 +144,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   });
   useGroove('apply', ({ postingId }) => { if (postingId) ripple(postingId, 'chord'); });
 
-  function onChanged(updated, { removed, applied, restored } = {}) {
+  function onChanged(updated, { removed, applied, restored, keepSelection } = {}) {
     // A job taken back from Not interested slides back into its place from the left.
     if (restored) {
       setReturning(current => ({ ...current, [updated.id]: 0 }));
@@ -151,7 +154,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
     if (removed) {
       const index = result.items.findIndex(item => item.id === updated.id);
       const rest = result.items.filter(item => item.id !== updated.id);
-      setSelected(rest[Math.min(index, rest.length - 1)]?.id || null);
+      if (!keepSelection) setSelected(rest[Math.min(index, rest.length - 1)]?.id || null);
       // The row slides out first; an application lets its rings play for a beat and a half.
       setLeaving(current => ({ ...current, [updated.id]: applied ? 'leaving applied' : 'leaving' }));
       setTimeout(() => {
@@ -185,6 +188,8 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   }
   // The low rows fold away one by one from the bottom up, an eighth note apart, then the undo bar rises.
   async function removeLow() {
+    if (movingJobs) return;
+    setMovingJobs(true);
     setScoringMessage('');
     setNoneLow(false);
     cue('removeLow');
@@ -194,25 +199,31 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
       await new Promise(resolve => setTimeout(resolve, Math.min(lows.length, 12) * E8 + Q * 1.25));
     }
     try {
-      const { dismissed } = await api('/api/postings/dismiss-low', { method: 'POST', body: { below: LOW_SCORE } });
-      setResult(current => ({ items: current.items.filter(item => !dismissed.includes(item.id)), total: Math.max(0, current.total - dismissed.length) }));
-      if (dismissed.length) setUndo({ ids: dismissed, text: [`已把 ${dismissed.length} 个低于 ${LOW_SCORE} 分的岗位移到“不感兴趣”。`, `Moved ${dismissed.length} ${dismissed.length === 1 ? 'job' : 'jobs'} under ${LOW_SCORE} to Not interested.`] });
+      const { batchId, count, visibleDismissed } = await api('/api/postings/dismiss-low', {
+        method: 'POST', body: { below: LOW_SCORE, receipt: true, visibleIds: result.items.map(item => item.id) },
+      });
+      if (count) setUndo({ batchId, ids: visibleDismissed, text: [`已把全部岗位中低于 ${LOW_SCORE} 分的 ${count} 个新岗位移到“不感兴趣”。`, `Moved ${count} new jobs under ${LOW_SCORE} across all pages to Not interested.`] });
       else setNoneLow(true);
       setReloadKey(key => key + 1);
       void refreshStatus();
-    } catch (failure) { setScoringMessage(failure.message); } finally { setFolding({}); }
+    } catch (failure) { setScoringMessage(failure.message); } finally { setFolding({}); setMovingJobs(false); }
   }
   // Like rewinding: what was just taken away comes back in the reverse order, from the top down.
   async function undoRemove() {
-    const ids = undo.ids;
+    if (movingJobs) return;
+    setMovingJobs(true);
     try {
-      await api('/api/postings/restore', { method: 'POST', body: { ids } });
-      setUndo(null);
+      const body = undo.batchId ? { batchId: undo.batchId, visibleIds: undo.ids } : { ids: undo.ids };
+      const restored = await api('/api/postings/restore', { method: 'POST', body });
+      const ids = restored.visibleRestored ?? restored.restored;
+      const skipped = restored.skippedByReason?.changed;
+      if (skipped) setScoringMessage(t(`已恢复 ${restored.restoredCount} 项，另有 ${skipped} 项已变更，保留现状。`, `Restored ${restored.restoredCount}. Kept later changes to ${skipped} jobs.`));
+      setUndo(current => current === undo ? null : current);
       setReturning(Object.fromEntries(ids.map((id, index) => [id, Math.min(index, 12)])));
       setTimeout(() => setReturning({}), BEAT * 2 + Math.min(ids.length, 12) * E8);
       setReloadKey(key => key + 1);
       void refreshStatus();
-    } catch (failure) { setScoringMessage(failure.message); }
+    } catch (failure) { setScoringMessage(failure.message); } finally { setMovingJobs(false); }
   }
   const scoreAll = () => scoreJobs(result.items.filter(item => !item.score).map(item => item.id));
 
@@ -276,7 +287,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
         <div className="header-actions">
           {picked.size ? <button className="button primary" data-fx="sparkle" onClick={() => scoreJobs([...picked])}><Sparkles size={15} />{t('给选中的 ', 'Score ')}<Roll value={picked.size} />{t(' 个岗位打分', picked.size === 1 ? ' picked job' : ' picked jobs')}</button>
             : unscored && hasResume && scoreAllShown ? <button className="button" data-fx="sparkle" onClick={scoreAll}><Sparkles size={15} />{t(`给 ${unscored} 个岗位打分`, `Score ${unscored} ${unscored === 1 ? 'job' : 'jobs'}`)}</button> : null}
-          {low ? <button className="button" onClick={removeLow} title={t(`把所有低于 ${LOW_SCORE} 分的新岗位移到“不感兴趣”，已收藏的不动`, `Move every new job scoring under ${LOW_SCORE} to Not interested; saved jobs stay`)}>
+          {low ? <button className="button" disabled={movingJobs} onClick={removeLow} title={t(`把所有低于 ${LOW_SCORE} 分的新岗位移到“不感兴趣”，已收藏的不动`, `Move every new job scoring under ${LOW_SCORE} to Not interested; saved jobs stay`)}>
             <EyeOff size={15} />{t(`剔除低于 ${LOW_SCORE} 分的岗位`, `Remove jobs under ${LOW_SCORE}`)}</button> : null}
           <button className="icon-button" data-fx="refresh" title={t('刷新', 'Refresh')} onClick={() => { setWave(value => value + 1); setReloadKey(key => key + 1); }}><RefreshCw size={16} /></button>
         </div>
@@ -289,7 +300,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
       {undo ? createPortal(
         <div className="undo-bar" role="status">
           <span>{t(...undo.text)}</span>
-          <button className="button small" data-fx="undo" onClick={undoRemove}><RotateCcw size={14} />{t('撤销', 'Undo')}</button>
+          <button className="button small" data-fx="undo" disabled={movingJobs} onClick={undoRemove}><RotateCcw size={14} />{t('撤销', 'Undo')}</button>
           <button className="icon-button" title={t('知道了', 'OK')} onClick={() => setUndo(null)}><X size={15} /></button>
         </div>, document.body) : null}
       {!hasResume && mode === 'active' ? (
@@ -351,7 +362,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
               ) : null}
               <button className={`posting-row${selected === item.id ? ' selected' : ''}${item.closedAt ? ' closed' : ''}${menu?.item.id === item.id ? ' menu-open' : ''}`} data-fx="select"
                 onClick={() => setSelected(item.id)} onContextMenu={event => openMenu(event, item)}>
-                <div className="logo">{item.companyLogo ? <img src={item.companyLogo} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span>{(item.company || item.title).slice(0, 1).toUpperCase()}</span>}</div>
+                <div className="logo">{item.companyLogo ? <RemoteImage src={item.companyLogo} lazy fallback={<span>{(item.company || item.title).slice(0, 1).toUpperCase()}</span>} /> : <span>{(item.company || item.title).slice(0, 1).toUpperCase()}</span>}</div>
                 <div className="row-main">
                   <strong><Hit text={item.title} q={text} /></strong>
                   <span className="row-company"><Hit text={item.company} q={text} />{item.location ? ` · ${item.location}` : ''}</span>

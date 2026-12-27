@@ -64,7 +64,9 @@ function writing(change) {
 
 // The list of applications as the server has it. One that has just ended lets the lists in the window catch up;
 // the one the pane is on is looked in on once it starts, and read again once it is over.
+let runsVersion = 0, checkVersion = 0;
 function takeRuns(runs) {
+  runsVersion++;
   const before = state.runs;
   set({ runs });
   if (runs.some(run => run.state === 'done' && before.some(was => was.id === run.id && was.state !== 'done'))) effect({ changed: true });
@@ -80,6 +82,7 @@ function takeRuns(runs) {
 }
 // 申请状态检查 as the server has it. While one runs it is asked about again; when it ends, the lists catch up.
 function takeCheck(check) {
+  checkVersion++;
   const was = state.check;
   set({ check });
   if (was?.running && !check.running) effect({ changed: true });
@@ -222,15 +225,24 @@ export const assistant = {
   // Which engines can run, the chosen one, and the kept conversations.
   async refresh() {
     try {
+      const runsAt = runsVersion, checkAt = checkVersion;
       const info = await api('/api/assistant');
       set({ info });
-      takeRuns(info.runs || []);
-      if (info.check) takeCheck(info.check);
+      if (runsAt === runsVersion) takeRuns(info.runs || []);
+      if (info.check && checkAt === checkVersion) takeCheck(info.check);
     } catch (failure) { set({ failure: failure.message }); }
   },
   // 同时申请. The list of applications; asked for again by itself while one of them is waiting or at work.
   async refreshRuns() {
-    try { takeRuns((await api('/api/assistant/runs')).runs); } catch { /* the next try will tell */ }
+    const version = runsVersion;
+    try {
+      const { runs } = await api('/api/assistant/runs');
+      if (version === runsVersion) takeRuns(runs);
+    } catch {
+      if (version !== runsVersion || !state.runs.some(run => run.state !== 'done')) return;
+      clearTimeout(poll);
+      poll = setTimeout(() => void assistant.refreshRuns(), RUNS_EVERY * 2);
+    }
   },
   // Has the assistant apply to a posting in a conversation and a browser tab of its own. The pane opens beside the
   // page, on this application unless it is in the middle of something else. Throws what the server refused.
@@ -468,7 +480,15 @@ export const assistant = {
   clearFailure() { if (state.failure) set({ failure: '' }); },
   // 申请状态检查. Each of these throws what the server refused, for the card to show.
   async refreshCheck() {
-    try { takeCheck(await api('/api/assistant/check')); } catch { /* the next try will tell */ }
+    const version = checkVersion;
+    try {
+      const check = await api('/api/assistant/check');
+      if (version === checkVersion) takeCheck(check);
+    } catch {
+      if (version !== checkVersion || !state.check?.running) return;
+      clearTimeout(checkPoll);
+      checkPoll = setTimeout(() => void assistant.refreshCheck(), CHECK_EVERY * 2);
+    }
   },
   async saveCheck(patch) { takeCheck(await api('/api/assistant/check', { method: 'PATCH', body: patch })); },
   async runCheck() { takeCheck(await api('/api/assistant/check/run', { method: 'POST' })); },
