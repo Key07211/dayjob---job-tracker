@@ -1,3 +1,4 @@
+import { checkInOrder } from './scrapers/request-budget.mjs';
 import { fetchCompanyBoard } from './scrapers/company-boards.mjs';
 import { COUNTRIES } from './scrapers/indeed.mjs';
 
@@ -119,14 +120,14 @@ export function normalizeRecommendations(value, resumes = []) {
 // A board that does not exist is dropped; one that cannot be reached right now
 // is kept with an unknown job count.
 export async function checkBoards(companies, { http, log = () => {} }) {
-  const checked = await Promise.all(companies.map(async company => {
+  const checked = await checkInOrder(companies, item => item.ats, async company => {
     try { return { ...company, openJobs: (await fetchCompanyBoard(company, { http })).length }; }
     catch (error) {
       if (error.status === 404) return null;
       log(`[dayjob] suggested board ${company.ats}/${company.slug}: ${error.message}`);
       return { ...company, openJobs: null };
     }
-  }));
+  });
   return { companies: checked.filter(Boolean), dropped: checked.filter(company => !company).length };
 }
 

@@ -10,6 +10,15 @@ import { execFile } from 'node:child_process';
 // the prompt itself always travels over stdin.
 export const needsShell = command => /\.(cmd|bat)$/i.test(command);
 
+// With shell:true Node joins the command and flags verbatim. Keep a path
+// containing spaces a single argument so detection does not fall through
+// to an unrelated CLI on PATH. Prompts still go exclusively over stdin.
+function executable(command) {
+  if (process.platform !== 'win32' || !needsShell(command)) return command;
+  if (/["%\r\n!]/.test(command)) throw new Error('Unsupported characters in command path.');
+  return '"' + command + '"';
+}
+
 // Through cmd.exe, killing the shell would leave the CLI running, so on
 // Windows the whole process tree goes.
 export function stopProcess(child, { platform = process.platform, run = execFile } = {}) {
@@ -20,7 +29,7 @@ export function stopProcess(child, { platform = process.platform, run = execFile
 export function runOnce(command, args, run = execFile, timeout = 10000) {
   return new Promise(resolve => {
     try {
-      run(command, args, { timeout, windowsHide: true, shell: needsShell(command) }, (error, stdout, stderr) => {
+      run(executable(command), args, { timeout, windowsHide: true, shell: needsShell(command) }, (error, stdout, stderr) => {
         resolve({ ok: !error, stdout: String(stdout || ''), stderr: String(stderr || '') });
       });
     } catch { resolve({ ok: false, stdout: '', stderr: '' }); }
@@ -53,7 +62,7 @@ export function runInTempFolder({ spawn, stop, timeoutMs }, { command, args, inp
     let child;
     try {
       for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text);
-      child = spawn(command, args, { cwd, windowsHide: true, shell: needsShell(command) });
+      child = spawn(executable(command), args, { cwd, windowsHide: true, shell: needsShell(command) });
     } catch (error) { cleanup(); reject(error); return; }
     let settled = false;
     const timer = setTimeout(() => stop(child), timeoutMs);

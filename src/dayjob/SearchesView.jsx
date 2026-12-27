@@ -1,3 +1,4 @@
+import { pollAfter } from '../requests/read-queue.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, Building2, Check, CheckCircle2, ChevronDown, ChevronUp, CircleStop, LoaderCircle, Pencil, Play, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
@@ -147,8 +148,10 @@ function Suggestions({ boot, reload, onEdit, setView, onAdded }) {
   // Started elsewhere (another window, or before this page opened): wait for it.
   useEffect(() => {
     if (!state.running || state.mine) return undefined;
-    const timer = setInterval(() => api('/api/recommendations').then(value => { if (!value.running) setState(value); }).catch(() => {}), 3000);
-    return () => clearInterval(timer);
+    return pollAfter(async live => {
+      const value = await api('/api/recommendations');
+      if (live() && !value.running) setState(value);
+    }, 3000);
   }, [state.running, state.mine]);
 
   async function ask(event) {

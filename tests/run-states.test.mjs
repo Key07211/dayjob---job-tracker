@@ -467,3 +467,26 @@ test('every refusal of resume and undo has its Chinese words', () => {
   assert.ok(said.length >= 9, said.join(' | '));
   for (const line of said) assert.ok(text.includes(`'${line}':`), line);
 });
+
+test('close drains an application still settling after cancellation before releasing SQLite', async t => {
+  const { app, add, engine, apply } = await start(t);
+  const started = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  engine.send = async ({ signal }) => {
+    signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+    started.resolve();
+    await finish.promise;
+    throw new Error('Controlled shutdown');
+  };
+  const job = add('drain');
+  await apply(job);
+  await started.promise;
+  const closing = app.close();
+  await stopped.promise;
+  try {
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.ok(app.db.isOpen, 'DB must remain available until the application has settled');
+  } finally { finish.resolve(); await closing; }
+  assert.equal(app.db.isOpen, false);
+});

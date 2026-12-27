@@ -58,6 +58,17 @@ function planClose({ bounds, room, minWidth = 0, blocked = false }) {
   return { extra: room.extra, to: { x: bounds.x + back, width: bounds.width - room.extra } };
 }
 
+// A Windows overlay frame can report two extra DIPs in getBounds() at
+// fractional DPI. Feeding those back into setBounds grows the page each turn.
+// Use the same content coordinates as the renderer for both halves.
+function roomBounds(window) {
+  return process.platform === 'win32' && window.getContentBounds ? window.getContentBounds() : window.getBounds();
+}
+function placeRoom(window, rect) {
+  if (process.platform === 'win32' && window.setContentBounds) window.setContentBounds(rect);
+  else window.setBounds(rect);
+}
+
 // One window's room. win(): the BrowserWindow or null; areaOf(bounds): its screen's work area. The window's least
 // width is asked of the window itself each time.
 //
@@ -91,10 +102,10 @@ function createAssistantRoom({ win, areaOf, tint = () => {}, moved = () => {}, t
     stop();
     const start = () => {
       if (!alive()) { stop(); return; }
-      const from = window.getBounds();
+      const from = roomBounds(window);
       const place = k => ({ x: Math.round(from.x + (to.x - from.x) * k), y: from.y, width: Math.round(from.width + (to.width - from.width) * k), height: from.height });
       // Each step is told (moved), so what stands at the window's edge moves with it in the same step.
-      const step = bounds => { window.setBounds(bounds); moved('step'); };
+      const step = bounds => { placeRoom(window, bounds); moved('step'); };
       const finish = () => { if (alive()) step(place(1)); stop(); done(); };
       move.began = true;
       moved('start');
@@ -125,7 +136,7 @@ function createAssistantRoom({ win, areaOf, tint = () => {}, moved = () => {}, t
   function open({ instant = false, color = '' } = {}) {
     const window = alive();
     if (!window) return { extra: 0, delta: 0, ms: 0 };
-    const bounds = window.getBounds();
+    const bounds = roomBounds(window);
     if (room && room.state !== 'closing') return { extra: room.extra, delta: Math.max(0, room.open.width - bounds.width), ms: 0 };
     const ms = instant ? 0 : OPEN_MS;
     if (room) {
@@ -147,7 +158,7 @@ function createAssistantRoom({ win, areaOf, tint = () => {}, moved = () => {}, t
     const window = alive();
     if (!window || !room) return { extra: 0, delta: 0, ms: 0 };
     if (room.state === 'closing') return { extra: room.extra, delta: 0, ms: 0 };
-    const bounds = window.getBounds();
+    const bounds = roomBounds(window);
     // A window that shrinks uncovers nothing: it has its own colour again at once.
     if (tinted !== null || room.state === 'opening') untint();
     if (blocked(window)) {
@@ -172,13 +183,13 @@ function createAssistantRoom({ win, areaOf, tint = () => {}, moved = () => {}, t
     restored() {
       const window = alive();
       if (!window || !owed || room || blocked(window)) return;
-      const bounds = window.getBounds();
+      const bounds = roomBounds(window);
       const give = owed;
       owed = 0;
-      if (bounds.width - give >= least(window)) window.setBounds({ ...bounds, width: bounds.width - give });
+      if (bounds.width - give >= least(window)) placeRoom(window, { ...bounds, width: bounds.width - give });
     },
     state: () => (room ? { extra: room.extra, shift: room.shift, state: room.state } : null),
   };
 }
 
-module.exports = { ROOM, OPEN_MS, CLOSE_MS, CLOSE_WAIT, TINT_KEEP, bezier, planOpen, planClose, createAssistantRoom };
+module.exports = { roomBounds, placeRoom, ROOM, OPEN_MS, CLOSE_MS, CLOSE_WAIT, TINT_KEEP, bezier, planOpen, planClose, createAssistantRoom };

@@ -123,12 +123,12 @@ export const indeed = {
       const body = JSON.stringify({ query: buildQuery(input, cursor) });
       let response;
       try {
-        response = await http.request(API, { method: 'POST', headers, body, expect: 'json' });
+        response = await http.request(API, { method: 'POST', readOnly: true, headers, body, expect: 'json' });
       } catch (error) {
         // The app API now and then answers 401 to a valid request; a second try usually works.
         if (error.status !== 401) throw error;
         await http.sleep(jitter(RETRY_DELAY));
-        try { response = await http.request(API, { method: 'POST', headers, body, expect: 'json' }); } catch (again) {
+        try { response = await http.request(API, { method: 'POST', readOnly: true, headers, body, expect: 'json' }); } catch (again) {
           if (again.status === 401) throw new ScrapeError('Indeed refused the request (HTTP 401); it usually works again on the next run.', { status: 401, blocked: true });
           throw again;
         }
@@ -154,10 +154,10 @@ export const indeed = {
     }
     return { postings: results, warnings: [] };
   },
-  async checkOpen(item, { http }) {
+  async checkOpen(item, { http, signal }) {
     let response;
     try {
-      response = await http.request(item.jobUrl, { headers: { 'user-agent': HEADERS['user-agent'] }, allowStatus: [404, 410] });
+      response = await http.request(item.jobUrl, { headers: { 'user-agent': HEADERS['user-agent'] }, signal, allowStatus: [404, 410] });
     } catch (error) {
       // Some networks get 401 for every job page, which says nothing about the job itself.
       if (error.status === 401) throw new ScrapeError('Indeed refused the job page (HTTP 401).', { status: 401, blocked: true });

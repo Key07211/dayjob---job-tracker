@@ -1,3 +1,4 @@
+import { analyzeTexts } from './text-batches.mjs';
 import { SKILL_GROUPS, SKILL_WORDS } from './skill-words.mjs';
 import { PROMPT_VERSION } from './skill-model.mjs';
 
@@ -269,16 +270,31 @@ const hashOf = text => {
 };
 const percent = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
 
-export function createSkills({ db, settings = () => ({}), now = () => new Date() }) {
+export function createSkills({ db, settings = () => ({}), now = () => new Date(),
+  threaded = process.env.DAYJOB_SKILLS_WORKER === '1' }) {
   const q = sql => db.prepare(sql);
   // Each posting's reading, by the word list it was read with and its description (in memory: worked out again
   // after a restart, which takes about a second).
   const readings = new Map();
+  const capacity = 12000;
+  function remember(id, record) {
+    if (!readings.has(id) && readings.size >= capacity) readings.delete(readings.keys().next().value);
+    readings.set(id, record);
+  }
+  const changes = q('SELECT total_changes() AS n');
+  const version = q('PRAGMA data_version');
+  const revision = () => changes.get().n + ':' + version.get().data_version;
+  let missingStamp, missingWords;
   let built = { key: '', entries: [], matcher: null };
 
   function words() {
     const saved = settings().skills || {};
-    const missing = q('SELECT missing_keywords FROM scores').all().map(row => { try { return JSON.parse(row.missing_keywords); } catch { return []; } });
+    const stamp = revision();
+    if (stamp !== missingStamp) {
+      missingWords = q('SELECT missing_keywords FROM scores').all().map(row => { try { return JSON.parse(row.missing_keywords); } catch { return []; } });
+      missingStamp = stamp;
+    }
+    const missing = missingWords;
     const key = hashOf(JSON.stringify([saved.added || [], saved.merged || [], missing]));
     if (built.key !== key) {
       const entries = wordList(saved, missing);
@@ -295,7 +311,7 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     const kept = readings.get(id);
     if (kept && kept.version === list.version && kept.hash === hash) return kept.reading;
     const reading = extract(text, list.matcher);
-    readings.set(id, { version: list.version, hash, reading });
+    remember(id, { version: list.version, hash, reading });
     return reading;
   }
 
@@ -415,18 +431,59 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     minScore: SKILL_SCORES.includes(Number(filters.minScore)) ? Number(filters.minScore) : 0,
   });
 
+  function groupsFor(resumes) {
+    // Each resume with how many postings it is matched to; the page opens on the one with the most (Dayjob has
+    // no resume marked as the one in use: each posting is matched to the resume that fits it best).
+    const known = q(`SELECT r.id, r.name, COALESCE(counts.n, 0) AS postings
+      FROM resumes r LEFT JOIN (SELECT resume_id, COUNT(*) AS n FROM postings
+        WHERE duplicate_of IS NULL AND resume_id IS NOT NULL GROUP BY resume_id) counts ON counts.resume_id = r.id
+      ORDER BY r.uploaded_at DESC, r.rowid DESC`).all();
+    const first = [...known].sort((a, b) => b.postings - a.postings)[0];
+    const asked = [...new Set(resumes.length ? resumes : [first?.postings ? first.id : 'all'])].slice(0, 2)
+      .map(id => (id === 'all' || known.some(item => item.id === id) ? id : null)).filter(Boolean);
+    return { known, asked: asked.length ? asked : ['all'] };
+  }
+
+  // Build the same cache that synchronous reads use. Each final read checks
+  // the text hash and dictionary again, even if a write raced the worker.
+  let tail = Promise.resolve();
+  let warm = null;
+  function prepare({ resumes = [], source, ...filters } = {}, signal) {
+    if (!threaded) return Promise.resolve(0);
+    const next = tail.then(async () => {
+      signal?.throwIfAborted();
+      const stamp = revision();
+      const key = JSON.stringify([stamp, resumes, source, filters]);
+      if (key === warm) return 0;
+      const list = words();
+      if (sourceOf(source, list) === 'model') return 0;
+      const missing = [];
+      for (const resume of groupsFor(resumes).asked) {
+        for (const row of postingsOf({ resume, ...clean(filters) }).counted) {
+          const kept = readings.get(row.id);
+          if (kept?.version !== list.version || kept.hash !== hashOf(row.description)) missing.push(row);
+        }
+      }
+      if (missing.length < 100) return 0;
+      const result = await analyzeTexts(list.entries, missing, signal);
+      signal?.throwIfAborted();
+      if (revision() !== stamp) return 0;
+      for (const [i, row] of missing.entries()) {
+        remember(row.id, { version: list.version, hash: hashOf(row.description), reading: result[i] });
+      }
+      if (!filters.days) warm = key;
+      return missing.length;
+    });
+    tail = next.catch(() => {});
+    return next;
+  }
+
   // GET /api/skills. resumes: up to two ids or 'all' (the page's compare asks for two).
   function report({ resumes = [], source: wanted, ...filters } = {}) {
     const list = words();
     const source = sourceOf(wanted, list);
     const model = source === 'model' ? modelReadings(list) : null;
-    // Each resume with how many postings it is matched to; the page opens on the one with the most (Dayjob has
-    // no resume marked as the one in use: each posting is matched to the resume that fits it best).
-    const known = q(`SELECT r.id, r.name, (SELECT COUNT(*) FROM postings p WHERE p.resume_id = r.id AND p.duplicate_of IS NULL) AS postings
-      FROM resumes r ORDER BY r.uploaded_at DESC, r.rowid DESC`).all();
-    const first = [...known].sort((a, b) => b.postings - a.postings)[0];
-    const asked = [...new Set(resumes.length ? resumes : [first?.postings ? first.id : 'all'])].slice(0, 2)
-      .map(id => (id === 'all' || known.some(item => item.id === id) ? id : null)).filter(Boolean);
+    const { known, asked } = groupsFor(resumes);
     const options = clean(filters);
     const saved = list.saved;
     return {
@@ -490,5 +547,5 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
       ...(first.modelRead ? { modelRead: first.modelRead } : {}) };
   }
 
-  return { report, postings, top, unread, forget: () => readings.clear() };
+  return { prepare, report, postings, top, unread, forget: () => { readings.clear(); warm = null; } };
 }

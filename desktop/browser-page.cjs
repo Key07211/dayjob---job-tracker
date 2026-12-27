@@ -2282,7 +2282,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     job() {
       const seen = this.extract();
       const gate = Boolean([...document.querySelectorAll('input[type="password"]')].some(shown));
-      return { ...seen, gate };
+      const challenge = [...document.querySelectorAll('iframe[src*="captcha" i], iframe[src*="challenges.cloudflare.com" i], input[autocomplete="one-time-code"]')].some(shown);
+      return { ...seen, gate, ...(challenge ? { challenge: true } : {}) };
     },
 
     // What a Handshake job page shows, for handshake.cjs to take the job out of: the page's text, the links that

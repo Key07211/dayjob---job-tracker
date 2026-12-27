@@ -336,10 +336,12 @@ test('K7: 1500 descriptions of 5 KB: cold within 3 s, warm within 300 ms', () =>
 });
 
 test('no model and no network: the feature reads only the database', async () => {
-  const source = ['../server/jobs/skills.mjs', '../server/jobs/skill-words.mjs'].map(file => fs.readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n')).join('\n');
+  const source = ['../server/jobs/skills.mjs', '../server/jobs/skill-words.mjs',
+    '../server/jobs/text-batches.mjs', '../server/jobs/skill-worker.mjs'].map(file => fs.readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n')).join('\n');
   const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map(match => match[1]);
-  assert.deepEqual(imports, ['./skill-words.mjs', './skill-model.mjs'], 'nothing but the word list and the model reader are imported');
-  const code = fs.readFileSync(new URL('../server/jobs/skills.mjs', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  assert.deepEqual(imports, ['./text-batches.mjs', './skill-words.mjs', './skill-model.mjs',
+    'node:worker_threads', 'node:events', 'node:worker_threads', './skills.mjs'], 'only local skill logic and worker transport');
+  const code = source.replace(/^\s*\/\/.*$/gm, '');
   assert.ok(!/\bfetch\s*\(|\bimport\s*\(|scorer|provider|https?:/i.test(code), 'no call out');
   const calls = [];
   const original = globalThis.fetch;

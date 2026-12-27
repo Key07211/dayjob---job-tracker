@@ -1,3 +1,4 @@
+import { RemoteImage } from './RemoteImage.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { Bookmark, Building2, CalendarClock, CircleCheck, ExternalLink, EyeOff, FileUser, Globe, MapPin, RotateCcw, Sparkles, Wallet } from 'lucide-react';
 import { api } from '../api.js';
@@ -191,16 +192,19 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
       setJustApplied(false);
       setSlow(false);
     };
-    api(`/api/postings/${encodeURIComponent(id)}`).then(value => arrive(value), failure => arrive(null, failure.message));
-    return () => { cancelled = true; clearTimeout(waiting); };
+    const controller = new AbortController();
+    api(`/api/postings/${encodeURIComponent(id)}`, { signal: controller.signal }).then(value => arrive(value), failure => arrive(null, failure.message));
+    return () => { cancelled = true; controller.abort(); clearTimeout(waiting); };
   }, [id]);
-  // The list's right-click menu changed this job: load it again in place. Or it asked for 我已投递: open the form.
+  // Only refresh an already displayed card. An id change owns the initial read.
   useEffect(() => {
-    if (!version) return undefined;
-    let cancelled = false;
-    api(`/api/postings/${encodeURIComponent(id)}`).then(value => { if (!cancelled) { setPosting(value); setLetter(value.coverLetter || null); } }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [version]);
+    if (!version || loaded !== id) return undefined;
+    const controller = new AbortController();
+    api(`/api/postings/${encodeURIComponent(id)}`, { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted && shown.current === id) { setPosting(value); setLetter(value.coverLetter || null); }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [version, id]);
   useEffect(() => {
     if (applyAsk?.id !== id) return;
     if (loaded === id) setApplying(true); else wanted.current = id;
@@ -234,17 +238,24 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
     done?.();
     onChanged(updated, { removed: status === 'dismissed' || (mode === 'saved' && status !== 'saved'), restored: posting.status === 'dismissed' && status === 'new' });
     // Saving is the request to score in that mode; the server has queued it, and this waits for it.
-    if (status === 'saved' && scoreMode === 'saved' && hasResume && !updated.score && own()) await score(false);
+    if (updated.savedScore && own()) {
+      setBusy('score');
+      const scored = await api(`/api/postings/${encodeURIComponent(id)}?savedScore=${updated.savedScore}`);
+      if (own()) setPosting(scored);
+      onChanged(scored);
+    }
   });
-  const apply = input => act('apply', async () => {
-    await api(`/api/postings/${encodeURIComponent(id)}/apply`, { method: 'POST', body: input });
+  const apply = input => act('apply', async own => {
+    const application = await api(`/api/postings/${encodeURIComponent(id)}/apply`, { method: 'POST', body: input });
     emit('apply', { postingId: id });
     keyBump('applications');
-    const updated = await api(`/api/postings/${encodeURIComponent(id)}`);
-    setPosting(updated);
-    setApplying(false);
-    setJustApplied(true);
-    onChanged(updated, { removed: true, applied: true });
+    const updated = { ...posting, status: 'applied', application };
+    if (own()) {
+      setPosting(updated);
+      setApplying(false);
+      setJustApplied(true);
+    }
+    onChanged(updated, { removed: true, applied: true, keepSelection: !own() });
   });
   // Saving: the bookmark fills at once and, once it is saved, a note flies into the Saved key. Unsaving drains it.
   const save = event => {
@@ -270,7 +281,7 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
     <article className={`posting-detail${swapped.current ? ' swap' : ''}${stale && slow ? ' waiting' : ''}`} key={posting.id} ref={card} inert={stale} aria-busy={stale || undefined}>
       <header>
         <div className="detail-title">
-          <div className="logo large">{posting.companyLogo ? <img src={posting.companyLogo} alt="" referrerPolicy="no-referrer" /> : <span>{(posting.company || posting.title).slice(0, 1).toUpperCase()}</span>}</div>
+          <div className="logo large">{posting.companyLogo ? <RemoteImage src={posting.companyLogo} priority fallback={<span>{(posting.company || posting.title).slice(0, 1).toUpperCase()}</span>} /> : <span>{(posting.company || posting.title).slice(0, 1).toUpperCase()}</span>}</div>
           <div className="detail-title-text">
             <h2>{posting.title}</h2>
             <p className="detail-company">

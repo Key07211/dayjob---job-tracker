@@ -367,18 +367,19 @@ function PicksCard({ picks, openItem }) {
   );
 }
 
-export function HomeView({ dataVersion, setView, openItem }) {
+export function HomeView({ dataVersion, setView, openItem, goalsVersion = dataVersion, skillsVersion = dataVersion }) {
   const { t } = useI18n();
   const [report, setReport] = useState(null);
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  const [targetVersion, setTargetVersion] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     api('/api/dashboard').then(value => { if (!cancelled) { setReport(value); setError(''); } })
       .catch(failure => { if (!cancelled) setError(failure.message); });
     return () => { cancelled = true; };
-  }, [dataVersion, reloadKey]);
+  }, [dataVersion, reloadKey, targetVersion]);
 
   return (
     <section className="home">
@@ -394,9 +395,9 @@ export function HomeView({ dataVersion, setView, openItem }) {
       {!report ? (error ? null : <div className="list-empty"><BeatLoader /></div>) : (
         <>
           <Kpis kpis={report.kpis} setView={setView} />
-          <GoalsPanel version={dataVersion + reloadKey} />
+          <GoalsPanel version={goalsVersion + reloadKey} onSaved={() => setTargetVersion(v => v + 1)} />
           <div className="home-grid">
-            <SkillsCard version={dataVersion + reloadKey} onOpen={() => setView('skills')} />
+            <SkillsCard version={skillsVersion + reloadKey} onOpen={() => setView('skills')} />
             <TrendChart weeks={report.weeks} />
             <FunnelCard funnel={report.funnel} statuses={report.statuses} />
             <Heatmap days={report.days} />

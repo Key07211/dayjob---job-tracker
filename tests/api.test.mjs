@@ -251,7 +251,10 @@ test('saving a job scores it only when the user chose to score saved jobs', asyn
     assert.equal(mode.body.ai.scoreMode, 'saved');
     assert.equal((await call('/api/scoring/status')).body.mode, 'saved');
     const second = await add('Data Scientist');
-    await call(`/api/postings/${second.body.id}`, { method: 'PATCH', body: { status: 'saved' } });
+    const savedJob = await call(`/api/postings/${second.body.id}`, { method: 'PATCH', body: { status: 'saved' } });
+    assert.ok(savedJob.body.savedScore);
+    const afterSave = await call(`/api/postings/${second.body.id}?savedScore=${savedJob.body.savedScore}`);
+    assert.equal(afterSave.body.score.score, 70);
     await call('/api/postings', { method: 'POST', body: { title: 'ML Engineer', company: 'Acme', jobUrl: 'https://acme.example/jobs/ml', status: 'saved' } });
     await settle();
     assert.deepEqual(scored, ['Data Scientist', 'ML Engineer'], 'saving, in the app or from the browser, scores the job');

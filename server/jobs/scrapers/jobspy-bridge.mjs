@@ -107,7 +107,7 @@ export function createJobspyBridge({ command = 'python', builtIn = false, spawn 
           child = spawn(command, bridgeArgs(site, input), { windowsHide: true, shell: false, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
         } catch (error) { reject(new ScrapeError(missing(error.message))); return; }
         const timer = setTimeout(() => child.kill(), timeoutMs);
-        const stop = () => { child.kill(); reject(signal.reason); };
+        const stop = () => { child.kill(); };
         signal?.addEventListener('abort', stop, { once: true });
         child.on('close', () => signal?.removeEventListener('abort', stop));
         child.stdout.on('data', chunk => { stdout += chunk; if (stdout.length > 50 * 1024 * 1024) child.kill(); });
@@ -115,6 +115,7 @@ export function createJobspyBridge({ command = 'python', builtIn = false, spawn 
         child.on('error', error => { clearTimeout(timer); reject(new ScrapeError(missing(error.message))); });
         child.on('close', code => {
           clearTimeout(timer);
+          if (signal?.aborted) { reject(signal.reason); return; }
           const postings = [];
           for (const line of stdout.split(/\r?\n/)) {
             if (!line.trim()) continue;

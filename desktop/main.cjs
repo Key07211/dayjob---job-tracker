@@ -12,7 +12,7 @@ const { createVault, readPasswordCsv, VaultError } = require('./vault.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { freeInstallFolder } = require('./install-lock.cjs');
 const nowPlaying = require('./now-playing.cjs');
-const { createAssistantRoom } = require('./assistant-room.cjs');
+const { createAssistantRoom, roomBounds, placeRoom } = require('./assistant-room.cjs');
 const { launchSignIn } = require('./claude-login.cjs');
 
 app.setName('Dayjob');
@@ -27,7 +27,7 @@ const smoke = Boolean(smokeOutput);
 // The smoke in parts (scripts/verify-windows-build.ps1): --smoke-part <name> runs one part alone, in the profile
 // beside its own report; without it every part runs in one process, in this order. The families are the built-in
 // browser's (smokeBrowser); app is the rest: language, frame, guide, update, music, JobSpy and closing the window.
-const SMOKE_FAMILIES = ['forms', 'accounts', 'lists', 'assistant', 'schedules', 'groups', 'records'];
+const { SMOKE_FAMILIES, SMOKE_REQUIRED } = smoke || process.argv.includes('--smoke-part') ? require('./smoke/manifest.cjs') : {};
 const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
 if (smokePartArg >= 0 && !['app', ...SMOKE_FAMILIES].includes(smokePart)) {
@@ -68,7 +68,9 @@ const logApp = message => writeLog('app.log', message);
 const QUIT_WAIT_MS = 5000;
 // The smoke run: where the page it finds kept from "the last run" is served.
 const KEPT_PORT = 45871;
-let service;
+let service; // Direct access below is reserved for the isolated smoke fixtures.
+let backend;
+let shellTraffic;
 let window;
 const MIN_WIDTH = 960;
 // The smoke run may stand in a wider screen for the room (roomScreen), for a window wide enough for the browser at the
@@ -166,7 +168,7 @@ function setupIpc() {
   // as a letter of its own is opened.
   ipcMain.handle('dayjob:open-cover-letter', async (event, id) => {
     verifiedSender(event);
-    const file = service.letters.filePath(String(id || ''));
+    const file = await backend.letterPath(String(id || ''));
     if (!file) throw new Error('This letter\'s file is no longer in the cover letter folder.');
     const error = await shell.openPath(file);
     if (error) throw new Error(error);
@@ -192,11 +194,11 @@ function setupIpc() {
   // Dayjob found (the page sends nothing). Then Dayjob asks Claude Code every few seconds, with no model, whether the
   // sign-in is back. In the smoke nothing opens: the plan is recorded instead.
   handle('dayjob:claude-sign-in', async () => {
-    const plan = await service.claudeSignIn.plan();
+    const plan = await backend.signInPlan();
     if (!plan) throw new Error('Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
     const result = smoke ? (smokeStates.signIns.push(plan), { launched: true, copy: [plan.command, ...plan.args].join(' ') })
       : await launchSignIn(plan, { file: path.join(dataDir, 'claude-sign-in.cmd') });
-    service.claudeSignIn.watch();
+    await backend.watchSignIn();
     return { ...result, typeLogin: plan.typeLogin };
   });
   handle('dayjob:title-bar', colors => paintTitleBar(colors));
@@ -282,7 +284,7 @@ function buildTray() {
   tray.setToolTip(copy.tooltip);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: copy.open, click: showWindow },
-    { label: copy.run, click: () => service?.scheduler.runNow().catch(console.error) },
+    { label: copy.run, click: () => backend?.runNow().catch(console.error) },
     { label: copy.data, click: () => shell.openPath(dataDir) },
     { type: 'separator' },
     { label: copy.quit, click: () => app.quit() },
@@ -372,7 +374,7 @@ async function createWindow() {
   window.on('close', event => {
     if (quitting) return;
     event.preventDefault();
-    if (!shutdownStarted && tray && service.repo.getSettings().desktop.closeToTray) window.hide();
+    if (!shutdownStarted && tray && backend.preferences().desktop.closeToTray) window.hide();
     else app.quit();
   });
 
@@ -387,16 +389,14 @@ async function createWindow() {
       { url: 'https://kept.invalid/two', title: 'Kept two' }, { url: 'file:///etc/hosts', title: 'Not a page' }, { url: `${origin}/`, title: 'Dayjob itself' }] }));
   }
   browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke,
-    getProfile: () => service.repo.getSettings().applicant, vault,
-    resumes: { pick: input => service.repo.pickResumeFile(input), file: id => service.repo.getResumeFile(id) },
-    transcripts: { pick: input => service.transcripts.pick(input), file: id => service.transcripts.file(id) },
-    track: { applied: input => service.trackApplied(input), posting: url => service.postingAt(url) },
+    getProfile: backend.profile, vault, onView: backend.publish,
+    resumes: backend.resumes, transcripts: backend.transcripts, track: backend.track,
     // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
     recordsDir,
     // 申请页面记录: what application pages are made of (form-records/<date>_<site>_<id>/record.json), with the names
     // of the files Dayjob keeps, which a record never holds.
     formRecordsDir: path.join(dataDir, 'form-records'),
-    storedFiles: () => [...service.repo.listResumes().map(item => item.name), ...service.transcripts.list().map(item => item.name),
+    storedFiles: () => [...backend.fileNames(),
       ...(() => { try { return fs.readdirSync(path.join(dataDir, 'cover-letters')); } catch { return []; } })()],
     // The check waits for a page that is still sending a form for a few seconds, not for a minute.
     // And a stand-in for Handshake, whose job pages are read in a way of their own.
@@ -410,6 +410,7 @@ async function createWindow() {
   const closeVault = () => {
     if (!vault.locked() && vault.list().lock) { vault.close(); browser.refreshLogin(); if (!window.isDestroyed()) window.webContents.send('dayjob:vault-changed'); }
   };
+  backend.publish?.();
   powerMonitor.on('lock-screen', closeVault);
   powerMonitor.on('suspend', closeVault);
 
@@ -2458,7 +2459,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // job's name, and goes again with the letter.
     const lettered = service.repo.listPostings({ status: 'all' }).items[0];
     const keptLetter = (await service.letters.save({ posting: lettered, text: `Dear Smoke Co team,\n\n${'I build dashboards and forecasts from messy data. '.repeat(5)}\n\nSincerely,\nSmoke Tester` })).letter;
-    const letterFile = service.letters.filePath(keptLetter.id);
+    const letterFile = await backend.letterPath(keptLetter.id);
     steps.letterSaved = Boolean(letterFile) && path.dirname(letterFile) === path.join(dataDir, 'cover-letters') && letterFile.endsWith('.pdf')
       && fs.readFileSync(letterFile).subarray(0, 5).toString() === '%PDF-' && fs.statSync(letterFile).size > 1000
       && service.letters.remove(keptLetter.id) && !fs.existsSync(letterFile);
@@ -4300,17 +4301,17 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // at the screen's right edge the window moves left to make the room and moves back after. In a window as wide as
     // the screen nothing moves: the chat opens inside it and the page gives way. The window is made small first, so
     // that there is room for the chat on whatever screen this runs on.
-    const roomArea = screen.getDisplayMatching(window.getBounds()).workArea;
-    const roomBefore = window.getBounds();
+    const roomArea = screen.getDisplayMatching(roomBounds(window)).workArea;
+    const roomBefore = roomBounds(window);
     const roomHeight = Math.min(roomBefore.height, roomArea.height);
     const roomLook = () => window.webContents.executeJavaScript(`(() => {
       const across = name => { const node = document.querySelector(name); return node && getComputedStyle(node).display !== 'none' ? Math.round(node.getBoundingClientRect().width) : 0; };
       const slot = document.querySelector('.assistant-slot');
       return { inner: innerWidth, page: across('.main-view'), slot: slot ? Math.round(slot.getBoundingClientRect().width) : -1, how: slot ? slot.className : '', chat: across('.assistant-pane') };
     })()`);
-    const roomSeen = test => until(async () => test(await roomLook(), window.getBounds()), 5000);
+    const roomSeen = test => until(async () => test(await roomLook(), roomBounds(window)), 5000);
     const roomPut = async bounds => {
-      window.setBounds({ y: roomArea.y, height: roomHeight, ...bounds });
+      placeRoom(window, { y: roomArea.y, height: roomHeight, ...bounds });
       await roomSeen((now, at) => now.slot === -1 && at.width === bounds.width && at.x === bounds.x);
       await new Promise(resolve => setTimeout(resolve, 300));
       return roomLook();
@@ -4323,20 +4324,20 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       && assistantRoom.state()?.state === 'open';
     await wideForm(1);
     const roomGaveBack = await roomSeen((now, at) => now.slot === -1 && now.inner === roomSmall.inner && now.page === roomSmall.page && at.width === SMALL && at.x === roomArea.x) && assistantRoom.state() === null;
-    steps.roomGrows = roomGrew && roomGaveBack || JSON.stringify({ roomGrew, roomGaveBack, roomSmall, now: await roomLook(), at: window.getBounds(), area: roomArea, room: assistantRoom.state() });
+    steps.roomGrows = roomGrew && roomGaveBack || JSON.stringify({ roomGrew, roomGaveBack, roomSmall, now: await roomLook(), at: roomBounds(window), area: roomArea, room: assistantRoom.state() });
     const roomEdge = roomArea.x + roomArea.width - SMALL;
     const roomAtEdge = await roomPut({ x: roomEdge, width: SMALL });
     await wideForm(1);
     const roomMoved = await roomSeen((now, at) => / on grow/.test(now.how) && now.page === roomAtEdge.page && at.width === SMALL + ROOM && at.x === roomEdge - ROOM);
     await wideForm(1);
     const roomMovedBack = await roomSeen((now, at) => now.slot === -1 && now.page === roomAtEdge.page && at.width === SMALL && at.x === roomEdge);
-    steps.roomShifts = roomMoved && roomMovedBack || JSON.stringify({ roomMoved, roomMovedBack, roomAtEdge, now: await roomLook(), at: window.getBounds(), area: roomArea, room: assistantRoom.state() });
+    steps.roomShifts = roomMoved && roomMovedBack || JSON.stringify({ roomMoved, roomMovedBack, roomAtEdge, now: await roomLook(), at: roomBounds(window), area: roomArea, room: assistantRoom.state() });
     const roomFull = await roomPut({ x: roomArea.x, width: roomArea.width });
     await wideForm(1);
     const roomOpenedInside = await roomSeen((now, at) => / on inside/.test(now.how) && now.inner === roomFull.inner && now.page === roomFull.page - ROOM && now.chat === 360 && at.width === roomArea.width) && assistantRoom.state() === null;
     await wideForm(1);
     const roomClosedInside = await roomSeen((now, at) => now.slot === -1 && now.page === roomFull.page && at.width === roomArea.width);
-    steps.roomInside = roomOpenedInside && roomClosedInside || JSON.stringify({ roomOpenedInside, roomClosedInside, roomFull, now: await roomLook(), at: window.getBounds(), area: roomArea, room: assistantRoom.state() });
+    steps.roomInside = roomOpenedInside && roomClosedInside || JSON.stringify({ roomOpenedInside, roomClosedInside, roomFull, now: await roomLook(), at: roomBounds(window), area: roomArea, room: assistantRoom.state() });
     // 助手开关时网页不变形: what the browser's page is told while the chat opens and closes, as the native view hears
     // it (browser.traced). With the window grown for the chat, the page keeps its size and zoom (a tab at work unseen
     // too), and a browser at the side moves with the window's edge, one way only and in step with it; with the chat
@@ -4467,8 +4468,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const steadyFrames = await steadyRun('(() => { cancelAnimationFrame(window.__steadyFrame); return window.__steadyWidths; })()');
     steps.roomPageFrames = steadyFrames.length > 20 && new Set(steadyFrames).size === 1 || JSON.stringify([...new Set(steadyFrames)]);
     window.setMinimumSize(MIN_WIDTH, 640);
-    window.setBounds(roomBefore);
-    await roomSeen((now, at) => at.width === roomBefore.width || at.width === window.getBounds().width);
+    placeRoom(window, roomBefore);
+    await roomSeen((now, at) => at.width === roomBefore.width || at.width === roomBounds(window).width);
     await new Promise(resolve => setTimeout(resolve, 300));
     // 停止 and 追加消息 in the window: the stop button is hit by a real click in every way the chat is laid out, ends the
     // reply within a second or two whatever it does, and the next message goes through; a message written while the
@@ -4546,7 +4547,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     await wideForm(1);
     await roomSeen(now => now.slot === -1 && now.inner === stopRoom.inner);
     window.setMinimumSize(MIN_WIDTH, 640);
-    window.setBounds(roomBefore);
+    placeRoom(window, roomBefore);
     await new Promise(resolve => setTimeout(resolve, 300));
     // With the browser put at the side (切出) and the chat open as well.
     await wideKey('browser');
@@ -4880,7 +4881,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const ui = code => window.webContents.executeJavaScript(code);
       const dir = path.join(dataDir, 'smoke-claude');
       fs.mkdirSync(dir, { recursive: true });
-      const standIn = path.join(dir, 'claude-stand-in.js');
+      const standIn = path.join(dir, 'claude-stand-in.cjs');
       fs.writeFileSync(standIn, SMOKE_CLAUDE);
       const command = path.join(dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
       fs.writeFileSync(command, process.platform === 'win32' ? `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" "${standIn}" %*\r\n`
@@ -6164,72 +6165,6 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
 
 // The steps each family of the browser smoke must find true (see smokeBrowser). A step is required by one family
 // only, and tests/smoke-parts.test.mjs checks that none is lost.
-const SMOKE_REQUIRED = {
-  forms: [
-    'tabsBack', 'tabWoke', 'tabsKept', 'tabsClosed', 'refusesDayjob', 'opened', 'jobPosting', 'typed', 'redrawn',
-    'selected', 'askedFirst', 'submitted', 'screenshot', 'autofilled', 'autofillRepeat', 'autoSubmitted',
-    'autoRecorded', 'autoRecordedShown', 'recordPdfs', 'userRecorded', 'recordByHand', 'askedWhichJob',
-    'namedRecorded', 'dialogRecorded', 'handshakeWayOut', 'autoTrackSwitch', 'choiceUnderLabel', 'choiceBesideLabel', 'choiceCovered',
-    'choiceCheckbox', 'choiceRead', 'plainFieldTyped', 'codeRefused', 'markedRead', 'markedFilled',
-    'markedBehindDialog', 'widgetsRead', 'listSearched', 'pointerShown', 'closestRow', 'clickBrought', 'plainList',
-    'noSuchRow', 'typeahead', 'drawnChoices', 'hovered', 'clickedWords', 'pointNeedsShot', 'clickedPoint',
-    'pointAsksFirst', 'pointDeclined', 'labelsOnce', 'scrolledClick', 'pointerLeaves', 'autoAllowed',
-    'resumeUploaded', 'resumeOnce', 'letterAttached', 'letterSaved', 'assistantOnly', 'fileDialogHeld',
-    'resumeNamedInPieces', 'filledAfterUpload', 'letterNamedInPieces', 'transcriptsKept', 'resumeUnderLine',
-    'transcriptUploaded', 'trapLeftEmpty', 'shadowOptions', 'shadowSelect', 'shadowKeyboard', 'shadowClick',
-    'shadowResume', 'shadowAutofill', 'shadowPrefillOnly', 'shadowMulti', 'shadowKeysStop', 'uploadByChooser',
-    'transcriptByChooser', 'letterByChooser', 'uploadByDrop', 'uploadByHand', 'letterByHand', 'uploadByMenu', 'letterByMenu', 'autofillByMenu', 'uploadMenuOpen',
-    'uploadMenuByField', 'uploadMenuTwoFields', 'uploadMenuByHand', 'uploadMenuKeeps', 'uploadMenuConfirm', 'uploadMenuBlind',
-    'uploadCopiesCleared',
-    'transcriptsGone', 'formRecordsKept', 'formRecordsPrivate', 'formRecordsSameList', 'formRecordsLabels', 'formRecordsGoogle', 'formRecordsOff', 'formRecordWorkday',
-  ],
-  accounts: [
-    'vaultEncrypted', 'vaultFilled', 'vaultHidden', 'vaultSubmitted', 'vaultOffered', 'vaultNoSecrets', 'vaultKept',
-    'vaultClosed', 'vaultClosedFills', 'vaultOpened', 'vaultImported', 'autoLoggedIn', 'autoNoted', 'autoGuarded',
-    'autoRetried', 'autoTwoStep', 'vaultCleared', 'assistantSignedIn', 'assistantNoRetry', 'signupNeedsName',
-    'signupAsks', 'signupDeclined', 'signupSet', 'signupAgain', 'signupSent', 'signupOnlyNew', 'sharedRefused',
-    'linkPressedTwice', 'sharedSignup', 'sharedSignedIn', 'sharedOther', 'forgotNotSent', 'resetNotTried',
-    'resetAsks', 'resetAsked', 'resetElsewhere', 'resetOpened', 'resetSet', 'resetKept', 'resetSignedIn',
-    'resetNotLogin', 'resetOnlyAssistant', 'mailLinkNotAsked', 'mailLinkCodeBox', 'mailLinkAfterSignUp', 'mailLinkAsks', 'mailLinkElsewhere', 'mailLinkTracked',
-    'mailLinkOpened', 'mailLinkHidden', 'mailLinkReplaced', 'mailLinkShortPath', 'mailLinkWordsKept', 'mailLinkOnlyAssistant', 'googleSameTab', 'googlePopup', 'googleDeclined', 'googleSignIn',
-    'googleNoForm', 'googleFrame', 'googleFrameZoomed', 'googleFrameStop', 'googlePassword', 'googleNotGoogle',
-    'codeAsks', 'codeTyped', 'codeRow', 'codeOnlyMail',
-    'codeRowDeep', 'codeRowKeys', 'codeRowNotTaken', 'codeRowSecret', 'codeNotRow', 'codeRowWentOn', 'codeRowCapitals', 'codeNotSecret',
-    'codeNotRowTable', 'codeNotCodeBox', 'codeOneByMail', 'codeNotOtherCode', 'codeHintNotFirst', 'codeHintByMail',
-    'tabBlankThenGoes', 'tabPostArrives', 'tabDirectAsBefore', 'tabTakenInSafe', 'tabEmptySaid', 'tabWrittenRead',
-  ],
-  lists: [
-    'fieldKinds', 'optionsRead', 'optionsKept', 'typedIntoList', 'typedSuggests', 'workdayRead', 'workdayTrap',
-    'workdayLists', 'workdayFading', 'workdayPrompt', 'workdayFurther', 'workdayNoRow', 'workdayLeft',
-    'workdayOptions', 'boxedRead', 'boxedPicked', 'boxedLong', 'boxedSearched', 'boxedRanked', 'boxedMiss',
-    'boxedNotFound', 'boxedMulti', 'boxedOptions', 'boxedAnswers', 'boxedAnswersChecked', 'boxedTyped', 'boxedWeak',
-    'boxedFallback', 'boxedAsks', 'boxedConfirm', 'boxedAutofill', 'boxedAutofillRepeat', 'coverCookie', 'coverChat',
-    'coverNotice', 'coverFormKept', 'coverListClosed', 'coverListCleared', 'coverScroll',
-    'hangBodyRead', 'hangImageRead', 'hangNeverRead', 'hangSlowSend', 'hangSlowHandSend', 'hangSlowLink', 'hangBusyStuck', 'hangLateRefused', 'hangClosedFrees',
-  ],
-  assistant: [
-    'assistantAsked', 'assistantDeclined', 'takeover', 'sendWaitedFor', 'sendStillSending', 'sendWaitsOnHuman',
-    'runsOwnTabs', 'runsWorkUnseen', 'runsAskTogether', 'runsAnswered', 'runsEnd', 'jobsRead', 'jobsUnread',
-    'jobsTabGone', 'handshakeRead', 'handshakeListLeft', 'handshakeHardFold', 'handshakeGate', 'handshakeHere',
-    'billWritten', 'runWindowBack', 'runWindowNone', 'planFilled', 'planCheck', 'planLongList', 'planPicture', 'pageAtLaunch', 'pageDocks',
-    'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows',
-    'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady',
-    'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
-    'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runLive404NotGone', 'runResume', 'runResumeAll',
-    'runStatesShown', 'runStatesStill',
-  ],
-  schedules: ['signInBatchStops', 'signInShows', 'signInOneNotice', 'signInStatusLine', 'signInLaterKept', 'signInLaunched', 'signInBackScores', 'schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
-    'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
-    'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced', 'batchFullFactsHeld', 'batchFullResets', 'batchFullOpens', 'batchAccessShown',
-    'batchResetOnce', 'batchLimitedNoReset', 'batchFullHumanHeld', 'batchFullMailOff', 'batchLimitedMailOff',
-    'skillsCard', 'skillsShares', 'skillsFold', 'skillsResume', 'skillsPostings', 'skillsAllStates', 'skillsTable', 'skillsEnglish', 'skillsStill',
-    'skillsModelOff', 'skillsModelAsk', 'skillsModelStop', 'skillsModelRun', 'skillsModelNew'],
-  groups: ['convGroups', 'convSentCloses', 'convTakenOver', 'convUserTabStays', 'convRestart', 'convFind',
-    'batchRecordsSwitchOff', 'runRecordsOwnPosting', 'batchToCheckListed', 'batchToCheckConfirmed', 'batchToCheckRemoved', 'runStayNotRecorded', 'runTabLaterSend', 'runTabHandFinish',
-    'groupMade', 'groupSleepsAtEnd', 'groupOnPage', 'groupSurvivesRestart', 'groupWakes', 'groupKeepsPosting', 'groupResumeReads', 'groupSentShownCloses', 'groupClosed', 'groupSleepFree', 'fiftyTabs',
-    'batchWaitsForRoom', 'batchStartsWhenRoom', 'batchEndsOnRoom', 'groupExpires'],
-  records: ['recordsReplayRead', 'recordsReplayUpload', 'recordsReplayOver', 'recordsGate', 'recordsGateWidgets', 'recordsGatePrivate'],
-};
 
 // The installed app finds a "9.9.9" release on a local feed (the installer
 // that was just built, under a newer version number), shows the round
@@ -6896,13 +6831,10 @@ function applyLoginItem(settings) {
 
 async function boot() {
   await app.whenReady();
-  const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
-  service = await createApp({ dataDir, distDir: path.join(app.getAppPath(), 'dist'), notify: desktopNotification,
-    allowedOrigins: [], startScheduler: !smoke, ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk } : {}), onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
-    // 求职信: a letter saved to the cover letter folder is laid out as a PDF here.
-    letterPdf,
-    // The Python with JobSpy that the installed app carries beside app.asar (scripts/build-jobspy.mjs).
-    jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined,
+  const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
+    jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
+  const desktop = { notify: desktopNotification, letterPdf,
+    onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
     browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
       nameGroup: (key, options) => browser?.nameGroup(key, options),
@@ -6919,12 +6851,33 @@ async function boot() {
       // The browser's size and the factor its pages are shown at, for the feedback file.
       view: () => browser?.view() || null },
     // 定时投递: while a batch runs, Windows is asked not to suspend Dayjob; the returned function lets go of that.
-    keepAwake: () => { const id = powerSaveBlocker.start('prevent-app-suspension'); return () => { if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id); }; } });
-  applyLoginItem(service.repo.getSettings());
+    keepAwake: () => { const id = powerSaveBlocker.start('prevent-app-suspension'); return () => { if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id); }; } };
+  // Development gate. No automatic switch or replay on failure: the old
+  // SQLite owner must have exited before the next launch opens that file.
+  if (!smoke && !app.isPackaged && process.env.DAYJOB_BACKEND === 'utility') {
+    backend = await require('./backend-host.cjs').startBackend({
+      fork: require('electron').utilityProcess.fork, desktop, config,
+      onExit() {
+        if (shutdownStarted) return;
+        browser?.dispose();
+        dialog.showErrorBox('Dayjob', language === 'zh'
+          ? '后台进程已退出。请重新打开 Dayjob，并先核对尚未确认的申请。'
+          : 'The backend stopped. Reopen Dayjob and verify any unconfirmed applications before trying again.');
+        app.quit();
+      },
+    });
+  } else {
+    const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
+    service = await createApp({ ...config, ...desktop, allowedOrigins: [],
+      ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk } : {}) });
+    backend = require('./backend-client.cjs').backendClient(service);
+  }
+  const preferences = backend.preferences();
+  applyLoginItem(preferences);
   // What the window speaks when it opens: the language saved earlier, or the system's on a first launch.
-  language = service.repo.languageChosen() ? service.repo.getSettings().language : null;
+  language = preferences.language;
   smokeLanguage = language || systemLanguage();
-  origin = await service.listen(port);
+  origin = await backend.listen(port);
   const bridge = path.join(app.getAppPath(), 'integrations', 'mcp-server.mjs');
   claude = createClaudeConnection({ command: process.execPath, args: [bridge], env: { ELECTRON_RUN_AS_NODE: '1', DAYJOB_URL: origin } });
   // Everything is refused, except that while "follow music" is on (Settings, off by default) Dayjob's own page may
@@ -6941,6 +6894,7 @@ async function boot() {
       .then(sources => callback(sources[0] ? { video: sources[0], audio: 'loopback' } : null))
       .catch(() => callback(null));
   });
+  if (process.env.DAYJOB_TRAFFIC === '1') shellTraffic = require('./browser-traffic.cjs').measureTraffic(session.defaultSession);
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (!localUrl(details.url)) return callback({});
     callback({ responseHeaders: { ...details.responseHeaders,
@@ -6951,14 +6905,14 @@ async function boot() {
     updater: app.isPackaged ? require('electron-updater').autoUpdater : null,
     version: app.getVersion(), portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR), installOnQuit: !smoke,
     openExternal: url => shell.openExternal(url),
-    autoCheck: () => service.repo.getSettings().updates.autoCheck,
-    lastCheck: () => service.repo.getMeta('lastUpdateCheck'),
-    saveLastCheck: at => service.repo.setMeta('lastUpdateCheck', at),
+    autoCheck: () => backend.preferences().autoCheck,
+    lastCheck: backend.lastCheck,
+    saveLastCheck: backend.saveLastCheck,
     // Claude Code runs the MCP bridge from Dayjob's folder; it has to stop
     // before the installer can replace the files there.
     freeInstall: () => (process.platform === 'win32' && !smoke ? freeInstallFolder({ dir: path.dirname(process.execPath), log: logUpdate }) : []),
-    lastAttempt: () => (smoke ? null : service.repo.getMeta('updateAttempt')),
-    saveAttempt: value => { if (!smoke) service.repo.setMeta('updateAttempt', value); },
+    lastAttempt: () => (smoke ? null : backend.lastAttempt()),
+    saveAttempt: value => { if (!smoke) backend.saveAttempt(value); },
     log: logUpdate,
     onState: state => { if (window && !window.isDestroyed()) window.webContents.send('dayjob:update-state', state); },
   });
@@ -6981,12 +6935,17 @@ app.on('before-quit', event => {
   shutdownStarted = true;
   logApp('quitting');
   browser?.holdTabs();
+  if (shellTraffic) {
+    logApp(JSON.stringify({ shell: shellTraffic.snapshot(), browser: browser?.traffic(), navigation: browser?.navigationStats() }));
+    shellTraffic.dispose();
+  }
+  browser?.dispose();
   updates?.stop();
   music?.stop();
   // A quit must never leave Dayjob running without its window or tray: the local service gets a few seconds to close,
   // and if the quit itself is still held up after that, the process ends.
   const waited = new Promise(resolve => setTimeout(resolve, QUIT_WAIT_MS, 'late'));
-  Promise.race([Promise.resolve(service?.close()), waited]).then(result => {
+  Promise.race([Promise.resolve(backend?.close()), waited]).then(result => {
     if (result === 'late') logApp('the local service did not close in time');
   }, console.error).finally(() => {
     tray?.destroy();
@@ -7020,7 +6979,7 @@ if (!app.requestSingleInstanceLock()) {
     if (smoke) {
       if (!error.reported) fs.writeFileSync(smokeOutput, JSON.stringify({ ok: false, error: message, log: smokeLog }, null, 2));
     } else dialog.showErrorBox(copy.cannotStart, message);
-    await service?.close().catch(() => {});
+    await backend?.close().catch(() => {});
     quitting = true;
     app.exit(1);
   });

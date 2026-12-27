@@ -50,15 +50,8 @@ const INFORM = [
   'autofillKeys', 'shadowMs', 'boxedAutofillKeys', 'boxedAutofillLeft', 'formRecordTimes', 'recordsReplayTimes', 'runWindowMinimized', 'groupRenderers',
 ];
 
-const literal = (name, open, close) => {
-  const start = source.indexOf(`const ${name} = ${open}`);
-  assert.ok(start >= 0, `${name} is in desktop/main.cjs`);
-  const end = source.indexOf(`${close};\n`, start);
-  return new Function(`return ${source.slice(start + `const ${name} = `.length, end + close.length)}`)();
-};
-const FAMILIES = literal('SMOKE_FAMILIES', '[', ']');
-const REQUIRED = literal('SMOKE_REQUIRED', '{', '}');
-const browserSmoke = source.slice(source.indexOf('async function smokeBrowser('), source.indexOf('\nconst SMOKE_REQUIRED = {'));
+import { SMOKE_FAMILIES as FAMILIES, SMOKE_REQUIRED as REQUIRED } from '../desktop/smoke/manifest.cjs';
+const browserSmoke = source.slice(source.indexOf('async function smokeBrowser('), source.indexOf('async function smokeUpdate('));
 const familySteps = name => {
   const start = browserSmoke.indexOf(`\n  async function ${name}Steps() {\n`);
   assert.ok(start >= 0, `the family ${name} has its steps`);

@@ -105,6 +105,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   let current = null;
   // Runs a kind handed back to go on by themselves (the batch): schedule id -> { runId, controller }.
   const going = new Map();
+  const detachedRuns = new Set();
   let draining = null;
   let timers = [];
   // Set a while after Dayjob starts: from then on the atStart schedules owed today run.
@@ -368,7 +369,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
         current = null;
         q("UPDATE schedule_runs SET result = ? WHERE id = ?").run(JSON.stringify(sofar), runId);
         q('UPDATE schedules SET last_run_at = ? WHERE id = ?').run(startedAt, row.id);
-        void Promise.resolve(detached).then(final => final, error => ({ state: controller.signal.aborted ? 'stopped' : 'failed', error: String(error?.message || error).slice(0, 300) }))
+        const work = Promise.resolve(detached).then(final => final, error => ({ state: controller.signal.aborted ? 'stopped' : 'failed', error: String(error?.message || error).slice(0, 300) }))
           .then(final => {
             going.delete(row.id);
             if (closed) return;
@@ -378,7 +379,8 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
             const finishedAt = iso();
             const last = { state: endState, trigger, at: startedAt, finishedAt, ...summary };
             try { transaction(db, () => record(row, { runId, trigger, startedAt, finishedAt, state: endState, summary, last })); } catch (error) { log(`[dayjob] schedule ${row.kind}: ${error.message}`); }
-          });
+          }).finally(() => detachedRuns.delete(work));
+        detachedRuns.add(work);
         return null;
       }
       if (result?.state) ({ state } = result);
@@ -545,6 +547,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     // Lets the start's atStart runs happen now (tests).
     markStarted() { started = true; },
     wait: () => draining || Promise.resolve(),
+    async waitForIdle() { await draining; await Promise.allSettled(detachedRuns); },
     get running() { return current ? current.id : null; },
     // The runs going on by themselves (the batch), by schedule id.
     going: id => going.has(id),

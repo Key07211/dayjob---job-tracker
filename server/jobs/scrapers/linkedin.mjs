@@ -141,7 +141,7 @@ export const linkedin = {
           if (turned) continue;
         } else added += 1;
         let detail = {};
-        if (!held && input.fetchDescription !== false) {
+        if (!held && !warnings.length && input.fetchDescription !== false) {
           try {
             if (read) await http.sleep(jitter(DETAIL_DELAY));
             read += 1;
@@ -170,8 +170,8 @@ export const linkedin = {
     return { postings: results, warnings };
   },
   // true: still open; false: closed; null: could not tell (blocked, login wall).
-  async checkOpen(item, { http }) {
-    const response = await http.request(`${BASE}/jobs/view/${item.externalId}`, { headers: HEADERS, allowStatus: [404, 410] });
+  async checkOpen(item, { http, signal }) {
+    const response = await http.request(`${BASE}/jobs/view/${item.externalId}`, { headers: HEADERS, signal, allowStatus: [404, 410] });
     if (response.status === 404 || response.status === 410) return false;
     if (!new URL(response.url).pathname.startsWith('/jobs/view/')) return null;
     const detail = parseDetail(response.body);

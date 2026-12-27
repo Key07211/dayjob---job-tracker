@@ -118,14 +118,18 @@ export function createSkillReader({ db, repo, ask, scorer = null, helper = () =>
   const save = q(`INSERT INTO posting_skills (posting_id, reading, model, prompt_version, read_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (posting_id) DO UPDATE SET reading = excluded.reading, model = excluded.model, prompt_version = excluded.prompt_version, read_at = excluded.read_at`);
   // One posting: true when it was read and kept, false when it failed (nothing kept; tried again next time).
+  const closing = new AbortController();
   async function readOne(id, signal) {
-    const row = q('SELECT description FROM postings WHERE id = ?').get(id);
+    if (signal?.aborted || closing.signal.aborted) return false;
+    const row = q('SELECT p.description, k.prompt_version FROM postings p LEFT JOIN posting_skills k ON k.posting_id=p.id WHERE p.id=?').get(id);
     if (!row?.description) return false;
+    if (row.prompt_version === PROMPT_VERSION) return true;
     const { model } = choice();
     try {
       const reply = await ask({ kind: 'skills', postingId: id, system: SKILL_SYSTEM, prompt: skillPrompt(row.description), schema: SKILL_SCHEMA, signal, use: { model, effort: '' } });
       const reading = readAnswer(reply?.value);
-      if (!reading) return false;
+      if (!reading || signal?.aborted || closing.signal.aborted) return false;
+      if (q('SELECT description FROM postings WHERE id=?').get(id)?.description !== row.description) return false;
       save.run(id, JSON.stringify(reading), reply.model || model, PROMPT_VERSION, now().toISOString());
       return true;
     } catch (error) {
@@ -164,13 +168,13 @@ export function createSkillReader({ db, repo, ask, scorer = null, helper = () =>
   }
   // A posting newly scored: read once, while the setting is on (one call), after anything already reading.
   function afterScore(id) {
-    if (!on()) return false;
+    if (closing.signal.aborted || !on()) return false;
     const row = q('SELECT p.description, k.prompt_version FROM postings p LEFT JOIN posting_skills k ON k.posting_id = p.id WHERE p.id = ?').get(id);
     if (!row || String(row.description || '').trim().length < 200 || row.prompt_version === PROMPT_VERSION || waiting.has(id)) return false;
     waiting.add(id);
-    tail = tail.then(async () => { if (!stopper()) await readOne(id, null); }).catch(() => {}).finally(() => waiting.delete(id));
+    tail = tail.then(async () => { if (!closing.signal.aborted && !stopper()) await readOne(id, closing.signal); }).catch(() => {}).finally(() => waiting.delete(id));
     return true;
   }
   const status = () => (run ? { ...run } : null);
-  return { start, stop, afterScore, status, choice, on, settled: () => tail };
+  return { start, stop, close() { closing.abort(); stop(); return tail; }, afterScore, status, choice, on, settled: () => tail };
 }

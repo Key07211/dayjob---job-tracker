@@ -60,9 +60,23 @@ export function createDashboard({ db, now = () => new Date() }) {
     const applications = q(`SELECT a.id, a.status, a.applied_at, p.site FROM applications a LEFT JOIN postings p ON p.id = a.posting_id`).all();
     const events = q("SELECT application_id, to_status, at FROM application_events WHERE type = 'status' ORDER BY at").all();
     const history = new Map(applications.map(item => [item.id, { reached: STAGE_RANK[item.status] ?? 0, replied: null }]));
+    // The trend uses the same first stage per local month as the goals.
+    // Reuse the ordered history instead of running one DISTINCT per week.
+    const stageMonth = new Map();
+    const stages = new Map();
     for (const event of events) {
       const entry = history.get(event.application_id);
       if (!entry) continue;
+      if (event.to_status === 'oa' || event.to_status === 'interview') {
+        const at = new Date(event.at);
+        const key = event.application_id + ':' + event.to_status;
+        const month = monthKey(at);
+        if (stageMonth.get(key) !== month) {
+          stageMonth.set(key, month);
+          const monday = dayKey(mondayOf(at));
+          stages.set(monday, (stages.get(monday) || 0) + 1);
+        }
+      }
       entry.reached = Math.max(entry.reached, STAGE_RANK[event.to_status] ?? 0);
       if (!entry.replied && REPLIES.includes(event.to_status)) entry.replied = event.at;
     }
@@ -86,13 +100,11 @@ export function createDashboard({ db, now = () => new Date() }) {
 
     // Per week: applications sent, and OAs or interviews reached (each stage once, as the goals count them).
     const targets = weeklyTargets(weeks);
-    const interviewsBetween = (start, end) => count(`SELECT COUNT(DISTINCT application_id || ':' || to_status) AS n FROM application_events
-      WHERE type = 'status' AND to_status IN ('oa', 'interview') AND at >= ? AND at < ?`, start.toISOString(), end.toISOString());
     const weekRows = weeks.map((week, index) => ({
       start: dayKey(week.start),
       end: dayKey(addDays(week.end, -1)),
       applied: appliedBetween(week.start, week.end),
-      interviews: interviewsBetween(week.start, week.end),
+      interviews: stages.get(dayKey(week.start)) || 0,
       target: targets[index],
       current: index === weeks.length - 1,
     }));

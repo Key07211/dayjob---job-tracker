@@ -539,7 +539,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
   // that takes several files can be given several at once (more: [{ name, mime, data }]).
   function attach({ index, name: fileName, mime, data, more = [] }) {
     const element = uploads[index];
-    if (!element?.isConnected) return { error: 'missing' };
+    if (!element?.isConnected || element.disabled || element.closest('[inert]') || element.files?.length) return { error: 'missing' };
     try {
       const transfer = new DataTransfer();
       let size = 0;

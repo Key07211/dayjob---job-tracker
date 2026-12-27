@@ -1,9 +1,21 @@
+import { affects, writeTopic } from './requests/topics.js';
+import { readQueue } from './requests/read-queue.js';
 import { tr } from './i18n.jsx';
 import { serverText } from './dayjob/server-text.js';
 
 let token = null;
 
-export function setToken(value) { token = value; }
+const reads = readQueue();
+const share = /^\/api\/(?:bootstrap|status|postings(?:\/[^/?]+)?|dashboard|goals|skills(?:\/(?:top|model\/progress))?|schedules|assistant(?:\/(?:runs|check))?)$/;
+
+export function invalidateReads(topic) {
+  reads.invalidate(key => affects(topic, key));
+}
+
+export function setToken(value) {
+  if (token && token !== value) reads.dispose();
+  token = value;
+}
 
 // detail: the whole answer the server gave with the error, for a caller that has to tell one refusal from another.
 export class ApiError extends Error {
@@ -11,20 +23,33 @@ export class ApiError extends Error {
 }
 
 // Every write carries the per-launch token that /api/bootstrap hands out.
-export async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body, signal, low = false } = {}) {
+  const [route, search] = path.split('?');
+  if (method === 'GET' && share.test(route) && !new URLSearchParams(search).has('refresh') && !new URLSearchParams(search).has('savedScore')
+      && import.meta.env?.VITE_DAYJOB_READS !== 'off') {
+    return reads.read(path, shared => request(path, method, body, shared), { signal, low });
+  }
+  const value = await request(path, method, body, signal);
+  if (method !== 'GET') invalidateReads(writeTopic(path));
+  return value;
+}
+
+async function request(path, method, body, signal) {
   const write = method !== 'GET';
   let response;
   try {
     response = await fetch(path, {
-      method,
+      method, signal,
       headers: { Accept: 'application/json', ...(write ? { 'Content-Type': 'application/json', 'X-Dayjob-Token': token || '' } : {}) },
       body: write ? JSON.stringify(body ?? {}) : undefined,
     });
   } catch {
+    signal?.throwIfAborted();
     throw new ApiError(0, tr('无法连接本地 Dayjob 服务。请确认 Dayjob 正在运行。', 'Cannot reach the local Dayjob service. Make sure Dayjob is running.'));
   }
   let value = null;
   try { value = await response.json(); } catch { /* handled below */ }
+  signal?.throwIfAborted();
   if (!response.ok) throw new ApiError(response.status, value?.error ? serverText(value.error) : tr(`请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status})`), value);
   return value;
 }
@@ -48,20 +73,22 @@ export async function apiLines(path, { body, signal, onEvent }) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let newline;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, newline);
-      buffer = buffer.slice(newline + 1);
-      if (!line.trim()) continue;
-      let event = null;
-      try { event = JSON.parse(line); } catch { /* a broken line is skipped */ }
-      if (event) onEvent(event);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (!line.trim()) continue;
+        let event = null;
+        try { event = JSON.parse(line); } catch { /* a broken line is skipped */ }
+        if (event) onEvent(event);
+      }
     }
-  }
+  } finally { reader.releaseLock(); }
 }
 
 export function query(values) {

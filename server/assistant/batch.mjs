@@ -157,7 +157,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (pausedSites.has(site)) continue;
         seen.add(posting.id);
         const full = repo.getPosting(posting.id);
-        const open = await checkOne(full);
+        const open = await checkOne(full, { signal });
         if (signal?.aborted) return null;
         if (open === false) {
           tally.closed += 1;
