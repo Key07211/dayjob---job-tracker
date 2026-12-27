@@ -98,7 +98,7 @@ mark.fx-hit { background: transparent; color: inherit; border-radius: 3px; anima
   background: radial-gradient(circle, var(--step-hi) 0 2.5px, var(--key-black) 3px 4px, transparent 4.5px), repeating-radial-gradient(circle, var(--key-black) 0 1.2px, color-mix(in srgb, var(--key-black) 70%, white) 1.2px 2px); }
 .icon-button.playing:disabled { opacity: 1; }
 
-/* Resume & AI: three dots on the beat while checking, a recorded wave while reading, a ✓ that pops in, dots scattering. */
+/* Resume & profile: three dots on the beat while checking, a recorded wave while reading, a ✓ that pops in, dots scattering. */
 .dots { display: inline-flex; gap: 3px; align-items: center; height: 14px; }
 .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: dot-hop 625ms cubic-bezier(.45, 0, .55, 1) infinite; }
 .dots i:nth-child(2) { animation-delay: 78ms; }
@@ -219,7 +219,7 @@ input, select, textarea { transition: border-color 156ms, box-shadow 156ms cubic
 .facts-line span:nth-child(4) { animation-delay: 117ms; }
 .facts-line span:nth-child(n+5) { animation-delay: 156ms; }
 @keyframes chip-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
-/* Pages made of cards (Settings, Searches, Resume & AI) lay them down one after another. */
+/* Pages made of cards (Settings, Searches, Resume & profile) lay them down one after another. */
 .settings-page > .card-section, .page-column > .card-section { animation: card-in 312ms cubic-bezier(.2, .8, .2, 1) both; }
 .settings-page > .card-section:nth-child(3), .page-column > .card-section:nth-child(2) { animation-delay: 39ms; }
 .settings-page > .card-section:nth-child(4), .page-column > .card-section:nth-child(3) { animation-delay: 78ms; }

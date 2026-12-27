@@ -214,7 +214,7 @@ test('the profile is read from the whole resume and old profiles move to lists',
     linkedin: '', github: '', website: '', yearsExperience: '2',
     education: [{ school: 'UC Berkeley', degree: 'Master of Engineering', major: 'IEOR', start: '2025-08', end: '2026-05', gpa: '' }],
     experience: [{ company: 'Acme', title: 'Data Analyst', location: '', start: '2023-07', end: '2025-07', current: false, summary: 'Built dashboards' }] };
-  const provider = { id: 'claude-cli', status: async () => (available ? { available: true, detail: 'test' } : { available: false, detail: 'Claude Code was not found. Install it and sign in, or set its path in Settings.' }),
+  const provider = { id: 'claude-cli', status: async () => (available ? { available: true, detail: 'test' } : { available: false, detail: 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.' }),
     ask: async request => { asked.push(request); return { value: reply, provider: 'claude-cli', model: 'claude-opus-5-5' }; } };
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')),
     notify: () => {}, log: () => {}, detectJobspy: async () => ({ available: false }), providers: { 'claude-cli': provider } });

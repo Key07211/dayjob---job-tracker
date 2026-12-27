@@ -229,3 +229,28 @@ test('a reply that ended on the way takes the message as an ordinary one; any ot
   again.stream.end();
   await again.sent;
 });
+
+test('a slow engine save and the next helper and application choices keep one another', async () => {
+  let unblock;
+  const wait = new Promise(resolve => { unblock = resolve; });
+  const initial = { engine: 'claude-cli', helper: 'off', parallel: 3 };
+  let settings = initial;
+  const { calls } = fakeApi({
+    '/api/assistant': { settings, runs: [] },
+    '/api/assistant/settings': async ({ body }) => {
+      settings = { ...settings, ...body };
+      const sent = settings;
+      if (body.engine) await wait;
+      return sent;
+    },
+  });
+  await assistant.refresh();
+  const patches = [{ engine: 'anthropic-api' }, { helper: 'claude-sonnet-5-6' }, { parallel: 4 }];
+  const saved = patches.map(patch => assistant.saveSettings(patch));
+  await tick();
+  assert.equal(calls.length, 2, 'only the read and the first save reached the service');
+  unblock();
+  assert.deepEqual(await Promise.all(saved), [true, true, true]);
+  assert.deepEqual(calls.slice(1).map(call => call.body), patches);
+  assert.deepEqual(assistant.get().info.settings, Object.assign({}, initial, ...patches));
+});

@@ -42,7 +42,7 @@ export function codexArgs({ model, effort = '', basic = false }) {
 
 const SIGNED_OUT_REPLY = /not logged in|codex login|please log ?in|401 unauthorized/i;
 const SIGNED_OUT = 'Codex is not signed in. Run codex in a terminal and choose Sign in with ChatGPT, then check again.';
-const NOT_FOUND = 'Codex was not found. Install it and sign in with ChatGPT, or set its path in Settings.';
+const NOT_FOUND = 'Codex was not found. Install it and sign in with ChatGPT, or set its path under Settings → AI → Accounts & spending.';
 const NO_TOOLS = 'Answer from the text below alone. Do not run commands, read files or browse; reply with the JSON object only.';
 
 // Asks through the user's signed-in Codex CLI (a ChatGPT plan), so no API key

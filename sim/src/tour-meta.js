@@ -6,7 +6,7 @@ window.SIM_TOUR = { modules: [
   { id: 'track', view: 'applications', title: ['追踪与目标', 'Tracking'] },
   { id: 'searches', view: 'searches', title: ['搜索与公司', 'Searches'] },
   { id: 'schedules', view: 'schedules', title: ['定时', 'Schedules'] },
-  { id: 'resume', view: 'resume', title: ['简历与打分', 'Resume & scoring'] },
+  { id: 'resume', view: 'resume', title: ['简历与资料', 'Resume & profile'] },
   { id: 'skills', view: 'skills', title: ['技能需求', 'Skills'] },
-  { id: 'settings', view: 'settings', title: ['连接与外观', 'Connect & look'] },
+  { id: 'settings', view: 'settings', title: ['设置', 'Settings'] },
 ] };

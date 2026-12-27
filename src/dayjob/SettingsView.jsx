@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, CheckCircle2, CircleHelp, ChevronDown, ChevronUp, Clock3, Download, Eye, EyeOff, FileUp, FolderOpen, Globe, KeyRound, KeySquare, LampDesk, Link2, LoaderCircle, Lock, LockOpen, Monitor, Pencil, Plus, Power, RefreshCw, Search,
-  ShieldAlert, Sun, Trash2, X } from 'lucide-react';
+  ShieldAlert, Sun, Trash2, Wallet, X } from 'lucide-react';
 import { api } from '../api.js';
 import { LanguageSwitch, useI18n } from '../i18n.jsx';
 import { serverText } from './server-text.js';
+import { AccountStatus, ModelSettings, ScoringSettings } from './AiSettings.jsx';
+import { changes, useSettingsDraft } from './settings-draft.js';
+import { assistant, useAssistant } from './assistant/store.js';
 import { AssistantSettings } from './assistant/AssistantSettings.jsx';
 import { guide } from './guide/store.js';
 import { GuideHelp } from './guide/GuideHelp.jsx';
@@ -93,9 +96,7 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
   const { t } = useI18n();
   const row = useRef(null);
   const [service, setService] = useState(entry?.service || 'anthropic');
-  const [name, setName] = useState(entry?.name || '');
-  const [workspace, setWorkspace] = useState(entry?.workspace || '');
-  useEffect(() => { setWorkspace(entry?.workspace || ''); }, [entry?.workspace]);
+  const { form: { name, workspace }, set, saved: clearSaved } = useSettingsDraft({ name: entry?.name || '', workspace: entry?.workspace || '' });
   // typed: null until the field is edited. shown: the saved key, held only while it is on screen.
   const [typed, setTyped] = useState(null);
   const [shown, setShown] = useState(null);
@@ -131,11 +132,12 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
       else added = await api('/api/keys', { method: 'POST', body: { service, name, key } });
       if (entry) {
         if (key && show) setShown(key);
-        setTyped(null);
+        setTyped(current => current === typed ? null : current);
         flashSaved();
       }
       // A new Claude key, a changed one, or one given another workspace is asked about straight away.
       await onDone(added ? { id: added.id, check: service === 'anthropic' } : { id: entry.id, check: claude && (Boolean(key) || newWorkspace) });
+      if (entry) clearSaved();
     } catch (failure) {
       setError(failure.message);
       shake(row.current);
@@ -161,10 +163,10 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
           {Object.entries(KEY_SERVICES).map(([id, [title]]) => <option key={id} value={id}>{title}</option>)}
         </Select>
       )}
-      <input value={name} onChange={event => setName(event.target.value)} placeholder={t('备注名（可选）', 'Name (optional)')} maxLength={60} aria-label={t('备注名', 'Name')} />
+      <input value={name} onChange={event => set('name', event.target.value)} placeholder={t('备注名（可选）', 'Name (optional)')} maxLength={60} aria-label={t('备注名', 'Name')} />
       <span className="vault-secret">
         <input type={show ? 'text' : 'password'} value={typed ?? (show ? shown ?? '' : '')} onChange={event => setTyped(event.target.value)} maxLength={400} required={!entry}
-          placeholder={entry ? entry.hint : label[1]} autoComplete="new-password" spellCheck={false} aria-label="API key" />
+          placeholder={entry ? entry.hint : label[1]} autoComplete="new-password" spellCheck={false} aria-label={t('API key', 'API key')} />
         <button type="button" className="icon-button" title={show ? t('隐藏', 'Hide') : t('显示', 'Show')} aria-pressed={show} onClick={toggleShow}>{show ? <EyeOff size={15} /> : <Eye size={15} />}</button>
       </span>
       {entry ? (
@@ -182,12 +184,12 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
           {wantsWorkspace ? <p className="key-check warn">{t(...KEY_CHECKS[check.state])}</p> : null}
           <label>{t('工作区', 'Workspace')}
             {found.length > 1 ? (
-              <Select value={found.some(item => item.id === workspace) ? workspace : ''} onChange={event => setWorkspace(event.target.value)} aria-label={t('工作区', 'Workspace')}>
+              <Select value={found.some(item => item.id === workspace) ? workspace : ''} onChange={event => set('workspace', event.target.value)} aria-label={t('工作区', 'Workspace')}>
                 <option value="">{t('选一个…', 'Choose one…')}</option>
                 {found.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
               </Select>
             ) : null}
-            <input value={workspace} onChange={event => setWorkspace(event.target.value)} placeholder="wrkspc_…" maxLength={90} spellCheck={false} aria-label={t('工作区 ID', 'Workspace ID')} />
+            <input value={workspace} onChange={event => set('workspace', event.target.value)} placeholder="wrkspc_…" maxLength={90} spellCheck={false} aria-label={t('工作区 ID', 'Workspace ID')} />
           </label>
           <span className="hint"><Tip>{t('工作区 ID 在 Claude Console 的 Workspaces 页，ID 那一栏。只限一个工作区的 key 不用填。', 'The workspace ID is in the ID column of the Workspaces page in the Claude Console. A key made for one workspace needs none.')}</Tip>
             <a className="link" href={WORKSPACES_PAGE} target="_blank" rel="noreferrer">{t('打开 Workspaces 页', 'Open the Workspaces page')}</a></span>
@@ -225,8 +227,8 @@ function ApiKeys({ boot, reload }) {
   }
   const done = async change => { await reload(); if (change?.check) void check(change.id); };
   return (
-    <section className="card-section" id="api-keys" data-guide="keys">
-      <h2><KeySquare size={18} />API key<GuideHelp id="keys" /></h2>
+    <section className="account-section" id="api-keys" data-guide="keys">
+      <h2><KeySquare size={18} />{t('API key', 'API key')}<GuideHelp id="keys" /></h2>
       <Tip>{t('给 Claude API 和 OpenAI API 用的 key，可以存多个，点加号添加；每种服务用标着“使用中”的那一个。key 平时不显示，点眼睛才显示。只保存在这台电脑的 Dayjob 数据库里。',
         'Keys for the Claude API and the OpenAI API. Keep several and add one with the plus button; each service uses the one marked "In use". A key stays hidden until you click the eye. They are stored only in the Dayjob database on this computer.')}</Tip>
       {keys.length || drafts.length ? (
@@ -255,7 +257,7 @@ function BrowserData() {
   }
   return (
     <section className="card-section" data-guide="browser">
-      <h2><Globe size={18} />{t('Dayjob 浏览器', 'Dayjob browser')}<GuideHelp id="browser" /></h2>
+      <h2><Globe size={18} />{t('浏览器数据', 'Browser data')}<GuideHelp id="browser" /></h2>
       <Tip>{t('浏览器里的登录状态和 Cookie 只保存在这台电脑的 Dayjob 数据里，和 Chrome、Edge 分开。连接 Claude 后，Claude 能在里面打开和阅读网页、填写表单；提交或发送之前会先请你在 Dayjob 里确认，密码和文件上传不会交给 Claude。浏览器工具栏里可以随时关掉“允许 Claude 使用”。',
         'Sign-ins and cookies in the browser stay in Dayjob\'s data on this computer, separate from Chrome and Edge. With Claude connected, Claude can open and read pages there and fill in forms; before anything is submitted or sent it asks you in Dayjob, and it never gets passwords or file uploads. Turn off “Let Claude use it” in the browser toolbar at any time.')}</Tip>
       <div className="form-actions">
@@ -681,7 +683,7 @@ function Background({ boot, reload }) {
   };
   return (
     <section className="card-section" data-guide="close">
-      <h2><Power size={18} />{t('关闭窗口时', 'Closing the window')}<GuideHelp id="close" /></h2>
+      <h2><Power size={18} />{t('后台运行', 'Running in the background')}<GuideHelp id="close" /></h2>
       <Tip>{t('开着这一项，关掉窗口后 Dayjob 留在任务栏右下角的托盘里，按时做每日抓取、发提醒，Claude 也能随时通过 MCP 使用它；要完全退出，在托盘图标的菜单里点“退出 Dayjob”。关掉这一项，关窗口就完全退出，不在后台运行；错过的每日抓取会在当天下次打开 Dayjob 时补上。',
         'With this on, closing the window leaves Dayjob in the tray at the bottom right of the taskbar, so the daily search and reminders still run and Claude can use it through MCP at any time; to quit completely, choose “Quit Dayjob” from the tray icon\'s menu. With it off, closing the window quits Dayjob and nothing keeps running; a daily search it missed runs when you next open Dayjob that day.')}</Tip>
       <div className="form-grid">
@@ -816,46 +818,178 @@ function SourceQuota({ value, onChange, sites, searches }) {
   );
 }
 
-export function SettingsView({ boot, reload, update, focus, focusAt = 0 }) {
+function SearchSettings({ boot, reload }) {
   const { t } = useI18n();
   const settings = boot.settings;
-  const [form, setForm] = useState({ scheduleEnabled: settings.schedule.enabled, time: settings.schedule.time,
+  const stored = { scheduleEnabled: settings.schedule.enabled, time: settings.schedule.time,
     followUpDays: settings.tracking.followUpDays, ghostDays: settings.tracking.ghostDays, checkClosed: settings.tracking.checkClosed,
     desktop: settings.notifications.desktop, minScore: settings.notifications.minScore, pythonCommand: settings.jobspy.pythonCommand, runner: settings.jobspy.runner,
     retentionDays: settings.retentionDays,
     sources: { mode: settings.sources.mode, total: totalOf(settings.sources),
       counts: Object.fromEntries(boot.sites.map(site => [site.id, countOf(settings.sources, site.id)])),
-      shares: Object.fromEntries(boot.sites.map(site => [site.id, shareOf(settings.sources, site.id)])) } });
-  const look = useThemeSettings();
-  const groove = usePrefs();
+      shares: Object.fromEntries(boot.sites.map(site => [site.id, shareOf(settings.sources, site.id)])) } };
+  const { form, set, saved: clearSaved } = useSettingsDraft(stored);
   const [sites, setSites] = useState(boot.sites);
-  const [info, setInfo] = useState(null);
+  useEffect(() => { setSites(boot.sites); }, [boot.sites]);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState(false);
   const [saved, flashSaved] = useSaved();
-  const set = (key, value) => setForm(current => ({ ...current, [key]: value }));
-  useEffect(() => { desktop?.getInfo().then(setInfo).catch(() => {}); }, []);
-  useEffect(() => { if (focus) document.getElementById(focus)?.scrollIntoView({ block: 'start' }); }, [focus]);
+  const settingsFor = form => ({
+    schedule: { enabled: form.scheduleEnabled, time: form.time },
+    sources: sourceNumbers(form.sources, sites.map(site => site.id)),
+    tracking: { followUpDays: Number(form.followUpDays), ghostDays: Number(form.ghostDays), checkClosed: form.checkClosed },
+    notifications: { desktop: form.desktop, minScore: Number(form.minScore) },
+    jobspy: { runner: form.runner, pythonCommand: form.pythonCommand },
+    retentionDays: Number(form.retentionDays),
+  });
 
   async function save(event) {
     event.preventDefault();
     setError('');
-    setMessage('');
+    setSaving(true);
     try {
-      await api('/api/settings', { method: 'PATCH', body: {
-        schedule: { enabled: form.scheduleEnabled, time: form.time },
-        sources: sourceNumbers(form.sources, sites.map(site => site.id)),
-        tracking: { followUpDays: Number(form.followUpDays), ghostDays: Number(form.ghostDays), checkClosed: form.checkClosed },
-        notifications: { desktop: form.desktop, minScore: Number(form.minScore) },
-        jobspy: { runner: form.runner, pythonCommand: form.pythonCommand },
-        retentionDays: Number(form.retentionDays),
-      } });
+      const body = changes(settingsFor(stored), settingsFor(form));
+      if (Object.keys(body).length) await api('/api/settings', { method: 'PATCH', body });
       await reload();
+      clearSaved();
       setSites(await api('/api/sites?refresh=1'));
       flashSaved();
-    } catch (failure) { setError(failure.message); }
+    } catch (failure) { setError(failure.message); } finally { setSaving(false); }
   }
   const jobspy = sites.find(site => site.engine === 'jobspy');
+
+  return (
+    <form className="card-section" onSubmit={save}>
+      <h2 data-guide="daily">{t('每日抓取', 'Daily search')}<GuideHelp id="daily" /></h2>
+      <div className="form-grid" data-guide="daily">
+        <label className="check-line"><input type="checkbox" checked={form.scheduleEnabled} onChange={event => set('scheduleEnabled', event.target.checked)} />{t('每天自动抓取', 'Search every day')}</label>
+        <label>{t('时间', 'Time')}<TimeField value={form.time} onChange={event => set('time', event.target.value)} /><Tip>{t('电脑关机错过时，下次打开 Dayjob 会补上当天的抓取。要按星期几或每隔几小时抓，到“搜索与公司”上方的“定时”里改。', 'If the computer was off, Dayjob catches up when it next opens that day. To search on some days of the week or every few hours, change it under “Schedules” at the top of Searches.')}</Tip></label>
+        <label>{t('岗位保留天数', 'Keep jobs (days)')}<input type="number" min={7} max={365} value={form.retentionDays} onChange={event => set('retentionDays', event.target.value)} /><Tip>{t('未收藏、未投递的旧岗位到期清理。', 'Old jobs you did not save or apply to are cleared after this.')}</Tip></label>
+      </div>
+      <SourceQuota value={form.sources} onChange={value => set('sources', value)} sites={sites} searches={boot.searches} />
+      <h2 data-guide="jobspy">{jobspy?.builtIn ? 'JobSpy' : t('JobSpy（可选）', 'JobSpy (optional)')}<GuideHelp id="jobspy" /></h2>
+      {jobspy?.builtIn ? (
+        <>
+          <Tip>{t('Glassdoor、ZipRecruiter、Google Jobs 通过 JobSpy 抓取。Dayjob 自带 JobSpy，装好就能用，不需要另外安装 Python。LinkedIn、Indeed 和公司招聘页不经过它。',
+            'Glassdoor, ZipRecruiter and Google Jobs are fetched through JobSpy. Dayjob carries its own, ready to use: no Python to install. LinkedIn, Indeed and company boards do not go through it.')}</Tip>
+          <div className="option-row" data-guide="jobspy">
+            <span>{t('用哪一个', 'Which one')}</span>
+            <div className="segmented">
+              <button type="button" className={form.runner === 'own' ? '' : 'active'} onClick={() => set('runner', 'builtin')}>{t('Dayjob 自带的', 'The one inside Dayjob')}</button>
+              <button type="button" className={form.runner === 'own' ? 'active' : ''} onClick={() => set('runner', 'own')}>{t('我自己的 Python', 'My own Python')}</button>
+            </div>
+            {form.runner === 'own' ? <small>{t('你的 Python 里要先装好 JobSpy：', 'Your Python needs JobSpy first: ')}<code>pip install python-jobspy</code></small> : null}
+          </div>
+        </>
+      ) : (
+        <p className="hint" data-guide="jobspy">{t('Glassdoor、ZipRecruiter、Google Jobs 需要 Python 版 JobSpy：安装 Python 后运行 ', 'Glassdoor, ZipRecruiter and Google Jobs need the Python JobSpy: install Python, then run ')}<code>pip install python-jobspy</code>
+          {t('。LinkedIn、Indeed 和公司招聘页不需要。Windows 安装版自带 JobSpy，不用装。', '. LinkedIn, Indeed and company boards do not need it. The installed Windows app carries its own.')}</p>
+      )}
+      {!jobspy?.builtIn || form.runner === 'own' ? (
+        <div className="form-grid" data-guide="jobspy">
+          <label>{t('Python 命令', 'Python command')}<input value={form.pythonCommand} onChange={event => set('pythonCommand', event.target.value)} maxLength={1024} placeholder="python" /></label>
+        </div>
+      ) : null}
+      <p className={`status-line ${jobspy?.available ? 'ok' : 'off'}`} data-guide="jobspy">{jobspy?.available ? <CheckCircle2 size={15} /> : null}{jobspy?.available
+        ? `${jobspy.detail}${jobspy.using === 'builtin' ? t('（Dayjob 自带）', ' (inside Dayjob)') : ''}${jobspy.builtIn && (form.runner === 'own') !== (jobspy.using === 'own') ? t('。点“保存设置”后改用所选的，并重新检测。', '. “Save settings” switches to your choice and checks it.') : ''}`
+        : jobspy?.using === 'builtin' ? t('Dayjob 自带的 JobSpy 没能启动。重新安装 Dayjob 可以把它放回来；也可以先改用自己的 Python。', 'The JobSpy inside Dayjob did not start. Installing Dayjob again puts it back; or use your own Python meanwhile.')
+          : /No module named '?jobspy/i.test(jobspy?.reason || '')
+            ? t(`这个 Python 里没有装 JobSpy（${jobspy.reason}）。电脑上有几个 Python 时，JobSpy 要装进 Dayjob 用的这一个：${jobspy.command} -m pip install python-jobspy；或者把 Python 命令改成装了 JobSpy 的那个，比如 py。改好后点“保存设置”重新检测。`,
+              `This Python has no JobSpy in it (${jobspy.reason}). On a computer with several Pythons, JobSpy has to go into the one Dayjob runs: ${jobspy.command} -m pip install python-jobspy. Or change the Python command to the one that has it, py for example. Then click “Save settings” to check again.`)
+            : jobspy?.reason ? t(`未检测到 JobSpy（${jobspy.reason}）。装好后点“保存设置”会重新检测。`, `JobSpy was not found (${jobspy.reason}). Install it, then click “Save settings” to check again.`)
+              : t('未检测到 JobSpy。装好后点“保存设置”会重新检测。', 'JobSpy was not found. Install it, then click “Save settings” to check again.')}</p>
+      <h2 data-guide="tracking">{t('投递追踪', 'Application tracking')}<GuideHelp id="tracking" /></h2>
+      <div className="form-grid" data-guide="tracking">
+        <label>{t('跟进提醒（天）', 'Follow-up reminder (days)')}<input type="number" min={0} max={90} value={form.followUpDays} onChange={event => set('followUpDays', event.target.value)} /><Tip>{t('投递或状态变化后多少天提醒你跟进；0 为关闭。', 'Days after applying or a status change before Dayjob reminds you; 0 turns it off.')}</Tip></label>
+        <label>{t('无回音提示（天）', 'No-reply flag (days)')}<input type="number" min={0} max={180} value={form.ghostDays} onChange={event => set('ghostDays', event.target.value)} /><Tip>{t('“已投递”状态超过这么多天没有变化时提示。', 'Flag an application still at “Applied” after this many days.')}</Tip></label>
+        <label className="check-line"><input type="checkbox" checked={form.checkClosed} onChange={event => set('checkClosed', event.target.checked)} />{t('每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed')}<Tip>{t('它是“定时”里的“岗位还在吗”：查哪些、每次多少、什么时候查，在那里改。', 'This is “Are the jobs still open” under “Schedules”: what it checks, how many and when are changed there.')}</Tip></label>
+      </div>
+      <h2 data-guide="notify">{t('通知', 'Notifications')}<GuideHelp id="notify" /></h2>
+      <div className="form-grid" data-guide="notify">
+        <label className="check-line"><input type="checkbox" checked={form.desktop} onChange={event => set('desktop', event.target.checked)} />{t('Windows 桌面通知', 'Windows desktop notifications')}</label>
+        <label>{t('高匹配分数线', 'Strong-match score')}<input type="number" min={0} max={100} value={form.minScore} onChange={event => set('minScore', event.target.value)} /><Tip>{t('每日汇总里单独列出高于这个分数的新岗位。', 'The daily summary lists new jobs scoring at least this.')}</Tip></label>
+      </div>
+      {error ? <p className="notice error">{error}</p> : null}
+      <div className="form-actions"><button className="button primary" type="submit" disabled={saving}><SavedLabel saved={saved}>{t('保存设置', 'Save settings')}</SavedLabel></button></div>
+    </form>
+  );
+}
+
+function Appearance({ boot }) {
+  const { t } = useI18n();
+  const look = useThemeSettings();
+  const groove = usePrefs();
+  const [info, setInfo] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => { desktop?.getInfo().then(setInfo).catch(() => {}); }, []);
+  return (
+    <section className="card-section" data-guide="look">
+      <h2>{t('语言、外观与数据', 'Language, look and data')}<GuideHelp id="look" /></h2>
+      <div className="option-row">
+        <span>{t('界面语言', 'Language')}</span>
+        <LanguageSwitch />
+        <Tip>{t('通知和托盘菜单也会跟着切换。AI 分析的语言在“设置 → AI → 打分”里设置。', 'Notifications and the tray menu follow it. Set the AI analysis language under Settings → AI → Scoring.')}</Tip>
+      </div>
+      <div className="option-row">
+        <span>{t('外观', 'Appearance')}</span>
+        <div className="segmented">
+          {[['time', '按时间', 'By the clock', Clock3, 'hourglass'], ['system', '跟随系统', 'System', Monitor, 'screen'], ['light', '浅色', 'Light', Sun, 'sunrise'], ['dark', '深色', 'Dark', LampDesk, 'lamp']].map(([value, zh, en, Icon, fx]) => (
+            <button key={value} className={look.choice === value ? 'active' : ''} data-fx={fx} onClick={() => setThemeChoice(value)}><Icon size={14} />{t(zh, en)}</button>
+          ))}
+        </div>
+        {look.choice === 'time' ? (
+          <div className="theme-hours">
+            <label><Sun size={14} />{t('白天从', 'Day from')}<TimeField value={look.hours.day} onChange={event => setThemeHours({ day: event.target.value })} /></label>
+            <label><LampDesk size={14} />{t('黑夜从', 'Night from')}<TimeField value={look.hours.night} onChange={event => setThemeHours({ night: event.target.value })} /></label>
+            {look.hold ? <HoldNote hold={look.hold} /> : null}
+          </div>
+        ) : null}
+      </div>
+      <div className="option-row">
+        <span>{t('打开动画', 'Opening')}</span>
+        <label className="check-line opening-line"><input type="checkbox" checked={groove.opening} onChange={event => prefs.set({ opening: event.target.checked })} />{t('打开 Dayjob 时放一小段', 'Play a short opening when Dayjob opens')}</label>
+        <Tip>{t('三款像素开场：大喇叭播放、文件汇成音浪、文件装进公文包，每次随机放一款。点一下或按任意键跳过；系统开了“减少动画”时不放。',
+          'Three pixel openings (the gramophone plays, sheets become a wave, sheets go into the briefcase), one at random each time. Click or press any key to skip it; it does not play when Windows asks for less motion.')}</Tip>
+      </div>
+      <p className="hint" title={`${t('数据库：', 'Database: ')}${boot.dataFile}`}>Dayjob {boot.version}</p>
+      {desktop ? <button className="button" data-fx="folder" onClick={() => desktop.openDataFolder().catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开数据文件夹', 'Open data folder')}</button> : null}
+      {info?.portable ? <p className="hint">{t('便携版不会写入 Claude 配置；安装版才能稳定连接 MCP。', 'The portable version does not write Claude\'s config; install Dayjob for a lasting MCP connection.')}</p> : null}
+      {error ? <p className="notice error">{error}</p> : null}
+    </section>
+  );
+}
+
+const GROUPS = {
+  ai: ['AI', 'AI'],
+  search: ['抓取与提醒', 'Search & alerts'],
+  applying: ['助手与投递', 'Assistant & applications'],
+  app: ['应用', 'App'],
+};
+
+function SettingsGroup({ id, children }) {
+  const { t } = useI18n();
+  return (
+    <section className="settings-group" id={id} aria-labelledby={`group-${id}`}>
+      <h2 className="group-heading" tabIndex={-1} id={`group-${id}`}>{t(...GROUPS[id])}</h2>
+      {children}
+    </section>
+  );
+}
+
+export function SettingsView({ boot, reload, update, status, focus, focusAt = 0, openItem }) {
+  const { t } = useI18n();
+  const { ai } = boot.settings;
+  const { info } = useAssistant();
+  const ready = Boolean(info);
+  useEffect(() => { void assistant.refresh(); }, [ai.hasApiKey, ai.claudeCommand]);
+  useEffect(() => {
+    if (!focus) return;
+    document.getElementById(focus)?.scrollIntoView({ block: 'start' });
+  }, [focus, focusAt, ready]);
+  useEffect(() => {
+    // Let the next Tab reach the jumped-to group's first control.
+    if (Object.hasOwn(GROUPS, focus)) document.getElementById(`group-${focus}`)?.focus({ preventScroll: true });
+  }, [focus, focusAt]);
 
   return (
     <section className="settings-page">
@@ -867,102 +1001,36 @@ export function SettingsView({ boot, reload, update, focus, focusAt = 0 }) {
           <button type="button" className="button" title={t('让助手带你把 Dayjob 看一遍', 'Have the assistant show you around Dayjob')} onClick={() => guide.start()}><BookOpen size={15} />{t('用户指南', 'User guide')}</button>
         </div>
       </header>
-      {/* One card under the other, as wide as the page. */}
-      <form className="card-section" onSubmit={save}>
-        <h2 data-guide="daily">{t('每日抓取', 'Daily search')}<GuideHelp id="daily" /></h2>
-        <div className="form-grid" data-guide="daily">
-          <label className="check-line"><input type="checkbox" checked={form.scheduleEnabled} onChange={event => set('scheduleEnabled', event.target.checked)} />{t('每天自动抓取', 'Search every day')}</label>
-          <label>{t('时间', 'Time')}<TimeField value={form.time} onChange={event => set('time', event.target.value)} /><Tip>{t('电脑关机错过时，下次打开 Dayjob 会补上当天的抓取。要按星期几或每隔几小时抓，到“搜索与公司”上方的“定时”里改。', 'If the computer was off, Dayjob catches up when it next opens that day. To search on some days of the week or every few hours, change it under “Schedules” at the top of Searches.')}</Tip></label>
-          <label>{t('岗位保留天数', 'Keep jobs (days)')}<input type="number" min={7} max={365} value={form.retentionDays} onChange={event => set('retentionDays', event.target.value)} /><Tip>{t('未收藏、未投递的旧岗位到期清理。', 'Old jobs you did not save or apply to are cleared after this.')}</Tip></label>
-        </div>
-        <SourceQuota value={form.sources} onChange={value => set('sources', value)} sites={sites} searches={boot.searches} />
-        <h2 data-guide="tracking">{t('投递追踪', 'Application tracking')}<GuideHelp id="tracking" /></h2>
-        <div className="form-grid" data-guide="tracking">
-          <label>{t('跟进提醒（天）', 'Follow-up reminder (days)')}<input type="number" min={0} max={90} value={form.followUpDays} onChange={event => set('followUpDays', event.target.value)} /><Tip>{t('投递或状态变化后多少天提醒你跟进；0 为关闭。', 'Days after applying or a status change before Dayjob reminds you; 0 turns it off.')}</Tip></label>
-          <label>{t('无回音提示（天）', 'No-reply flag (days)')}<input type="number" min={0} max={180} value={form.ghostDays} onChange={event => set('ghostDays', event.target.value)} /><Tip>{t('“已投递”状态超过这么多天没有变化时提示。', 'Flag an application still at “Applied” after this many days.')}</Tip></label>
-          <label className="check-line"><input type="checkbox" checked={form.checkClosed} onChange={event => set('checkClosed', event.target.checked)} />{t('每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed')}<Tip>{t('它是“定时”里的“岗位还在吗”：查哪些、每次多少、什么时候查，在那里改。', 'This is “Are the jobs still open” under “Schedules”: what it checks, how many and when are changed there.')}</Tip></label>
-        </div>
-        <h2 data-guide="notify">{t('通知', 'Notifications')}<GuideHelp id="notify" /></h2>
-        <div className="form-grid" data-guide="notify">
-          <label className="check-line"><input type="checkbox" checked={form.desktop} onChange={event => set('desktop', event.target.checked)} />{t('Windows 桌面通知', 'Windows desktop notifications')}</label>
-          <label>{t('高匹配分数线', 'Strong-match score')}<input type="number" min={0} max={100} value={form.minScore} onChange={event => set('minScore', event.target.value)} /><Tip>{t('每日汇总里单独列出高于这个分数的新岗位。', 'The daily summary lists new jobs scoring at least this.')}</Tip></label>
-        </div>
-        <h2 data-guide="jobspy">{jobspy?.builtIn ? 'JobSpy' : t('JobSpy（可选）', 'JobSpy (optional)')}<GuideHelp id="jobspy" /></h2>
-        {jobspy?.builtIn ? (
-          <>
-            <Tip>{t('Glassdoor、ZipRecruiter、Google Jobs 通过 JobSpy 抓取。Dayjob 自带 JobSpy，装好就能用，不需要另外安装 Python。LinkedIn、Indeed 和公司招聘页不经过它。',
-              'Glassdoor, ZipRecruiter and Google Jobs are fetched through JobSpy. Dayjob carries its own, ready to use: no Python to install. LinkedIn, Indeed and company boards do not go through it.')}</Tip>
-            <div className="option-row" data-guide="jobspy">
-              <span>{t('用哪一个', 'Which one')}</span>
-              <div className="segmented">
-                <button type="button" className={form.runner === 'own' ? '' : 'active'} onClick={() => set('runner', 'builtin')}>{t('Dayjob 自带的', 'The one inside Dayjob')}</button>
-                <button type="button" className={form.runner === 'own' ? 'active' : ''} onClick={() => set('runner', 'own')}>{t('我自己的 Python', 'My own Python')}</button>
-              </div>
-              {form.runner === 'own' ? <small>{t('你的 Python 里要先装好 JobSpy：', 'Your Python needs JobSpy first: ')}<code>pip install python-jobspy</code></small> : null}
-            </div>
-          </>
-        ) : (
-          <p className="hint" data-guide="jobspy">{t('Glassdoor、ZipRecruiter、Google Jobs 需要 Python 版 JobSpy：安装 Python 后运行 ', 'Glassdoor, ZipRecruiter and Google Jobs need the Python JobSpy: install Python, then run ')}<code>pip install python-jobspy</code>
-            {t('。LinkedIn、Indeed 和公司招聘页不需要。Windows 安装版自带 JobSpy，不用装。', '. LinkedIn, Indeed and company boards do not need it. The installed Windows app carries its own.')}</p>
-        )}
-        {!jobspy?.builtIn || form.runner === 'own' ? (
-          <div className="form-grid" data-guide="jobspy">
-            <label>{t('Python 命令', 'Python command')}<input value={form.pythonCommand} onChange={event => set('pythonCommand', event.target.value)} maxLength={1024} placeholder="python" /></label>
-          </div>
-        ) : null}
-        <p className={`status-line ${jobspy?.available ? 'ok' : 'off'}`} data-guide="jobspy">{jobspy?.available ? <CheckCircle2 size={15} /> : null}{jobspy?.available
-          ? `${jobspy.detail}${jobspy.using === 'builtin' ? t('（Dayjob 自带）', ' (inside Dayjob)') : ''}${jobspy.builtIn && (form.runner === 'own') !== (jobspy.using === 'own') ? t('。点“保存设置”后改用所选的，并重新检测。', '. “Save settings” switches to your choice and checks it.') : ''}`
-          : jobspy?.using === 'builtin' ? t('Dayjob 自带的 JobSpy 没能启动。重新安装 Dayjob 可以把它放回来；也可以先改用自己的 Python。', 'The JobSpy inside Dayjob did not start. Installing Dayjob again puts it back; or use your own Python meanwhile.')
-            : /No module named '?jobspy/i.test(jobspy?.reason || '')
-              ? t(`这个 Python 里没有装 JobSpy（${jobspy.reason}）。电脑上有几个 Python 时，JobSpy 要装进 Dayjob 用的这一个：${jobspy.command} -m pip install python-jobspy；或者把 Python 命令改成装了 JobSpy 的那个，比如 py。改好后点“保存设置”重新检测。`,
-                `This Python has no JobSpy in it (${jobspy.reason}). On a computer with several Pythons, JobSpy has to go into the one Dayjob runs: ${jobspy.command} -m pip install python-jobspy. Or change the Python command to the one that has it, py for example. Then click “Save settings” to check again.`)
-              : jobspy?.reason ? t(`未检测到 JobSpy（${jobspy.reason}）。装好后点“保存设置”会重新检测。`, `JobSpy was not found (${jobspy.reason}). Install it, then click “Save settings” to check again.`)
-                : t('未检测到 JobSpy。装好后点“保存设置”会重新检测。', 'JobSpy was not found. Install it, then click “Save settings” to check again.')}</p>
-        {error ? <p className="notice error">{error}</p> : null}
-        {message ? <p className="notice">{message}</p> : null}
-        <div className="form-actions"><button className="button primary" type="submit"><SavedLabel saved={saved}>{t('保存设置', 'Save settings')}</SavedLabel></button></div>
-      </form>
-      <ApiKeys boot={boot} reload={reload} />
-      <Spend boot={boot} reload={reload} focused={focus === 'api-spend'} />
-      <ClaudeConnection />
-      <AssistantSettings hasKey={boot.settings.ai.hasApiKey} focus={focus} focusAt={focusAt} />
-      <PasswordVault />
-      <BrowserData />
-      <Background boot={boot} reload={reload} />
-      <Updates boot={boot} reload={reload} update={update} />
-      <SoundSettings />
-      <section className="card-section" data-guide="look">
-        <h2>{t('语言、外观与数据', 'Language, look and data')}<GuideHelp id="look" /></h2>
-        <div className="option-row">
-          <span>{t('界面语言', 'Language')}</span>
-          <LanguageSwitch />
-          <Tip>{t('通知和托盘菜单也会跟着切换。AI 分析的语言在“简历与 AI”里设置。', 'Notifications and the tray menu follow it. Set the AI analysis language under Resume & AI.')}</Tip>
-        </div>
-        <div className="option-row">
-          <span>{t('外观', 'Appearance')}</span>
-          <div className="segmented">
-            {[['time', '按时间', 'By the clock', Clock3, 'hourglass'], ['system', '跟随系统', 'System', Monitor, 'screen'], ['light', '浅色', 'Light', Sun, 'sunrise'], ['dark', '深色', 'Dark', LampDesk, 'lamp']].map(([value, zh, en, Icon, fx]) => (
-              <button key={value} className={look.choice === value ? 'active' : ''} data-fx={fx} onClick={() => setThemeChoice(value)}><Icon size={14} />{t(zh, en)}</button>
-            ))}
-          </div>
-          {look.choice === 'time' ? (
-            <div className="theme-hours">
-              <label><Sun size={14} />{t('白天从', 'Day from')}<TimeField value={look.hours.day} onChange={event => setThemeHours({ day: event.target.value })} /></label>
-              <label><LampDesk size={14} />{t('黑夜从', 'Night from')}<TimeField value={look.hours.night} onChange={event => setThemeHours({ night: event.target.value })} /></label>
-              {look.hold ? <HoldNote hold={look.hold} /> : null}
-            </div>
-          ) : null}
-        </div>
-        <div className="option-row">
-          <span>{t('打开动画', 'Opening')}</span>
-          <label className="check-line opening-line"><input type="checkbox" checked={groove.opening} onChange={event => prefs.set({ opening: event.target.checked })} />{t('打开 Dayjob 时放一小段', 'Play a short opening when Dayjob opens')}</label>
-          <Tip>{t('三款像素开场：大喇叭播放、文件汇成音浪、文件装进公文包，每次随机放一款。点一下或按任意键跳过；系统开了“减少动画”时不放。',
-            'Three pixel openings (the gramophone plays, sheets become a wave, sheets go into the briefcase), one at random each time. Click or press any key to skip it; it does not play when Windows asks for less motion.')}</Tip>
-        </div>
-        <p className="hint" title={`${t('数据库：', 'Database: ')}${boot.dataFile}`}>Dayjob {boot.version}</p>
-        {desktop ? <button className="button" data-fx="folder" onClick={() => desktop.openDataFolder().catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开数据文件夹', 'Open data folder')}</button> : null}
-        {info?.portable ? <p className="hint">{t('便携版不会写入 Claude 配置；安装版才能稳定连接 MCP。', 'The portable version does not write Claude\'s config; install Dayjob for a lasting MCP connection.')}</p> : null}
-      </section>
+      <nav className="settings-jumps" aria-label={t('跳到设置分组', 'Jump to settings group')}>
+        {Object.entries(GROUPS).map(([id, label]) => (
+          <button key={id} type="button" className="button" aria-controls={id} onClick={() => openItem('settings', id)}>{t(...label)}</button>
+        ))}
+      </nav>
+      <SettingsGroup id="ai">
+        <ModelSettings ai={ai} reload={reload} />
+        <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} />
+        <section className="card-section accounts" id="accounts">
+          <h2><Wallet size={18} />{t('账号与花费', 'Accounts & spending')}</h2>
+          <ApiKeys boot={boot} reload={reload} />
+          <AccountStatus ai={ai} status={status || boot} reload={reload} />
+          <Spend boot={boot} reload={reload} focused={focus === 'api-spend'} />
+        </section>
+        <ClaudeConnection />
+      </SettingsGroup>
+      <SettingsGroup id="search">
+        <SearchSettings boot={boot} reload={reload} />
+      </SettingsGroup>
+      <SettingsGroup id="applying">
+        <AssistantSettings focus={focus} focusAt={focusAt} />
+        <PasswordVault />
+        <BrowserData />
+      </SettingsGroup>
+      <SettingsGroup id="app">
+        <Appearance boot={boot} />
+        <SoundSettings />
+        <Background boot={boot} reload={reload} />
+        <Updates boot={boot} reload={reload} update={update} />
+      </SettingsGroup>
     </section>
   );
 }

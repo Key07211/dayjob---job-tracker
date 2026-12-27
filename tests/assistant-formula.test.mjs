@@ -85,6 +85,7 @@ test('the assistant reads the score formula and sets it to what the user asks fo
   app.repo.saveScore(whole, resume.id, { ...base, score: 91, verdict: 'strong' });
 
   const read = await chat('call:get_score_formula {}');
+  assert.equal(read.tool.view, 'settings');
   assert.equal(read.tool.undoable, false);
   assert.deepEqual(last().weights, DEFAULT_WEIGHTS);
   assert.deepEqual(last().shares, { skills: 30, experience: 25, level: 15, domain: 10, education: 10, logistics: 10 });
@@ -99,6 +100,7 @@ test('the assistant reads the score formula and sets it to what the user asks fo
   assert.equal(result.rescored, 1, 'the capped score and the one without parts stay as they are');
   assert.deepEqual([app.repo.getScore(first, resume.id).score, app.repo.getScore(second, resume.id).score, app.repo.getScore(whole, resume.id).score], [83, 39, 91]);
   assert.equal(scored.length, 0, 'no AI is asked');
+  assert.equal(set.tool.view, 'settings');
   assert.equal(set.tool.undoable, true);
   assert.equal(set.done.changed, true);
   assert.deepEqual(set.done.ui, { settings: true }, 'the window reads the settings again');

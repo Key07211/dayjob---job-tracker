@@ -2,12 +2,13 @@ import { pollAfter } from '../requests/read-queue.js';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CheckCircle2, Copy, KeyRound, LoaderCircle, RefreshCw, TerminalSquare } from 'lucide-react';
 import { api } from '../api.js';
+import { serverText } from './server-text.js';
 import { useI18n } from '../i18n.jsx';
 
 // Claude Code 登录过期: a popup in the window when Dayjob finds Claude Code signed out (status.claude, from
 // server/claude-sign-in.mjs), with one button that opens a terminal on `claude auth login` (desktop/claude-login.cjs).
 // 稍后 puts it away until the user's own next try fails or Dayjob starts again; background runs do not bring it back.
-// The same button stands on the 简历与 AI status line, on the assistant's signed-out error and on the notification.
+// The same button stands on the Settings → AI → Accounts & spending status line, on the assistant's signed-out error and on the notification.
 
 const listeners = new Set();
 let shared = { asked: 0, launch: null, busy: false, error: '' };
@@ -26,13 +27,13 @@ export async function startClaudeSignIn() {
     const desktop = window.dayjobDesktop;
     const launch = desktop?.claudeSignIn ? await desktop.claudeSignIn() : { launched: false, copy: 'claude auth login' };
     set({ launch: { ...launch, at: Date.now() } });
-  } catch (failure) { set({ error: failure.message || String(failure) }); }
+  } catch (failure) { set({ error: serverText((failure.message || String(failure)).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '')) }); }
   finally { set({ busy: false }); }
 }
 
 export function ClaudeSignInButton({ className = 'button primary', label }) {
   const { t } = useI18n();
-  const { busy } = useSyncExternalStore(subscribe, read);
+  const { busy } = useSyncExternalStore(subscribe, read, read);
   return (
     <button type="button" className={className} disabled={busy} data-claude-sign-in onClick={() => { void startClaudeSignIn(); }}>
       <TerminalSquare size={15} />{label || t('去终端登录', 'Sign in in a terminal')}
@@ -108,7 +109,7 @@ export function ClaudeSignIn({ claude, onChanged }) {
       ) : (
         <>
           <h2 id="claude-sign-in-title"><KeyRound size={17} />{t('Claude Code 登录已过期，需要重新登录。', 'Claude Code\'s sign-in has expired. Sign in again.')}</h2>
-          {!launch ? <p>{t('打分、技能分析、求职信和助手都要用到 Claude Code。按下面的按钮会打开一个终端，运行 claude auth login，然后在浏览器里完成登录。', 'Scoring, skill reading, cover letters and the assistant all go through Claude Code. The button opens a terminal that runs claude auth login; you finish signing in in the browser.')}</p> : null}
+          {!launch ? <p>{t('点下方按钮打开终端运行 claude auth login，然后在浏览器里完成登录。也可以稍后到“设置 → AI → 账号与花费”登录。', 'The button opens a terminal that runs claude auth login. Finish signing in in the browser, or sign in later under Settings → AI → Accounts & spending.')}</p> : null}
           {launch && !timedOut ? (
             <p className="claude-sign-in-wait"><LoaderCircle size={15} className="spin" />
               {launch.launched ? (launch.typeLogin ? t('在打开的终端里输入 /login，然后在浏览器里完成登录…', 'Type /login in the terminal that opened, then finish signing in in the browser…')

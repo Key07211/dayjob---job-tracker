@@ -74,5 +74,6 @@ test('a box told to fold folds after its animation\'s length even when the windo
   // A pointing is a number that changes each time, and the page is not made again for it.
   const main = fs.readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
   assert.match(main, /setFocus\(\{ view: target, id, at: pointings\.current \}\)/);
-  assert.match(main, /<SettingsView key=\{`settings-\$\{focusFor\('settings'\)\}`\} focus=\{focusFor\('settings'\)\} focusAt=\{focusAt\('settings'\)\}/);
+  assert.match(main, /<SettingsView focus=\{focusFor\('settings'\)\} focusAt=\{focusAt\('settings'\)\}/);
+  assert.doesNotMatch(main, /<SettingsView[^>]*\bkey=/, 'even a different target keeps the page and its edits');
 });

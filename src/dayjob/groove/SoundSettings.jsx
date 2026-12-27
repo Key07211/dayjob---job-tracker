@@ -22,7 +22,7 @@ export function SoundSettings() {
   const playing = groove.followMusic && track;
   return (
     <section className="card-section" data-guide="sound">
-      <h2>{t('声音与音乐', 'Sound and music')}<GuideHelp id="sound" /></h2>
+      <h2>{t('声音', 'Sound')}<GuideHelp id="sound" /></h2>
       <div className="option-row">
         <span>{t('提示音', 'Sounds')}</span>
         <Toggle on={groove.sound} label={t('提示音', 'Sounds')} onChange={on => { prefs.set({ sound: on }); if (on) playHello(); }} />

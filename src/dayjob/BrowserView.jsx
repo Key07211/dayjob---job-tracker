@@ -482,7 +482,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
     } catch { setError(t('没能在这个页面附上简历，等它加载完再试一次。', 'Could not attach the resume on this page. Try again once it has loaded.')); }
     finally { setAttaching(false); }
   }
-  // 附上成绩单 on its own: the one that fits the form's transcript field (see Resume & AI, 成绩单).
+  // 附上成绩单 on its own: the one that fits the form's transcript field (see Resume & profile, 成绩单).
   async function attachTranscript() {
     setError('');
     setAttaching(true);
@@ -643,7 +643,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
           {(() => {
             const line = attached?.transcript ? transcriptLine(attached.transcript) : resumeLine(attached);
             return line ? <p className={line.ok ? 'ok' : 'warn'}>{line.ok ? <CircleCheck size={14} /> : null}<span>{line.text}
-              {line.fix ? <button className="link" onClick={() => openItem('resume')}>{t('去“简历与 AI”', 'Open Resume & AI')}</button> : null}</span></p> : null;
+              {line.fix ? <button className="link" onClick={() => openItem('resume')}>{t('去“简历与资料”', 'Open Resume & profile')}</button> : null}</span></p> : null;
           })()}
         </div>
         {fill ? (
@@ -653,12 +653,12 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
             {(() => {
               const line = fill.resume?.reason === 'other-field' ? null : resumeLine(fill.resume);
               return line ? <p className={`resume-line${line.ok ? '' : ' warn'}`}>{line.ok ? <FileUp size={14} /> : null}<span>{line.text}
-                {line.fix ? <button className="link" onClick={() => openItem('resume')}>{t('去“简历与 AI”', 'Open Resume & AI')}</button> : null}</span></p> : null;
+                {line.fix ? <button className="link" onClick={() => openItem('resume')}>{t('去“简历与资料”', 'Open Resume & profile')}</button> : null}</span></p> : null;
             })()}
             {(() => {
               const line = transcriptLine(fill.transcript);
               return line ? <p className={`resume-line${line.ok ? '' : ' warn'}`}>{line.ok ? <FileUp size={14} /> : null}<span>{line.text}
-                {line.fix ? <button className="link" onClick={() => openItem('resume')}>{t('去“简历与 AI”', 'Open Resume & AI')}</button> : null}</span></p> : null;
+                {line.fix ? <button className="link" onClick={() => openItem('resume')}>{t('去“简历与资料”', 'Open Resume & profile')}</button> : null}</span></p> : null;
             })()}
             {fill.left.length ? (
               <>

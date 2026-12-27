@@ -1,4 +1,4 @@
-// 评分公式. How one fit score is worked out, in a form the person can change (Resume & AI → Score formula).
+// 评分公式. How one fit score is worked out, in a form the person can change (Settings → AI → Scoring → Score formula).
 //
 // The AI rates the resume against the posting part by part, each from 0 to 100. Dayjob then does the sum:
 //

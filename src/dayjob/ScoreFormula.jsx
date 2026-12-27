@@ -109,8 +109,8 @@ export function ScoreParts({ score, ai }) {
   const uncapped = Math.max(0, Math.min(100, mean + moved));
   return (
     <div className="score-parts">
-      <h4>{t('分项', 'Parts')}<Tip>{t('总分是各分项按权重的加权平均。右边的百分比是这一项在这个总分里占的权重；岗位没有提到的分项不计入。权重在“简历与 AI”的评分公式里改。',
-        'The total is the weighted mean of the parts. The percentage on the right is the weight this part has in this total; a part the posting says nothing about is left out. Change the weights under Resume & AI, Score formula.')}</Tip></h4>
+      <h4>{t('分项', 'Parts')}<Tip>{t('总分是各分项按权重的加权平均。右边的百分比是这一项在这个总分里占的权重；岗位没有提到的分项不计入。权重在“设置 → AI → 打分”的评分公式里改。',
+        'The total is the weighted mean of the parts. The percentage on the right is the weight this part has in this total; a part the posting says nothing about is left out. Change the weights under Settings → AI → Scoring, Score formula.')}</Tip></h4>
       <ul>
         {SCORE_PARTS.map(part => {
           const rated = score.parts[part];

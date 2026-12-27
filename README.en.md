@@ -32,9 +32,9 @@ Windows x64. The programs are not signed yet: on first start click "More info", 
 | 4 | [Tracking](https://key07211.github.io/dayjob---job-tracker/#en-track) | Each application's status and timeline; progress and monthly goals on Home |
 | 5 | [Searches](https://key07211.github.io/dayjob---job-tracker/#en-searches) | Saved searches, followed companies, suggestions from your resume, the record of every run |
 | 6 | [Schedules](https://key07211.github.io/dayjob---job-tracker/#en-schedules) | The daily fetch, the check that jobs are still open, scheduled applying |
-| 7 | [Resume & scoring](https://key07211.github.io/dayjob---job-tracker/#en-resume) | Resumes, the application profile, which model scores, the adjustable score formula |
+| 7 | [Resume & profile](https://key07211.github.io/dayjob---job-tracker/#en-resume) | Resumes, cover letters, transcripts and the application profile |
 | 8 | [Skills](https://key07211.github.io/dayjob---job-tracker/#en-skills) | The skills the fetched jobs ask for most; click one to see which jobs |
-| 9 | [Connect & look](https://key07211.github.io/dayjob---job-tracker/#en-settings) | Connecting Claude (MCP), the password vault, day and night, Chinese and English |
+| 9 | [Settings](https://key07211.github.io/dayjob---job-tracker/#en-settings) | Models, scoring rules, connecting Claude (MCP), passwords, appearance and language |
 
 The companies, jobs, applications and resume in the demo are made up. How the demo page is built: [sim/](sim/README.md).
 
@@ -42,7 +42,9 @@ The companies, jobs, applications and resume in the demo are made up. How the de
 
 In **Today** and **Saved**, the list and details scroll independently when the window has room. Pick another job to read it from the top.
 
-Under **Resume & AI → AI scoring**, the defaults are 40 jobs per run and 4 at a time. Choose 1–1,000 jobs or **No limit**, and 1–8 at a time. Every job you tick by hand is scored. Each job uses one AI call against your allowance.
+Upload resumes under **Resume & profile**. The scoring model and limit appear at the top. Follow **Settings → AI** and choose the scoring, assistant and helper models under **Models**. Choices save immediately. For a typed model ID, press Enter or leave the box.
+
+Under **Settings → AI → Scoring**, the defaults are 40 jobs per run and 4 at a time. Choose 1–1,000 jobs or **No limit**, and 1–8 at a time. Every job you tick by hand is scored. Each job uses one AI call against your allowance. Click **Save** after changing the scoring rules. Find API keys, sign-in status and spending under **Settings → AI → Accounts & spending**.
 
 A degree due within 12 months counts as complete for education. The default 39-point cap applies only to specific mandatory requirements your resume clearly shows you cannot meet. See the [scoring rules](docs/guide.en.md#ai-scoring).
 

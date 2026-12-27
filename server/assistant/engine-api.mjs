@@ -154,7 +154,7 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
   return {
     id: 'anthropic-api',
     async status() {
-      return key().apiKey ? { available: true, detail: 'Claude API' } : { available: false, detail: 'Add an Anthropic API key in Settings.' };
+      return key().apiKey ? { available: true, detail: 'Claude API' } : { available: false, detail: 'Add an Anthropic API key under Settings → AI → Accounts & spending.' };
     },
     live: id => sessions.has(id),
     close(id) { sessions.delete(id); },
@@ -171,7 +171,7 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
       inbox = null, onHeard = () => {} }) {
       if (signal?.aborted) throw signal.reason || new Error('Stopped.');
       const using = key();
-      if (!using.apiKey) throw new AssistantError('no-key', 'Add an Anthropic API key in Settings.');
+      if (!using.apiKey) throw new AssistantError('no-key', 'Add an Anthropic API key under Settings → AI → Accounts & spending.');
       const model = modelFor('anthropic-api', wanted);
       // Every current Claude model thinks adaptively; the oldest ones in the list take no thinking setting at all.
       const adaptive = modelInfo('anthropic-api', model)?.efforts.length !== 0;

@@ -378,10 +378,43 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 /* These pages take the width the window gives them: one column of cards, then two once there is room. */
 .settings-page { display: flex; flex-direction: column; gap: 16px; }
 .settings-page > .view-header { margin-bottom: 0; }
+.settings-jumps { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
+.settings-jumps .button { color: var(--green); overflow-wrap: anywhere; white-space: normal; }
+.settings-jumps .button:hover { background: var(--green-soft); }
+.settings-group { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.settings-group + .settings-group { margin-top: 12px; }
+.settings-group, .settings-group [id] { scroll-margin-top: 14px; }
+.group-heading { display: flex; align-items: center; gap: 14px; font-size: 20px; font-weight: 800; }
+.group-heading:focus { outline: none; }
+.group-heading:focus-visible { color: var(--green); }
+.group-heading::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.settings-group .status-line { overflow-wrap: anywhere; flex-wrap: wrap; }
+.settings-group .scoring-status { flex-wrap: nowrap; }
+.scoring-status .icon-button { flex: none; }
+.account-section { display: flex; flex-direction: column; gap: 12px; min-width: 0; border-top: 1px solid var(--line); padding-top: 16px; }
+.account-section + .account-section { margin-top: 4px; }
+.accounts .account-section h2 { font-size: 14px; font-weight: 600; }
+.form-grid.command-paths { grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); }
+.model-row { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 16px; align-items: start; }
+.model-row + .model-row { border-top: 1px solid var(--line); padding-top: 12px; }
+.model-row .choice-title { margin-top: 2px; }
+.model-saved { display: block; color: var(--green); font-size: 12px; }
+.model-saved .fx-roll { display: inline-flex; align-items: center; gap: 4px; }
+.model-row .notice { grid-column: 1 / -1; }
+.model-row .form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.settings-group .form-grid > *, .settings-group .form-grid input { min-width: 0; }
+.model-row .picker-value { white-space: normal; overflow-wrap: anywhere; }
+.model-id input { margin-top: 6px; width: 100%; }
+.resume-scoring { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
+.resume-scoring > span { overflow-wrap: anywhere; }
+.resume-scoring > svg { color: var(--green); }
+.resume-scoring .link, .usage-spend.link { margin-left: 0; align-self: flex-start; }
 .searches-columns, .page-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .searches-column, .page-column { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 @container view (min-width: 1240px) {
   .searches-columns { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}
+@container view (min-width: 1000px) {
   .page-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 .card-section, .panel-form { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
@@ -458,14 +491,29 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .usage-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: 13.5px; line-height: 1.5; }
 .usage-list dt { color: var(--muted); }
 .usage-list dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.provider-group { display: flex; flex-direction: column; gap: 8px; }
-.scoring-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.scoring-settings input { min-width: 0; }
+.scoring-settings { grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); }
 .score-limit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
 .score-limit input:disabled { background: var(--soft); }
 .score-limit .check { flex-direction: row; align-items: center; min-height: 36px; cursor: pointer; }
-@container view (max-width: 540px) {
-  .scoring-settings { grid-template-columns: minmax(0, 1fr); }
+@container view (max-width: 860px) {
+  .model-row { grid-template-columns: minmax(0, 1fr); }
+  .model-row .choice-title { display: flex; align-items: center; gap: 12px; }
+}
+@container view (max-width: 650px) {
+  .settings-jumps .button { padding-inline: 12px; }
+  .model-row .form-grid, .scoring-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-row .form-grid:has(.model-id) > :first-child, .score-limit { grid-column: 1 / -1; }
+  .settings-group .choice-row.three { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .settings-group .choice-row label { padding: 9px 12px; }
+}
+@container view (max-width: 488px) {
+  .settings-jumps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-group .card-section { padding: 16px 14px; }
+  .model-row .form-grid, .scoring-settings { grid-template-columns: minmax(0, 1fr); }
+  .settings-group .button { white-space: normal; }
+  .resume-scoring > span { flex: 1 1 75%; }
+  .settings-group .formula-row { grid-template-columns: minmax(0, 1fr) 68px minmax(22px, .6fr) 42px; gap: 6px; }
+  .settings-group .formula-row input { width: 100%; }
 }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; padding: 2px; align-self: flex-start; }
 .segmented button { padding: 5px 14px; border-radius: 7px; font-size: 13.5px; color: var(--muted); }
@@ -957,7 +1005,7 @@ button.skill-row:hover { background: var(--soft); }
 .skills-model-switch > span { display: flex; flex-direction: column; gap: 2px; }
 .skills-model-switch small { color: var(--muted); font-size: 12px; line-height: 1.45; }
 .skills-model-setting { margin: 10px 0 4px; }
-.skills-model-setting .check-line { margin-top: 0; align-items: flex-start; }
+.skills-model-setting .check-line { display: flex; margin-top: 0; align-items: flex-start; }
 .skill-postings { position: sticky; top: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column;
   gap: 10px; max-height: calc(100vh - 40px); overflow: auto; min-width: 0; }
 .skill-postings > header { display: flex; align-items: center; gap: 8px; }
@@ -1045,9 +1093,6 @@ button.skill-row:hover { background: var(--soft); }
 .key-check.bad { color: var(--red); }
 .key-row input { min-width: 0; }
 .key-service { font-size: 13.5px; font-weight: 600; }
-.key-in-use { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; font-size: 13px; color: var(--muted); }
-.key-in-use strong { min-height: 36px; display: flex; align-items: center; color: var(--text); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.key-in-use .link { margin-left: 0; font-size: 12.5px; }
 .key-use { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; cursor: pointer; }
 .key-use.on { color: var(--text); }
 .key-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 92px; }

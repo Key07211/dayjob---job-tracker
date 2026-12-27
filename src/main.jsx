@@ -2,7 +2,7 @@ import { pollAfter } from './requests/read-queue.js';
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Bell, Bookmark, BriefcaseBusiness, FileUser, Globe, Inbox, LayoutDashboard, Pause, Play, Search, Settings, Volume2, VolumeX } from 'lucide-react';
-import { api, setToken, invalidateReads } from './api.js';
+import { api, setToken, invalidateReads, settingsChannel } from './api.js';
 import { advance, toolTopic, versionFor } from './requests/topics.js';
 import { I18nProvider, LanguageSwitch, currentLanguage, tr, useI18n } from './i18n.jsx';
 import { inOrder } from './dayjob/in-order.js';
@@ -58,7 +58,7 @@ const VIEWS = [
   { id: 'applications', label: ['投递追踪', 'Applications'], icon: BriefcaseBusiness, note: 3 },
   ...(hasBrowser ? [{ id: 'browser', label: ['浏览器', 'Browser'], icon: Globe, note: 4 }] : []),
   { id: 'searches', label: ['搜索与公司', 'Searches'], icon: Search, note: 5 },
-  { id: 'resume', label: ['简历与 AI', 'Resume & AI'], icon: FileUser, note: 6 },
+  { id: 'resume', label: ['简历与资料', 'Resume & profile'], icon: FileUser, note: 6 },
   { id: 'settings', label: ['设置', 'Settings'], icon: Settings, note: 7 },
 ];
 // Pages without a key of their own, and the key that brings them up (定时 is reached from 搜索与公司's page, 技能需求
@@ -240,6 +240,22 @@ function App() {
   }, [setLang]);
 
   useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    // A write in another window also matters if we visit Settings later.
+    // Re-read on focus as well when a form or the resume summary is open.
+    const updateSettings = async event => {
+      invalidateReads('all');
+      if (view === 'settings' || assistant.get().open) void assistant.refresh();
+      const latest = await reload();
+      if (event.data === 'language' && latest) setLang(latest.settings.language, { adopt: true });
+    };
+    if (view === 'settings' || view === 'resume') window.addEventListener('focus', updateSettings);
+    settingsChannel?.addEventListener('message', updateSettings);
+    return () => {
+      window.removeEventListener('focus', updateSettings);
+      settingsChannel?.removeEventListener('message', updateSettings);
+    };
+  }, [view, reload, setLang]);
   useEffect(() => { keep(sessionStorage, 'dayjob-view', view); }, [view]);
   useEffect(() => {
     // While the window moves to make the chat's room or take it back, its width is not the page's business.
@@ -361,7 +377,7 @@ function App() {
   useEffect(() => installClickFx(), []);
   // What the assistant does shows in the window: a note flies from the gramophone's horn to the page's key, which sounds;
   // lists catch up with a change; and "show me" brings the page forward.
-  useEffect(() => onAssistantEffect(({ tool, changed, applied, ui }) => {
+  useEffect(() => onAssistantEffect(({ tool, changed, applied, ui, undone }) => {
     const key = tool?.ok ? VIEWS.find(item => item.id === (UNDER[tool.view] || tool.view)) : null;
     if (key) {
       flyTo(document.querySelector('.assistant-pane .asst-head .gram-mouth') || document.querySelector('.assistant-card .gramophone'), key.id);
@@ -373,8 +389,10 @@ function App() {
     }
     if (applied) emit('apply', {});
     if (ui?.open) openItem(ui.open, ui.id);
-    // A setting the assistant changed (the score formula): the pages read the settings again.
-    if (ui?.settings) reload();
+    // Schedule changes can also update the daily search and tracking switches.
+    const settingsChanged = ui?.settings || undone || (changed && ['update_profile', 'change_schedule', 'remove_schedule'].includes(tool?.name));
+    if (settingsChanged) void reload();
+    if (settingsChanged || ui?.memory) settingsChannel?.postMessage('changed');
   }), [theme, openItem, reload]);
   // A new notification rings the bell once.
   const bell = useRef(null);
@@ -564,8 +582,8 @@ function App() {
               {view === 'searches' ? <SearchesView {...shared} status={status} /> : null}
               {view === 'schedules' ? <SchedulesView {...shared} browserGroups={browser?.groups || []} /> : null}
               {view === 'skills' ? <SkillsView {...shared} browser={browser} /> : null}
-              {view === 'resume' ? <ResumeView key={`resume-${focusFor('resume')}`} focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} status={status} openItem={openItem} /> : null}
-              {view === 'settings' ? <SettingsView key={`settings-${focusFor('settings')}`} focus={focusFor('settings')} focusAt={focusAt('settings')} {...shared} update={update} /> : null}
+              {view === 'resume' ? <ResumeView focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} openItem={openItem} /> : null}
+              {view === 'settings' ? <SettingsView focus={focusFor('settings')} focusAt={focusAt('settings')} {...shared} status={status} openItem={openItem} update={update} /> : null}
             </>
           )}
         </div>

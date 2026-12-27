@@ -68,8 +68,9 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['点开看详情，然后“收藏”、“我已投递”，或者“不感兴趣”。在岗位上点右键也是这几样。', 'Open one to read it, then choose Save, I applied or Not interested. A right-click on a job offers the same.'] },
       ],
       where: [
-        { what: ['几点抓取、每个来源抓多少', 'When it runs and how many per source'], at: ['设置 → 每日抓取', 'Settings → Daily search'], in: 'settings' },
-        { what: ['用哪个 AI 打分、什么时候打分', 'Which AI scores and when'], at: ['简历与 AI → AI 打分', 'Resume & AI → AI scoring'], in: 'resume' },
+        { what: ['几点抓取、每个来源抓多少', 'When it runs and how many per source'], at: ['设置 → 抓取与提醒 → 每日抓取', 'Settings → Search & alerts → Daily search'], in: 'settings' },
+        { what: ['用哪个 AI 和模型', 'Which AI and model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
+        { what: ['打分上限、时机和用量', 'Scoring limits, timing and usage'], at: ['设置 → AI → 打分', 'Settings → AI → Scoring'], in: 'settings' },
       ],
     },
     {
@@ -79,8 +80,8 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['你收藏的岗位留在这里，不会跟着旧岗位一起被清理。准备好了，就从这里去投。', 'Jobs you save stay here and are not cleared with the old ones. When you are ready, apply from here.'] },
       ],
       where: [
-        { what: ['没收藏的旧岗位留多少天', 'How long unsaved jobs are kept'], at: ['设置 → 每日抓取 → 岗位保留天数', 'Settings → Daily search → Keep jobs (days)'], in: 'settings' },
-        { what: ['每天检查岗位是否已经关闭', 'The daily check for closed jobs'], at: ['设置 → 投递追踪', 'Settings → Application tracking'], in: 'settings' },
+        { what: ['没收藏的旧岗位留多少天', 'How long unsaved jobs are kept'], at: ['设置 → 抓取与提醒 → 每日抓取 → 岗位保留天数', 'Settings → Search & alerts → Daily search → Keep jobs (days)'], in: 'settings' },
+        { what: ['每天检查岗位是否已经关闭', 'The daily check for closed jobs'], at: ['设置 → 抓取与提醒 → 投递追踪', 'Settings → Search & alerts → Application tracking'], in: 'settings' },
       ],
     },
     {
@@ -93,7 +94,7 @@ export function guideSteps({ browser = true } = {}) {
           : { text: ['在岗位上点“我已投递”就记进来了；在别处投的，点“手动添加投递”。', 'Choosing “I applied” on a job records it here; for one sent elsewhere, use “Add an application”.'] },
       ],
       where: [
-        { what: ['几天后提醒跟进、多久算没有回音', 'When to remind you, and when to flag no reply'], at: ['设置 → 投递追踪', 'Settings → Application tracking'], in: 'settings' },
+        { what: ['几天后提醒跟进、多久算没有回音', 'When to remind you, and when to flag no reply'], at: ['设置 → 抓取与提醒 → 投递追踪', 'Settings → Search & alerts → Application tracking'], in: 'settings' },
       ],
     },
     ...(browser ? [{
@@ -105,9 +106,9 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['网站密码只保存在这台电脑上，登录时自动填好，不会交给任何 AI。', 'Site passwords stay on this computer and are filled in when you sign in. They are never given to any AI.'] },
       ],
       where: [
-        { what: ['填表用的个人资料', 'The details used to fill forms'], at: ['简历与 AI → 申请资料', 'Resume & AI → Application profile'], in: 'resume' },
-        { what: ['保存的密码', 'Saved passwords'], at: ['设置 → 密码保管', 'Settings → Passwords'], in: 'settings' },
-        { what: ['清除登录状态和缓存', 'Clearing sign-ins and cache'], at: ['设置 → Dayjob 浏览器', 'Settings → Dayjob browser'], in: 'settings' },
+        { what: ['填表用的个人资料', 'The details used to fill forms'], at: ['简历与资料 → 申请资料', 'Resume & profile → Application profile'], in: 'resume' },
+        { what: ['保存的密码', 'Saved passwords'], at: ['设置 → 助手与投递 → 密码保管', 'Settings → Assistant & applications → Passwords'], in: 'settings' },
+        { what: ['清除登录状态和缓存', 'Clearing sign-ins and cache'], at: ['设置 → 助手与投递 → 浏览器数据', 'Settings → Assistant & applications → Browser data'], in: 'settings' },
       ],
     }] : []),
     {
@@ -123,12 +124,12 @@ export function guideSteps({ browser = true } = {}) {
       where: [
         { what: ['搜索和关注的公司', 'Searches and followed companies'], at: ['就在本页添加、修改和停用', 'add, edit and switch them off on this page'] },
         { what: ['什么时候自己运行', 'When things run by themselves'], at: ['搜索与公司 → 定时', 'Searches → Schedules'], in: 'schedules' },
-        { what: ['每个来源抓多少', 'Results per source'], at: ['设置 → 每日抓取 → 每个来源抓多少', 'Settings → Daily search → Results per source'], in: 'settings' },
+        { what: ['每个来源抓多少', 'Results per source'], at: ['设置 → 抓取与提醒 → 每日抓取 → 每个来源抓多少', 'Settings → Search & alerts → Daily search → Results per source'], in: 'settings' },
       ],
     },
     {
       id: 'resume', view: 'resume', key: 'resume', target: [key('resume')],
-      title: ['简历与 AI', 'Resume & AI'],
+      title: ['简历与资料', 'Resume & profile'],
       say: [
         { text: ['这里最多放三份简历，AI 打分时给每个岗位挑最合适的那一份。', 'Keep up to three resumes here; when the AI scores a job it picks the one that fits best.'] },
         browser
@@ -137,21 +138,22 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['求职信、成绩单和申请资料一开始是收起的，点它们的标题就展开。', 'Cover letters, transcripts and the application profile start folded; press a title to open one.'] },
       ],
       where: [
-        { what: ['用哪个 AI 和模型、什么时候打分、用了多少', 'Which AI and model, when to score, and how much was used'], at: ['本页的“AI 打分”', '“AI scoring” on this page'], in: 'resume' },
-        { what: ['API key 和花费提醒', 'API keys and spending alerts'], at: ['设置 → API key、API 消费', 'Settings → API key, API spending'], in: 'settings' },
+        { what: ['用哪个 AI 和模型', 'Which AI and model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
+        { what: ['打分上限、时机和用量', 'Scoring limits, timing and usage'], at: ['设置 → AI → 打分', 'Settings → AI → Scoring'], in: 'settings' },
+        { what: ['API key 和花费提醒', 'API keys and spending alerts'], at: ['设置 → AI → 账号与花费', 'Settings → AI → Accounts & spending'], in: 'settings' },
       ],
     },
     {
       id: 'settings', view: 'settings', key: 'settings', target: [key('settings')],
       title: ['设置', 'Settings'],
       say: [
-        { text: ['其余的都在这页，一张卡片管一类：每日抓取、投递追踪、通知、API key、助手、密码保管、更新、声音与音乐、语言和外观。', 'Everything else is on this page, one card for each kind: daily search, application tracking, notifications, API keys, the assistant, passwords, updates, sound and music, language and look.'] },
-        { text: ['从“每日抓取”到“JobSpy”这几项，改完要点“保存设置”才生效。', 'The cards from “Daily search” to “JobSpy” take effect once you click “Save settings”.'] },
+        { text: ['顶部四个按钮可以跳到对应分组：AI、抓取与提醒、助手与投递、应用。', 'The four buttons at the top jump to AI, Search & alerts, Assistant & applications and App.'] },
+        { text: ['选模型时自动保存。改打分规则后点“保存”，改抓取和提醒后点“保存设置”。', 'Model choices save immediately. Click “Save” for scoring rules and “Save settings” for search and alert changes.'] },
       ],
       where: [
         { what: ['哪一组设置看不懂', 'A group of settings you are not sure about'], at: ['点它标题右边的问号，或本页右上角的“讲解设置”，我一项一项讲', 'click the question mark beside its title, or “Explain settings” at the top right of this page, and I go through it'], in: 'settings' },
-        { what: ['让电脑上的 Claude 也能用 Dayjob', 'Letting Claude on this computer use Dayjob'], at: ['设置 → 连接 Claude（MCP）', 'Settings → Connect Claude (MCP)'], in: 'settings' },
-        { what: ['关窗口时退出还是留在托盘', 'Quit or stay in the tray when the window closes'], at: ['设置 → 关闭窗口时', 'Settings → Closing the window'], in: 'settings', desktop: true },
+        { what: ['让电脑上的 Claude 也能用 Dayjob', 'Letting Claude on this computer use Dayjob'], at: ['设置 → AI → 连接 Claude（MCP）', 'Settings → AI → Connect Claude (MCP)'], in: 'settings' },
+        { what: ['关窗口时退出还是留在托盘', 'Quit or stay in the tray when the window closes'], at: ['设置 → 应用 → 后台运行', 'Settings → App → Running in the background'], in: 'settings', desktop: true },
       ].filter(item => browser || !item.desktop),
     },
     {
@@ -162,7 +164,7 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['唱片旁边那行小字，是下一次自动抓取的时间，或者正在抓取的进度。', 'The small line by the record is when the next daily search runs, or how far the one under way has come.'] },
       ],
       where: [
-        { what: ['每天自动抓取的时间', 'The time of the daily search'], at: ['设置 → 每日抓取', 'Settings → Daily search'], in: 'settings' },
+        { what: ['每天自动抓取的时间', 'The time of the daily search'], at: ['设置 → 抓取与提醒 → 每日抓取', 'Settings → Search & alerts → Daily search'], in: 'settings' },
       ],
     },
     {
@@ -172,7 +174,7 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['每天抓取的结果、分数高的新岗位、该跟进的投递、已经关闭的岗位，都会在这里告诉你。', 'The result of each day\'s search, new jobs that score high, applications due a follow-up and jobs that have closed are all reported here.'] },
       ],
       where: [
-        { what: ['Windows 桌面通知、多少分算高匹配', 'Desktop notifications and the strong-match score'], at: ['设置 → 通知', 'Settings → Notifications'], in: 'settings' },
+        { what: ['Windows 桌面通知、多少分算高匹配', 'Desktop notifications and the strong-match score'], at: ['设置 → 抓取与提醒 → 通知', 'Settings → Search & alerts → Notifications'], in: 'settings' },
       ],
     },
     {
@@ -183,8 +185,8 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['每页标题上方的时钟旁边，是白天和黑夜的开关。默认按时间自己换。', 'Beside the clock above each page\'s title is the day and night switch. By default it follows the time of day.'] },
       ],
       where: [
-        { what: ['外观、打开动画', 'The look and the opening'], at: ['设置 → 语言、外观与数据', 'Settings → Language, look and data'], in: 'settings' },
-        { what: ['提示音、琴键音效、跟随正在播放的音乐', 'Sounds, key sounds and following the music that is playing'], at: ['设置 → 声音与音乐', 'Settings → Sound and music'], in: 'settings' },
+        { what: ['外观、打开动画', 'The look and the opening'], at: ['设置 → 应用 → 语言、外观与数据', 'Settings → App → Language, look and data'], in: 'settings' },
+        { what: ['提示音、琴键音效、跟随正在播放的音乐', 'Sounds, key sounds and following the music that is playing'], at: ['设置 → 应用 → 声音', 'Settings → App → Sound'], in: 'settings' },
       ],
     },
     {
@@ -192,12 +194,12 @@ export function guideSteps({ browser = true } = {}) {
       title: ['我就住在这里', 'This is where I live'],
       say: [
         { text: ['点“小对话”，窗口向右变宽一块，我在那里陪着你，页面不会被挤窄；点“全屏”，整页都用来聊。对话默认不保存，想留下的点“保留这段对话”。', 'Click “Side chat” and the window grows at the right to make room for me, so the page is not squeezed; click “Full page” to give the conversation the whole page. Conversations are not saved unless you click “Keep”.'] },
-        { text: ['现在还找不到 Claude Code，所以我暂时回答不了。装好并登录它，或者到“设置 → 助手”改用 Claude API。', 'Claude Code was not found, so I cannot answer yet. Install it and sign in, or switch to the Claude API under Settings → Assistant.'], state: 'no-cli' },
-        { text: ['还没有 Anthropic API key，所以我暂时回答不了。到“设置 → API key”添加一把，或者到“设置 → 助手”改用 Claude Code。', 'There is no Anthropic API key yet, so I cannot answer yet. Add one under Settings → API key, or switch to Claude Code under Settings → Assistant.'], state: 'no-key' },
+        { text: ['现在还找不到 Claude Code，所以我暂时回答不了。装好并登录它，或者到“设置 → AI → 模型”改用 Claude API。', 'Claude Code was not found, so I cannot answer yet. Install it and sign in, or switch to the Claude API under Settings → AI → Models.'], state: 'no-cli' },
+        { text: ['还没有 Anthropic API key，所以我暂时回答不了。到“设置 → AI → 账号与花费 → API key”添加一把，或者到“设置 → AI → 模型”改用 Claude Code。', 'There is no Anthropic API key yet, so I cannot answer yet. Add one under Settings → AI → Accounts & spending → API key, or switch to Claude Code under Settings → AI → Models.'], state: 'no-key' },
       ],
       where: [
-        { what: ['用 Claude Code 还是 Claude API、哪个模型', 'Claude Code or the Claude API, and which model'], at: ['设置 → 助手', 'Settings → Assistant'], in: 'settings' },
-        { what: ['我替你记着的东西', 'What I keep in mind for you'], at: ['设置 → 助手的记忆', 'Settings → What the assistant keeps in mind'], in: 'settings' },
+        { what: ['用 Claude Code 还是 Claude API、哪个模型', 'Claude Code or the Claude API, and which model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
+        { what: ['我替你记着的东西', 'What I keep in mind for you'], at: ['设置 → 助手与投递 → 助手的记忆', 'Settings → Assistant & applications → What the assistant keeps in mind'], in: 'settings' },
         ...(browser ? [{ what: ['投递前先问你，还是全交给我', 'Ask before sending, or leave it all to me'], at: ['对话框旁的“手动确认 / 全权接管”', '“Ask me first / Full takeover” beside the chat box'], in: 'chat' }] : []),
       ],
     },
@@ -213,64 +215,33 @@ const group = id => [`[data-guide="${id}"]`];
 export function settingsSteps({ browser = true } = {}) {
   const steps = [
     {
-      id: 'daily', target: group('daily'),
-      title: ['每日抓取', 'Daily search'],
+      id: 'models', target: group('models'),
+      title: ['模型', 'Models'],
       say: [
-        { text: ['Dayjob 每天自己去招聘网站找一遍新岗位。这一组定它什么时候去、旧岗位留多久。', 'Each day Dayjob goes to the job sites by itself to look for new jobs. This group sets when it goes and how long old jobs are kept.'] },
+        { text: ['打分和助手可以各用一个模型。选好就保存，手填模型 ID 时按回车或点到框外。', 'Scoring and the assistant can use different models. Each choice saves straight away. For a typed model ID, press Enter or leave the box.'] },
       ],
       terms: [
-        { name: ['每天自动抓取', 'Search every day'], means: ['关掉后，只有你点侧边栏的唱片时才抓。', 'Off, a search runs only when you click the record in the sidebar.'] },
-        { name: ['时间', 'Time'], means: ['每天几点开始。那时电脑关着也不要紧，当天再打开 Dayjob 会补上。', 'When it starts each day. If the computer is off at that time, Dayjob catches up when it next opens that day.'] },
-        { name: ['岗位保留天数', 'Keep jobs (days)'], means: ['没收藏、没投递的岗位，过了这么多天自动清掉。', 'Jobs you neither saved nor applied to are cleared after this many days.'] },
-      ],
-      note: ['从这里到 JobSpy 这几组，改完要点它们下面的“保存设置”才生效。', 'The groups from here to JobSpy take effect once you click “Save settings” below them.'],
-    },
-    {
-      id: 'sources', target: group('sources'),
-      title: ['每个来源抓多少', 'Results per source'],
-      say: [
-        { text: ['来源指的是各个招聘网站。这里定每次抓取最多从每个网站带回多少个岗位。LinkedIn 和 Indeed 上已经有的岗位不占这个数，会接着往后翻去找新的。', 'A source is a job site. This sets how many jobs one run brings back from each site, at most. On LinkedIn and Indeed, jobs Dayjob already has do not count: it reads on to find new ones.'] },
-      ],
-      terms: [
-        { name: ['按每个搜索', 'By each search'], means: ['每个搜索用它自己填的数，在“搜索与公司”里改。最省心。', 'Each search uses its own number, set under “Searches”. The simplest choice.'] },
-        { name: ['按个数', 'By number'], means: ['给每个网站定一个整次抓取的数，比如 LinkedIn 50、Indeed 20，由用它的搜索平分。0 就是不抓它。', 'Give each site a number for the whole run, say 50 from LinkedIn and 20 from Indeed, shared by the searches that use it. 0 leaves a site out.'] },
-        { name: ['按比例', 'By share'], means: ['只定一个总数，再按份数分：填 3 和 1，就是 75% 和 25%。', 'Set one total and split it by shares: 3 and 1 make 75% and 25%.'] },
+        { name: ['用哪个 AI', 'Provider'], means: ['本机 Claude Code 和 Codex 用订阅额度，Claude API 和 OpenAI API 按用量计费。', 'Claude Code and Codex use your subscription. The Claude and OpenAI APIs bill by usage.'] },
+        { name: ['推理强度', 'Reasoning effort'], means: ['只列出所选模型支持的档位。越高越细致，也越慢。', 'Only choices the model supports appear. Higher levels take a closer look and take longer.'] },
+        { name: ['助手引擎', 'Assistant engine'], means: ['选择 Claude Code 或 Claude API，再选聊天模型。换了还能接着聊。', 'Pick Claude Code or the Claude API, then your chat model. You can continue the same conversation after switching.'] },
+        { name: ['跑腿模型', 'Helper model'], means: browser
+          ? ['负责按计划填表，也用于 Claude 读取技能需求。关闭后由助手填表，读取技能仍用 Haiku。', 'Fills in forms and reads skills with Claude. When off, the assistant fills in forms and Haiku still reads skills.']
+          : ['使用 Claude 读取技能需求时用这个模型。选“关”时仍用 Haiku。', 'Used to read skills with Claude. Selecting “Off” still uses Haiku for skills.'] },
       ],
     },
     {
-      id: 'tracking', target: group('tracking'),
-      title: ['投递追踪', 'Application tracking'],
+      id: 'scoring', target: group('scoring'),
+      title: ['打分', 'Scoring'],
       say: [
-        { text: ['投出去以后，Dayjob 替你盯着：该跟进了提醒你，太久没消息的标出来。', 'After you apply, Dayjob keeps watch for you: it reminds you to follow up and flags the applications that have gone quiet.'] },
+        { text: ['选好打分的数量、时机和分析语言，改完点“保存”。下面能查看用量，也可以给未打分的岗位打分。', 'Choose how many jobs to score, when and in which language, then click “Save”. Below you can check usage and score unscored jobs.'] },
       ],
       terms: [
-        { name: ['跟进提醒（天）', 'Follow-up reminder (days)'], means: ['投递或状态变化后过这么多天，通知你去问一声。填 0 就不提醒。', 'This many days after you apply or a status changes, a notification suggests you follow up. 0 turns it off.'] },
-        { name: ['无回音提示（天）', 'No-reply flag (days)'], means: ['一份投递停在“已投递”超过这么多天，就标成没有回音。', 'An application still at “Applied” after this many days is flagged as having no reply.'] },
-        { name: ['每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed'], means: ['去招聘网站看一眼原帖，岗位下架了就告诉你。它就是“定时”里的“岗位还在吗”，查哪些、多少、什么时候查在那里改。', 'Dayjob looks at the original postings and tells you when one has been taken down. It is “Are the jobs still open” under “Schedules”, where what it checks, how many and when are set.'] },
+        { name: ['每次最多打分', 'Scores per run'], means: ['每次抓取或批量打分最多打几个。勾选“不限”就打完全部，手动勾选的岗位始终全部打分。', 'Limits a search or batch. “No limit” scores them all. Every job picked by hand is always scored.'] },
+        { name: ['同时打几个', 'At the same time'], means: ['最多同时打 1 到 8 个，每个岗位用一次 AI。', 'Score 1 to 8 jobs at once. Each job uses one AI call.'] },
+        { name: ['什么时候打分', 'When to score'], means: ['每次抓取后自动打、只打收藏的，或者只在你点的时候打。', 'Score after every search, only saved jobs or only when you ask.'] },
+        { name: ['评分公式', 'Score formula'], means: ['改权重、硬性条件上限和调整范围。已有分项的岗位会重新计算，不再调用 AI。', 'Edit weights, the hard requirement cap and the adjustment range. Scores with parts are recalculated without another AI call.'] },
       ],
-    },
-    {
-      id: 'notify', target: group('notify'),
-      title: ['通知', 'Notifications'],
-      say: [
-        { text: ['Dayjob 有消息时怎么告诉你，以及多少分的岗位值得单独提一句。', 'How Dayjob tells you its news, and which score makes a job worth a line of its own.'] },
-      ],
-      terms: [
-        { name: ['Windows 桌面通知', 'Windows desktop notifications'], means: ['开着，消息从屏幕右下角弹出来；关掉，就只在侧边栏的“通知”里看。', 'On, messages pop up at the corner of the screen. Off, you read them under “Notifications” in the sidebar.'] },
-        { name: ['高匹配分数线', 'Strong-match score'], means: ['AI 给每个岗位打 0 到 100 分。达到这个分数的新岗位，在每日汇总里单独列出来。', 'The AI scores every job from 0 to 100. New jobs at or above this score are listed by name in the daily summary.'] },
-      ],
-    },
-    {
-      id: 'jobspy', target: group('jobspy'),
-      title: ['JobSpy 抓取工具', 'JobSpy'],
-      say: [
-        { text: ['JobSpy 是替 Dayjob 去 Glassdoor、ZipRecruiter 和 Google Jobs 抓岗位的小工具。安装版自带，一般不用动。', 'JobSpy is a small tool that fetches jobs from Glassdoor, ZipRecruiter and Google Jobs for Dayjob. The installed app carries its own, so there is usually nothing to change.'] },
-      ],
-      terms: [
-        { name: ['Dayjob 自带的', 'The one inside Dayjob'], means: ['推荐。装好 Dayjob 就能用，不需要另外安装 Python。', 'Recommended. It works as soon as Dayjob is installed, with no Python to set up.'] },
-        { name: ['我自己的 Python', 'My own Python'], means: ['只有你自己装了 Python 和 JobSpy、想用自己那一份时才选。', 'Only if you installed Python and JobSpy yourself and want to use that copy.'] },
-        { name: ['Python 命令', 'Python command'], means: ['用自己的 Python 时，填启动它的命令，比如 python 或 py。', 'With your own Python, the command that starts it, such as python or py.'] },
-      ],
+      note: ['打开技能需求的模型读取后，新打分的岗位会多读一次职位描述。', 'With model reading on for skills, newly scored jobs get one extra reading of the description.'],
     },
     {
       id: 'keys', target: group('keys'),
@@ -282,6 +253,17 @@ export function settingsSteps({ browser = true } = {}) {
         { name: ['使用中', 'In use'], means: ['存了好几把时，每种服务只用标着“使用中”的那一把；点“用这个”换一把。', 'With several keys saved, each service uses the one marked “In use”. Click “Use this” to switch.'] },
         { name: ['检查', 'Check'], means: ['问一下 Claude 这把 key 能不能用，不花钱。', 'Asks Claude whether the key works. It costs nothing.'] },
         { name: ['工作区 ID', 'Workspace ID'], means: ['只有能用于所有工作区的 key 才要填，在 Claude Console 的 Workspaces 页能查到。', 'Needed only for a key that works in every workspace. It is on the Workspaces page of the Claude Console.'] },
+      ],
+    },
+    {
+      id: 'accounts', target: group('accounts'),
+      title: ['路径与状态', 'Paths & status'],
+      say: [
+        { text: ['这里显示打分和助手是否可用。Claude Code 登录过期时，可以从这里重新登录。', 'Check whether scoring and the assistant are ready. If your Claude Code sign-in expires, you can sign in again here.'] },
+      ],
+      terms: [
+        { name: ['Claude Code 路径（可选）', 'Claude Code path (optional)'], means: ['找不到 Claude Code 时填完整路径，打分和助手共用。', 'If Claude Code is missing, enter its full path for both scoring and the assistant.'] },
+        { name: ['Codex 路径（可选）', 'Codex path (optional)'], means: ['找不到 Codex 时填完整路径，改好点“保存路径”。', 'If Codex is missing, enter its full path and click “Save paths”.'] },
       ],
     },
     {
@@ -308,15 +290,78 @@ export function settingsSteps({ browser = true } = {}) {
       ],
     },
     {
+      id: 'daily', target: group('daily'),
+      title: ['每日抓取', 'Daily search'],
+      say: [
+        { text: ['Dayjob 每天自己去招聘网站找一遍新岗位。这一组定它什么时候去、旧岗位留多久。', 'Each day Dayjob goes to the job sites by itself to look for new jobs. This group sets when it goes and how long old jobs are kept.'] },
+      ],
+      terms: [
+        { name: ['每天自动抓取', 'Search every day'], means: ['关掉后，只有你点侧边栏的唱片时才抓。', 'Off, a search runs only when you click the record in the sidebar.'] },
+        { name: ['时间', 'Time'], means: ['每天几点开始。那时电脑关着也不要紧，当天再打开 Dayjob 会补上。', 'When it starts each day. If the computer is off at that time, Dayjob catches up when it next opens that day.'] },
+        { name: ['岗位保留天数', 'Keep jobs (days)'], means: ['没收藏、没投递的岗位，过了这么多天自动清掉。', 'Jobs you neither saved nor applied to are cleared after this many days.'] },
+      ],
+      note: ['从这里到“通知”，改完点下方的“保存设置”才生效。', 'For these settings through “Notifications”, click “Save settings” below to apply changes.'],
+    },
+    {
+      id: 'sources', target: group('sources'),
+      title: ['每个来源抓多少', 'Results per source'],
+      say: [
+        { text: ['来源指的是各个招聘网站。这里定每次抓取最多从每个网站带回多少个岗位。LinkedIn 和 Indeed 上已经有的岗位不占这个数，会接着往后翻去找新的。', 'A source is a job site. This sets how many jobs one run brings back from each site, at most. On LinkedIn and Indeed, jobs Dayjob already has do not count: it reads on to find new ones.'] },
+      ],
+      terms: [
+        { name: ['按每个搜索', 'By each search'], means: ['每个搜索用它自己填的数，在“搜索与公司”里改。最省心。', 'Each search uses its own number, set under “Searches”. The simplest choice.'] },
+        { name: ['按个数', 'By number'], means: ['给每个网站定一个整次抓取的数，比如 LinkedIn 50、Indeed 20，由用它的搜索平分。0 就是不抓它。', 'Give each site a number for the whole run, say 50 from LinkedIn and 20 from Indeed, shared by the searches that use it. 0 leaves a site out.'] },
+        { name: ['按比例', 'By share'], means: ['只定一个总数，再按份数分：填 3 和 1，就是 75% 和 25%。', 'Set one total and split it by shares: 3 and 1 make 75% and 25%.'] },
+      ],
+    },
+    {
+      id: 'jobspy', target: group('jobspy'),
+      title: ['JobSpy 抓取工具', 'JobSpy'],
+      say: [
+        { text: ['JobSpy 是替 Dayjob 去 Glassdoor、ZipRecruiter 和 Google Jobs 抓岗位的小工具。安装版自带，一般不用动。', 'JobSpy is a small tool that fetches jobs from Glassdoor, ZipRecruiter and Google Jobs for Dayjob. The installed app carries its own, so there is usually nothing to change.'] },
+      ],
+      terms: [
+        { name: ['Dayjob 自带的', 'The one inside Dayjob'], means: ['推荐。装好 Dayjob 就能用，不需要另外安装 Python。', 'Recommended. It works as soon as Dayjob is installed, with no Python to set up.'] },
+        { name: ['我自己的 Python', 'My own Python'], means: ['只有你自己装了 Python 和 JobSpy、想用自己那一份时才选。', 'Only if you installed Python and JobSpy yourself and want to use that copy.'] },
+        { name: ['Python 命令', 'Python command'], means: ['用自己的 Python 时，填启动它的命令，比如 python 或 py。', 'With your own Python, the command that starts it, such as python or py.'] },
+      ],
+    },
+    {
+      id: 'tracking', target: group('tracking'),
+      title: ['投递追踪', 'Application tracking'],
+      say: [
+        { text: ['投出去以后，Dayjob 替你盯着：该跟进了提醒你，太久没消息的标出来。', 'After you apply, Dayjob keeps watch for you: it reminds you to follow up and flags the applications that have gone quiet.'] },
+      ],
+      terms: [
+        { name: ['跟进提醒（天）', 'Follow-up reminder (days)'], means: ['投递或状态变化后过这么多天，通知你去问一声。填 0 就不提醒。', 'This many days after you apply or a status changes, a notification suggests you follow up. 0 turns it off.'] },
+        { name: ['无回音提示（天）', 'No-reply flag (days)'], means: ['一份投递停在“已投递”超过这么多天，就标成没有回音。', 'An application still at “Applied” after this many days is flagged as having no reply.'] },
+        { name: ['每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed'], means: ['去招聘网站看一眼原帖，岗位下架了就告诉你。它就是“定时”里的“岗位还在吗”，查哪些、多少、什么时候查在那里改。', 'Dayjob looks at the original postings and tells you when one has been taken down. It is “Are the jobs still open” under “Schedules”, where what it checks, how many and when are set.'] },
+      ],
+    },
+    {
+      id: 'notify', target: group('notify'),
+      title: ['通知', 'Notifications'],
+      say: [
+        { text: ['Dayjob 有消息时怎么告诉你，以及多少分的岗位值得单独提一句。', 'How Dayjob tells you its news, and which score makes a job worth a line of its own.'] },
+      ],
+      terms: [
+        { name: ['Windows 桌面通知', 'Windows desktop notifications'], means: ['开着，消息从屏幕右下角弹出来；关掉，就只在侧边栏的“通知”里看。', 'On, messages pop up at the corner of the screen. Off, you read them under “Notifications” in the sidebar.'] },
+        { name: ['高匹配分数线', 'Strong-match score'], means: ['AI 给每个岗位打 0 到 100 分。达到这个分数的新岗位，在每日汇总里单独列出来。', 'The AI scores every job from 0 to 100. New jobs at or above this score are listed by name in the daily summary.'] },
+      ],
+    },
+    {
       id: 'assistant', target: group('assistant'),
       title: ['助手', 'Assistant'],
       say: [
-        { text: ['侧边栏那台留声机由谁来思考、用哪个模型，在这里定。', 'Who does the thinking for the gramophone in the sidebar, and with which model, is set here.'] },
+        { text: ['这里管理助手替你做的事。引擎和模型在“设置 → AI → 模型”里选。', 'Manage what the assistant does for you here. Choose its engine and model under Settings → AI → Models.'] },
       ],
       terms: [
-        { name: ['引擎', 'Engine'], means: ['Claude Code 用这台电脑上已登录的订阅，不需要 key；Claude API 用你的 API key，按用量计费。', 'Claude Code uses the subscription signed in on this computer and needs no key. The Claude API uses your API key and bills by use.'] },
-        { name: ['模型', 'Model'], means: ['用哪一款 Claude。越强的越慢、越贵；拿不准就留着默认的。', 'Which Claude model. Stronger ones are slower and cost more. Leave the default if unsure.'] },
-        ...(browser ? [{ name: ['替你投递', 'Applying for you'], means: ['“手动确认”是提交前先问你；“全权接管”是助手自己点提交。', '“Ask me first” asks before anything is sent. “Full takeover” lets the assistant click Submit itself.'] }] : []),
+        ...(browser ? [
+          { name: ['替你投递', 'Applying for you'], means: ['“手动确认”是提交前先问你；“全权接管”是助手自己点提交。', '“Ask me first” asks before anything is sent. “Full takeover” lets the assistant click Submit itself.'] },
+          { name: ['邮箱验证码', 'Codes by mail'], means: ['允许助手用 Claude Code 的 Gmail 连接器读取验证码和验证链接。', 'Lets the assistant use the Gmail connector in Claude Code to read codes and verification links.'] },
+          { name: ['同时申请', 'At the same time'], means: ['同时进行的申请数，超过的会排队。', 'How many applications run together. Any others wait their turn.'] },
+        ] : []),
+        { name: ['助手的记忆', 'What the assistant keeps in mind'], means: ['点开查看或编辑助手记住的内容。', 'Open this to read or edit the notes the assistant keeps for you.'] },
       ],
     },
     {
@@ -343,7 +388,7 @@ export function settingsSteps({ browser = true } = {}) {
       ],
     }, {
       id: 'browser', target: group('browser'),
-      title: ['Dayjob 浏览器', 'Dayjob browser'],
+      title: ['浏览器数据', 'Browser data'],
       say: [
         { text: ['Dayjob 自带的浏览器有它自己的一份登录状态，和 Chrome、Edge 互不相干。', 'Dayjob\'s own browser keeps its own sign-ins, apart from Chrome and Edge.'] },
       ],
@@ -352,9 +397,36 @@ export function settingsSteps({ browser = true } = {}) {
         { name: ['记录申请页面的结构', 'Record how application pages are built'], means: ['打开时，见过的申请页面记成结构：几步、每步有哪些框和按钮、谁做了什么、成没成，留在本机做以后的测试。不记填的内容、选的答案、文件名和密码，资料里的名字换成占位符。旁边的按钮打开记录文件夹。',
           'When on, the application pages it sees are kept as structure: how many steps, which boxes and buttons each has, who did what and whether it worked, on this computer, for tests later. What is typed, the answers chosen, file names and passwords are never kept, and names from your profile become placeholders. The button beside it opens the records folder.'] },
       ],
-    }, {
+    }] : []),
+    {
+      id: 'look', target: group('look'),
+      title: ['语言、外观与数据', 'Language, look and data'],
+      say: [
+        { text: ['界面用什么语言、什么明暗，还有你的数据放在哪里。', 'The language and the look of the interface, and where your data is kept.'] },
+      ],
+      terms: [
+        { name: ['界面语言', 'Language'], means: browser ? ['界面用中文还是 English，通知和托盘菜单跟着换。', 'The interface in 中文 or English. Notifications and the tray menu follow it.'] : ['界面用中文还是 English，通知跟着换。', 'The interface in 中文 or English. Notifications follow it.'] },
+        { name: ['外观', 'Appearance'], means: ['“按时间”是白天浅色、晚上深色，到点自己换；也可以跟随系统，或者固定一种。', '“By the clock” is light by day and dark by night, changing by itself. Or follow the system, or keep one look.'] },
+        { name: ['打开动画', 'Opening'], means: ['打开 Dayjob 时那一小段像素动画，不想看可以关掉。', 'The short pixel animation when Dayjob opens. Turn it off if you would rather not see it.'] },
+        { name: ['数据库', 'Database'], means: ['你的岗位、投递和设置都存在这台电脑上的这个文件里。', 'Your jobs, applications and settings are kept in this file, on this computer.'] },
+      ],
+    },
+    {
+      id: 'sound', target: group('sound'),
+      title: ['声音', 'Sound'],
+      say: [
+        { text: ['Dayjob 的提示音，和跟着音乐动的那些效果。全都可以关，不影响任何功能。', 'Dayjob\'s sounds, and the motion that follows your music. All of it can be turned off without losing anything.'] },
+      ],
+      terms: [
+        { name: ['提示音', 'Sounds'], means: ['落分、开始抓取时响的一个短音。', 'A short note when a score lands or a search starts.'] },
+        { name: ['琴键音效', 'Key sounds'], means: ['按侧边栏的键时，用哪一套音色。', 'Which set of tones the sidebar keys play.'] },
+        { name: ['按键间隔', 'Key gap'], means: ['连着快点侧边栏时，这段时间里只响第一下。', 'When you click sidebar keys quickly, only the first one in this time sounds.'] },
+        ...(browser ? [{ name: ['跟随音乐', 'Follow music'], means: ['音乐软件放歌时，唱片机和页面顶上的声浪跟着动。声音只在本机分析，不录音。', 'While a music app plays, the record player and the wave at the top of each page move with it. The sound is analysed on this computer and never recorded.'] }] : []),
+      ],
+    },
+    ...(browser ? [{
       id: 'close', target: group('close'),
-      title: ['关闭窗口时', 'Closing the window'],
+      title: ['后台运行', 'Running in the background'],
       say: [
         { text: ['点窗口右上角的关闭按钮时，Dayjob 是留在后台，还是完全退出。', 'Whether Dayjob stays in the background or quits when you close its window.'] },
       ],
@@ -372,32 +444,6 @@ export function settingsSteps({ browser = true } = {}) {
         { name: ['每天自动检查一次', 'Check once a day'], means: ['关掉后，只有你点“立即检查”时才检查。', 'Off, Dayjob looks for a new version only when you click “Check now”.'] },
       ],
     }] : []),
-    {
-      id: 'sound', target: group('sound'),
-      title: ['声音与音乐', 'Sound and music'],
-      say: [
-        { text: ['Dayjob 的提示音，和跟着音乐动的那些效果。全都可以关，不影响任何功能。', 'Dayjob\'s sounds, and the motion that follows your music. All of it can be turned off without losing anything.'] },
-      ],
-      terms: [
-        { name: ['提示音', 'Sounds'], means: ['落分、开始抓取时响的一个短音。', 'A short note when a score lands or a search starts.'] },
-        { name: ['琴键音效', 'Key sounds'], means: ['按侧边栏的键时，用哪一套音色。', 'Which set of tones the sidebar keys play.'] },
-        { name: ['按键间隔', 'Key gap'], means: ['连着快点侧边栏时，这段时间里只响第一下。', 'When you click sidebar keys quickly, only the first one in this time sounds.'] },
-        ...(browser ? [{ name: ['跟随音乐', 'Follow music'], means: ['音乐软件放歌时，唱片机和页面顶上的声浪跟着动。声音只在本机分析，不录音。', 'While a music app plays, the record player and the wave at the top of each page move with it. The sound is analysed on this computer and never recorded.'] }] : []),
-      ],
-    },
-    {
-      id: 'look', target: group('look'),
-      title: ['语言、外观与数据', 'Language, look and data'],
-      say: [
-        { text: ['界面用什么语言、什么明暗，还有你的数据放在哪里。', 'The language and the look of the interface, and where your data is kept.'] },
-      ],
-      terms: [
-        { name: ['界面语言', 'Language'], means: browser ? ['界面用中文还是 English，通知和托盘菜单跟着换。', 'The interface in 中文 or English. Notifications and the tray menu follow it.'] : ['界面用中文还是 English，通知跟着换。', 'The interface in 中文 or English. Notifications follow it.'] },
-        { name: ['外观', 'Appearance'], means: ['“按时间”是白天浅色、晚上深色，到点自己换；也可以跟随系统，或者固定一种。', '“By the clock” is light by day and dark by night, changing by itself. Or follow the system, or keep one look.'] },
-        { name: ['打开动画', 'Opening'], means: ['打开 Dayjob 时那一小段像素动画，不想看可以关掉。', 'The short pixel animation when Dayjob opens. Turn it off if you would rather not see it.'] },
-        { name: ['数据库', 'Database'], means: ['你的岗位、投递和设置都存在这台电脑上的这个文件里。', 'Your jobs, applications and settings are kept in this file, on this computer.'] },
-      ],
-    },
   ];
   return steps;
 }

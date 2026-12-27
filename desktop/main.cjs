@@ -195,7 +195,7 @@ function setupIpc() {
   // sign-in is back. In the smoke nothing opens: the plan is recorded instead.
   handle('dayjob:claude-sign-in', async () => {
     const plan = await backend.signInPlan();
-    if (!plan) throw new Error('Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
+    if (!plan) throw new Error('Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.');
     const result = smoke ? (smokeStates.signIns.push(plan), { launched: true, copy: [plan.command, ...plan.args].join(' ') })
       : await launchSignIn(plan, { file: path.join(dataDir, 'claude-sign-in.cmd') });
     await backend.watchSignIn();
@@ -4871,6 +4871,30 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     await skillsSteps();
     await jobPaneSteps();
     await signInSteps();
+    await settingsJumpSteps();
+
+    async function settingsJumpSteps() {
+      await ui("document.querySelector('.pkey[data-view=resume]').click(); true");
+      const summary = await until(() => ui("Boolean(document.querySelector('.resume-scoring button')) && !document.querySelector('#scoring')"), 5000);
+      if (summary) await ui("document.querySelector('.resume-scoring button').click(); true");
+      const ready = await until(() => ui("document.querySelectorAll('.settings-jumps button').length === 4 && Boolean(document.querySelector('#models [role=combobox]'))"), 5000);
+      const reached = [];
+      for (const id of ['search', 'applying', 'app', 'ai']) {
+        if (!ready) break;
+        await ui(`document.querySelector('.settings-jumps button[aria-controls="${id}"]')?.click(); true`);
+        if (await until(() => ui(`(() => {
+          const head = document.querySelector('.settings-group#${id} > .group-heading');
+          const page = head?.closest('.main-view');
+          if (!page) return false;
+          const rect = head.getBoundingClientRect();
+          const bounds = page.getBoundingClientRect();
+          const group = head.parentElement;
+          return rect.top >= bounds.top && rect.bottom <= bounds.bottom && (rect.top <= bounds.top + 24 || page.scrollTop + page.clientHeight >= page.scrollHeight - 1)
+            && group.scrollWidth <= group.clientWidth + 1;
+        })()`), 4000)) reached.push(id);
+      }
+      steps.settingsJumps = summary && ready && reached.length === 4 || JSON.stringify({ summary, ready, reached });
+    }
 
     // Two long details rule out a reset caused only by the next card being short.
     async function jobPaneSteps() {
@@ -4939,7 +4963,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
 
     // Claude Code 登录过期: a stand-in Claude Code that says what the user's said on 2026-12-18 to every call and
     // loggedIn false to `auth status`, as the user's did; signing in turns both (the mark rule has unit tests). The popup shows by
-    // itself, the 简历与 AI line has the button, a batch stops at its first posting, 稍后 keeps the popup away from a
+    // itself, the Settings → AI status line has the button, a batch stops at its first posting, 稍后 keeps the popup away from a
     // background run but not from the user's own press, the press records `auth login` (no terminal opens in the
     // smoke) and the popup waits; the stand-in then signs in, the popup closes and the postings left are scored.
     async function signInSteps() {
@@ -4965,17 +4989,20 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const look = () => ui("window.dispatchEvent(new Event('focus')); true");
       try {
         service.repo.updateSettings({ ai: { ...before, provider: 'claude-cli', claudeCommand: command, scoreMode: 'auto', maxPerRun: 20 } });
-        await ui("document.querySelector('.pkey[data-view=resume]').click(); true");
-        await until(() => ui("[...document.querySelectorAll('.card-section .button')].some(button => button.dataset.fx === 'sparkle')"), 5000);
-        const scoreButton = "[...document.querySelectorAll('.card-section .button[data-fx=sparkle]')].at(-1)";
+        await ui("document.querySelector('.pkey[data-view=settings]').click(); true");
+        const scoreButton = "document.querySelector('#scoring .button[data-fx=sparkle]')";
+        await until(() => ui(`Boolean(${scoreButton})`), 5000);
+        // Pick up the newly planted resume before the first call. The stand-in's session expires on that call.
+        if (await ui(`${scoreButton}.disabled`)) await look();
+        await until(() => ui(`${scoreButton}?.disabled === false`), 5000);
         await ui(`${scoreButton}.click(); true`);
         await until(() => service.claudeSignIn.view().signedOut && !service.scorer.pending, 20000);
         steps.signInBatchStops = calls() === 1 && made.every(id => !service.repo.getPosting(id).score) || `calls ${calls()}`;
         await look();
         steps.signInShows = await until(async () => (await ui(phase)) === 'ask', 8000);
         steps.signInOneNotice = notices('claude-signed-out') === 1 && notices('error') === errorsBefore || `${notices('claude-signed-out')} / ${notices('error') - errorsBefore}`;
-        await ui("document.querySelector('.status-line .icon-button').click(); true");
-        steps.signInStatusLine = await until(() => ui("document.querySelector('.status-line')?.classList.contains('off') && Boolean(document.querySelector('.claude-sign-in-line [data-claude-sign-in]'))"), 8000)
+        await ui("document.querySelector('#ai-status .scoring-status .icon-button').click(); true");
+        steps.signInStatusLine = await until(() => ui("document.querySelector('#ai-status .scoring-status')?.classList.contains('off') && !document.querySelector('#ai-status .scoring-status .icon-button').disabled && Boolean(document.querySelector('#ai-status .claude-sign-in-line [data-claude-sign-in]'))"), 8000)
           || JSON.stringify(service.claudeSignIn.view());
         // 稍后: a background run that meets it again does not bring the popup back; the user's own press does.
         await ui("[...document.querySelectorAll('.claude-sign-in-actions .button')].at(-1).click(); true");
@@ -6322,8 +6349,8 @@ const smokeWindowSeen = [];
 // the smoke opens for the stand-in to go on.
 // A gate opened before the stand-in comes to it lets it straight through.
 // Claude Code 登录过期 in the smoke: a stand-in Claude Code (run by Electron as Node). It logs each call, answers
-// --version and `auth --help`, says loggedIn false to `auth status` (exit 1, as on the user's computer) and to a prompt
-// the line seen there, until a file named signed-in is in its folder; then loggedIn true, and a score.
+// --version and `auth --help`. The first prompt hits the expired session. From then on auth status reports loggedIn
+// false (exit 1) until a file named signed-in is in its folder. Then it returns loggedIn true, and a score.
 const SMOKE_CLAUDE = `const fs = require('fs');
 const path = require('path');
 const args = process.argv.slice(2);
@@ -6334,7 +6361,7 @@ if (args[0] === 'auth' && args[1] === '--help') {
   process.exit(0);
 }
 if (args[0] === 'auth' && args[1] === 'status') {
-  const loggedIn = fs.existsSync(path.join(__dirname, 'signed-in'));
+  const loggedIn = !fs.existsSync(path.join(__dirname, 'expired')) || fs.existsSync(path.join(__dirname, 'signed-in'));
   process.stdout.write(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', configDirectory: __dirname }));
   process.exit(loggedIn ? 0 : 1);
 }
@@ -6342,6 +6369,7 @@ if (args[0] !== '-p') process.exit(2);
 process.stdin.resume();
 process.stdin.on('end', () => {
   if (!fs.existsSync(path.join(__dirname, 'signed-in'))) {
+    fs.writeFileSync(path.join(__dirname, 'expired'), '1');
     process.stdout.write(JSON.stringify({ type: 'result', is_error: true, result: 'Failed to authenticate: OAuth session expired and could not be refreshed' }));
     process.exit(1);
   }
@@ -6656,7 +6684,7 @@ async function smokeGuide(seenBefore) {
   return steps;
 }
 
-// 收起框: 求职信, 成绩单 and 申请资料 (简历与 AI) and 助手的记忆 (设置) are folded when their page opens (their bodies not
+// 收起框: 求职信, 成绩单 and 申请资料 (简历与资料) and 助手的记忆 (设置) are folded when their page opens (their bodies not
 // in the page); a press on a head opens it; a change not saved keeps 申请资料 open, and the head says why; the page
 // opened again is folded; arriving by 编辑申请资料 (the browser's panel) and by 全部记忆 (the chat) finds the box open
 // and in view; the Settings guide opens 助手的记忆 while it is up. The window is in English here.
