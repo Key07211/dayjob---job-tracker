@@ -200,6 +200,18 @@ test('a shared call survives its first batch stopping, with unique progress and 
   assert.deepEqual(p.aborted, []);
 });
 
+test('a batch joins a score already running with the user’s chosen model', async () => {
+  const p = pool({ count: 6, slower: { 3: 300 } }); // 60 ms base + 300 ms
+  const { scorer, ids, repo } = p;
+  const model = 'claude-opus-5-6';
+  const single = scorer.score(ids[3], { choice: { model }, user: true });
+  await p.afterStarts(1);
+  const [, batch] = await Promise.all([single, scorer.scoreBatch(ids)]);
+  assert.equal(p.started.filter(call => call.n === 3).length, 1);
+  assert.equal(repo.getPosting(ids[3]).score.model, model);
+  assert.equal(batch.scored, 6);
+});
+
 test('duplicate singles share a failure, force and another model wait without holding a slot', async () => {
   const p = pool({ failures: { 0: 'Invalid JSON' }, ai: { parallel: 2 } });
   const [id, other, third] = p.ids;

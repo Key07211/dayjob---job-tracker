@@ -58,7 +58,7 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
   }
 
   // A slot belongs to one posting. Its callers share both the answer and the
-  // failure, even if the pool is full. A different resume or model must wait.
+  // failure, even if the pool is full. A different resume or explicit choice must wait.
   function choiceFor(job, ai) {
     const use = scoringChoice(ai, job.choice || {});
     const { provider, model, effort } = use || ai;
@@ -69,8 +69,9 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
     if (job.force || !call.resumeId || call.controller.signal.aborted) return;
     try {
       if (repo.postingForScoring(job.id)?.resumeId !== call.resumeId) return;
-      if (choiceFor(job, ai).key !== call.key) {
-        // This request overlapped a different model. Don't reuse its answer.
+      const { use, key } = choiceFor(job, ai);
+      if (use && key !== call.key) {
+        // Only an explicit choice can override the model already scoring this resume.
         job.force = true;
         return;
       }
