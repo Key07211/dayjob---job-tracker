@@ -3042,6 +3042,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // nor does one reached without sending (a list of earlier applications).
   let watching = false;
   let sending = null;
+  const pendingApplications = [];
   // Whether what is sent from this tab may be recorded: 自动收录 is on, or the tab is a schedule's application's
   // (A12: what the schedule's run sends is recorded whatever the switch says; a send by the user's hand there is
   // recorded only with the switch on, see byRun in watchApplied).
@@ -3236,30 +3237,43 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const from = tab.job ? tab.trail.indexOf(tab.job.url) : -1;
       const urls = open.own ? [url] : from < 0 ? tab.trail.slice() : tab.trail.slice(0, from + 1);
       const draft = open.own || from < 0 ? null : tab.job;
-      let outcome;
-      // On the job's own page the address says which job it was, so its words need not name it.
-      try { outcome = await track.applied(forPosting ? { postingId: forPosting, urls, draft, by, page } : { urls, draft, by, ...(open.own ? {} : { words }), page }); } catch { return null; }
-      // The application is in the list (or its posting is gone): the tab is no one's any more (R2).
-      if (forPosting && ['recorded', 'already', 'unknown'].includes(outcome?.status)) doneApplying(forPosting);
-      if (outcome?.status === 'recorded') {
-        await keepRecord(tab, outcome.application);
-        setApplied({ id: randomUUID(), state: 'recorded', tabId: tab.id, by, company: outcome.application.company, title: outcome.application.title,
-          applicationId: outcome.application.id, postingId: outcome.posting?.id || null });
-      } else if ((outcome?.status === 'unknown' || outcome?.status === 'unsure') && by === 'user') {
-        // Dayjob cannot tell which job this was: the user names it. (Claude and the assistant record theirs themselves.)
-        const guess = outcome.guess || draft || tab.guess || {};
-        setApplied({ id: randomUUID(), state: 'ask', tabId: tab.id, by, company: String(guess.company || '').slice(0, 160), title: String(guess.title || '').slice(0, 240),
-          urls, page, draft: draft || tab.guess || {} });
+      const guessAtSend = tab.guess;
+      // Retry only the local record. Keep the original confirmation even if the tab moves on.
+      async function save() {
+        let outcome;
+        try {
+          outcome = await track.applied(forPosting ? { postingId: forPosting, urls, draft, by, page } : { urls, draft, by, ...(open.own ? {} : { words }), page });
+        } catch (error) {
+          if (!disposed && (error?.status === 503 || error?.code === 'BACKEND_OFFLINE')) pendingApplications.push(save);
+          return null;
+        }
+        if (forPosting && ['recorded', 'already', 'unknown'].includes(outcome?.status)) doneApplying(forPosting);
+        const samePage = () => tabs.includes(tab) && tab.documents === documents && addressOf(tab) === url;
+        if (outcome?.status === 'recorded') {
+          if (samePage()) await keepRecord(tab, outcome.application);
+          setApplied({ id: randomUUID(), state: 'recorded', tabId: tab.id, by, company: outcome.application.company, title: outcome.application.title,
+            applicationId: outcome.application.id, postingId: outcome.posting?.id || null });
+        } else if ((outcome?.status === 'unknown' || outcome?.status === 'unsure') && by === 'user') {
+          const guess = outcome.guess || draft || guessAtSend || {};
+          setApplied({ id: randomUUID(), state: 'ask', tabId: tab.id, by, company: String(guess.company || '').slice(0, 160), title: String(guess.title || '').slice(0, 240),
+            urls, page, draft: draft || guessAtSend || {} });
+        }
+        if (outcome?.confirmed && tab.conversation && tab.generation === generation && samePage()) {
+          tab.sent = { at: Date.now(), documents, url };
+          tab.touchedAt = 0;
+          closeSent(tab);
+        }
+        return outcome || null;
       }
-      if (outcome?.confirmed && tab.conversation && tabs.includes(tab) && tab.generation === generation && tab.documents === documents && addressOf(tab) === url) {
-        tab.sent = { at: Date.now(), documents, url };
-        tab.touchedAt = 0;
-        closeSent(tab);
-      }
-      return outcome || null;
+      return await save();
     } finally { tab.confirming = false; watching = false; }
   }
-  if (track) intervals.push(setInterval(() => { void watchApplied().catch(() => {}); }, WATCH_MS));
+  if (track) intervals.push(setInterval(() => {
+    if (!connected || disposed || window.isDestroyed()) return;
+    const retry = pendingApplications.shift();
+    if (retry) void retry().catch(() => {});
+    void watchApplied().catch(() => {});
+  }, WATCH_MS));
   // The user named the job of an application Dayjob saw go through but could not name itself (true: record it;
   // false: it was not an application), or closed the note.
   async function answerApplied(answer) {

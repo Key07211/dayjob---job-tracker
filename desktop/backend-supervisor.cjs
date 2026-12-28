@@ -1,7 +1,7 @@
 // Lifetime of the one backend belonging to a desktop window. A factory must
 // resolve close() only after its owner is really gone. No command queues:
 // new writes during a handover fail, outstanding results belong to one owner.
-const offline = () => Object.assign(new Error('Dayjob is offline. Check the result before trying again.'), { status: 503 });
+const offline = () => Object.assign(new Error('Dayjob is offline. Check the result before trying again.'), { status: 503, code: 'BACKEND_OFFLINE' });
 const unavailable = error => ['BACKEND_OFFLINE', 'BACKEND_FORK', 'BACKEND_TIMEOUT'].includes(error.code);
 
 function backendSupervisor({ mode, local, utility, onState = () => {} }) {

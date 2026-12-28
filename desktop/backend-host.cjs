@@ -134,7 +134,7 @@ async function startBackend({ fork, desktop, config, onExit, env, signal: lifeti
     void call(op, value).catch(() => {});
   }
   try {
-    const initial = await call('boot', config, { signal: lifetime });
+    const initial = await call('boot', config, { signal: lifetime, timeout: 180000 });
     snapshot = { ...initial, ...snapshot };
     ready = true;
   } catch (error) { await close(); throw error; }

@@ -88,6 +88,17 @@ test('occupied port is fatal and does not start a second writer', async () => {
   assert.equal(w.active, 0);
 });
 
+test('a utility that exits as listen succeeds falls back before startup hands over the client', async () => {
+  const w = world({ listen(n) { if (n === 0) w.history[n].exit(); } });
+  const client = await w.manager.open(4318);
+  assert.equal(client.mode(), 'local');
+  assert.equal(client.origin, 'http://127.0.0.1:4318');
+  assert.deepEqual(w.changes, ['fallback']);
+  assert.equal(w.peak, 1);
+  await client.close();
+  assert.equal(w.active, 0);
+});
+
 test('startup fallback waits for confirmed shutdown and can be forced local', async () => {
   const gate = Promise.withResolvers();
   const w = world({ listen(n) { if (!n) throw Object.assign(new Error('lost channel'), { code: 'BACKEND_OFFLINE' }); },

@@ -32,6 +32,17 @@ async function launch(t, overrides = {}) {
   return { client, remote, sent, child, exit, release };
 }
 
+test('boot allows a database upgrade to take up to 180 seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const started = Promise.withResolvers(), upgrade = Promise.withResolvers();
+  const opening = launch(t, { service: { boot() { started.resolve(); return upgrade.promise; } } });
+  await started.promise;
+  t.mock.timers.tick(179999);
+  upgrade.resolve({ version: 1 });
+  const { client } = await opening;
+  assert.equal(client.fileVersion(), 1);
+});
+
 test('ordinary broadcasts coalesce; a run address never shares a query or fragment', async t => {
   const { client, sent } = await launch(t);
   for (let i = 0; i < 500; i++) client.publish();

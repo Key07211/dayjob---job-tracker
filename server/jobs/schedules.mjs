@@ -156,9 +156,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     }
   }
   seed();
-  // Finish an interrupted occurrence exactly once. Leaving next_run_at at
-  // its old due time would launch it again as soon as the backend recovers.
-  // A manual run never consumes a separate, future scheduled occurrence.
+  // Keep the due time for a retry, except for batches that may already have sent applications.
   const unfinished = q("SELECT * FROM schedule_runs WHERE state='running' ORDER BY id").all();
   if (unfinished.length) transaction(db, () => {
     for (const run of unfinished) {
@@ -167,13 +165,23 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       const result = { ...json(run.result, {}), interrupted: true };
       delete result.going;
       const started = run.started_at;
+      // A startup check is owed for the local day, even before the rule's time.
+      const atStart = json(row.options, {}).atStart;
+      const scheduled = run.trigger !== 'manual' && row.next_run_at && (atStart || row.next_run_at <= started);
+      if (scheduled) result.due = atStart ? localDay(new Date(started)) : row.next_run_at;
       const last = { ...result, state: 'stopped', trigger: run.trigger, at: started, finishedAt: started };
       q("UPDATE schedule_runs SET state='stopped', finished_at=?, result=? WHERE id=?")
         .run(started, JSON.stringify(result), run.id);
       if (row.last_run_at && row.last_run_at > started) continue;
       q('UPDATE schedules SET last_run_at=?, last_result=? WHERE id=?').run(started, JSON.stringify(last), row.id);
-      if (row.kind === 'status_check' && localDay(new Date(started)) === localDay(now())) startHandled.add(row.id);
-      if (run.trigger === 'manual' || !row.next_run_at || row.next_run_at > started) continue;
+      if (!scheduled) continue;
+      if (row.kind !== 'apply_batch') {
+        // A retry can be a catch-up, and a manual run must neither use nor reset it.
+        const previous = q(`SELECT result FROM schedule_runs WHERE schedule_id=? AND id<? AND trigger!='manual'
+          ORDER BY id DESC LIMIT 1`).get(row.id, run.id);
+        const prior = json(previous?.result, null);
+        if (!prior?.interrupted || prior.due !== result.due) continue;
+      }
       const rule = json(row.rule, null);
       const next = row.enabled && rule ? nextRun(rule, { after: new Date(started), lastRunAt: started }) : null;
       q('UPDATE schedules SET last_due_at=?, next_run_at=? WHERE id=?').run(started, next, row.id);
@@ -465,7 +473,12 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       const options = json(row.options, {});
       const kind = kinds[row.kind];
       if (!rule || !kind) continue;
-      const doneToday = () => (kind.doneToday ? kind.doneToday() : row.last_due_at && localDay(new Date(row.last_due_at)) === localDay(at));
+      const doneToday = () => {
+        if (row.last_due_at && localDay(new Date(row.last_due_at)) === localDay(at)) return true;
+        if (!kind.doneToday?.()) return false;
+        // On quit the status checker can log a stop while its schedule is still running.
+        return !json(row.last_result, null)?.interrupted || repo.getMeta('lastStatusCheck')?.state !== 'stopped';
+      };
       if (options.atStart && !startHandled.has(row.id)) {
         // Not before the start is over; then the one owed today, once. After that the rule's time counts.
         if (!started) continue;
@@ -491,7 +504,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
         }
       }
       // The status check counts one run a day, whoever started it.
-      if (kind.doneToday && kind.doneToday()) { pass(row, 'skipped', { reason: 'already-today' }); continue; }
+      if (kind.doneToday && doneToday()) { pass(row, 'skipped', { reason: 'already-today' }); continue; }
       // An assistant task runs at most RUNS_A_DAY times a day.
       if (overDay(row)) { pass(row, 'skipped', { reason: 'day-limit' }); continue; }
       // 标签页分组: no room to start: it waits (said once), and goes once there is.
@@ -541,7 +554,11 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   // firstMs: the first look after Dayjob starts; startMs: when the atStart schedules owed today run; everyMs: how
   // often it looks after that.
   function start({ firstMs = 3000, startMs = 90000, everyMs = 60000, recovery = false } = {}) {
-    if (recovery) for (const row of rows()) if (json(row.options, {}).atStart) startHandled.add(row.id);
+    if (recovery) for (const row of rows()) {
+      if (!json(row.options, {}).atStart) continue;
+      const last = json(row.last_result, null);
+      if (!last?.interrupted || last.due !== localDay(now())) startHandled.add(row.id);
+    }
     stopTimers();
     const later = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); timers.push(timer); };
     later(() => safeTick(), firstMs);

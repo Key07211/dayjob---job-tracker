@@ -580,7 +580,7 @@ test('the new English errors have Chinese for the window', async () => {
   }
 });
 
-test('a backend restart consumes an interrupted due occurrence and preserves the next scheduled run', async t => {
+test('a crashed search runs once on restart and keeps its next normal time', async t => {
   const now = clock(local(2026, 9, 21, 8, 0));
   const { db, repo } = memoryRepo(now);
   t.after(() => db.close());
@@ -590,13 +590,143 @@ test('a backend restart consumes an interrupted due occurrence and preserves the
   now.set(local(2026,9,21,8,31));
   db.prepare(`INSERT INTO schedule_runs (schedule_id, trigger, started_at) VALUES (?, 'schedule', ?)`).run(row.id, now().toISOString());
   const after = setup();
+  assert.equal(after.get(row.id).runs[0].state, 'stopped');
+  assert.equal(after.get(row.id).runs[0].result.interrupted, true);
   after.tick();
   await after.wait();
-  assert.equal(ids.length, 0);
-  assert.equal(after.get(row.id).runs[0].state, 'stopped');
+  after.tick();
+  await after.wait();
+  assert.equal(ids.length, 1);
   assert.equal(after.get(row.id).nextRunAt, local(2026,9,22,8,30).toISOString());
   now.set(local(2026,9,22,8,31));
   after.tick();
   await after.wait();
-  assert.equal(ids.length, 1);
+  assert.equal(ids.length, 2);
+});
+
+test('quitting during a search leaves it due for one run on restart', async t => {
+  const { schedules, hold, now, db, repo } = center();
+  t.after(() => db.close());
+  const { id, nextRunAt } = schedules.builtin('search');
+  hold(id);
+  now.set(nextRunAt);
+  schedules.tick();
+  assert.equal(schedules.running, id);
+  schedules.close();
+  await schedules.waitForIdle();
+
+  const after = createSchedules({ db, repo, now, kinds: { search: { run: async () => ({}) } } });
+  assert.equal(after.get(id).nextRunAt, nextRunAt);
+  after.tick();
+  await after.wait();
+  after.tick();
+  await after.wait();
+  assert.deepEqual(after.get(id).runs.map(run => run.state), ['done', 'stopped']);
+});
+
+test('a second interruption consumes only that due time, even with a manual run in between', async t => {
+  const now = clock(local(2026, 9, 21, 8, 0));
+  const { db, repo } = memoryRepo(now);
+  t.after(() => db.close());
+  const starts = [];
+  const setup = () => createSchedules({ db, repo, now, kinds: { search: { run: ({ trigger }) => starts.push(trigger) } } });
+  const first = setup();
+  const { id, nextRunAt } = first.builtin('search');
+  now.set(nextRunAt);
+  first.tick();
+  first.close();
+  await first.wait();
+
+  const second = setup();
+  second.runNow(id);
+  await second.wait();
+  now.advance(10 * 60000);
+  second.tick();
+  second.close();
+  await second.wait();
+  assert.deepEqual(starts, ['schedule', 'manual', 'catch-up']);
+
+  const third = setup();
+  third.tick();
+  await third.wait();
+  assert.equal(starts.length, 3);
+  assert.equal(third.get(id).nextRunAt, local(2026, 9, 22, 8, 30).toISOString());
+  now.set(third.get(id).nextRunAt);
+  third.tick();
+  third.close();
+  await third.wait();
+  const fourth = setup();
+  fourth.tick();
+  await fourth.wait();
+  assert.deepEqual(starts.slice(3), ['schedule', 'schedule'], 'the next due time has its own retry');
+});
+
+for (const manual of [false, true]) {
+  test(manual ? 'an interrupted manual batch leaves the scheduled run due' : 'an interrupted scheduled batch waits until its next normal time', async t => {
+    const now = clock(local(2026, 9, 21, 8, 0));
+    const { db, repo } = memoryRepo(now);
+    t.after(() => db.close());
+    const starts = [];
+    const setup = () => createSchedules({ db, repo, now, kinds: { apply_batch: { run({ trigger }) { starts.push(trigger); } } } });
+    const first = setup();
+    const { id, nextRunAt } = first.create({ kind: 'apply_batch', rule: { kind: 'daily', time: '08:30' } });
+    now.set(nextRunAt);
+    if (manual) first.runNow(id);
+    else first.tick();
+    first.close();
+    await first.wait();
+
+    const after = setup();
+    const tomorrow = local(2026, 9, 22, 8, 30).toISOString();
+    assert.equal(after.get(id).nextRunAt, manual ? nextRunAt : tomorrow);
+    after.tick();
+    await after.wait();
+    assert.deepEqual(starts, manual ? ['manual', 'schedule'] : ['schedule']);
+    assert.equal(after.get(id).nextRunAt, tomorrow);
+    now.set(tomorrow);
+    after.tick();
+    await after.wait();
+    assert.equal(starts.length, manual ? 3 : 2);
+  });
+}
+
+test('a check due at startup before the daily time can retry only once', async t => {
+  const now = clock(local(2026, 9, 21, 7, 0));
+  const { db, repo } = memoryRepo(now);
+  t.after(() => db.close());
+  repo.setMeta('statusCheck', { enabled: true });
+  const starts = [];
+  for (let i = 0; i < 3; i++) {
+    const schedules = createSchedules({ db, repo, now, kinds: { status_check: {
+      doneToday: () => false, run({ trigger }) { starts.push(trigger); },
+    } } });
+    if (i === 1) schedules.start({ recovery: true });
+    schedules.markStarted();
+    schedules.tick();
+    schedules.close();
+    await schedules.wait();
+    assert.equal(starts.length, Math.min(i + 1, 2));
+  }
+  assert.deepEqual(starts, ['start', 'start']);
+});
+
+test('a status check stopped by quit is still due even when its own daily log says it ran', async t => {
+  const { db, repo, schedules, now, hold } = center({ meta: { statusCheck: { enabled: true } } });
+  t.after(() => db.close());
+  const { id } = schedules.builtin('status_check');
+  hold(id);
+  schedules.markStarted();
+  schedules.tick();
+  assert.equal(schedules.running, id);
+  schedules.close();
+  await schedules.waitForIdle();
+  repo.setMeta('lastStatusCheck', { day: '2026-10-21', at: now().toISOString(), state: 'stopped' });
+
+  const after = createSchedules({ db, repo, now, kinds: { status_check: {
+    doneToday: () => repo.getMeta('lastStatusCheck').day === '2026-10-21', run: async () => ({}),
+  } } });
+  after.markStarted();
+  after.tick();
+  await after.wait();
+  assert.deepEqual(after.get(id).runs.map(run => run.state), ['done', 'stopped']);
 });
