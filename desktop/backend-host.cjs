@@ -1,21 +1,27 @@
-// This module is only used by the development utility-process experiment.
+// Own the private main-side connection to one Electron utility process.
 // The private channel is never passed to the renderer or to an external page.
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { channel } = require('./backend-channel.cjs');
 
-async function startBackend({ fork, desktop, config, onExit, env }) {
+async function startBackend({ fork, desktop, config, onExit, env, signal: lifetime }) {
+  lifetime?.throwIfAborted();
   const epoch = randomUUID();
-  const child = fork(path.join(__dirname, 'backend-utility.cjs'), [epoch], {
-    serviceName: 'Dayjob backend', ...(env ? { env } : {}),
-  });
+  let child;
+  try {
+    child = fork(path.join(__dirname, 'backend-utility.cjs'), [epoch], {
+      serviceName: 'Dayjob backend', ...(env ? { env } : {}),
+    });
+  } catch (cause) {
+    throw Object.assign(new Error('Dayjob could not start the background process.', { cause }), { code: 'BACKEND_FORK' });
+  }
   let snapshot, stopping, dead = false, ready = false, sequence = 0;
   const release = new Map(), actions = new Map();
   const browser = desktop.browser;
   const link = channel(epoch, message => child.postMessage(message), {
     state(next) {
-      if (snapshot && snapshot.version >= next.version) return;
-      snapshot = next;
+      if (snapshot && snapshot.version > next.version) return;
+      snapshot = { ...snapshot, ...next };
       if (ready) desktop.onSettings(next.preferences);
     },
     notify: item => desktop.notify(item),
@@ -38,7 +44,8 @@ async function startBackend({ fork, desktop, config, onExit, env }) {
       actions.set(key, () => { wrote = true; for (const listener of listeners) listener(); });
       const current = async () => {
         signal.throwIfAborted();
-        if (wrote || version !== snapshot.version || !await link.call('current', key, { signal, timeout: 5000 })) {
+        const valid = await link.call('current', key, { signal, timeout: 5000 });
+        if (wrote || stopping || version !== snapshot.version || !valid) {
           throw Object.assign(new Error('The reply or application data changed. Read it again before sending.'), { status: 409 });
         }
         signal.throwIfAborted();
@@ -55,22 +62,45 @@ async function startBackend({ fork, desktop, config, onExit, env }) {
       }
     },
   });
+  // Routine tab broadcasts include many unrelated changes (favicons,
+  // pointer activity). Send only a change in the synchronous fields in use.
+  let lastView;
   function publish(key) {
     if (!ready || stopping || dead) return;
-    const update = { sequence: ++sequence, space: browser.space(), view: browser.view() };
-    if (key) Object.assign(update, { key, address: browser.runAddress(key) });
+    // Window teardown must not turn a completed action into a failure
+    // (a caller might otherwise retry an already recorded submission).
+    let space, view;
+    try { space = browser.space(); view = browser.view(); }
+    catch { return; }
+    const signature = JSON.stringify([space, view]);
+    if (!key && lastView === signature) return;
+    lastView = signature;
+    const update = { sequence: ++sequence, space, view };
+    if (key) {
+      update.key = key;
+      update.address = '';
+      try {
+        const url = new URL(browser.runAddress(key));
+        if (/^https?:$/.test(url.protocol) && !url.username && !url.password) update.address = (url.origin + url.pathname).slice(0, 600);
+      } catch { /* no open page */ }
+    }
     void link.call('view', update).catch(() => {});
   }
   const exited = new Promise(resolve => child.once('exit', code => {
     dead = true;
     link.dispose();
-    for (const stop of release.values()) stop();
+    for (const stop of release.values()) { try { stop(); } catch { /* already released */ } }
     release.clear();
     actions.clear();
     resolve();
     if (!stopping && ready) onExit(code);
   }));
   child.on('message', link.receive);
+  child.on('error', () => {
+    link.dispose();
+    if (!dead) child.kill();
+    // The supervisor only replaces the owner after the exit event.
+  });
   const call = (op, args, options) => link.call(op, args, options);
   function close() {
     if (dead) return exited;
@@ -81,13 +111,22 @@ async function startBackend({ fork, desktop, config, onExit, env }) {
       await exited;
     })();
   }
+  async function fileCall(op, input) {
+    const version = snapshot.version;
+    const result = await call(op, input);
+    if (stopping || dead || snapshot.version !== version) {
+      throw Object.assign(new Error('The application files changed. Check the selection again.'), { status: 409 });
+    }
+    return result;
+  }
   const attachment = kind => ({
-    pick: input => call(kind + 'Pick', input),
+    pick: input => fileCall(kind + 'Pick', input),
     async file(id) {
-      const item = await call(kind + 'File', id);
+      const item = await fileCall(kind + 'File', id);
       if (!item) return null;
-      if (!(item.data instanceof Uint8Array) || item.data.byteLength > 20 * 1024 * 1024) throw new Error('Invalid attachment.');
-      return { ...item, data: Buffer.from(item.data) };
+      const limit = (kind === 'resume' ? 8 : 20) * 1024 * 1024;
+      if (item.id !== id || !(item.data instanceof Uint8Array) || item.data.byteLength > limit) throw new Error('Invalid attachment.');
+      return { ...item, data: Buffer.from(item.data.buffer, item.data.byteOffset, item.data.byteLength) };
     },
   });
   function save(op, key, value) {
@@ -95,8 +134,8 @@ async function startBackend({ fork, desktop, config, onExit, env }) {
     void call(op, value).catch(() => {});
   }
   try {
-    const initial = await call('boot', config);
-    snapshot = initial;
+    const initial = await call('boot', config, { signal: lifetime, timeout: 180000 });
+    snapshot = { ...initial, ...snapshot };
     ready = true;
   } catch (error) { await close(); throw error; }
 
@@ -104,6 +143,7 @@ async function startBackend({ fork, desktop, config, onExit, env }) {
     preferences: () => snapshot.preferences,
     profile: () => snapshot.profile,
     fileNames: () => snapshot.names,
+    fileVersion: () => snapshot.version,
     letterPath: id => call('letterPath', id),
     resumes: attachment('resume'), transcripts: attachment('transcript'),
     track: { applied: input => call('applied', input), posting: url => call('posting', url) },
@@ -113,7 +153,7 @@ async function startBackend({ fork, desktop, config, onExit, env }) {
     lastCheck: () => snapshot.lastCheck, lastAttempt: () => snapshot.lastAttempt,
     saveLastCheck: at => save('saveLastCheck', 'lastCheck', at),
     saveAttempt: value => save('saveAttempt', 'lastAttempt', value),
-    listen: port => call('listen', port),
+    listen: port => call('listen', port, { signal: lifetime }),
     publish, close,
   });
 }

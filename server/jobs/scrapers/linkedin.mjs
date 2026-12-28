@@ -1,7 +1,7 @@
 // Ported from JobSpy (MIT, github.com/speedyapply/JobSpy) jobspy/linkedin.
 // LinkedIn's guest job search returns HTML cards, ten per page; each job's
 // public page carries the description, pay and criteria.
-import { parse } from 'node-html-parser';
+import { parseHtml as parse } from '../normalize.mjs';
 import { extractEmails, guessSalary, htmlToText, posting } from '../normalize.mjs';
 import { ScrapeError, jitter } from './http-client.mjs';
 

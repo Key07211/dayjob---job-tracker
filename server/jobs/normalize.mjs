@@ -1,4 +1,12 @@
-import { parse } from 'node-html-parser';
+import { createRequire } from 'node:module';
+
+// Keep the synchronous parsing contract, loading it on the first real board.
+const require = createRequire(import.meta.url);
+let parser;
+export function parseHtml(source, options) {
+  parser ??= require('node-html-parser').parse;
+  return parser(source, options);
+}
 
 // Every scraper returns postings in this one shape so storage, scoring and the
 // interface never need to know which board a job came from.
@@ -81,8 +89,8 @@ const HEADING = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 export function htmlToText(html) {
   if (!html) return null;
   let source = String(html);
-  if (/&lt;\/?[a-z]/i.test(source) && !/<\/?[a-z]/i.test(source)) source = parse(source).text;
-  const root = parse(source, { blockTextElements: { script: false, style: false, noscript: false } });
+  if (/&lt;\/?[a-z]/i.test(source) && !/<\/?[a-z]/i.test(source)) source = parseHtml(source).text;
+  const root = parseHtml(source, { blockTextElements: { script: false, style: false, noscript: false } });
   const out = [];
   const walk = node => {
     if (node.nodeType === 3) { out.push(node.text.replace(/\s+/g, ' ')); return; }

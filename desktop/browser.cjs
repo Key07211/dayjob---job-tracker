@@ -226,13 +226,13 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, newTabMs = NEW_TAB_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVersion = () => 0, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, newTabMs = NEW_TAB_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
   const browserSession = session.fromPartition(PARTITION);
   const navigation = navigationBudget();
   const traffic = process.env.DAYJOB_TRAFFIC === '1' ? require('./browser-traffic.cjs').measureTraffic(browserSession) : null;
   browserSession.cookies.on('changed', navigation.changed);
   const intervals = [];
-  let disposed = false;
+  let disposed = false, connected = true;
   let readerEpoch = 0;
   function dispose() {
     if (disposed) return;
@@ -247,6 +247,28 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
     for (const tab of [...readers]) if (tabs.includes(tab)) closeTab(tab.id);
     recorder?.flush();
   }
+  // Keep pages and manual edits on a lost backend, never an approval,
+  // a queued reader, a stale upload plan or ownership by an extinct run.
+  function backendAvailable(online) {
+    if (disposed || connected === online) return;
+    connected = online;
+    if (!online) {
+      readerEpoch++;
+      navigation.changed();
+      for (const item of approvals.values()) item.resolve(false);
+      for (const tab of tabs) {
+        tab.generation++;
+        tab.own = null;
+        tab.shot = null;
+      }
+      for (const tab of [...readers]) if (tabs.includes(tab)) closeTab(tab.id);
+      replies.clear();
+      runs.clear();
+      layout();
+    }
+    broadcast();
+  }
+
   // Some sites turn away browsers that name Electron.
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
   browserSession.setPermissionRequestHandler((_contents, permission, callback) => callback(PERMISSIONS.has(permission)));
@@ -1292,6 +1314,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
   }
   async function checkLogin(...args) { return looking.run(true, () => checkLoginNow(...args)); }
   async function checkLoginNow() {
+    if (!connected || disposed) return;
     if (!vault || checking || !active || window.isDestroyed()) return;
     checking = true;
     try {
@@ -2717,12 +2740,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
   // File selection and lookup may finish after the user navigated or the
   // application changed hands. Check again after the network watcher attaches.
   function uploadGuard(tab) {
+    const version = fileVersion();
     const { documents, generation, conversation, group } = tab;
     const contents = tab.view.webContents;
     const address = contents.getURL();
-    return attach => taken(tab, () => {
+    return attach => taken(tab, async () => {
       halt();
-      if (disposed || !tabs.includes(tab) || contents.isDestroyed() || contents.getURL() !== address
+      const context = acting.getStore();
+      if (context?.current) await context.current();
+      halt();
+      if (!connected || disposed || version !== fileVersion() || !tabs.includes(tab) || contents.isDestroyed() || contents.getURL() !== address
         || tab.documents !== documents || tab.generation !== generation || tab.conversation !== conversation
         || tab.group !== group || contents.isLoadingMainFrame()) return { attached: false, reason: 'failed' };
       return attach();
@@ -2806,7 +2833,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
   // resume: 'auto' (the resume that fits the job), a resume's id, or 'none' to leave the resume field alone.
   // ---------- 申请页面记录 (form-records.cjs) ----------
   const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
-  const recordable = tab => Boolean(recorder && formRecords && tabs.includes(tab) && !tab.asleep) && /^https?:/i.test(tab.view.webContents.getURL())
+  const recordable = tab => Boolean(connected && !disposed && recorder && formRecords && tabs.includes(tab) && !tab.asleep) && /^https?:/i.test(tab.view.webContents.getURL())
     && !googleHosts.includes(hostOf(tab.view.webContents.getURL()));
   // The page as it stands: its elements (items: what a reading just gave, else read here without giving refs), and
   // their facts. by: whose reading it is.
@@ -3015,6 +3042,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
   // nor does one reached without sending (a list of earlier applications).
   let watching = false;
   let sending = null;
+  const pendingApplications = [];
   // Whether what is sent from this tab may be recorded: 自动收录 is on, or the tab is a schedule's application's
   // (A12: what the schedule's run sends is recorded whatever the switch says; a send by the user's hand there is
   // recorded only with the switch on, see byRun in watchApplied).
@@ -3152,7 +3180,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
   // it (own: the look that follows that send).
   async function watchApplied(...args) { return looking.run(true, () => watchAppliedNow(...args)); }
   async function watchAppliedNow(tab = active, own = false) {
-    if (!tracks(tab) || watching || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
+    if (!tracks(tab) || !connected || disposed || watching || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
     const contents = tab.view.webContents;
     const url = contents.getURL();
     if (!/^https?:/i.test(url) || contents.isLoading()) return null;
@@ -3209,30 +3237,43 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
       const from = tab.job ? tab.trail.indexOf(tab.job.url) : -1;
       const urls = open.own ? [url] : from < 0 ? tab.trail.slice() : tab.trail.slice(0, from + 1);
       const draft = open.own || from < 0 ? null : tab.job;
-      let outcome;
-      // On the job's own page the address says which job it was, so its words need not name it.
-      try { outcome = await track.applied(forPosting ? { postingId: forPosting, urls, draft, by, page } : { urls, draft, by, ...(open.own ? {} : { words }), page }); } catch { return null; }
-      // The application is in the list (or its posting is gone): the tab is no one's any more (R2).
-      if (forPosting && ['recorded', 'already', 'unknown'].includes(outcome?.status)) doneApplying(forPosting);
-      if (outcome?.status === 'recorded') {
-        await keepRecord(tab, outcome.application);
-        setApplied({ id: randomUUID(), state: 'recorded', tabId: tab.id, by, company: outcome.application.company, title: outcome.application.title,
-          applicationId: outcome.application.id, postingId: outcome.posting?.id || null });
-      } else if ((outcome?.status === 'unknown' || outcome?.status === 'unsure') && by === 'user') {
-        // Dayjob cannot tell which job this was: the user names it. (Claude and the assistant record theirs themselves.)
-        const guess = outcome.guess || draft || tab.guess || {};
-        setApplied({ id: randomUUID(), state: 'ask', tabId: tab.id, by, company: String(guess.company || '').slice(0, 160), title: String(guess.title || '').slice(0, 240),
-          urls, page, draft: draft || tab.guess || {} });
+      const guessAtSend = tab.guess;
+      // Retry only the local record. Keep the original confirmation even if the tab moves on.
+      async function save() {
+        let outcome;
+        try {
+          outcome = await track.applied(forPosting ? { postingId: forPosting, urls, draft, by, page } : { urls, draft, by, ...(open.own ? {} : { words }), page });
+        } catch (error) {
+          if (!disposed && (error?.status === 503 || error?.code === 'BACKEND_OFFLINE')) pendingApplications.push(save);
+          return null;
+        }
+        if (forPosting && ['recorded', 'already', 'unknown'].includes(outcome?.status)) doneApplying(forPosting);
+        const samePage = () => tabs.includes(tab) && tab.documents === documents && addressOf(tab) === url;
+        if (outcome?.status === 'recorded') {
+          if (samePage()) await keepRecord(tab, outcome.application);
+          setApplied({ id: randomUUID(), state: 'recorded', tabId: tab.id, by, company: outcome.application.company, title: outcome.application.title,
+            applicationId: outcome.application.id, postingId: outcome.posting?.id || null });
+        } else if ((outcome?.status === 'unknown' || outcome?.status === 'unsure') && by === 'user') {
+          const guess = outcome.guess || draft || guessAtSend || {};
+          setApplied({ id: randomUUID(), state: 'ask', tabId: tab.id, by, company: String(guess.company || '').slice(0, 160), title: String(guess.title || '').slice(0, 240),
+            urls, page, draft: draft || guessAtSend || {} });
+        }
+        if (outcome?.confirmed && tab.conversation && tab.generation === generation && samePage()) {
+          tab.sent = { at: Date.now(), documents, url };
+          tab.touchedAt = 0;
+          closeSent(tab);
+        }
+        return outcome || null;
       }
-      if (outcome?.confirmed && tab.conversation && tabs.includes(tab) && tab.generation === generation && tab.documents === documents && addressOf(tab) === url) {
-        tab.sent = { at: Date.now(), documents, url };
-        tab.touchedAt = 0;
-        closeSent(tab);
-      }
-      return outcome || null;
+      return await save();
     } finally { tab.confirming = false; watching = false; }
   }
-  if (track) intervals.push(setInterval(() => { void watchApplied().catch(() => {}); }, WATCH_MS));
+  if (track) intervals.push(setInterval(() => {
+    if (!connected || disposed || window.isDestroyed()) return;
+    const retry = pendingApplications.shift();
+    if (retry) void retry().catch(() => {});
+    void watchApplied().catch(() => {});
+  }, WATCH_MS));
   // The user named the job of an application Dayjob saw go through but could not name itself (true: record it;
   // false: it was not an application), or closed the note.
   async function answerApplied(answer) {
@@ -4846,6 +4887,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
     // hold: this action's turn (turns.cjs). away(wait) gives it back while the action waits for the user, and takes
     // it again. 页面不应答: the turn has a limit of the action's own time; past it the action is late: the caller is
     // told, the turn goes on to the next one, and what the late action still tries to do to a page is refused (halt).
+    const epoch = readerEpoch;
     const allowed = limits.long[action] || limits.turn;
     const hold = await turns.hold({ allowed, onAway: away => {
       working += away ? -1 : 1;
@@ -4856,6 +4898,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
     working += 1;
     busy = true;
     try {
+      if (!connected || disposed || epoch !== readerEpoch) fail(503, 'The browser session changed. Check the page before continuing.');
       if (!agentControl) fail(423, 'The user has paused Claude in the Dayjob browser. Ask them to turn “Let Claude use it” back on in the browser toolbar.');
       if (context.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.');
       // 标签页分组: an application taken up again whose tab sleeps (its try ended) wakes it first, in its group; and
@@ -5010,7 +5053,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
   }
   restoreKept(kept);
 
-  return { dispose, navigationStats: navigation.stats, traffic: () => traffic?.snapshot(), setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, beginReply, endReply, nameGroup, restRuns, runPages, runAddress, command,
+  return { dispose, backendAvailable, navigationStats: navigation.stats, traffic: () => traffic?.snapshot(), setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, beginReply, endReply, nameGroup, restRuns, runPages, runAddress, command,
     // 标签页分组: how much room there is (T7), and the kept tabs read again as at a start (the smoke test's restart).
     space, restoreKept: saved => { for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); restoreKept(saved || {}); },
     keptNow: () => { keepTabs(); return JSON.parse(JSON.stringify(kept)); }, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,

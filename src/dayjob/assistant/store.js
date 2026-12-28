@@ -215,6 +215,25 @@ function awaitBill(id, tries = 6) {
 
 export const assistant = {
   get: () => state,
+  // A new service cannot honor an old approval, an undo closure or an
+  // unkept chat id. Keep text on screen and return unheard input to the
+  // composer. Only a new user action may start another reply.
+  backendLost() {
+    runsVersion++;
+    checkVersion++;
+    clearTimeout(poll);
+    clearTimeout(checkPoll);
+    detach();
+    leftOff();
+    const chat = state.conversation;
+    if (!chat) return;
+    giveBack((chat.pending || []).map(item => item.text));
+    const lost = !chat.kept && !chat.run;
+    const turns = chat.turns.map(turn => turn.tools ? { ...turn,
+      tools: turn.tools.map(tool => ({ ...tool, running: false, undoable: false })) } : turn);
+    set({ conversation: { ...chat, id: lost ? null : chat.id, localOnly: lost,
+      compactable: false, asks: [], pending: [], turns } });
+  },
   setForm(form) {
     if (!FORMS.includes(form) || form === state.form) return;
     try { sessionStorage.setItem('dayjob-assistant', form); } catch { /* optional */ }
@@ -295,7 +314,8 @@ export const assistant = {
     const message = text.trim();
     if (!message || state.busy) return;
     const at = new Date().toISOString();
-    const base = state.conversation || { id: null, title: '', kept: false, archivedAt: null, turns: [] };
+    const base = state.conversation && !state.conversation.localOnly
+      ? state.conversation : { id: null, title: '', kept: false, archivedAt: null, turns: [] };
     const controller = new AbortController();
     flight = controller;
     heard.clear();

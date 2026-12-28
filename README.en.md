@@ -59,6 +59,10 @@ Ordinary conversation pages never expire by age. Restart Claude Code to group ne
 
 Removing low matches covers all eligible new jobs. Undo restores the batch and preserves later edits. Clicking an ordinary job link twice switches to its opening tab. Sign-in, uploads and submissions keep their existing permission checks.
 
+## Independent backend
+
+The desktop app runs SQLite, searches, scoring, schedules and local HTTP in a separate process. The window, browser and approval prompts stay on the desktop side. Open pages survive a backend restart. Check interrupted applications before continuing. [Recovery, fallback and tests](docs/guide.en.md#backend-recovery)
+
 ## Run from source
 
 Needs Node.js 22.13 or newer.

@@ -254,3 +254,26 @@ test('a slow engine save and the next helper and application choices keep one an
   assert.deepEqual(calls.slice(1).map(call => call.body), patches);
   assert.deepEqual(assistant.get().info.settings, Object.assign({}, initial, ...patches));
 });
+
+test('losing a backend keeps the unsent draft and transcript but cannot write to the dead conversation', async () => {
+  await fresh();
+  const { streams, calls, sent, stream } = await replying('first', 'old');
+  stream.say({ type: 'text', delta: 'Visible partial reply' });
+  stream.say({ type: 'said', message: { id: 'waiting', text: 'Still queued' } });
+  assistant.setDraft('Being edited');
+  assistant.backendLost();
+  await sent;
+  assert.equal(assistant.get().busy, false);
+  assert.equal(assistant.get().conversation.id, null);
+  assert.equal(assistant.get().conversation.turns.at(-1).writing, false);
+  assert.equal(assistant.get().conversation.turns.at(-1).stopped, true);
+  assert.match(assistant.get().draft, /Still queued[\s\S]+Being edited/);
+  assert.equal(calls.length, 0);
+  const next = assistant.send('new conversation');
+  await tick();
+  assert.equal(streams.length, 2);
+  assert.equal(streams[1].body.conversationId, null);
+  assert.equal(streams[1].body.text, 'new conversation');
+  streams[1].end();
+  await next;
+});

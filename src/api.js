@@ -9,6 +9,25 @@ export const settingsChannel = typeof window !== 'undefined' && window.Broadcast
   ? new window.BroadcastChannel('dayjob-settings') : null;
 
 let token = null;
+let connection = new AbortController();
+let connecting = false;
+
+// The same port can belong to a new backend. Reject the old generation's
+// readers, streams and writes, and allow only bootstrap until a new token.
+export function backendChanged(state) {
+  connecting = true;
+  token = null;
+  connection.abort();
+  reads.dispose();
+  if (state === 'recovered' || state === 'fallback') connection = new AbortController();
+}
+
+function sessionSignal(signal, bootstrap = false) {
+  if (connecting && (!bootstrap || connection.signal.aborted)) {
+    throw new ApiError(503, tr('正在恢复本地服务，请稍后再试。', 'Reconnecting to Dayjob. Please wait.'));
+  }
+  return signal ? AbortSignal.any([signal, connection.signal]) : connection.signal;
+}
 
 const reads = readQueue();
 const share = /^\/api\/(?:bootstrap|status|postings(?:\/[^/?]+)?|dashboard|goals|skills(?:\/(?:top|model\/progress))?|schedules|assistant(?:\/(?:runs|check))?)$/;
@@ -19,7 +38,9 @@ export function invalidateReads(topic) {
 
 export function setToken(value) {
   if (token && token !== value) reads.dispose();
+  if (connection.signal.aborted) return;
   token = value;
+  if (value) connecting = false;
 }
 
 // detail: the whole answer the server gave with the error, for a caller that has to tell one refusal from another.
@@ -47,6 +68,7 @@ export async function api(path, { method = 'GET', body, signal, low = false } = 
 
 async function request(path, method, body, signal) {
   const write = method !== 'GET';
+  signal = sessionSignal(signal, !write && path === '/api/bootstrap');
   let response;
   try {
     response = await fetch(path, {
@@ -68,6 +90,7 @@ async function request(path, method, body, signal) {
 // A reply written as lines of JSON while it is being made (the assistant): onEvent gets each line as it arrives.
 // Aborting the signal ends the reply on the server too.
 export async function apiLines(path, { body, signal, onEvent }) {
+  signal = sessionSignal(signal);
   let response;
   try {
     response = await fetch(path, { method: 'POST', headers: { Accept: 'application/x-ndjson', 'Content-Type': 'application/json', 'X-Dayjob-Token': token || '' },
@@ -87,6 +110,7 @@ export async function apiLines(path, { body, signal, onEvent }) {
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      signal.throwIfAborted();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       let newline;

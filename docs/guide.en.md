@@ -802,6 +802,17 @@ npm run live-check -- --past                # plus a second LinkedIn and Indeed 
 - On Windows with fractional scaling, opening and closing the assistant uses the window's content dimensions. A batch may reuse a complete job reading only for an identical link in the same unchanged session. Sign-in and verification pages are read again.
 - This version upgrades the local database to schema 21 and adds an index for duplicate jobs. To back up before upgrading, fully exit Dayjob and copy the entire data directory. Older versions cannot open the upgraded database.
 
+## Backend recovery
+
+By default the desktop app runs one separate backend. It owns the database connection and keeps the local port, HTTP routes and MCP address. The desktop manages browser tabs, attachment selection, approvals, notifications and updates. The standalone Node server still works independently.
+
+- If the backend exits unexpectedly, web pages stay open and pending approvals expire. After the old process exits, Dayjob tries one fresh backend and gets a new write token. A second failure in the same launch switches to the in-process implementation. Database errors and occupied ports are reported.
+- Dayjob never resubmits a form during recovery. If a page already confirmed an application, Dayjob retries saving the record when the backend returns. Check the site or confirmation email before continuing an application. Unsaved chats and session-only undo receipts may be lost.
+- After a quit or crash, Dayjob retries an interrupted scheduled search or other task once for that due time. If the retry is interrupted, Dayjob skips that occurrence. An interrupted scheduled application batch skips straight to its next normal time. Manual runs leave the schedule unchanged.
+- To force the fallback, quit completely and start with `DAYJOB_BACKEND=local`. Remove the variable and restart to restore the default. `DAYJOB_REPORT_CACHE=off` disables the skill response cache for testing.
+- Skill summaries are cached for one connection, up to 16 entries and 1 MiB of serialized data. Rolling date ranges are recalculated. Common first-page selections retain only row IDs and totals. Displayed fields are read from the current rows.
+- With a new, empty test directory, use `--smoke-test <absolute-path.json> --smoke-part backend` to check reconnection, expired tokens, approvals and fallback. This intentionally ends the test utility process.
+
 ## Tests
 
 ```bash

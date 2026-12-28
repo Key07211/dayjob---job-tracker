@@ -1,6 +1,3 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-
 // The name Claude Code knows the in-app tools by (mcp__dayjob_app__…). Not "dayjob": that is the connection Dayjob
 // adds to the user's own Claude Code, and the two must not be mistaken for each other.
 export const MCP_SERVER_NAME = 'dayjob_app';
@@ -8,6 +5,11 @@ export const MCP_SERVER_NAME = 'dayjob_app';
 // One MCP exchange with the Claude Code process that runs a conversation. Nothing is kept between requests: each
 // POST gets a fresh server, and callTool runs the tool for the conversation the request's token names.
 export async function handleMcp({ request, response, body, tools, callTool }) {
+  const [{ McpServer }, { StreamableHTTPServerTransport }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/server/mcp.js'),
+    import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
+  ]);
+  if (response.destroyed) return;
   const server = new McpServer({ name: 'dayjob-assistant', version: '1.0.0' });
   for (const tool of tools.list) {
     server.registerTool(tool.name, {

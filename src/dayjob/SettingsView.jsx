@@ -1,3 +1,4 @@
+import { followHeading } from './settings-jump.js';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, CheckCircle2, CircleHelp, ChevronDown, ChevronUp, Clock3, Download, Eye, EyeOff, FileUp, FolderOpen, Globe, KeyRound, KeySquare, LampDesk, Link2, LoaderCircle, Lock, LockOpen, Monitor, Pencil, Plus, Power, RefreshCw, Search,
   ShieldAlert, Sun, Trash2, Wallet, X } from 'lucide-react';
@@ -988,7 +989,10 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   }, [focus, focusAt, ready]);
   useEffect(() => {
     // Let the next Tab reach the jumped-to group's first control.
-    if (Object.hasOwn(GROUPS, focus)) document.getElementById(`group-${focus}`)?.focus({ preventScroll: true });
+    if (!Object.hasOwn(GROUPS, focus)) return;
+    const heading = document.getElementById(`group-${focus}`);
+    heading?.focus({ preventScroll: true });
+    return followHeading(heading);
   }, [focus, focusAt]);
 
   return (
