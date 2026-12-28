@@ -594,10 +594,10 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
   // may replace the picker with a receipt, or clear it after a rejected upload.
   // Previously displayed filenames and files in other fields are not receipts.
   const fileText = doc => (doc.body?.innerText || '').normalize('NFC');
-  function fileKept({ index }) {
+  function fileKept({ index, probe = false }) {
     if (!receipt || receipt.element !== uploads[index]) return false;
     const { element, doc, expected } = receipt;
-    receipt = null;
+    if (!probe) receipt = null;
     if (!doc.defaultView || doc.defaultView.document !== doc) return false;
     if (element.isConnected) {
       if (element.getAttribute('aria-invalid') === 'true' || element.validity?.customError) return false;
@@ -613,6 +613,26 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
     return box?.isConnected && box.tagName === 'TEXTAREA' && box.value === text.replace(/\r\n?/g, '\n');
   }
   return (globalThis[name] = { scan, hand, fill, submit, confirmation, watch, files, attach, fileKept, textKept });
+}
+
+// Outside the page. A removed picker can leave a gap before a filename
+// appears. Only repeat the read, never the upload. The final read consumes
+// the receipt, even if the site dropped it or the time ran out.
+const TAKEN = { least: 600, calm: 500, most: 6000, plain: 1500 };
+async function waitForUpload({ net, receipt, active, delay, now = Date.now }) {
+  const from = now();
+  const until = from + TAKEN.most;
+  const earliest = from + (net.heard ? TAKEN.least : TAKEN.plain);
+  let since = null;
+  const stable = at => since !== null && at - since >= TAKEN.calm;
+  while (active() && now() < until) {
+    await delay(Math.min(100, until - now()));
+    if (!active()) return false;
+    if (receipt) since = await receipt(true) ? since ?? now() : null;
+    const at = now();
+    if (at >= earliest && !net.open() && at - net.last() >= TAKEN.calm && (!receipt || stable(at))) break;
+  }
+  return active() && (!receipt || (await receipt(false) && stable(Math.min(now(), until))));
 }
 
 // ---------- matching, outside the page ----------
@@ -1290,7 +1310,10 @@ function acceptsFile(accept, { name = '', mime = '' }) {
 
 // The code that runs one step in a frame.
 function autofillScript(name, method, args) {
+  // Only the registry which attached the file can have its receipt. Avoid
+  // resending the entire installer on every poll.
+  if (method === 'fileKept') return `globalThis[${JSON.stringify(name)}]?.fileKept(${JSON.stringify(args)}) ?? false`;
   return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
-module.exports = { autofillScript, isWayOut, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };
+module.exports = { autofillScript, waitForUpload, isWayOut, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };

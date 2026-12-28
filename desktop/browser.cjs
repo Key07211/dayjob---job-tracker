@@ -8,7 +8,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { applicationFrames, embeddedIn, route: frameRef } = require('./application-frames.cjs');
 const { searchTerms } = require('./search-terms.cjs');
-const { acceptsFile, autofillScript, factVerdict, isTrap, SEND_FACT_KEYS, keyFor, pickCloser, pickFileField, pickSourceItem, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS } = require('./autofill.cjs');
+const { acceptsFile, autofillScript, factVerdict, isTrap, SEND_FACT_KEYS, keyFor, pickCloser, pickFileField, pickSourceItem, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS, waitForUpload } = require('./autofill.cjs');
 const { pickOption } = require('./page-pick.cjs');
 const { handshakeJob, handshakePage, handshakeSeen, HANDSHAKE_HOSTS } = require('./handshake.cjs');
 const { loginScript } = require('./login.cjs');
@@ -718,27 +718,31 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // before anything is filled in, and the page is then given until its requests have come back: at least a
   // moment, and no longer than a few seconds (a page that keeps a request open for news would hold it for ever).
   // attach() puts the file in and answers { attached }. Without the debugger the wait is a plain one.
-  const TAKEN = { least: 600, calm: 500, most: 6000, plain: 1500 };
   // The page's own requests (not its pictures or styles) as the debugger tells of them. writes: only those that
   // send something (POST and the like), which is what a form being sent is; a page that keeps a request open to
   // hear news asks with GET. open(): how many are still out; last(): when one last went out or came back;
   // heard: false when the debugger could not be had.
-  async function requests(tab, { writes = false } = {}) {
+  async function requests(tab, { writes = false, session } = {}) {
     const wire = wired(tab);
     const out = new Set();
     let last = Date.now();
-    const hear = (event, method, params) => {
+    const hear = (event, method, params, source) => {
+      if (!params?.requestId || (source && source !== session)) return;
+      // A child renderer can reuse a request id from the root session.
+      const id = (source || '') + ':' + params.requestId;
       if (method === 'Network.requestWillBeSent') {
         if (!['XHR', 'Fetch', 'Other'].includes(params.type) || /^(data|blob):/i.test(params.request?.url || '')) return;
         if (writes && /^(GET|HEAD|OPTIONS)$/i.test(params.request?.method || 'GET')) return;
-        out.add(params.requestId);
+        out.add(id);
         last = Date.now();
-      } else if ((method === 'Network.loadingFinished' || method === 'Network.loadingFailed') && out.delete(params.requestId)) last = Date.now();
+      } else if ((method === 'Network.loadingFinished' || method === 'Network.loadingFailed') && out.delete(id)) last = Date.now();
     };
-    let heard = false;
+    const enabled = [];
     if (wire) {
       wire.on('message', hear);
-      try { await wire.sendCommand('Network.enable'); heard = true; } catch { /* nothing is heard then */ }
+      for (const id of session ? [undefined, session] : [undefined]) {
+        try { await wire.sendCommand('Network.enable', {}, id); enabled.push(id); } catch { /* use the plain wait */ }
+      }
     }
     let stopped = false;
     const stop = () => {
@@ -747,25 +751,20 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       clearTimeout(limit);
       if (!wire) return;
       wire.removeListener('message', hear);
-      if (heard) wire.sendCommand('Network.disable').catch(() => {});
+      for (const id of enabled) wire.sendCommand('Network.disable', {}, id).catch(() => {});
     };
     // Whatever happens to whoever asked, the listening ends.
     const limit = setTimeout(stop, sendingMs + 60000);
     limit.unref?.();
-    return { heard, open: () => out.size, last: () => last, stop };
+    return { heard: enabled.includes(session), open: () => out.size, last: () => last, stop };
   }
-  async function taken(tab, attach) {
-    const net = await requests(tab);
+  async function taken(tab, attach, { session, receipt } = {}) {
+    const net = await requests(tab, { session });
     try {
       const done = await attach();
       if (!done?.attached) return done;
-      const from = Date.now();
-      if (!net.heard) await delay(TAKEN.plain);
-      else {
-        while (tabs.includes(tab) && Date.now() - from < TAKEN.most) {
-          await delay(100);
-          if (Date.now() - from >= TAKEN.least && !net.open() && Date.now() - net.last() >= TAKEN.calm) break;
-        }
+      if (!await waitForUpload({ net, receipt, active: () => tabs.includes(tab), delay })) {
+        return { attached: false, reason: 'unverified', note: NOT_SHOWN };
       }
       return done;
     } finally { net.stop(); }
@@ -2025,7 +2024,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   async function factCheck(tab, context, { goesOn = true } = {}) {
     if (!context.batch) return;
     const fields = await page(tab, 'answers').catch(() => null);
-    if (!Array.isArray(fields)) return;
+    if (!Array.isArray(fields)) endsHere('Dayjob could not read the form fields. The scheduled application was not sent.');
     const profile = getProfile() || {};
     for (const field of fields) {
       const key = keyFor(field);
@@ -2128,6 +2127,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     approvals.get(id)?.resolve(Boolean(allowed));
   }
 
+  // WebContents.sendInputEvent can leave the key in the top renderer.
+  function checkKeyTarget(contents, ref) {
+    const focused = ref ? null : contents.focusedFrame;
+    if (frameRef(ref) || (focused && focused !== contents.mainFrame && focused.origin !== contents.mainFrame.origin)) {
+      fail(409, 'Dayjob cannot send a key to an embedded form. Type without Enter or click the control directly.');
+    }
+  }
   function press(contents, key) {
     halt();
     const keyCode = KEY_CODES[key] || key;
@@ -2837,7 +2843,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const { documents, generation, conversation, group } = tab;
     const contents = tab.view.webContents;
     const address = contents.getURL();
-    return attach => taken(tab, async () => {
+    return (attach, options) => taken(tab, async () => {
       halt();
       const context = acting.getStore();
       if (context?.current) await context.current();
@@ -2846,7 +2852,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         || tab.documents !== documents || tab.generation !== generation || tab.conversation !== conversation
         || tab.group !== group || contents.isLoadingMainFrame() || form !== formVersion(tab)) return { attached: false, reason: 'failed' };
       return attach();
-    });
+    }, options);
   }
   // A chooser can announce the file at once, then discard it while processing.
   // Verify every filename after taken() has waited. Never retry a hand-off.
@@ -2861,10 +2867,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return { ...done, shown: true };
   }
   async function attachField(upload, tab, root, name, args) {
-    const done = await upload(() => inFrame(tab, root, name, 'attach', args));
-    if (!done?.attached) return { attached: false, reason: 'failed' };
-    const kept = await inFrame(tab, root, name, 'fileKept', { index: args.index });
-    return kept ? done : { attached: false, reason: 'unverified', note: NOT_SHOWN };
+    const done = await upload(() => inFrame(tab, root, name, 'attach', args), {
+      session: root.doc?.session,
+      receipt: probe => inFrame(tab, root, name, 'fileKept', { index: args.index, probe }),
+    });
+    return done?.attached || done?.reason === 'unverified' ? done : { attached: false, reason: 'failed' };
   }
   // 上传成绩单. Attaches a transcript to the form's transcript field, the same way: the file goes from the
   // transcript folder into the page, and whoever asked gets its name, its note and the field's label only. ids:
@@ -3072,7 +3079,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const name = `dayjobAutofill${randomUUID().replace(/-/g, '')}`;
     const roots = formRoots(tab);
     let fields = await scanFilled(tab, roots, name);
-    if (!fields.length) fail(409, 'There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).');
+    if (!fields.length) {
+      const skipped = await page(tab, 'skippedFrames').catch(() => []);
+      if (skipped.length) fail(409, `Autofill skipped embedded content at ${skipped.join(', ')}`);
+      fail(409, 'There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).');
+    }
     // 申请页面记录: the page read for the record first (a step and its skeleton, when the structure is new to the
     // visit), then the form as 自动填写 reads it, and each field's ref in the record (frame:index -> ref).
     if (recorder && formRecords) await recordSaw(tab, 'autofill').catch(() => null);
@@ -3752,6 +3763,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const tab = mine(context);
       const before = tab;
       fresh(tab);
+      if (pressEnter) checkKeyTarget(tab.view.webContents, ref);
       // A dropdown is chosen from, not typed in: whatever tool the answer came through, it is taken as the option
       // meant, so that no text is left in a box that only keeps a row of its list.
       const kind = checked(await page(tab, 'kind', { ref }), ref);
@@ -3804,9 +3816,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       let auto = false;
       let asked = false;
       if (pressEnter) {
+        checkKeyTarget(contents);
+        if (context.batch) await factCheck(tab, context);
         const risk = await page(tab, 'keyRisk', { key: 'Enter' });
         asked = Boolean(risk.risky);
         if (asked) { auto = await approve(tab, 'enter', risk.name || target.name, context); await beforeSend(tab, sender(context), context); }
+        checkKeyTarget(contents);
         press(contents, 'Enter');
         await settle(tab);
       }
@@ -4209,6 +4224,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const tab = mine(context);
       const before = tab;
       await reveal(context);
+      checkKeyTarget(tab.view.webContents);
       // 定时投递: a key that changes a choice never answers a fact of the user (dayjob_browser_select does, with the
       // profile's answer only); a key that may send or go on is looked at like such a click.
       if (context.batch && (CHOICE_KEYS.includes(key) || key === 'Enter')) {
@@ -4231,6 +4247,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const risk = await page(tab, 'keyRisk', { key });
       const auto = risk.risky && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context);
       if (risk.risky) await beforeSend(tab, sender(context), context);
+      checkKeyTarget(tab.view.webContents);
       press(tab.view.webContents, key);
       await settle(tab, 200);
       const tracked = risk.risky ? await afterSend(standing(context) || tab, sender(context), null, context) : {};

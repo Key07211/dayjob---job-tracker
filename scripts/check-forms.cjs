@@ -26,8 +26,12 @@ async function start() {
   await app.whenReady();
   const network = session.fromPartition('persist:dayjob-browser');
   for (const protocol of ['https', 'http'])
-    network.protocol.handle(protocol, request => {
-      const html = pages.get(request.url);
+    network.protocol.handle(protocol, async request => {
+      if (request.url === ats + '/slow-upload' && request.method === 'POST') {
+        await wait(2500);
+        return new Response('accepted');
+      }
+      const html = pages.get(request.url.split('#')[0]);
       return new Response((request.method === 'GET' && html) || '', {
         status: html && request.method === 'GET' ? 200 : 404,
         headers: { 'content-type': 'text/html; charset=utf-8' },
@@ -89,6 +93,34 @@ async function start() {
     await visit(widget);
     assert.equal((await agent('upload', { resumeId: 'current' })).uploaded.resume, 'current.txt');
     console.log('a cleared picker needs a new filename receipt before sending');
+  }
+  for (const discard of [false, true]) {
+    const path = discard ? '/lost-receipt' : '/slow-receipt';
+    const embed = ats + '/embed/job_app?for=' + path.slice(1);
+    pages.set(site + path, `<iframe width="820" height="400" src="${embed}"></iframe>`);
+    pages.set(embed, `<label>Resume<input type="file" accept=".txt"></label><output></output>
+      <script>document.querySelector('input').onchange = async event => {
+        const file = event.target.files[0];
+        event.target.remove();
+        const response = await fetch('/slow-upload', { method: 'POST', body: file });
+        if (!response.ok) return;
+        const receipt = document.querySelector('output');
+        receipt.textContent = file.name;
+        if (${discard}) setTimeout(() => { receipt.textContent = ''; window.discarded = true; }, 200);
+      }</script>`);
+    const main = await visit(site + path);
+    const child = main.frames[0];
+    assert.notEqual(child.processId, main.processId, 'upload runs in a separate renderer');
+    const upload = agent('upload', { resumeId: 'current' });
+    if (discard) {
+      await assert.rejects(upload, e => e.status === 409 && /could not confirm/i.test(e.message));
+      assert.equal(await child.executeJavaScript('window.discarded'), true);
+    } else {
+      assert.equal((await upload).uploaded.resume, 'current.txt');
+      assert.equal(await child.executeJavaScript('document.querySelector("output").textContent'), 'current.txt');
+    }
+    assert.equal(await child.executeJavaScript('document.querySelector("input") === null'), true);
+    console.log(discard ? 'a disappearing embedded receipt is refused' : 'slow embedded upload keeps its receipt');
   }
   {
     const trigger = site + '/choose';
@@ -383,6 +415,14 @@ async function start() {
   const verified = (await agent('values')).fields.find(f => f.ref === first.ref);
   assert.equal(verified?.value, 'Pat', 'the helper can verify its work in the same frame');
   console.log('embedded form read and verified');
+  await child.executeJavaScript('window.presses=0;document.onkeydown=()=>window.presses++;document.querySelector("input").focus();true');
+  const refusedKey = e => e.status === 409 && /key.*embedded form/i.test(e.message);
+  await assert.rejects(agent('key', { key: 'ArrowDown' }), refusedKey);
+  await assert.rejects(agent('type', { ref: first.ref, text: 'Example', pressEnter: true }), refusedKey);
+  assert.equal(await child.executeJavaScript('window.presses'), 0);
+  assert.equal(await child.executeJavaScript('document.querySelector("input").value'), verified.value);
+  assert.equal(approvals.length, 0);
+  console.log('embedded keys are refused before typing or seeking approval');
   const province = view.elements.find(e => e.name === 'Province');
   assert.ok(province, 'read through the shadow root');
   await agent('select', { ref: province.ref, option: 'Ontario' });
@@ -431,6 +471,53 @@ async function start() {
     assert.equal(value, peer.url === icims ? 'Pat' : '', 'autofill must ignore a hidden or unrelated frame');
   }
   console.log('iCIMS autofill stays on the visible job form');
+  {
+    const top = 'https://a.example.co.uk';
+    const sibling = 'https://b.example.co.uk/apply';
+    const trap = 'https://other.co.uk/apply?private=example#fragment';
+    const unrelated = 'https://other.example.invalid/form';
+    const hidden = 'https://hidden.example.co.uk/form';
+    const blocked = 'https://b.example.co.uk/payment';
+    const covered = 'https://covered.example.co.uk/apply';
+    for (const url of [sibling, trap, unrelated, hidden, blocked, covered]) pages.set(url.split('#')[0], form);
+    pages.set(top + '/frames', `<iframe src="${sibling}"></iframe><iframe src="${trap}"></iframe>
+      <iframe src="${unrelated}"></iframe><iframe hidden src="${hidden}"></iframe><iframe src="${blocked}"></iframe>
+      <div style="position:relative"><iframe src="${covered}"></iframe><div style="position:absolute;inset:0;background:white"></div></div>`);
+    const framePage = await visit(top + '/frames');
+    assert.equal((await agent('read')).embeddedForms, 1);
+    await agent('autofill', { resume: false });
+    assert.equal(framePage.frames.length, 6);
+    for (const peer of framePage.frames) {
+      assert.equal(await peer.executeJavaScript('document.querySelector("input")?.value'), peer.url === sibling ? profile.firstName : '', peer.origin);
+    }
+    console.log('only a visible, uncovered sibling on the same registrable domain is filled');
+    pages.set(top + '/excluded', `<iframe hidden src="${unrelated}"></iframe><iframe src="${trap}"></iframe>`);
+    const excluded = await visit(top + '/excluded');
+    await assert.rejects(agent('autofill', { resume: false }), e =>
+      e.status === 409 && /skipped/i.test(e.message) && e.message.includes('https://other.co.uk/apply')
+      && !/[?#]|private|fragment|other\.example\.invalid|no form/i.test(e.message));
+    for (const peer of excluded.frames) assert.equal(await peer.executeJavaScript('document.querySelector("input")?.value'), '', peer.origin);
+    console.log('a skipped visible frame is identified without query or fragment');
+  }
+  {
+    const url = site + '/unreadable';
+    pages.set(url, form);
+    const main = await visit(url);
+    const { elements } = await agent('read');
+    const submit = elements.find(e => e.name === 'Submit application');
+    const input = elements.find(e => e.name === 'First name');
+    await main.executeJavaScript('window.sent=false;document.querySelector("form").onsubmit=e=>{e.preventDefault();window.sent=true};' +
+      'document.querySelector("input").value="Example";true');
+    const contents = webContents.getAllWebContents().find(c => c.getURL() === url);
+    await contents.executeJavaScriptInIsolatedWorld(1077, [{ code: 'dayjobPage.answers=()=>{throw new Error("fixture")};true' }]);
+    const scheduled = { by: 'assistant', run: { own: true, key: 'test', job: 'Fixture' }, batch: { home: site } };
+    const unreadable = e => e.status === 409 && e.ends === 'needs-user' && /could not read/i.test(e.message);
+    await assert.rejects(browser.agent('click', { ref: submit.ref }, scheduled), unreadable);
+    await assert.rejects(browser.agent('type', { ref: input.ref, text: 'Example', pressEnter: true }, scheduled), unreadable);
+    await assert.rejects(browser.agent('key', { key: 'Enter' }, scheduled), unreadable);
+    assert.equal(await main.executeJavaScript('window.sent'), false);
+    console.log('a scheduled send stops when the fields cannot be read');
+  }
   const { compare, allMatch, checkResult } = await import('../server/assistant/fill-plan.mjs');
   const long = 'I built reliable testing systems, and measured outcomes. '.repeat(37) + 'Distinct ending.';
   pages.set(site + '/essay', '<label>Experience<textarea required></textarea></label>');

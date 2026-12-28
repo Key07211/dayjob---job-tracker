@@ -1,6 +1,6 @@
 {
   "name": "dayjob",
-  "version": "0.82.1",
+  "version": "0.82.2",
   "private": true,
   "type": "module",
   "description": "Dayjob · 本地岗位抓取、AI 简历匹配与投递追踪",
@@ -29,6 +29,7 @@
     "node-html-parser": "^7.0.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "tldts": "7.6.10",
     "unpdf": "^1.1.0",
     "zod": "^4.6.5"
   },
