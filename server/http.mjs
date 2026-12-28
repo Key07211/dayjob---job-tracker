@@ -3,9 +3,15 @@ export class HttpError extends Error {
   constructor(status, message, extra = null) { super(message); this.status = status; this.extra = extra; }
 }
 
+// A response already serialized by the local report cache. A field on a
+// user-controlled JSON value can never opt into this path.
+export class EncodedJson {
+  constructor(bytes) { this.bytes = bytes; }
+}
+
 export function respond(response, status, value) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  response.end(JSON.stringify(value));
+  response.end(value instanceof EncodedJson ? value.bytes : JSON.stringify(value));
 }
 
 export async function readJson(request, limit = 256 * 1024) {

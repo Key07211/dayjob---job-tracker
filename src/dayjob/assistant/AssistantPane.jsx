@@ -499,6 +499,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
               </div>
             </div>
           )}
+          {conversation?.localOnly && <p className="asst-note">{t('后台已重启。上面的消息只保留在本窗口，发送消息会开始新对话。', 'The backend restarted. Earlier messages remain in this window. Sending a message starts a new conversation.')}</p>}
           {(conversation?.pending || []).map(item => (
             <div key={item.id} className="asst-said asst-said-waiting"><p>{item.text}</p><small>{t('等助手读到', 'Waiting for the assistant to read it')}</small></div>
           ))}

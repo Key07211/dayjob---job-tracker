@@ -30,8 +30,10 @@ const smoke = Boolean(smokeOutput);
 const { SMOKE_FAMILIES, SMOKE_REQUIRED } = smoke || process.argv.includes('--smoke-part') ? require('./smoke/manifest.cjs') : {};
 const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
-if (smokePartArg >= 0 && !['app', ...SMOKE_FAMILIES].includes(smokePart)) {
-  console.error(`--smoke-part takes one of: app, ${SMOKE_FAMILIES.join(', ')}.`);
+const backendSmoke = smoke && smokePart === 'backend';
+let smokeOwner;
+if (smokePartArg >= 0 && !['app', 'backend', ...SMOKE_FAMILIES].includes(smokePart)) {
+  console.error(`--smoke-part takes one of: app, backend, ${SMOKE_FAMILIES.join(', ')}.`);
   app.exit(1);
 }
 const profileDir = smoke ? path.join(path.dirname(smokeOutput), 'dayjob-smoke-profile') : path.join(app.getPath('appData'), 'Dayjob');
@@ -69,7 +71,7 @@ const QUIT_WAIT_MS = 5000;
 // The smoke run: where the page it finds kept from "the last run" is served.
 const KEPT_PORT = 45871;
 let service; // Direct access below is reserved for the isolated smoke fixtures.
-let backend;
+let backend, supervisor;
 let shellTraffic;
 let window;
 const MIN_WIDTH = 960;
@@ -153,7 +155,7 @@ function desktopNotification(item) {
 function setupIpc() {
   ipcMain.handle('dayjob:get-info', event => {
     verifiedSender(event);
-    return { version: app.getVersion(), dataPath: dataDir, isPackaged: app.isPackaged, portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR) };
+    return { version: app.getVersion(), backend: backend.mode(), dataPath: dataDir, isPackaged: app.isPackaged, portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR) };
   });
   // what: 'feedback' for the folder of the assistant's feedback file, 'usage' for its token bills, 'cover-letters' for the folder of the cover
   // letters, 'transcripts' for the folder of the transcripts, 'form-records' for 申请页面记录; anything else is the data folder itself.
@@ -284,7 +286,7 @@ function buildTray() {
   tray.setToolTip(copy.tooltip);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: copy.open, click: showWindow },
-    { label: copy.run, click: () => backend?.runNow().catch(console.error) },
+    { label: copy.run, enabled: backend?.mode() !== 'offline', click: () => backend?.runNow().catch(console.error) },
     { label: copy.data, click: () => shell.openPath(dataDir) },
     { type: 'separator' },
     { label: copy.quit, click: () => app.quit() },
@@ -389,7 +391,7 @@ async function createWindow() {
       { url: 'https://kept.invalid/two', title: 'Kept two' }, { url: 'file:///etc/hosts', title: 'Not a page' }, { url: `${origin}/`, title: 'Dayjob itself' }] }));
   }
   browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke,
-    getProfile: backend.profile, vault, onView: backend.publish,
+    getProfile: backend.profile, vault, onView: backend.publish, fileVersion: backend.fileVersion,
     resumes: backend.resumes, transcripts: backend.transcripts, track: backend.track,
     // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
     recordsDir,
@@ -4878,22 +4880,28 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const summary = await until(() => ui("Boolean(document.querySelector('.resume-scoring button')) && !document.querySelector('#scoring')"), 5000);
       if (summary) await ui("document.querySelector('.resume-scoring button').click(); true");
       const ready = await until(() => ui("document.querySelectorAll('.settings-jumps button').length === 4 && Boolean(document.querySelector('#models [role=combobox]'))"), 5000);
-      const reached = [];
+      const reached = [], missed = [];
       for (const id of ['search', 'applying', 'app', 'ai']) {
         if (!ready) break;
         await ui(`document.querySelector('.settings-jumps button[aria-controls="${id}"]')?.click(); true`);
-        if (await until(() => ui(`(() => {
+        let last = null;
+        if (await until(async () => {
+          last = await ui(`(() => {
           const head = document.querySelector('.settings-group#${id} > .group-heading');
           const page = head?.closest('.main-view');
-          if (!page) return false;
+          if (!page) return null;
           const rect = head.getBoundingClientRect();
           const bounds = page.getBoundingClientRect();
           const group = head.parentElement;
-          return rect.top >= bounds.top && rect.bottom <= bounds.bottom && (rect.top <= bounds.top + 24 || page.scrollTop + page.clientHeight >= page.scrollHeight - 1)
-            && group.scrollWidth <= group.clientWidth + 1;
-        })()`), 4000)) reached.push(id);
+          return { top: rect.top - bounds.top, bottom: bounds.bottom - rect.bottom,
+            atEnd: page.scrollTop + page.clientHeight >= page.scrollHeight - 1,
+            overflow: group.scrollWidth - group.clientWidth, focus: document.activeElement === head };
+        })()`);
+          return last && last.top >= 0 && last.bottom >= 0 && (last.top <= 24 || last.atEnd) && last.overflow <= 1;
+        }, 4000)) reached.push(id);
+        else missed.push({ id, last });
       }
-      steps.settingsJumps = summary && ready && reached.length === 4 || JSON.stringify({ summary, ready, reached });
+      steps.settingsJumps = summary && ready && reached.length === 4 || JSON.stringify({ summary, ready, reached, missed });
     }
 
     // Two long details rule out a reset caused only by the next card being short.
@@ -6885,7 +6893,9 @@ async function runSmoke() {
   const state = await response.json();
   const rendererLoaded = WORDS[startedIn].every(item => renderer.content.includes(item));
   const opening = appSteps ? await smokeOpening(startedIn, shows, started, timings) : await smokeSettle(startedIn, shows);
-  const browserCheck = families.length ? await smokeBrowser(state.csrfToken, families, timings) : null;
+  const browserCheck = backendSmoke
+    ? await require('./smoke/backend.cjs').checkBackend({ backend, origin, window, browser, until, crash: () => smokeOwner.kill() })
+    : families.length ? await smokeBrowser(state.csrfToken, families, timings) : null;
   if (browserCheck) timings.browser = Date.now() - started;
   const closing = appSteps ? await smokeClosing(started, timings) : {};
   const ok = response.ok && Boolean(state.csrfToken) && rendererLoaded && renderer.nodeUnavailable && Boolean(renderer.info.dataPath)
@@ -6946,32 +6956,53 @@ async function boot() {
       view: () => browser?.view() || null },
     // 定时投递: while a batch runs, Windows is asked not to suspend Dayjob; the returned function lets go of that.
     keepAwake: () => { const id = powerSaveBlocker.start('prevent-app-suspension'); return () => { if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id); }; } };
-  // Development gate. No automatic switch or replay on failure: the old
-  // SQLite owner must have exited before the next launch opens that file.
-  if (!smoke && !app.isPackaged && process.env.DAYJOB_BACKEND === 'utility') {
-    backend = await require('./backend-host.cjs').startBackend({
-      fork: require('electron').utilityProcess.fork, desktop, config,
-      onExit() {
-        if (shutdownStarted) return;
-        browser?.dispose();
-        dialog.showErrorBox('Dayjob', language === 'zh'
-          ? '后台进程已退出。请重新打开 Dayjob，并先核对尚未确认的申请。'
-          : 'The backend stopped. Reopen Dayjob and verify any unconfirmed applications before trying again.');
-        app.quit();
+  // All desktop consumers retain the same port. Only an exited process
+  // can be replaced. Synthetic smoke fixtures that inspect SQLite directly
+  // continue to own their local service.
+  const { backendSupervisor } = require('./backend-supervisor.cjs');
+  supervisor = backendSupervisor({
+    mode: backendSmoke || (!smoke && process.env.DAYJOB_BACKEND !== 'local') ? 'utility' : 'local',
+    local: async ({ recovery }) => {
+      const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
+      service = await createApp({ ...config, ...desktop, recovery, allowedOrigins: [],
+        ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk } : {}) });
+      return require('./backend-client.cjs').backendClient(service);
+    },
+    utility: ({ onExit, recovery, signal }) => require('./backend-host.cjs').startBackend({
+      fork: (...args) => {
+        const owner = require('electron').utilityProcess.fork(...args);
+        if (backendSmoke) smokeOwner = owner;
+        return owner;
       },
-    });
-  } else {
-    const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
-    service = await createApp({ ...config, ...desktop, allowedOrigins: [],
-      ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk } : {}) });
-    backend = require('./backend-client.cjs').backendClient(service);
-  }
+      desktop, config: { ...config, recovery }, onExit, signal,
+    }),
+    onState(state) {
+      if (shutdownStarted) return;
+      logApp('backend ' + state);
+      const online = state === 'recovered' || state === 'fallback';
+      browser?.backendAvailable(online);
+      if (online && backend) {
+        desktop.onSettings(backend.preferences());
+        backend.publish();
+      }
+      buildTray();
+      if (window && !window.isDestroyed()) window.webContents.send('dayjob:backend-state', state);
+      if (state === 'failed' && !smoke) {
+        dialog.showErrorBox('Dayjob', language === 'zh'
+          ? '后台恢复失败。请重新打开 Dayjob，并核对中断的申请。'
+          : 'Dayjob could not reconnect. Reopen it and verify interrupted applications.');
+        app.quit();
+      }
+    },
+  });
+  backend = await supervisor.open(port);
+  logApp('backend ' + backend.mode());
   const preferences = backend.preferences();
   applyLoginItem(preferences);
   // What the window speaks when it opens: the language saved earlier, or the system's on a first launch.
   language = preferences.language;
   smokeLanguage = language || systemLanguage();
-  origin = await backend.listen(port);
+  origin = backend.origin;
   const bridge = path.join(app.getAppPath(), 'integrations', 'mcp-server.mjs');
   claude = createClaudeConnection({ command: process.execPath, args: [bridge], env: { ELECTRON_RUN_AS_NODE: '1', DAYJOB_URL: origin } });
   // Everything is refused, except that while "follow music" is on (Settings, off by default) Dayjob's own page may
@@ -7038,10 +7069,12 @@ app.on('before-quit', event => {
   music?.stop();
   // A quit must never leave Dayjob running without its window or tray: the local service gets a few seconds to close,
   // and if the quit itself is still held up after that, the process ends.
-  const waited = new Promise(resolve => setTimeout(resolve, QUIT_WAIT_MS, 'late'));
-  Promise.race([Promise.resolve(backend?.close()), waited]).then(result => {
+  let deadline;
+  const waited = new Promise(resolve => { deadline = setTimeout(resolve, QUIT_WAIT_MS, 'late'); });
+  Promise.race([Promise.resolve(supervisor?.close()), waited]).then(result => {
     if (result === 'late') logApp('the local service did not close in time');
   }, console.error).finally(() => {
+    clearTimeout(deadline);
     tray?.destroy();
     quitting = true;
     app.quit();
@@ -7073,7 +7106,7 @@ if (!app.requestSingleInstanceLock()) {
     if (smoke) {
       if (!error.reported) fs.writeFileSync(smokeOutput, JSON.stringify({ ok: false, error: message, log: smokeLog }, null, 2));
     } else dialog.showErrorBox(copy.cannotStart, message);
-    await backend?.close().catch(() => {});
+    await supervisor?.close().catch(() => {});
     quitting = true;
     app.exit(1);
   });

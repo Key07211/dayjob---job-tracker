@@ -2,7 +2,7 @@ import { pollAfter } from './requests/read-queue.js';
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Bell, Bookmark, BriefcaseBusiness, FileUser, Globe, Inbox, LayoutDashboard, Pause, Play, Search, Settings, Volume2, VolumeX } from 'lucide-react';
-import { api, setToken, invalidateReads, settingsChannel } from './api.js';
+import { api, setToken, invalidateReads, settingsChannel, backendChanged } from './api.js';
 import { advance, toolTopic, versionFor } from './requests/topics.js';
 import { I18nProvider, LanguageSwitch, currentLanguage, tr, useI18n } from './i18n.jsx';
 import { inOrder } from './dayjob/in-order.js';
@@ -109,6 +109,7 @@ function App() {
   const nowPlaying = useNowPlaying();
   const [boot, setBoot] = useState(null);
   const [error, setError] = useState('');
+  const [recovery, setRecovery] = useState('');
   const [view, setView] = useState(() => {
     const saved = read(sessionStorage, 'dayjob-view');
     return saved !== 'browser' && (VIEWS.some(item => item.id === saved) || UNDER[saved]) ? saved : 'home';
@@ -240,6 +241,19 @@ function App() {
   }, [setLang]);
 
   useEffect(() => { void reload(); }, [reload]);
+  const refreshConnection = useCallback(async state => {
+    const latest = await reload();
+    if (!latest) { setRecovery('retry'); return; }
+    refreshData();
+    void assistant.refresh();
+    setRecovery(state);
+  }, [reload, refreshData]);
+  useEffect(() => window.dayjobDesktop?.onBackendState?.(state => {
+    if (state === 'offline') assistant.backendLost();
+    backendChanged(state);
+    setRecovery('offline');
+    if (state === 'recovered' || state === 'fallback') void refreshConnection(state);
+  }), [refreshConnection]);
   useEffect(() => {
     // A write in another window also matters if we visit Settings later.
     // Re-read on focus as well when a form or the resume summary is open.
@@ -536,6 +550,14 @@ function App() {
   return (
     <div className={`app-shell${tour.on ? ' guiding' : ''}`}>
       {opening}
+      {recovery && <div className="backend-notice notice" role="status">
+        {recovery === 'offline' ? t('正在恢复本地服务…', 'Reconnecting to Dayjob…')
+          : recovery === 'retry' ? t('本地服务暂时无法连接。', 'The local service is unavailable.')
+          : recovery === 'fallback' ? t('已切回同进程模式。请核对中断的申请。', 'Running in the main process. Check interrupted applications.')
+          : t('后台已恢复。请先核对中断的申请，系统不会自动重发。', 'Reconnected. Check interrupted applications. Nothing was resubmitted.')}
+        {recovery === 'retry' ? <button className="link" onClick={() => refreshConnection('recovered')}>{t('重试', 'Retry')}</button>
+          : recovery !== 'offline' && <button className="link" onClick={() => setRecovery('')}>{t('知道了', 'Dismiss')}</button>}
+      </div>}
       <aside className={`sidebar${side.steps}`} inert={tour.on}>
         <div className="brand">
           <BrandMark label={t('回到主页', 'Back to Home')} onClick={() => goTo('home')} />

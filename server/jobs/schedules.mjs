@@ -156,8 +156,29 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     }
   }
   seed();
-  // A run Dayjob was closed during: it did not finish. Its schedule runs it again (once) when it is due.
-  q("UPDATE schedule_runs SET state = 'stopped', finished_at = started_at WHERE state = 'running'").run();
+  // Finish an interrupted occurrence exactly once. Leaving next_run_at at
+  // its old due time would launch it again as soon as the backend recovers.
+  // A manual run never consumes a separate, future scheduled occurrence.
+  const unfinished = q("SELECT * FROM schedule_runs WHERE state='running' ORDER BY id").all();
+  if (unfinished.length) transaction(db, () => {
+    for (const run of unfinished) {
+      const row = rowOf(run.schedule_id);
+      if (!row) continue;
+      const result = { ...json(run.result, {}), interrupted: true };
+      delete result.going;
+      const started = run.started_at;
+      const last = { ...result, state: 'stopped', trigger: run.trigger, at: started, finishedAt: started };
+      q("UPDATE schedule_runs SET state='stopped', finished_at=?, result=? WHERE id=?")
+        .run(started, JSON.stringify(result), run.id);
+      if (row.last_run_at && row.last_run_at > started) continue;
+      q('UPDATE schedules SET last_run_at=?, last_result=? WHERE id=?').run(started, JSON.stringify(last), row.id);
+      if (row.kind === 'status_check' && localDay(new Date(started)) === localDay(now())) startHandled.add(row.id);
+      if (run.trigger === 'manual' || !row.next_run_at || row.next_run_at > started) continue;
+      const rule = json(row.rule, null);
+      const next = row.enabled && rule ? nextRun(rule, { after: new Date(started), lastRunAt: started }) : null;
+      q('UPDATE schedules SET last_due_at=?, next_run_at=? WHERE id=?').run(started, next, row.id);
+    }
+  });
 
   // The old settings follow the builtin schedules: the search's switch and time, "check whether postings closed",
   // and the status check's switch.
@@ -519,7 +540,8 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
 
   // firstMs: the first look after Dayjob starts; startMs: when the atStart schedules owed today run; everyMs: how
   // often it looks after that.
-  function start({ firstMs = 3000, startMs = 90000, everyMs = 60000 } = {}) {
+  function start({ firstMs = 3000, startMs = 90000, everyMs = 60000, recovery = false } = {}) {
+    if (recovery) for (const row of rows()) if (json(row.options, {}).atStart) startHandled.add(row.id);
     stopTimers();
     const later = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); timers.push(timer); };
     later(() => safeTick(), firstMs);

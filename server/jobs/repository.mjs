@@ -298,8 +298,20 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     p.salary_source, p.job_url, p.apply_url, p.date_posted, p.first_seen_at, p.last_seen_at, p.closed_at, p.last_checked_at, p.open_confirmed_at, p.status,
     p.duplicate_of, p.resume_id, p.resume_overlap, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status`;
   // A posting shows the score from the resume it was matched to.
-  const LIST_JOINS = `LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id
-    LEFT JOIN applications a ON a.posting_id = p.id`;
+  const SCORE_JOIN = 'LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id';
+  const LIST_JOINS = `${SCORE_JOIN} LEFT JOIN applications a ON a.posting_id = p.id`;
+
+  // Keep the narrow selection for the first page only. No title, search
+  // terms, URL, application or score is retained. Read current fields on
+  // every call. A local write (including a rollback) or another connection's
+  // commit invalidates all windows. Never cache rolling dates.
+  const windows = new Map();
+  const changed = q('SELECT total_changes() AS n');
+  const external = q('PRAGMA data_version');
+  const stamp = () => changed.get().n + ':' + external.get().data_version;
+  let atRevision;
+  const selected = q(`SELECT ${LIST_COLUMNS} FROM json_each(?) w CROSS JOIN postings p
+    ON p.rowid = w.value ${LIST_JOINS} ORDER BY w.key`);
 
   function listPostings({ status = 'active', site, q: text, minScore, searchId, sort = 'posted', includeDuplicates = false,
     includeClosed = true, unscored = false, sinceDays, limit = 100, offset = 0 } = {}) {
@@ -319,8 +331,25 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       posted: 'COALESCE(p.date_posted, p.first_seen_at) DESC, p.first_seen_at DESC', company: 'p.company COLLATE NOCASE, p.title' }[sort]
       || 'COALESCE(p.date_posted, p.first_seen_at) DESC';
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const rows = q(`SELECT ${LIST_COLUMNS} FROM postings p ${LIST_JOINS} ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...params, limit, offset);
-    const total = q(`SELECT COUNT(*) AS n FROM postings p ${LIST_JOINS} ${clause}`).get(...params).n;
+    const cacheable = !db.isTransaction && !text && !site && !searchId && !Number.isFinite(sinceDays)
+      && !offset && Number.isInteger(limit) && limit > 0 && limit <= 500 && (status === 'active' || status === 'saved');
+    const key = cacheable && JSON.stringify([status, order, includeClosed, includeDuplicates, unscored, minScore, limit]);
+    if (key) {
+      const revision = stamp();
+      if (atRevision !== revision) { windows.clear(); atRevision = revision; }
+      const found = windows.get(key);
+      if (found) {
+        const items = selected.all(found.rowids).map(postingRow);
+        if (stamp() === revision) return { items, total: found.total };
+      }
+    }
+    const rows = q(`SELECT p.rowid AS rid, ${LIST_COLUMNS} FROM postings p ${LIST_JOINS} ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...params, limit, offset);
+    const filterJoin = Number.isFinite(minScore) || unscored ? SCORE_JOIN : '';
+    const total = q(`SELECT COUNT(*) AS n FROM postings p ${filterJoin} ${clause}`).get(...params).n;
+    if (key && stamp() === atRevision) {
+      if (windows.size >= 8) windows.delete(windows.keys().next().value);
+      windows.set(key, { rowids: JSON.stringify(rows.map(row => row.rid)), total });
+    }
     return { items: rows.map(postingRow), total };
   }
 

@@ -1,4 +1,10 @@
-import Anthropic from '@anthropic-ai/sdk';
+import * as Anthropic from '@anthropic-ai/sdk/core/error';
+
+// CLI-only users do not pay the startup cost of the full API client.
+export async function anthropicClient(options) {
+  const { default: Client } = await import('@anthropic-ai/sdk');
+  return new Client(options);
+}
 
 // A key made for one workspace runs there. A personal or service account key
 // that works in every workspace must name, on each request, the workspace
@@ -54,15 +60,16 @@ async function listWorkspaces(client) {
 //   bad-workspace    the workspace saved with it is not one it can use
 //   offline | error  the question got no clear answer (detail says why)
 // For the two workspace states, workspaces lists the ones to choose from, when the key may list them.
-export async function checkKey({ apiKey, workspace = '' }, { createClient = options => new Anthropic(options) } = {}) {
+export async function checkKey({ apiKey, workspace = '' }, { createClient = anthropicClient } = {}) {
   const limits = { maxRetries: 1, timeout: 20000 };
   try {
-    await createClient(clientOptions({ apiKey, workspace }, limits)).models.list({ limit: 1 });
+    const client = await createClient(clientOptions({ apiKey, workspace }, limits));
+    await client.models.list({ limit: 1 });
     return { state: 'ok' };
   } catch (error) {
     const state = keyProblem(error);
     if (state === 'bad-key') return { state };
-    if (state) return { state, workspaces: await listWorkspaces(createClient(clientOptions({ apiKey }, limits))) };
+    if (state) return { state, workspaces: await listWorkspaces(await createClient(clientOptions({ apiKey }, limits))) };
     if (error instanceof Anthropic.APIConnectionError) return { state: 'offline' };
     return { state: 'error', detail: apiDetail(error).slice(0, 300) };
   }

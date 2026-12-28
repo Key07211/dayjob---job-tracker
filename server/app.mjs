@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { HttpError, readJson, respond } from './http.mjs';
+import { EncodedJson, HttpError, readJson, respond } from './http.mjs';
 import { createNotifier, nativeNotification } from './notify.mjs';
 import { openDatabase } from './jobs/db.mjs';
 import { APPLICATION_STATUSES, createRepository, MAX_API_KEYS, MAX_RESUMES } from './jobs/repository.mjs';
@@ -28,6 +28,7 @@ import { MAX_SCHEDULES, batchWidens } from './jobs/schedule-rules.mjs';
 import { recommend } from './jobs/recommend.mjs';
 import { createGoals } from './jobs/goals.mjs';
 import { createDashboard, DASHBOARD_WEEKS } from './jobs/dashboard.mjs';
+import { skillSnapshots } from './jobs/skill-snapshots.mjs';
 import { createSkills } from './jobs/skills.mjs';
 import { createSkillReader, estimate as skillsEstimate } from './jobs/skill-model.mjs';
 import { contactFromResume, extractProfile } from './jobs/applicant.mjs';
@@ -85,7 +86,8 @@ export async function createApp(options = {}) {
   const transcripts = createTranscripts({ db, now, dir: dataDir === ':memory:' ? null : path.join(dataDir, TRANSCRIPT_FOLDER) });
   const dashboard = createDashboard({ db, now });
   // 技能需求: read only, from the word list, nothing leaves the computer.
-  const skills = createSkills({ db, settings: () => repo.getSettings(), now });
+  const reports = skillSnapshots(db);
+  const skills = createSkills({ db, settings: () => repo.getSettings(), now, cooperative: true });
   repo.abandonRunningRuns();
   // Databases from before multiple resumes have postings with no matched resume.
   if (repo.countResumes()) repo.rematchPostings({ missingOnly: true });
@@ -300,7 +302,7 @@ export async function createApp(options = {}) {
     return stream.pipe(response);
   }
 
-  async function get(pathname, url) {
+  async function get(pathname, url, signal = shutdown.signal) {
     const params = url.searchParams;
     if (pathname === '/api/bootstrap') {
       return { csrfToken, version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
@@ -383,14 +385,22 @@ export async function createApp(options = {}) {
       const filters = { state: params.get('state') || 'all', days: number(params.get('days')) || 0, minScore: number(params.get('minScore')) || 0,
         source: params.get('source') || undefined };
       const resumes = (params.get('resume') || '').split(',').map(item => item.trim()).filter(Boolean).slice(0, 2);
+      const top = pathname === '/api/skills/top';
+      const kind = top ? 'top' : 'report';
+      const query = top ? {} : { resumes, ...filters };
+      const cache = !skillPostings && !flag(params.get('refresh'));
+      const hit = cache && reports.read(kind, query);
+      if (hit) return new EncodedJson(hit);
       try {
-        await skills.prepare(pathname === '/api/skills/top' ? {} : { resumes, ...filters }, shutdown.signal);
+        await skills.prepare(query, signal);
       } catch {
-        if (shutdown.signal.aborted) throw new HttpError(503, 'Dayjob is closing.');
-        log('[dayjob] skill worker unavailable, reading locally.');
+        if (!signal.aborted) log('[dayjob] skill worker unavailable, reading locally.');
       }
-      if (pathname === '/api/skills') return skills.report({ resumes, ...filters });
-      if (pathname === '/api/skills/top') return skills.top({ count: 5 });
+      if (signal.aborted) throw new HttpError(503, 'The skill report was cancelled.');
+      if (!skillPostings) {
+        const encode = () => Buffer.from(JSON.stringify(top ? skills.top({ count: 5 }) : skills.report(query)));
+        return new EncodedJson(cache ? reports.read(kind, query, encode) : encode());
+      }
       return { postings: skills.postings(skillPostings[1], { resume: resumes[0] || 'all', ...filters }) };
     }
     if (pathname === '/api/runs') return repo.listRuns(Math.min(number(params.get('limit')) || 20, 100), params.get('before') || null);
@@ -979,6 +989,16 @@ export async function createApp(options = {}) {
           'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
         return response.end(file.data);
       }
+      if (method === 'GET' && pathname.startsWith('/api/skills')) {
+        const reader = new AbortController();
+        const stop = () => reader.abort();
+        response.once('close', stop);
+        try {
+          const value = await get(pathname, url, AbortSignal.any([reader.signal, shutdown.signal]));
+          if (!response.destroyed) respond(response, 200, value);
+          return;
+        } finally { response.removeListener('close', stop); }
+      }
       if (method === 'GET') return respond(response, 200, await get(pathname, url));
       if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'Method not allowed.');
       requireToken(request);
@@ -1033,7 +1053,7 @@ export async function createApp(options = {}) {
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
       listening = true;
       // 定时: the schedules that are due run from now on; the status check owed today a little after the start.
-      if (options.startScheduler !== false) schedules.start(options.scheduleTimes);
+      if (options.startScheduler !== false) schedules.start({ ...options.scheduleTimes, recovery: options.recovery });
       return `http://127.0.0.1:${server.address().port}`;
     },
     close() { return closing ??= close(); },

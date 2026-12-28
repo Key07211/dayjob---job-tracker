@@ -64,3 +64,34 @@ test('deadline, stale generation and disconnect release waiters with no replay',
   await assert.rejects(a.call('block'), /disconnected/);
   assert.equal(a.size() + b.size(), 0);
 });
+
+test('an already sent action can report its receipt after stop without repeating the write', async () => {
+  const started = Promise.withResolvers();
+  let attempts = 0;
+  const { a, b } = pair({}, {
+    action: async (_, signal) => {
+      attempts++;
+      started.resolve();
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      return { recorded: true };
+    },
+  });
+  const controller = new AbortController();
+  const pending = a.call('action', {}, { signal: controller.signal, settleOnStop: true, timeout: 250 });
+  await started.promise;
+  controller.abort();
+  assert.deepEqual(await pending, { recorded: true });
+  assert.equal(attempts, 1);
+  assert.equal(a.size() + b.size(), 0);
+});
+
+test('expired or malformed operations cannot write, even before the caller notices the timeout', async () => {
+  let writes = 0;
+  const { b } = pair({}, { save: () => { writes++; } });
+  const op = { kind: 'request', epoch: 'generation', version: 1, op: 'save' };
+  b.receive({ ...op, id: 1, deadline: Date.now() - 1 });
+  b.receive({ ...op, id: 2, deadline: Infinity });
+  await Promise.resolve();
+  assert.equal(writes, 0);
+  b.dispose();
+});

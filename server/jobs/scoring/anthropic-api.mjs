@@ -1,9 +1,9 @@
-import Anthropic from '@anthropic-ai/sdk';
+import * as Anthropic from '@anthropic-ai/sdk/core/error';
 import { effortFor, modelFor, modelInfo } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore } from './prompt.mjs';
 import { formulaOf } from './formula.mjs';
 import { anthropicUsage } from './usage.mjs';
-import { apiDetail, clientOptions, keyInUse, keyProblem, keyProblemText } from './anthropic-key.mjs';
+import { anthropicClient, apiDetail, clientOptions, keyInUse, keyProblem, keyProblemText } from './anthropic-key.mjs';
 
 // The request for one question. Server-side fallback is only sent to models
 // that have one; at the top efforts the reply gets more room to think.
@@ -23,7 +23,7 @@ export function apiRequest({ ai, system, prompt, schema }) {
 
 // Scores with the Claude API using the user's own key. Structured outputs keep
 // the reply schema-valid.
-export function createApiProvider({ getSettings, now, createClient = options => new Anthropic(options) }) {
+export function createApiProvider({ getSettings, now, createClient = anthropicClient }) {
   return {
     id: 'anthropic-api',
     status() {
@@ -38,7 +38,7 @@ export function createApiProvider({ getSettings, now, createClient = options => 
       const key = keyInUse(ai);
       if (!key.apiKey) throw new Error('No Anthropic API key is set.');
       const request = apiRequest({ ai, system, prompt, schema });
-      const client = createClient(clientOptions(key, { maxRetries: 2, timeout: (request.max_tokens > 16000 ? 10 : 5) * 60 * 1000 }));
+      const client = await createClient(clientOptions(key, { maxRetries: 2, timeout: (request.max_tokens > 16000 ? 10 : 5) * 60 * 1000 }));
       let response;
       // Claude Opus 5.6 and Sonnet 5.6 may end a reply that does not match the schema (schema_enforcement_failed):
       // that reply is thrown away and the question asked once more.

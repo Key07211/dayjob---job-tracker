@@ -66,10 +66,9 @@ function buildMatcher(entries) {
 function findAll(text, matcher) {
   let rest = String(text || '');
   const found = [];
-  const blank = (start, length) => { rest = rest.slice(0, start) + '\u0001'.repeat(length) + rest.slice(start + length); };
   for (const kind of ['cjk', 'loose', 'exact']) {
     const regex = matcher[kind];
-    if (!regex) continue;
+    if (!regex || (kind === 'cjk' && !CJK.test(rest))) continue;
     const hits = [];
     for (const match of rest.matchAll(regex)) {
       const key = kind === 'loose' ? match[0].toLowerCase().replace(/\s+/g, ' ') : match[0].replace(/\s+/g, ' ');
@@ -77,7 +76,18 @@ function findAll(text, matcher) {
       if (!known) continue;
       hits.push({ id: known.id, at: match.index, length: match[0].length, short: known.short, capital: known.capital });
     }
-    for (const hit of hits) blank(hit.at, hit.length);
+    // Build at most one masked string per pass. Rebuilding it for every
+    // hit is quadratic on long descriptions, and the last pass needs no mask.
+    if (hits.length && kind !== 'exact') {
+      let from = 0;
+      const parts = [];
+      for (const hit of hits) {
+        parts.push(rest.slice(from, hit.at), '\u0001'.repeat(hit.length));
+        from = hit.at + hit.length;
+      }
+      parts.push(rest.slice(from));
+      rest = parts.join('');
+    }
     found.push(...hits);
   }
   // Short names stand only as a language: before a word that says so, or beside another name of the list with
@@ -271,7 +281,7 @@ const hashOf = text => {
 const percent = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
 
 export function createSkills({ db, settings = () => ({}), now = () => new Date(),
-  threaded = process.env.DAYJOB_SKILLS_WORKER === '1' }) {
+  threaded = process.env.DAYJOB_SKILLS_WORKER === '1', cooperative = false }) {
   const q = sql => db.prepare(sql);
   // Each posting's reading, by the word list it was read with and its description (in memory: worked out again
   // after a restart, which takes about a second).
@@ -284,20 +294,23 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
   const changes = q('SELECT total_changes() AS n');
   const version = q('PRAGMA data_version');
   const revision = () => changes.get().n + ':' + version.get().data_version;
-  let missingStamp, missingWords;
+  let missingStamp;
   let built = { key: '', entries: [], matcher: null };
 
   function words() {
     const saved = settings().skills || {};
     const stamp = revision();
-    if (stamp !== missingStamp) {
-      missingWords = q('SELECT missing_keywords FROM scores').all().map(row => { try { return JSON.parse(row.missing_keywords); } catch { return []; } });
+    const key = JSON.stringify([saved.added || [], saved.merged || []]);
+    if (stamp !== missingStamp || built.key !== key) {
+      // Fold the SQL cursor directly into the dictionary. Do not keep a
+      // second in-memory copy of every score's missing keywords.
+      function* missing() {
+        for (const row of q('SELECT missing_keywords FROM scores').iterate()) {
+          try { yield JSON.parse(row.missing_keywords); } catch { /* ignore a malformed historical score */ }
+        }
+      }
+      const entries = wordList(saved, missing());
       missingStamp = stamp;
-    }
-    const missing = missingWords;
-    const key = hashOf(JSON.stringify([saved.added || [], saved.merged || [], missing]));
-    if (built.key !== key) {
-      const entries = wordList(saved, missing);
       // The version a reading was made with: the entries and their spellings (not the hidden ones, which only
       // leave the page).
       const aliasIndex = new Map();
@@ -306,8 +319,7 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     }
     return { ...built, hidden: new Set(saved.hidden || []), saved };
   }
-  function readingOf(id, text, list) {
-    const hash = hashOf(text);
+  function readingOf(id, text, list, hash = hashOf(text)) {
     const kept = readings.get(id);
     if (kept && kept.version === list.version && kept.hash === hash) return kept.reading;
     const reading = extract(text, list.matcher);
@@ -348,7 +360,7 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
 
   // The postings of a group: resume (an id, or 'all'), state, days, minScore. Each posting once (duplicates
   // folded), each description once.
-  function postingsOf({ resume = 'all', state = 'all', days = 0, minScore = 0 } = {}) {
+  function selection({ resume = 'all', state = 'all', days = 0, minScore = 0 }) {
     const where = ['p.duplicate_of IS NULL'];
     const params = [];
     if (resume !== 'all') { where.push('p.resume_id = ?'); params.push(resume); }
@@ -356,11 +368,19 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     else if (state !== 'all') { where.push('p.status = ?'); params.push(state); }
     if (days) { where.push('p.first_seen_at >= ?'); params.push(new Date(now().getTime() - days * DAY).toISOString()); }
     if (minScore) { where.push('s.score >= ?'); params.push(minScore); }
-    const rows = q(`SELECT p.id, p.title, p.company, p.status, p.closed_at, p.description, p.resume_id, s.score
+    return { sql: `SELECT p.rowid AS rid, s.score
       FROM postings p LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id
-      WHERE ${where.join(' AND ')} ORDER BY p.first_seen_at DESC`).all(...params);
+      WHERE ${where.join(' AND ')} ORDER BY p.first_seen_at DESC, p.rowid`, params };
+  }
+
+  function visitPostings(filters, visit) {
+    // Sort only row ids, never the whole descriptions. The query is
+    // consumed synchronously so no statement is left open across an await.
+    const { sql, params } = selection(filters);
+    const rows = q(`WITH ordered AS MATERIALIZED (${sql})
+      SELECT p.id, p.title, p.company, p.status, p.closed_at, p.description, ordered.score
+      FROM ordered CROSS JOIN postings p ON p.rowid = ordered.rid`).iterate(...params);
     const seen = new Set();
-    const counted = [];
     let short = 0;
     for (const row of rows) {
       const text = String(row.description || '');
@@ -368,23 +388,67 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
       const hash = hashOf(text);
       if (seen.has(hash)) continue;
       seen.add(hash);
-      counted.push(row);
+      visit(row, hash);
     }
-    return { counted, short };
+    return { total: seen.size, short };
+  }
+
+  // Inside an isolated backend the renderer can remain responsive while a
+  // report still delays every *other* HTTP operation. Read only a list of
+  // rowids up front. Drop each description before yielding to pending I/O.
+  // A prepared group is valid only at the same DB and dictionary revision.
+  let ready = null;
+  const groupKey = filters => JSON.stringify([filters.resume, filters.state, filters.days, filters.minScore]);
+  async function prepareGroups(resumes, options, list, stamp, signal) {
+    const groups = new Map();
+    const get = q('SELECT id, description FROM postings WHERE rowid=?');
+    let computed = 0;
+    for (const resume of groupsFor(resumes).asked) {
+      const filters = { resume, ...options };
+      const cached = ready?.stamp === stamp && ready.version === list.version && ready.groups.get(groupKey(filters));
+      if (cached) { groups.set(groupKey(filters), cached); continue; }
+      const { sql, params } = selection(filters);
+      const selected = q(sql).all(...params);
+      if (selected.length < 100) continue;
+      const seen = new Set();
+      const entries = [];
+      let short = 0;
+      let until = performance.now() + 5;
+      for (let i = 0; i < selected.length; i++) {
+        if (i && (i % 100 === 0 || performance.now() >= until)) {
+          await new Promise(resolve => setImmediate(resolve));
+          signal?.throwIfAborted();
+          until = performance.now() + 5;
+        }
+        const row = get.get(selected[i].rid);
+        if (!row) continue;
+        const text = row.description || '';
+        if (text.trim().length < MIN_DESCRIPTION) { short++; continue; }
+        const hash = hashOf(text);
+        if (seen.has(hash)) continue;
+        seen.add(hash);
+        const kept = readings.get(row.id);
+        if (kept?.version !== list.version || kept.hash !== hash) computed++;
+        const reading = readingOf(row.id, text, list, hash);
+        if (selected.length <= capacity && !filters.days) entries.push(reading);
+      }
+      if (selected.length <= capacity && !filters.days) groups.set(groupKey(filters), { entries, short });
+    }
+    signal?.throwIfAborted();
+    ready = stamp === revision() ? { stamp, version: list.version, groups } : null;
+    return computed;
   }
 
   function group(filters, list, model = null) {
-    const { counted: all, short } = postingsOf(filters);
-    // With the model as the source, only the postings it has read count (and the line says how many of all).
-    const counted = model ? all.filter(row => model.mapped.has(row.id)) : all;
-    const readOf = row => (model ? model.mapped.get(row.id) : readingOf(row.id, String(row.description), list));
     const tally = new Map();
     const degree = new Map();
     const years = new Map();
     const auth = new Map();
     const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
-    for (const row of counted) {
-      const reading = readOf(row);
+    let size = 0;
+    const countReading = reading => {
+      if (!reading) return;
+      size++;
       for (const [id, kind] of reading.skills) {
         const item = tally.get(id) || { count: 0, preferred: 0 };
         item.count += 1;
@@ -395,8 +459,13 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
       add(years, reading.years);
       if (!reading.auth.length) add(auth, 'none');
       for (const id of reading.auth) add(auth, id);
-    }
-    const size = counted.length;
+    };
+    const prepared = !model && ready?.stamp === revision() && ready.version === list.version
+      ? ready.groups.get(groupKey(filters)) : null;
+    const { total, short } = prepared || visitPostings(filters, (row, hash) => {
+      countReading(model ? model.mapped.get(row.id) : readingOf(row.id, row.description, list, hash));
+    });
+    if (prepared) for (const reading of prepared.entries) countReading(reading);
     const resumeText = filters.resume && filters.resume !== 'all' ? q('SELECT text FROM resumes WHERE id = ?').get(filters.resume)?.text : null;
     const named = resumeText ? new Set(readingOf(`resume:${filters.resume}`, resumeText, list).skills.keys()) : null;
     // A name only the model gave is in the resume when the resume has it as a word of its own.
@@ -416,7 +485,7 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     const singles = everySkill.length - skills.length;
     const blocks = (map, order) => order.filter(id => map.has(id)).map(id => ({ id, count: map.get(id), share: percent(map.get(id), size) }));
     return {
-      size, leftOut: short, skills, ...(model ? { modelRead: { read: counted.length, total: all.length }, modelSingles: singles } : {}),
+      size, leftOut: short, skills, ...(model ? { modelRead: { read: size, total }, modelSingles: singles } : {}),
       requirements: {
         degree: blocks(degree, ['bachelor', 'master', 'phd', 'none']),
         years: blocks(years, [...YEAR_BANDS, 'none']),
@@ -449,7 +518,7 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
   let tail = Promise.resolve();
   let warm = null;
   function prepare({ resumes = [], source, ...filters } = {}, signal) {
-    if (!threaded) return Promise.resolve(0);
+    if (!threaded && !cooperative) return Promise.resolve(0);
     const next = tail.then(async () => {
       signal?.throwIfAborted();
       const stamp = revision();
@@ -457,19 +526,24 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
       if (key === warm) return 0;
       const list = words();
       if (sourceOf(source, list) === 'model') return 0;
+      if (!threaded) {
+        const count = await prepareGroups(resumes, clean(filters), list, stamp, signal);
+        if (!filters.days && ready) warm = key;
+        return count;
+      }
       const missing = [];
       for (const resume of groupsFor(resumes).asked) {
-        for (const row of postingsOf({ resume, ...clean(filters) }).counted) {
+        visitPostings({ resume, ...clean(filters) }, (row, hash) => {
           const kept = readings.get(row.id);
-          if (kept?.version !== list.version || kept.hash !== hashOf(row.description)) missing.push(row);
-        }
+          if (kept?.version !== list.version || kept.hash !== hash) missing.push({ id: row.id, description: row.description, hash });
+        });
       }
       if (missing.length < 100) return 0;
       const result = await analyzeTexts(list.entries, missing, signal);
       signal?.throwIfAborted();
       if (revision() !== stamp) return 0;
       for (const [i, row] of missing.entries()) {
-        remember(row.id, { version: list.version, hash: hashOf(row.description), reading: result[i] });
+        remember(row.id, { version: list.version, hash: row.hash, reading: result[i] });
       }
       if (!filters.days) warm = key;
       return missing.length;
@@ -520,18 +594,23 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
   function postings(id, { resume = 'all', source: wanted, ...filters } = {}) {
     const list = words();
     const model = sourceOf(wanted, list) === 'model' ? modelReadings(list) : null;
-    const { counted } = postingsOf({ resume, ...clean(filters) });
-    const readOf = row => (model ? model.mapped.get(row.id) : readingOf(row.id, String(row.description), list));
-    return counted.filter(row => readOf(row)?.skills.has(id))
-      .map(row => ({ id: row.id, title: row.title, company: row.company, status: row.status, closed: Boolean(row.closed_at), score: row.score ?? null,
-        preferred: readOf(row).skills.get(id) === 'preferred' }))
-      .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+    const matched = [];
+    visitPostings({ resume, ...clean(filters) }, (row, hash) => {
+      const reading = model ? model.mapped.get(row.id) : readingOf(row.id, row.description, list, hash);
+      if (reading?.skills.has(id)) matched.push({ id: row.id, title: row.title, company: row.company, status: row.status,
+        closed: Boolean(row.closed_at), score: row.score ?? null, preferred: reading.skills.get(id) === 'preferred' });
+    });
+    return matched.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
   }
 
   // The postings of a group the model has not read at the current prompt version: [{ id, length }].
   function unread({ resume = 'all', ...filters } = {}) {
     const read = new Set(q('SELECT posting_id FROM posting_skills WHERE prompt_version = ?').all(PROMPT_VERSION).map(row => row.posting_id));
-    return postingsOf({ resume, ...clean(filters) }).counted.filter(row => !read.has(row.id)).map(row => ({ id: row.id, length: String(row.description).length }));
+    const pending = [];
+    visitPostings({ resume, ...clean(filters) }, row => {
+      if (!read.has(row.id)) pending.push({ id: row.id, length: row.description.length });
+    });
+    return pending;
   }
 
   // The home card: the five most asked skills of the postings of the resume the page opens on.
@@ -547,5 +626,5 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
       ...(first.modelRead ? { modelRead: first.modelRead } : {}) };
   }
 
-  return { prepare, report, postings, top, unread, forget: () => { readings.clear(); warm = null; } };
+  return { prepare, report, postings, top, unread, forget: () => { readings.clear(); warm = ready = null; } };
 }

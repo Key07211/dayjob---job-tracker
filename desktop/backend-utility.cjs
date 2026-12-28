@@ -1,5 +1,5 @@
-// One application instance and one SQLite owner per utility. The HTTP token
-// and the full settings object stay in this process.
+// One SQLite owner. Only the main process has the other end of this
+// channel. No API keys, vault contents or HTTP token go into a snapshot.
 const { randomUUID } = require('node:crypto');
 const { channel } = require('./backend-channel.cjs');
 const { backendClient } = require('./backend-client.cjs');
@@ -11,22 +11,34 @@ let latest = { sequence: 0, view: null, space: { max: 0, free: 0, open: 0 } };
 const tokens = new WeakMap(), pending = new Map(), addresses = new Map();
 
 function snapshot() {
-  return { version: ++version, preferences: client.preferences(), profile: client.profile(),
+  return { version, preferences: client.preferences(), profile: client.profile(),
     names: client.fileNames(), lastCheck: client.lastCheck(), lastAttempt: client.lastAttempt() };
 }
 const push = (op, value) => { if (!closing) void link.call(op, value).catch(() => {}); };
-const changed = () => { if (client && !closing) push('state', snapshot()); };
+let previous;
+function changed(files = false) {
+  if (!client || closing) return;
+  const preferences = client.preferences();
+  const profile = client.profile();
+  const different = JSON.stringify(profile) !== JSON.stringify(previous.profile);
+  if (!files && !different && JSON.stringify(preferences) === JSON.stringify(previous.preferences)) return;
+  if (different || files) version++;
+  const next = { version, preferences, ...(different ? { profile } : {}), ...(files ? { names: client.fileNames() } : {}) };
+  previous = { ...previous, ...next };
+  push('state', next);
+}
 
 const browser = {
   async run(action, input, options = {}) {
     const { signal, heed, unread, unanswered, ...context } = options;
     signal?.throwIfAborted();
+    if (closing) throw new Error('Dayjob is closing.');
     const key = randomUUID();
     const revision = version;
     pending.set(key, { signal, unread, unanswered, revision });
     const off = heed?.(() => push('wrote', key));
     try {
-      return await link.call('run', { key, action, input, context, version: revision }, { signal, timeout: 65 * 60 * 1000 });
+      return await link.call('run', { key, action, input, context, version: revision }, { signal, settleOnStop: true, timeout: 65 * 60 * 1000 });
     } finally { off?.(); pending.delete(key); }
   },
   beginReply(key, signal) {
@@ -44,15 +56,27 @@ const browser = {
   space: () => latest.space,
 };
 
+// Only send the selected bytes, never a pooled backing buffer. Bound
+// the payload on the sending side as well as at the destination.
+async function fileFor(kind, id, maxMiB) {
+  const item = await client[kind].file(id);
+  if (!item) return null;
+  if (item.id !== id || !Buffer.isBuffer(item.data) || item.data.length > maxMiB * 1024 * 1024) {
+    throw new Error('Invalid attachment.');
+  }
+  if (item.data.buffer.byteLength !== item.data.byteLength) return { ...item, data: Uint8Array.from(item.data) };
+  return item;
+}
+
 const link = channel(epoch, message => parent.postMessage(message), {
-  async boot({ dataDir, distDir, jobspyDir, startScheduler }) {
+  async boot({ dataDir, distDir, jobspyDir, startScheduler, recovery }) {
     if (started || closing) throw new Error('Backend already started.');
     started = true;
     const { createApp } = await import('../server/app.mjs');
     const service = await createApp({
-      dataDir, distDir, jobspyDir, startScheduler, allowedOrigins: [], browser,
+      dataDir, distDir, jobspyDir, startScheduler, recovery, allowedOrigins: [], browser,
       notify: ({ kind, title, body }) => push('notify', { kind, title, body }),
-      onSettings: changed, onFiles: changed,
+      onSettings: () => changed(), onFiles: () => changed(true),
       letterPdf: async (text, title) => Buffer.from(await link.call('pdf', { text, title })),
       keepAwake() {
         const key = randomUUID();
@@ -62,14 +86,15 @@ const link = channel(epoch, message => parent.postMessage(message), {
     });
     client = backendClient(service);
     if (closing) { await client.close(); throw new Error('Closing.'); }
-    return snapshot();
+    previous = snapshot();
+    return previous;
   },
   listen: port => client.listen(port),
   async shutdown() { closing = true; await client?.close(); },
   resumePick: input => client.resumes.pick(input),
-  resumeFile: id => client.resumes.file(id),
+  resumeFile: id => fileFor('resumes', id, 8),
   transcriptPick: input => client.transcripts.pick(input),
-  transcriptFile: id => client.transcripts.file(id),
+  transcriptFile: id => fileFor('transcripts', id, 20),
   letterPath: id => client.letterPath(id),
   posting: url => client.track.posting(url),
   applied: input => client.track.applied(input),
@@ -85,8 +110,11 @@ const link = channel(epoch, message => parent.postMessage(message), {
   unanswered: key => pending.get(key)?.unanswered?.(),
   view(update) {
     if (update.sequence <= latest.sequence) return;
-    latest = update;
-    if (update.key) addresses.set(update.key, update.address);
+    latest = { sequence: update.sequence, space: update.space, view: update.view };
+    if (update.key) {
+      if (addresses.size >= 100 && !addresses.has(update.key)) addresses.delete(addresses.keys().next().value);
+      addresses.set(update.key, update.address);
+    }
   },
 });
 parent.on('message', ({ data }) => link.receive(data));

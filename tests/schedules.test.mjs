@@ -579,3 +579,24 @@ test('the new English errors have Chinese for the window', async () => {
     assert.match(shown, /[一-鿿]/, message);
   }
 });
+
+test('a backend restart consumes an interrupted due occurrence and preserves the next scheduled run', async t => {
+  const now = clock(local(2026, 9, 21, 8, 0));
+  const { db, repo } = memoryRepo(now);
+  t.after(() => db.close());
+  const ids = [];
+  const setup = () => createSchedules({ db, repo, now, kinds: { search: { run: async ({ runId }) => { ids.push(runId); return {}; } } } });
+  const row = setup().builtin('search');
+  now.set(local(2026,9,21,8,31));
+  db.prepare(`INSERT INTO schedule_runs (schedule_id, trigger, started_at) VALUES (?, 'schedule', ?)`).run(row.id, now().toISOString());
+  const after = setup();
+  after.tick();
+  await after.wait();
+  assert.equal(ids.length, 0);
+  assert.equal(after.get(row.id).runs[0].state, 'stopped');
+  assert.equal(after.get(row.id).nextRunAt, local(2026,9,22,8,30).toISOString());
+  now.set(local(2026,9,22,8,31));
+  after.tick();
+  await after.wait();
+  assert.equal(ids.length, 1);
+});

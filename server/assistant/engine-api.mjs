@@ -1,5 +1,5 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { apiDetail, clientOptions, keyInUse, keyProblem, keyProblemText } from '../jobs/scoring/anthropic-key.mjs';
+import * as Anthropic from '@anthropic-ai/sdk/core/error';
+import { anthropicClient, apiDetail, clientOptions, keyInUse, keyProblem, keyProblemText } from '../jobs/scoring/anthropic-key.mjs';
 import { modelFor, modelInfo } from '../jobs/scoring/models.mjs';
 import { AssistantError, carryOn, compactPrompt, estimateTokens, saidText, summaryOf } from './prompt.mjs';
 
@@ -61,11 +61,11 @@ export const compactLine = model => Math.min(167_000, contextWindow(model) - 93_
 // 申请账单 (bill.mjs): how many tokens a tool's results came to, from the API's free token count, with the key saved
 // in Dayjob and the same client as the engine. Only asked after a reply is over, with a short timeout and no retries;
 // the bill estimates whatever this does not answer.
-export function createTokenCounter({ getSettings, createClient = options => new Anthropic(options), timeoutMs = 8000 }) {
+export function createTokenCounter({ getSettings, createClient = anthropicClient, timeoutMs = 8000 }) {
   return {
     ready: () => Boolean(getSettings().ai?.apiKey),
     async count({ model, text, signal }) {
-      const client = createClient(clientOptions(keyInUse(getSettings().ai), { maxRetries: 0, timeout: timeoutMs }));
+      const client = await createClient(clientOptions(keyInUse(getSettings().ai), { maxRetries: 0, timeout: timeoutMs }));
       const counted = await client.messages.countTokens({ model: modelFor('anthropic-api', model), messages: [{ role: 'user', content: String(text) }] }, { signal });
       return counted.input_tokens;
     },
@@ -93,7 +93,7 @@ export function createTokenCounter({ getSettings, createClient = options => new 
 // - Tools that wait. The groups in `groups` are declared with defer_loading and stay out of the prompt until the
 //   model loads one with the loader tool (see arrange); the list of tools itself never changes during a
 //   conversation. Should the API refuse this, the conversation goes on with every tool loaded.
-export function createApiEngine({ getSettings, createClient = options => new Anthropic(options), maxRounds = 80, compactAt = compactLine, clock = Date.now }) {
+export function createApiEngine({ getSettings, createClient = anthropicClient, maxRounds = 80, compactAt = compactLine, clock = Date.now }) {
   // conversation id -> the messages sent so far, exactly as the API returned them (thinking blocks included);
   // context: how many tokens they came to at the last reply; tools: the tools as first sent; hidden: the groups
   // that wait; reads: the page readings in the messages, oldest first; sentAt: when the last request left.
@@ -175,7 +175,7 @@ export function createApiEngine({ getSettings, createClient = options => new Ant
       const model = modelFor('anthropic-api', wanted);
       // Every current Claude model thinks adaptively; the oldest ones in the list take no thinking setting at all.
       const adaptive = modelInfo('anthropic-api', model)?.efforts.length !== 0;
-      const client = createClient(clientOptions(using, { maxRetries: 2, timeout: 10 * 60 * 1000 }));
+      const client = await createClient(clientOptions(using, { maxRetries: 2, timeout: 10 * 60 * 1000 }));
       let session = sessions.get(id);
       if (!session) {
         // Tools wait only on a model Dayjob knows takes that (every Claude model in its list does).
