@@ -7,8 +7,8 @@ export const WORKSPACE_HEADER = 'anthropic-workspace-id';
 export const WORKSPACE_ID = /^wrkspc_[A-Za-z0-9]{6,80}$/;
 
 export const BAD_KEY = 'The Anthropic API key was rejected.';
-export const NEEDS_WORKSPACE = 'This Anthropic API key works in every workspace, so it needs a workspace ID. Press Check beside the key under API key in Settings.';
-export const BAD_WORKSPACE = 'The workspace ID saved with the Anthropic API key was not accepted. Check it under API key in Settings.';
+export const NEEDS_WORKSPACE = 'This Anthropic API key works in every workspace, so it needs a workspace ID. Press Check beside the key under Settings → AI → Accounts & spending → API key.';
+export const BAD_WORKSPACE = 'The workspace ID saved with the Anthropic API key was not accepted. Check it under Settings → AI → Accounts & spending → API key.';
 const SENTENCES = { 'bad-key': BAD_KEY, 'needs-workspace': NEEDS_WORKSPACE, 'bad-workspace': BAD_WORKSPACE };
 
 // The key in use and its workspace, when it has one. A key from the environment has none.

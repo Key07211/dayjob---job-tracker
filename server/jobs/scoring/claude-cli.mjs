@@ -124,12 +124,12 @@ export function createClaudeCliProvider({ getSettings, now, spawn = nodeSpawn, d
         if (signIn.signedOut) return { available: false, detail: SIGNED_OUT_SENTENCE, signedOut: true };
       }
       const { model } = getSettings().ai;
-      return { available: found.available, detail: found.available ? `Claude Code ${found.version}${model ? ` · ${model}` : ''}` : 'Claude Code was not found. Install it and sign in, or set its path in Settings.' };
+      return { available: found.available, detail: found.available ? `Claude Code ${found.version}${model ? ` · ${model}` : ''}` : 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.' };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
     async ask({ system, prompt, schema, signal, use, kind = 'ask', user = false }) {
       const found = await info();
-      if (!found.available) throw new Error('Claude Code was not found. Install it and sign in, or set its path in Settings.');
+      if (!found.available) throw new Error('Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.');
       const ai = { ...getSettings().ai, ...use };
       const shell = needsShell(found.command);
       // Where no flag carries the system prompt and the schema, both go in the text.

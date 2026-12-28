@@ -3,6 +3,11 @@ import { readQueue } from './requests/read-queue.js';
 import { tr } from './i18n.jsx';
 import { serverText } from './dayjob/server-text.js';
 
+// Let other windows re-read from the local service. Only a signal crosses
+// windows, never a settings object or the contents of a request.
+export const settingsChannel = typeof window !== 'undefined' && window.BroadcastChannel
+  ? new window.BroadcastChannel('dayjob-settings') : null;
+
 let token = null;
 
 const reads = readQueue();
@@ -30,7 +35,13 @@ export async function api(path, { method = 'GET', body, signal, low = false } = 
     return reads.read(path, shared => request(path, method, body, shared), { signal, low });
   }
   const value = await request(path, method, body, signal);
-  if (method !== 'GET') invalidateReads(writeTopic(path));
+  if (method !== 'GET') {
+    invalidateReads(writeTopic(path));
+    if (route === '/api/settings' || route === '/api/assistant/settings' || route.startsWith('/api/assistant/memory')
+        || route.startsWith('/api/schedules') || (route.startsWith('/api/keys') && !route.endsWith('/reveal'))) {
+      settingsChannel?.postMessage(route === '/api/settings' && body?.language ? 'language' : 'changed');
+    }
+  }
   return value;
 }
 

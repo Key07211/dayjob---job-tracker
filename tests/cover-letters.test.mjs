@@ -148,7 +148,7 @@ test('the assistant reads the samples and saves the letter for a posting as a fi
   assert.ok(fs.readFileSync(path.join(folder, 'Acme - Data Analyst.pdf'), 'utf8').startsWith('%PDF-test\nCover Letter - Acme - Data Analyst\nDear Acme team'));
   assert.equal(first.done.tool.undoable, true);
 
-  // The window: the list on the Resume & AI page, the job's details, the letter in full, and its file.
+  // The window: the list on the Resume & profile page, the job's details, the letter in full, and its file.
   const listed = (await call('/api/cover-letters')).body;
   assert.equal(listed.folder, folder);
   assert.equal(listed.letters.length, 1);

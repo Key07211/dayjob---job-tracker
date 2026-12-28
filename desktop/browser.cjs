@@ -2922,7 +2922,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
   async function autofillNow(tab, { submit, resume = 'auto' }) {
     const profile = getProfile() || {};
     if (!['firstName', 'lastName', 'email', 'phone'].some(key => String(profile[key] || '').trim())) {
-      fail(409, 'The application profile (申请资料) is empty. Ask the user to fill it in under Resume & AI in Dayjob first.');
+      fail(409, 'The application profile (申请资料) is empty. Ask the user to fill it in under Resume & profile in Dayjob first.');
     }
     await settle(tab, 0);
     const name = `dayjobAutofill${randomUUID().replace(/-/g, '')}`;
@@ -4065,10 +4065,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
         'other-field': `This page takes files, but none of the fields is for a resume (${(outcome.fields || []).join(' | ') || 'no labels'}).`,
         'prefill-only': PREFILL_ONLY('resume', outcome.fields),
         already: `“${outcome.field}” already has a file. Ask the user to remove it in the Dayjob window if another resume should go there.`,
-        'no-resume': 'No resume has been uploaded to Dayjob yet. Ask the user to add one under Resume & AI.',
-        'no-file': outcome.better ? `Dayjob has only the text of “${outcome.better.name}”, not its file. Ask the user to add the file under Resume & AI.`
-          : 'Dayjob has only the text of the user\'s resumes, not their files. Ask the user to add a file under Resume & AI.',
-        type: `“${outcome.field}” takes ${outcome.accept} files, and “${outcome.resume?.name}” is not one. Ask the user to keep the resume in that format under Resume & AI.`,
+        'no-resume': 'No resume has been uploaded to Dayjob yet. Ask the user to add one under Resume & profile.',
+        'no-file': outcome.better ? `Dayjob has only the text of “${outcome.better.name}”, not its file. Ask the user to add the file under Resume & profile.`
+          : 'Dayjob has only the text of the user\'s resumes, not their files. Ask the user to add a file under Resume & profile.',
+        type: `“${outcome.field}” takes ${outcome.accept} files, and “${outcome.resume?.name}” is not one. Ask the user to keep the resume in that format under Resume & profile.`,
         failed: `The page did not take the file in “${outcome.field}”. Ask the user to choose it in the Dayjob window.`,
         'by-hand': byHand(outcome, outcome.resume?.name, 'resume'),
       };
@@ -4089,7 +4089,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, getProfi
         'other-field': `This page takes files, but none of the fields is for a transcript (${(outcome.fields || []).join(' | ') || 'no labels'}).`,
         'prefill-only': PREFILL_ONLY('transcript', outcome.fields),
         already: `“${outcome.field}” already has a file. Ask the user to remove it in the Dayjob window if another transcript should go there.`,
-        'no-transcript': 'No transcript is kept in Dayjob yet. Ask the user to add one (a PDF) under Resume & AI, in Transcripts.',
+        'no-transcript': 'No transcript is kept in Dayjob yet. Ask the user to add one (a PDF) under Resume & profile, in Transcripts.',
         unknown: `That is not the id of a transcript Dayjob keeps. The transcripts: ${kept || 'none'}.`,
         'one-only': `“${outcome.field}” takes one file. Give one transcript id, or none to let Dayjob pick.`,
         type: `“${outcome.field}” takes ${outcome.accept} files, and “${outcome.transcript?.name}” is a PDF. Ask the user to attach a transcript in that format in the Dayjob window.`,

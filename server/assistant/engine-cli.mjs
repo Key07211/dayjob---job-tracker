@@ -387,7 +387,7 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     async status(refresh = false) {
       const found = await info(refresh);
       return found.available ? { available: true, detail: `Claude Code ${String(found.version || '').replace(/\s*\(Claude Code\)\s*$/, '')}`.trim() }
-        : { available: false, detail: 'Claude Code was not found. Install it and sign in, or set its path under Resume & AI.' };
+        : { available: false, detail: 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.' };
     },
     live: id => sessions.has(id),
     // While one of Dayjob's tools runs for this conversation, the quiet watch stands still: the tool may be waiting
@@ -413,7 +413,7 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     // does not answer the question (an older one), or did not in time.
     async servers({ signal } = {}) {
       const found = await info();
-      if (!found.available) throw new AssistantError('no-cli', 'Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
+      if (!found.available) throw new AssistantError('no-cli', 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.');
       if (signal?.aborted) throw signal.reason || new Error('Stopped.');
       const cwd = fs.mkdtempSync(path.join(tmpdir(), 'dayjob-assistant-'));
       fs.writeFileSync(path.join(cwd, 'mcp.json'), JSON.stringify({ mcpServers: {} }));
@@ -482,7 +482,7 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     async send({ id, text, system, model, onText, onThinking, onRound, onCompacting, onCompact, onStep, onOutside, signal, open = null, inbox = null, onHeard }) {
       if (signal?.aborted) throw signal.reason || new Error('Stopped.');
       const found = await info();
-      if (!found.available) throw new AssistantError('no-cli', 'Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
+      if (!found.available) throw new AssistantError('no-cli', 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.');
       let session = sessions.get(id);
       const fresh = !session;
       if (fresh) session = start(id, { system, model, token: randomBytes(24).toString('hex'), found, open });

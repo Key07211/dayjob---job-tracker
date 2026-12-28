@@ -9,7 +9,7 @@ const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', '
 const pairs = step => [step.title, ...step.say.map(part => part.text), ...(step.can || []).map(item => item.text), ...(step.where || []).flatMap(item => [item.what, item.at]),
   ...(step.terms || []).flatMap(item => [item.name, item.means]), ...(step.lead ? [step.lead] : []), ...(step.foot ? [step.foot] : []), ...(step.note ? [step.note] : [])];
 // The groups of the Settings page, top to bottom.
-const GROUPS = ['daily', 'sources', 'tracking', 'notify', 'jobspy', 'keys', 'spend', 'mcp', 'assistant', 'memory', 'vault', 'browser', 'close', 'updates', 'sound', 'look'];
+const GROUPS = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'jobspy', 'tracking', 'notify', 'assistant', 'memory', 'vault', 'browser', 'look', 'sound', 'close', 'updates'];
 const DESKTOP_ONLY = ['vault', 'browser', 'close', 'updates'];
 
 // Everything the app itself shows, outside the guide: the words the guide may point at.
@@ -170,7 +170,7 @@ test('what stands at the foot of the sidebar is lit by itself: the record, the b
 test('the Settings guide goes through the groups of the page from top to bottom', () => {
   const steps = settingsSteps({ browser: true });
   assert.deepEqual(steps.map(step => step.id), GROUPS);
-  const page = ['src/dayjob/SettingsView.jsx', 'src/dayjob/Spend.jsx', 'src/dayjob/groove/SoundSettings.jsx', 'src/dayjob/assistant/AssistantSettings.jsx']
+  const page = ['src/dayjob/SettingsView.jsx', 'src/dayjob/AiSettings.jsx', 'src/dayjob/Spend.jsx', 'src/dayjob/groove/SoundSettings.jsx', 'src/dayjob/assistant/AssistantSettings.jsx']
     .map(file => fs.readFileSync(file, 'utf8')).join('\n');
   for (const step of steps) {
     // Each step lights the group marked with its name on the page, says what the group is for, and explains at

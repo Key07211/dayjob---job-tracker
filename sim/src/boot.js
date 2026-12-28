@@ -44,6 +44,8 @@
   // ---- The local service ----
   const get = DATA.get;
   const boot = get['/api/bootstrap'];
+  // The sample captures predate parallel scoring.
+  boot.settings.ai.parallel ??= 4;
   const everyPosting = () => get['/api/postings?status=all&sort=posted&limit=500'].items;
   const detailOf = id => get[`/api/postings/${encodeURIComponent(id)}`] || get[`/api/postings/${id}`] || null;
   const scoreOf = item => (item.score && Number.isFinite(item.score.score) ? item.score.score : null);

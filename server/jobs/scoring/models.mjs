@@ -1,4 +1,4 @@
-// The models offered under Resume & AI for each provider, and the reasoning
+// The models offered under Settings → AI → Models for each provider, and the reasoning
 // efforts each one accepts. The settings screen reads this file too.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const UP_TO_MAX = EFFORTS;

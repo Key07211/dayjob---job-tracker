@@ -472,13 +472,13 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const saved = input.postingId ? letters.forPosting(need(repo.getPosting(input.postingId), 'Posting').id, true) : null;
         return { result: { samples, general: repo.getSettings().applicant.coverLetter || null,
           saved: saved ? { text: saved.text, file: saved.file, updatedAt: saved.updatedAt } : null,
-          ...(samples.length ? {} : { note: 'No sample is uploaded. The user can add some on the Resume & AI page; without them, write the letter in a plain, standard form.' }) } };
+          ...(samples.length ? {} : { note: 'No sample is uploaded. The user can add some on the Resume & profile page; without them, write the letter in a plain, standard form.' }) } };
       },
     },
     {
       name: 'save_cover_letter', tier: 'undoable', view: 'resume',
       description: 'Save the cover letter you wrote for a posting into Dayjob\'s cover letter folder, as a file named after the company and the job, which the user finds on the '
-        + 'Resume & AI page. text is the whole letter as plain text: greeting, paragraphs separated by a blank line, sign-off with the user\'s name. One letter is kept for each '
+        + 'Resume & profile page. text is the whole letter as plain text: greeting, paragraphs separated by a blank line, sign-off with the user\'s name. One letter is kept for each '
         + 'posting: saving again replaces it.',
       shape: { postingId: id, text: z.string().min(200).max(LETTER_CAP) },
       label: (input, result) => [`求职信已存进文件夹：${short(result.letter.file || named(result.posting), 60)}`, `Saved the cover letter: ${short(result.letter.file || named(result.posting), 60)}`],
@@ -582,7 +582,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       (site => [`读到 ${site} 的重置邮件，已打开里面的链接`, `Read ${site}'s reset mail and opened its link`])],
     set: ['Dayjob made a new password up, put it into the form and kept it in the user\'s vault as this account\'s sign-in. Nothing is sent yet: click the form\'s button. If the site then says the password does not fit its rules, call this step again with length or symbols to match them. Once the site says the password is changed, open its login page and call browser_sign_in.',
       (site => [`为 ${site} 设好了新密码，已存进密码保管`, `Set a new password for ${site} and kept it in the vault`])],
-    off: ['The user has not switched on reading mail (Settings → Assistant, "Codes by mail"), and a reset needs the link from their mail. Do not ask the site for a reset. Stop and hand over: the user resets the password themselves in the Dayjob window (Dayjob then offers to keep the new one), and say once that this switch lets Dayjob do it.',
+    off: ['The user has not switched on reading mail (Settings → Assistant & applications → Assistant → Codes by mail), and a reset needs the link from their mail. Do not ask the site for a reset. Stop and hand over: the user resets the password themselves in the Dayjob window (Dayjob then offers to keep the new one), and say once that this switch lets Dayjob do it.',
       (() => ['没有开“邮箱验证码”，重设密码交给你来做', 'Reading mail is switched off, so the reset is yours'])],
     'no-form': ['This page has no form for this step. For "ask": find the "Forgot password" link beside the site\'s sign-in form, click it and read the page. For "set": read the page; the link may have run out (then start once more with "ask"), or the site wants something else first.',
       (site => [`${site} 这一页不是重设密码的表单`, `No reset form on this page of ${site}`])],
@@ -608,7 +608,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   const MAIL_CODE = {
     filled: ['Dayjob read the code from the user\'s mail and typed it into the box. Nothing is sent yet: click the button that confirms the code, then read the page.',
       (site => [`读到 ${site} 发到邮箱的验证码，已填好`, `Read the code ${site} sent by mail and typed it in`])],
-    off: ['The user has not switched on reading verification codes from their mail. Stop and hand over: ask them to type the code in the Dayjob window, and say once that Settings → Assistant has a switch that lets Dayjob fetch such codes from their mail.',
+    off: ['The user has not switched on reading verification codes from their mail. Stop and hand over: ask them to type the code in the Dayjob window, and say once that Settings → Assistant & applications → Assistant has a switch that lets Dayjob fetch such codes from their mail.',
       (() => ['没有开“邮箱验证码”，交给你来填', 'Reading codes from mail is switched off'])],
     'no-field': ['This page shows no box for a verification code. Read the page again. If the site wants a link in the mail to be followed instead, call browser_mail_link.', (site => [`${site} 这一页没有填验证码的地方`, `No box for a code on this page of ${site}`])],
     'not-taken': ['Dayjob typed the code from the user\'s mail into the boxes, but the page did not keep it, so Dayjob took it out again. Do not try to type a code yourself: hand over to the user, who types it in the Dayjob window.',
@@ -633,7 +633,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       + 'call browser_sign_in. Then go on there, or go back to the asking tab (browser_tabs) when the application was there. You never open a link from a mail yourself, and you press nothing '
       + 'on this page just because it is there: only what the application needs.',
       (site => [`读到 ${site} 发来的邮件，已在新标签页打开里面的链接`, `Read ${site}'s mail and opened its link in a new tab`])],
-    off: ['The user has not switched on reading mail (Settings → Assistant, "Codes by mail"). Stop and hand over: the user opens the link from the mail in the Dayjob window, and say once that this switch lets Dayjob do it.',
+    off: ['The user has not switched on reading mail (Settings → Assistant & applications → Assistant → Codes by mail). Stop and hand over: the user opens the link from the mail in the Dayjob window, and say once that this switch lets Dayjob do it.',
       (() => ['没有开“邮箱验证码”，邮件里的链接交给你来打开', 'Reading mail is switched off, so the link is yours to open'])],
     'not-asked': ['Nothing says this site mailed a link: Dayjob made no account and sent no sign-in on it in the last 15 minutes, and the page does not say a mail with a link was sent. Read the page; '
       + 'call this only when the page says to check the mail for a link, or right after an account was made or a sign-in sent here.',
@@ -1480,7 +1480,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   const weight = z.number().int().min(0).max(WEIGHT_MAX).optional();
   const formulaTools = [
     {
-      name: 'get_score_formula', tier: 'read', view: 'resume',
+      name: 'get_score_formula', tier: 'read', view: 'settings',
       description: 'Read the score formula: how a fit score is worked out. The AI rates six parts of a posting against the resume from 0 to 100 (skills, experience, level, domain, '
         + 'education, logistics: location and work authorization); the total is their weighted mean with the user\'s weights, over the parts the posting speaks of. It gives the '
         + 'weights as set, the share each part comes to (percent), the cap on a total when a hard requirement is clearly unmet, how many points the AI may add or take away for a '
@@ -1492,7 +1492,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         how: 'total = sum(weight x part) / sum(weight) over the parts rated; then the AI\'s adjustment within adjustMax; then no more than blockerCap when a hard requirement is unmet.' } }),
     },
     {
-      name: 'set_score_formula', tier: 'undoable', view: 'resume',
+      name: 'set_score_formula', tier: 'undoable', view: 'settings',
       description: 'Change the score formula to what the user asks for ("make skills count for half", "ignore education", "location does not matter to me", "be stricter about visa '
         + 'sponsorship", "keep to the formula, no adjusting"). weights: a whole number from 0 to 100 for each part you change; parts left out keep theirs. Weights are relative: '
         + 'a part\'s share is its weight over the sum of all six, so to give parts exact shares set all six to numbers that add up to 100. 0 leaves a part out, and the others share '
@@ -1619,6 +1619,6 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
 }
 
 const VIEW_NAMES = { home: ['主页', 'Home'], feed: ['今日岗位', 'Today'], saved: ['已收藏', 'Saved'], applications: ['投递追踪', 'Applications'],
-  searches: ['搜索与公司', 'Searches'], resume: ['简历与 AI', 'Resume & AI'], settings: ['设置', 'Settings'] };
+  searches: ['搜索与公司', 'Searches'], resume: ['简历与资料', 'Resume & profile'], settings: ['设置', 'Settings'] };
 const STATUS_NAMES = { applied: ['已投递', 'Applied'], oa: ['在线测评', 'Assessment'], interview: ['面试中', 'Interviewing'], offer: ['Offer', 'Offer'], accepted: ['已接受', 'Accepted'],
   rejected: ['未通过', 'Rejected'], withdrawn: ['已撤回', 'Withdrawn'], ghosted: ['无回音', 'Ghosted'] };

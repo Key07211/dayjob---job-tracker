@@ -54,7 +54,7 @@ export function LetterButton({ posting, letter, onError = () => {} }) {
   );
 }
 
-// On the Resume & AI page: the samples and the letters.
+// On the Resume & profile page: the samples and the letters.
 export function CoverLetters() {
   const { t } = useI18n();
   const input = useRef(null);

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { inOrder } from '../in-order.js';
 import { api, apiLines } from '../../api.js';
 
 // The assistant's state for the window: the open conversation, what the gramophone is doing, and the list of kept
@@ -470,13 +471,15 @@ export const assistant = {
       void assistant.refresh();
     } catch (failure) { set({ failure: failure.message }); }
   },
-  async saveSettings(patch) {
+  // Each reply carries all assistant settings. Keep the engine, helper and
+  // application switches in click order even when different rows save at once.
+  saveSettings: inOrder(async patch => {
     try {
       const settings = await api('/api/assistant/settings', { method: 'PATCH', body: patch });
       set({ info: state.info && { ...state.info, settings } });
       return true;
     } catch (failure) { set({ failure: failure.message }); return false; }
-  },
+  }),
   clearFailure() { if (state.failure) set({ failure: '' }); },
   // 申请状态检查. Each of these throws what the server refused, for the card to show.
   async refreshCheck() {

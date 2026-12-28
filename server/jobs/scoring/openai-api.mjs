@@ -39,7 +39,7 @@ export function createOpenAiProvider({ getSettings, now, fetch = globalThis.fetc
     status() {
       const { ai } = getSettings();
       const key = keyOf(ai);
-      return { available: Boolean(key), detail: key ? `OpenAI API · ${modelFor('openai-api', ai.model)}` : 'Add an OpenAI API key in Settings.' };
+      return { available: Boolean(key), detail: key ? `OpenAI API · ${modelFor('openai-api', ai.model)}` : 'Add an OpenAI API key under Settings → AI → Accounts & spending.' };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
     async ask({ system, prompt, schema, signal, use }) {

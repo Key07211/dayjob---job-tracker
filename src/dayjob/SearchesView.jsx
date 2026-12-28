@@ -86,7 +86,7 @@ function SearchForm({ initial, sites, countries, quota, onSaved, onCancel }) {
         </label>
         <label>{t('每个网站最多', 'Results per site')}
           <input type="number" min={1} max={200} value={form.resultsWanted} onChange={event => set('resultsWanted', event.target.value)} />
-          {quota ? <small>{t('设置里的“每个来源抓多少”已经按来源定了数量，这个数现在不用。', 'Settings → “Results per source” sets the numbers by source now, so this one is not used.')}</small>
+          {quota ? <small>{t('“设置 → 抓取与提醒”里的“每个来源抓多少”已经按来源定了数量，这个数现在不用。', 'Settings → Search & alerts → “Results per source” sets the numbers by source now, so this one is not used.')}</small>
             : <Tip>{t('LinkedIn 每个岗位要多请求一次，数量越大越慢。', 'LinkedIn needs one extra request per job, so more results take longer.')}</Tip>}
         </label>
         <label>{t('Indeed 国家/地区', 'Indeed country')}
@@ -204,8 +204,8 @@ function Suggestions({ boot, reload, onEdit, setView, onAdded }) {
   return (
     <section className="card-section suggestions">
       <h2><Sparkles size={18} />{t('AI 按简历推荐', 'Suggestions from your resumes')}</h2>
-      <Tip>{t('AI 读你的简历，推荐每天要抓的搜索和值得关注的公司；公司招聘页会先检查确实存在。推荐不会自动加入，点“添加”或“关注”的才会。使用“简历与 AI”里选的 AI 和模型（本机 Claude Code 或 Codex 会用你的额度）。',
-        'The AI reads your resumes and suggests daily searches and companies worth following; Dayjob checks that each company board exists. Nothing is added until you click Add or Follow. Uses the AI and model chosen under Resume & AI (Claude Code or Codex on this computer uses your allowance).')}</Tip>
+      <Tip>{t('AI 读你的简历，推荐每天要抓的搜索和值得关注的公司；公司招聘页会先检查确实存在。推荐不会自动加入，点“添加”或“关注”的才会。使用“设置 → AI → 模型”里选的 AI 和模型（本机 Claude Code 或 Codex 会用你的额度）。',
+        'The AI reads your resumes and suggests daily searches and companies worth following; Dayjob checks that each company board exists. Nothing is added until you click Add or Follow. Uses the AI and model chosen under Settings → AI → Models (Claude Code or Codex on this computer uses your allowance).')}</Tip>
       {!boot.resumes.length ? (
         <p className="notice">{t('先上传简历，AI 才能推荐。', 'Upload a resume first so the AI has something to read.')}<button className="link" onClick={() => setView('resume')}>{t('上传简历', 'Upload a resume')}</button></p>
       ) : (

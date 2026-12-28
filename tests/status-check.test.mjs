@@ -383,7 +383,7 @@ test('a check that can read nothing calls no model, and says what is in the way'
   assert.equal(app.assistant.conversations.size, 0);
 
   // Claude Code missing: the same, with its own words.
-  engine.list = new AssistantError('no-cli', 'Claude Code was not found. Install it and sign in, or set its path under Resume & AI.');
+  engine.list = new AssistantError('no-cli', 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.');
   await call('/api/assistant/check/run', { method: 'POST' });
   await over();
   last = (await view()).last;

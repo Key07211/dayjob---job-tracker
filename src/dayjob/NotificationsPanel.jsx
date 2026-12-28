@@ -50,7 +50,10 @@ export function NotificationsPanel({ onClose, onChanged, setView, openItem, sign
       // A task a schedule had the assistant do: its conversation opens in the side chat.
       else if (item.kind === 'assistant-task' && item.refId) { assistant.setOpen(true); void assistant.openKept(item.refId); }
       // Claude Code 登录过期: its popup.
-      else if (item.kind === 'claude-signed-out') askClaudeSignIn();
+      else if (item.kind === 'claude-signed-out') {
+        if (signedOut) askClaudeSignIn();
+        else openItem('settings', 'ai-status');
+      }
       else if (TARGET[item.kind]) setView(TARGET[item.kind]);
       onClose();
     }, reducedMotion() || item.read ? 0 : Q);

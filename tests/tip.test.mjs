@@ -41,7 +41,9 @@ test('sentences about one thing make one tooltip, and leave it when they leave t
 
 test('the settings pages keep their explanations in tooltips', () => {
   const read = file => fs.readFileSync(new URL(`../src/dayjob/${file}`, import.meta.url), 'utf8');
-  for (const [file, least] of [['SettingsView.jsx', 15], ['ResumeView.jsx', 10], ['assistant/AssistantSettings.jsx', 5], ['groove/SoundSettings.jsx', 4]]) {
+  // The resume page kept both resume/profile tips. The other eleven moved
+  // with scoring, as did the assistant's three model tips.
+  for (const [file, least] of [['SettingsView.jsx', 15], ['ResumeView.jsx', 2], ['AiSettings.jsx', 14], ['assistant/AssistantSettings.jsx', 5], ['groove/SoundSettings.jsx', 4]]) {
     const tips = read(file).split('<Tip>').length - 1;
     assert.ok(tips >= least, `${file} has ${tips} tips`);
   }

@@ -129,7 +129,7 @@ export function Spend({ boot, reload, focused }) {
     window.addEventListener('focus', look);
     return () => window.removeEventListener('focus', look);
   }, []);
-  // A link that leads here (a notification, the usage lines under Resume & AI) lands on the card once more when its
+  // A link that leads here (a notification, the usage lines under Scoring) lands on the card once more when its
   // sums have arrived: until then the card is short, and the page may not have been long enough to bring it up.
   const loaded = Boolean(spend);
   useEffect(() => { if (focused && loaded) card.current?.scrollIntoView({ block: 'start' }); }, [focused, loaded]);
@@ -143,10 +143,10 @@ export function Spend({ boot, reload, focused }) {
     </>
   );
   // The card is on the page from the start, so a link to it has somewhere to land before the sums arrive.
-  if (!spend) return <section className="card-section" id="api-spend" data-guide="spend" ref={card}>{head}</section>;
+  if (!spend) return <section className="account-section" id="api-spend" data-guide="spend" ref={card}>{head}</section>;
   const quiet = !spend.last30.calls;
   return (
-    <section className="card-section" id="api-spend" data-guide="spend" ref={card}>
+    <section className="account-section" id="api-spend" data-guide="spend" ref={card}>
       {head}
       {quiet && !spend.keys.length ? <p className="hint">{t('还没有用 API key 调用过。', 'No calls have been made with an API key yet.')}</p> : (
         <dl className="spend-stats">

@@ -182,10 +182,6 @@
         run: async t => { await t.show(card('简历（', 'Resumes ('), 2600); } },
       { say: ['申请资料只填一次，自动填写和助手都用它。', 'Fill in your application profile once: autofill and the assistant both use it.'],
         run: async t => { await t.click(() => byText('.fold-toggle', '申请资料', 'Application profile'), 1300); await t.show(card('申请资料', 'Application profile'), 2400); } },
-      { say: ['用哪个模型打分、什么时候打，你来选。', 'Which model scores, and when, is your choice.'],
-        run: async t => { await t.click(() => byText('.fold-toggle', '申请资料', 'Application profile'), 700); await t.show(block('AI 打分', 'AI scoring', 'Score with AI'), 1200, 2); await t.show(block('什么时候打分', 'When to score'), 2000, 4); } },
-      { say: ['分数怎么算也能调：六个分项各占多少。', 'The score itself is adjustable: how much each of the six parts counts.'],
-        run: async t => { await t.show(block('评分公式', 'Score formula'), 2800, 4); } },
     ],
     skills: [
       { say: ['把抓到的岗位合起来看：市场上最常要哪些技能。', 'All fetched jobs taken together: the skills the market asks for most.'],
@@ -196,6 +192,10 @@
         run: async t => { await t.click(() => byText('.skill-row', 'Airflow'), 2200); } },
     ],
     settings: [
+      { say: ['用哪个模型打分、什么时候打，你来选。', 'Which model scores, and when, is your choice.'],
+        run: async t => { await t.show(() => document.querySelector('#models'), 2200); await t.show(block('什么时候打分', 'When to score'), 2000, 4); } },
+      { say: ['分数怎么算也能调：六个分项各占多少。', 'The score itself is adjustable: how much each of the six parts counts.'],
+        run: async t => { await t.show(block('评分公式', 'Score formula'), 2800, 4); } },
       { say: ['连接 Claude：Claude Code 和 Claude Desktop 可以直接读你的岗位、更新投递。', 'Connect Claude: Claude Code and Claude Desktop can read your jobs and update your applications.'],
         run: async t => { await t.show(card('连接 Claude', 'Connect Claude'), 2800); } },
       { say: ['密码箱：登录过的网站下次自动填好，密码只加密存在这台电脑上。', 'The vault: sites you signed in to are filled in next time, and passwords stay encrypted on this computer.'],
