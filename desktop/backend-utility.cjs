@@ -25,7 +25,10 @@ function changed(files = false) {
   if (different || files) version++;
   const next = { version, preferences, ...(different ? { profile } : {}), ...(files ? { names: client.fileNames() } : {}) };
   previous = { ...previous, ...next };
-  push('state', next);
+  // The renderer can ask to fill a form as soon as a save returns. Let
+  // the main process install this revision first. A disconnected window
+  // must not make an already committed file look like a failed upload.
+  return link.call('state', next).catch(() => {});
 }
 
 const browser = {

@@ -51,6 +51,31 @@ async function start(options = {}) {
   return { app, url, boot, call };
 }
 
+test('profile and attachment saves acknowledge the desktop index before returning to the form', async t => {
+  let response;
+  const acknowledged = [];
+  const notify = source => new Promise(resolve => {
+    const pending = response;
+    setImmediate(() => {
+      acknowledged.push(pending.writableEnded ? 'late' : source);
+      resolve();
+    });
+  });
+  const { app, call } = await start({ onFiles: () => notify('files'), onSettings: () => notify('profile') });
+  t.after(() => app.close());
+  app.server.prependListener('request', (_req, res) => { response = res; });
+  const settings = await call('/api/settings', { method: 'PATCH', body: { applicant: { firstName: 'Sample' } } });
+  assert.equal(settings.status, 200);
+  const resume = await call('/api/resumes', { method: 'POST',
+    body: { name: 'sample.txt', mime: 'text/plain', data: Buffer.from(DATA).toString('base64') } });
+  assert.equal(resume.status, 201);
+  const transcript = await call('/api/transcripts', { method: 'POST',
+    body: { name: 'sample.pdf', data: makePdf(DATA).toString('base64') } });
+  assert.equal(transcript.status, 201);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(acknowledged, ['profile', 'files', 'files']);
+});
+
 test('a resume keeps its file beside its text, and lists never carry the file', () => {
   const { repo } = memoryRepo();
   const file = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x10, 0x80, 0x0a]);

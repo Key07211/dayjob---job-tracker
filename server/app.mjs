@@ -424,7 +424,7 @@ export async function createApp(options = {}) {
       let settings = repo.updateSettings(settingsPatch(input));
       // The daily search's switch and time, and "check whether postings closed", are their schedules' now.
       if (input.schedule || input.tracking?.checkClosed !== undefined) { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); settings = repo.getSettings(); }
-      options.onSettings?.(settings);
+      await options.onSettings?.(settings);
       return publicSettings(settings);
     }
     // API keys: several per service, one of them in use. A key is sent back
@@ -1003,7 +1003,7 @@ export async function createApp(options = {}) {
       if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'Method not allowed.');
       requireToken(request);
       const result = await mutate(request, pathname, method, request.headers['x-dayjob-client'] === 'mcp' ? 'mcp' : 'user');
-      if (/^\/api\/(resumes|transcripts)(\/|$)/.test(pathname)) options.onFiles?.();
+      if (/^\/api\/(resumes|transcripts)(\/|$)/.test(pathname)) await options.onFiles?.();
       const [code, value] = Array.isArray(result) ? result : [200, result];
       return respond(response, code, value);
     } catch (error) {
