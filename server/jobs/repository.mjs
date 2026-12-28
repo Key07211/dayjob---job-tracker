@@ -4,7 +4,7 @@ import { closeCheck } from './close-check.mjs';
 import { dedupeKey, postingId } from './normalize.mjs';
 import { transaction } from './db.mjs';
 import { planMatches, revision } from './match-plan.mjs';
-import { pickResume, rankResumes, resumeTerms } from './keywords.mjs';
+import { ambiguousResume, pickResume, rankResumes, resumeTerms } from './keywords.mjs';
 import { splitCompanyId } from './scrapers/company-boards.mjs';
 import { DEFAULT_APPLICANT, migrateApplicant } from './applicant.mjs';
 import { costOf, KEY_SERVICE, METERED, PRICES_AS_OF } from './scoring/prices.mjs';
@@ -614,7 +614,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   // Which resume file goes with a job: the one asked for (resumeId); else, for a page of a posting Dayjob has, the
   // best match among the resumes whose file is kept; else the same for the page's own title and text; else the
   // newest. `better` names a resume that fits more but has no file to attach.
-  function pickResumeFile({ url = '', title = '', description = '', resumeId = null } = {}) {
+  function pickResumeFile({ url = '', title = '', description = '', resumeId = null, forUpload = false } = {}) {
     const all = listResumes();
     const brief = resume => resume && ({ id: resume.id, name: resume.name, mime: resume.mime, size: resume.size });
     if (resumeId) {
@@ -626,10 +626,21 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     if (!kept.length) return { resume: null, reason: all.length ? 'no-file' : 'no-resume' };
     const posting = url ? findPostingByUrl(url) : null;
     const job = posting ? { title: posting.title, description: posting.description } : { title, description };
-    if (!String(job.title || '').trim() && !String(job.description || '').trim()) return { resume: brief(kept[0]), reason: 'newest' };
-    const ranking = rankResumes(job, resumes()).map(entry => all.find(resume => resume.id === entry.id)).filter(Boolean);
+    // A ranking is fine as a suggestion. An attachment must have one
+    // unambiguous match and its own file, even when another file is newer.
+    if (forUpload && posting?.resumeId) {
+      const selected = all.find(row => row.id === posting.resumeId);
+      if (!selected?.hasFile) return { resume: null, reason: 'no-file', better: brief(selected) };
+    }
+    const ranked = rankResumes(job, resumes());
+    if (forUpload && !posting?.resumeManual && ambiguousResume(ranked)) {
+      return { resume: null, reason: 'ambiguous' };
+    }
+    if (!String(job.title || '').trim() && !String(job.description || '').trim() && !posting?.resumeId) return { resume: brief(kept[0]), reason: 'newest' };
+    const ranking = ranked.map(entry => all.find(resume => resume.id === entry.id)).filter(Boolean);
     // A posting keeps the match it was scored against.
     const best = (posting?.resumeId ? all.find(resume => resume.id === posting.resumeId) : null) ?? ranking[0] ?? kept[0];
+    if (forUpload && !best.hasFile) return { resume: null, reason: 'no-file', better: brief(best) };
     const pick = best.hasFile ? best : ranking.find(resume => resume.hasFile) ?? kept[0];
     return { resume: brief(pick), reason: posting ? 'posting' : 'page', ...(posting ? { posting: { id: posting.id, title: posting.title, company: posting.company } } : {}),
       ...(best.id !== pick.id ? { better: brief(best) } : {}) };

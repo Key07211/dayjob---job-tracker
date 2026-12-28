@@ -201,7 +201,11 @@ test('the assistant reads a page the short way, the whole of it when it asks, an
   assert.ok(!handed.includes('First name'), 'no field of the form is carried along');
 
   const described = app.assistant.tools.definitions().find(tool => tool.name === 'browser_read');
-  assert.deepEqual(Object.keys(described.input_schema.properties), ['query', 'maxChars', 'full']);
+  assert.deepEqual(Object.keys(described.input_schema.properties), ['formOnly', 'query', 'maxChars', 'full']);
+  await chat('call:browser_read {"formOnly":true}', first.id);
+  assert.equal(calls.at(-1).input.formOnly, true);
+  await chat('call:browser_read {"formOnly":true,"full":true}', first.id);
+  assert.equal(calls.at(-1).input.formOnly, undefined, 'an explicit full reading keeps the complete page');
   assert.match(described.description, /one per line/);
 });
 

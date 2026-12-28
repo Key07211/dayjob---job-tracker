@@ -446,11 +446,11 @@ Applying for you exists in the desktop app only (it needs the Dayjob browser). A
 
 ### Helper model
 
-Most of filling in a form is routine: your name from the application profile, a country from a long list, the button to the next page. Every step sends the whole conversation again, and doing that on Claude Opus 5.5 is costly. So by default the conversation's model directs and a cheaper helper model does the legwork:
+Each additional model turn may read the earlier conversation and page again. With the helper enabled, Dayjob first checks whether it can carry out the plan locally.
 
 1. The conversation's model reads the page as before and writes a **fill plan**: what each field gets (by its label and ref, an option exactly as the list writes it), which files go in, and the button to the form's next page (never one that sends).
-2. The plan goes to a cheaper helper model, in a short conversation of its own on the same engine. It has only the tools to read the page and a list's options, answer, type, choose, tick, scroll and attach the resume or a transcript; in code it cannot send or submit, follow a link, sign in, or touch the password vault, the memory or the application profile. It chooses an option only when it is the plan's answer as written (case, spaces, accents and punctuation aside); otherwise it leaves the field and reports the closest options. It has 25 rounds and 4 minutes; when it breaks off (an error, its rounds used up, nothing filled in), Claude Sonnet 5.6 tries once more (not when the helper is a Sonnet already), and then what is left goes back to the conversation's model.
-3. When the helper is done, Dayjob reads the form's values back itself and compares them with the plan, field by field, at no token cost: when all match it says one line ("all 14 match") and clicks on to the next page; otherwise it lists only what differs (planned and actual), required fields the plan left out, and attachments whose file name the page does not show. Typed text is compared loosely (case, spaces, phone and date shapes), choices exactly.
+2. For up to 40 fields with matching references and labels from the last reading and no attachments, Dayjob tries one local batch. It checks the page and each field again before writing and stops on intervening edits. Other plans use the helper model, which can inspect the page, answer fields and attach requested files. It cannot sign in, submit or access the vault.
+3. Dayjob reads the answers back and checks them against the plan. Long previews show their length, while the check uses the full planned answer. Dayjob can click a requested next step only after a complete match and with no new messages from you. The assistant sees a short summary of any differences.
 4. What differs, the questions for you, the cover letter, accounts and the decision to send stay with the conversation's model, as before.
 
 **Settings → AI → Models → Helper model**: **Off**, **Claude Haiku 5.5** (default), **Claude Sonnet 5.6** or **Claude Sonnet 5.5**. Off, everything is as before. Every request of the helper is a row of its own in a reply's steps, marked as the helper's with its model (see [Tokens for every step](#tokens-for-every-step)). The values typed into a form go neither into the feedback file nor into the bill.
@@ -742,6 +742,15 @@ When an application is sent in the Dayjob browser, whether you clicked Submit yo
 
 It goes by the words on the page, so some sites will not be recognized (no confirmation after sending, or an unusual one): click **Mark applied** there as before.
 
+### Embedded forms and verification
+
+- Supported Greenhouse and iCIMS applications can be read and operated inside a company page, including same-origin wrappers and open shadow roots. Hidden, detached or unidentified cross-site frames receive no profile data. Read again after navigation. Submission approvals still apply.
+- The assistant can get the updated form in the same call as autofill. If reading fails, it can read again without repeating the upload. A focused reading for an application keeps controls and notices while omitting unrelated text. Full readings are still available.
+- For supported contact fields the assistant can choose references and let Dayjob insert values from your application profile. A selection belongs to a single reading. It cannot include files, consents, eligibility answers or submission. The receipt reports discrepancies without repeating your details. Other tools and page readings can still include visible text.
+- Workday dates are read as separate components. An unmatched field of study is left for review. Dayjob uses one street line and leaves secondary address lines empty. It treats ADP's country selector separately from the phone number and recognizes a prefix-only placeholder. If a site marks an answer invalid, Dayjob leaves it for review and pauses automatic submission. Some city fields require choosing a suggestion.
+- An automatic upload uses the current resume choice. When multiple resumes have no clear winner, or the chosen file is missing, Dayjob stops for review. You can select a file explicitly. If the site clears the file and shows no new filename after processing it, Dayjob pauses automatic submission and asks you to check the attachment. A letter saved on a manually opened form stays with that page.
+- The existing permission to check email still applies. A changed document or verification field invalidates the earlier request. The browser keeps an unresponsive tab when opening another page, subject to the 50-tab limit.
+
 ### Application page records
 
 The Dayjob browser keeps the **structure** of the application pages it sees, on this computer, as test data for later: how many steps an application had (a page, or a new set of boxes on the same page), which elements each step had (text boxes, dropdowns, radio questions, checkboxes, file fields, upload buttons, drop zones, the way in, Next, Submit, human checks and the like), and for each element who did what to it and whether it worked. Four hands are kept apart: the assistant, Claude from outside, autofill, and your own clicks and typing.
@@ -814,6 +823,9 @@ By default the desktop app runs one separate backend. It owns the database conne
 - With a new, empty test directory, use `--smoke-test <absolute-path.json> --smoke-part backend` to check reconnection, expired tokens, approvals and fallback. This intentionally ends the test utility process.
 
 ## Tests
+
+Run `npm run test:forms` at the project root for offline form and sign-in checks. To replay saved structures locally, set `DAYJOB_FORM_FIXTURES` to the dedicated `form-records` folder and run `npx --no-install electron scripts/replay-forms.cjs`. Only per-platform counts are printed. No posting details, credentials or answers are included.
+
 
 ```bash
 npm test

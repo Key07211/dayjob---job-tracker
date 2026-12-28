@@ -523,3 +523,26 @@ test('the assistant lists the transcripts and has Dayjob attach one, without eve
   assert.equal(JSON.stringify(engines['claude-cli'].results).includes('grades'), false, 'what a transcript says never reaches the model');
   assert.equal(app.assistant.tools.get('list_transcripts').tier, 'read');
 });
+
+test('resume changes after opening an application are respected even if a matched file is missing',async t=>{
+  const browser=fakeBrowser({ upload: input => ({uploaded:{resume:'chosen.pdf',field:'Resume',resumeId:input.resumeId}}) });
+  const {app,chat,add}=await start({browser});
+  t.after(()=>app.close());
+  const job=add('selection');
+  const cv=(name,file)=>app.repo.addResume({name,mime:'application/pdf',size:8,text:'Sample SQL and financial reporting. '.repeat(13),file});
+  const first=cv('first.pdf',Buffer.from('%PDF-1.4'));
+  const second=cv('second.pdf',Buffer.from('%PDF-1.4'));
+  const tie=await chat(`call:open_application {"id":"${job.id}"}`);
+  const blocked=await chat('call:browser_upload_resume {}',tie.id);
+  assert.equal(blocked.reply.tools[0].ok,false);
+  assert.equal(browser.calls.some(call=>call.action==='upload'),false);
+  app.repo.setPostingResume(job.id,first.id);
+  const opened=await chat(`call:open_application {"id":"${job.id}"}`);
+  app.repo.setPostingResume(job.id,second.id);
+  await chat('call:browser_upload_resume {}',opened.id);
+  assert.equal(browser.calls.at(-1).input.resumeId,second.id);
+  const noFile=cv('text-only.pdf',null);
+  app.repo.setPostingResume(job.id,noFile.id);
+  await chat('call:browser_upload_resume {}',opened.id);
+  assert.equal(browser.calls.at(-1).input.resumeId,noFile.id,'let the browser report no-file instead of guessing a different file');
+});

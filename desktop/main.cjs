@@ -3302,15 +3302,15 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     browser.answer(browser.state().approval?.id, false);
     steps.codeAsks = codeAsked && (await askedCode) === 409;
     const oneBox = await browser.agent('codebox', {}, handedOver);
-    const wrongSize = await browser.agent('codefill', { code: '48291377' }, handedOver);
-    const oneFilled = await browser.agent('codefill', { code: '482913' }, handedOver);
+    const wrongSize = await browser.agent('codefill', { requestId: oneBox.requestId, code: '48291377' }, handedOver);
+    const oneFilled = await browser.agent('codefill', { requestId: oneBox.requestId, code: '482913' }, handedOver);
     steps.codeTyped = oneBox.status === 'field' && oneBox.boxes === 1 && oneBox.length === 6 && wrongSize.status === 'length' && oneFilled.status === 'filled'
       && await codeBoxes(`${codes}/verify`) === '482913' && !/482913/.test(JSON.stringify([oneFilled, browser.state()]))
       && (await browser.agent('codebox', {}, handedOver)).status === 'typed' && (await browser.agent('codefill', { code: '111111' }, handedOver)).status === 'typed';
     await browser.agent('open', { url: `${codes}/verify?kind=row` }, byAssistant);
     const rowBox = await browser.agent('codebox', {}, handedOver);
-    const rowShort = await browser.agent('codefill', { code: '4829' }, handedOver);
-    const rowFilled = await browser.agent('codefill', { code: '771204' }, handedOver);
+    const rowShort = await browser.agent('codefill', { requestId: rowBox.requestId, code: '4829' }, handedOver);
+    const rowFilled = await browser.agent('codefill', { requestId: rowBox.requestId, code: '771204' }, handedOver);
     steps.codeRow = rowBox.status === 'field' && rowBox.boxes === 6 && rowBox.length === 6 && rowShort.status === 'length' && rowFilled.status === 'filled' && rowFilled.boxes === 6
       && await codeBoxes(`${codes}/verify?kind=row`) === '771204';
     await browser.agent('open', { url: `${codes}/verify?kind=sms` }, byAssistant);
@@ -3329,7 +3329,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       await browser.agent('open', { url: rowAt('deep') }, byAssistant);
       await pageAt(rowAt('deep')).executeJavaScript("document.getElementById('send').click(); true");
       const found = await browser.agent('codebox', {}, handedOver);
-      const filled = await browser.agent('codefill', { code: '305918' }, handedOver);
+      const filled = await browser.agent('codefill', { requestId: found.requestId, code: '305918' }, handedOver);
       const held = (await rowValues('deep')).join('');
       return found.status === 'field' && found.boxes === 6 && found.length === 6 && filled.status === 'filled' && filled.boxes === 6 && held === '305918'
         || JSON.stringify({ found: found.status, boxes: found.boxes, filled: filled.status, held: held.length });
@@ -3337,7 +3337,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.codeRowKeys = await (async () => {
       await browser.agent('open', { url: rowAt('keys') }, byAssistant);
       const found = await browser.agent('codebox', {}, handedOver);
-      const filled = await browser.agent('codefill', { code: '640271' }, handedOver);
+      const filled = await browser.agent('codefill', { requestId: found.requestId, code: '640271' }, handedOver);
       const held = await rowValues('keys');
       return found.status === 'field' && found.boxes === 6 && filled.status === 'filled' && held.join('') === '640271' && held[0].length === 1
         || JSON.stringify({ found: found.status, boxes: found.boxes, filled: filled.status, lengths: held.map(value => value.length) });
@@ -3345,7 +3345,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.codeRowNotTaken = await (async () => {
       await browser.agent('open', { url: rowAt('drop') }, byAssistant);
       const found = await browser.agent('codebox', {}, handedOver);
-      const filled = await browser.agent('codefill', { code: '918274' }, handedOver);
+      const filled = await browser.agent('codefill', { requestId: found.requestId, code: '918274' }, handedOver);
       const held = await rowValues('drop');
       return found.status === 'field' && filled.status === 'not-taken' && held.every(value => value === '') && !/918274/.test(JSON.stringify([found, filled, browser.state()]))
         || JSON.stringify({ found: found.status, filled: filled.status, lengths: held.map(value => value.length) });
@@ -3373,7 +3373,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       for (const [kind, code] of [['inplace', '264809'], ['away', '519370']]) {
         await browser.agent('open', { url: rowAt(kind) }, byAssistant);
         const found = await browser.agent('codebox', {}, handedOver);
-        const filled = await browser.agent('codefill', { code }, handedOver);
+        const filled = await browser.agent('codefill', { requestId: found.requestId, code }, handedOver);
         seen[kind] = { found: found.status, filled: filled.status, said: new RegExp(code).test(JSON.stringify([found, filled, browser.state()])) };
       }
       const done = Boolean(pageAt(rowAt('done')));
@@ -3382,7 +3382,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // A page that writes the code in capitals holds it all the same: filled.
     steps.codeRowCapitals = await (async () => {
       await browser.agent('open', { url: rowAt('upper') }, byAssistant);
-      const filled = await browser.agent('codefill', { code: 'k7m2q9' }, handedOver);
+      const found = await browser.agent('codebox', {}, handedOver);
+      const filled = await browser.agent('codefill', { requestId: found.requestId, code: 'k7m2q9' }, handedOver);
       const held = (await rowValues('upper')).join('');
       return filled.status === 'filled' && held === 'K7M2Q9' || JSON.stringify({ filled: filled.status, held: held.length });
     })().catch(error => String(error.message || error));
@@ -3420,7 +3421,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const field = (await browser.agent('read', {}, byAssistant)).elements.find(item => /^Enter the code/.test(item.name || ''));
       const refused = await browser.agent('type', { ref: field?.ref, text: '1' }, byAssistant).then(() => 'typed', error => String(error.status));
       const found = await browser.agent('codebox', {}, handedOver);
-      const filled = await browser.agent('codefill', { code: '730942' }, handedOver);
+      const filled = await browser.agent('codefill', { requestId: found.requestId, code: '730942' }, handedOver);
       const held = await pageAt(rowAt('onemail')).executeJavaScript("document.querySelector('input[name=mailcode]').value");
       return refused === '409' && found.status === 'field' && found.boxes === 1 && filled.status === 'filled' && held === '730942'
         || JSON.stringify({ refused, found: found.status, filled: filled.status, held: held.length });
@@ -3443,14 +3444,14 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.codeHintByMail = await (async () => {
       await browser.agent('open', { url: rowAt('hintmail') }, byAssistant);
       const found = await browser.agent('codebox', {}, handedOver);
-      const filled = await browser.agent('codefill', { code: '582731' }, handedOver);
+      const filled = await browser.agent('codefill', { requestId: found.requestId, code: '582731' }, handedOver);
       const held = await pageAt(rowAt('hintmail')).executeJavaScript("document.querySelector('input[name=digits]').value");
       return found.status === 'field' && filled.status === 'filled' && held === '582731' || JSON.stringify({ found: found.status, filled: filled.status, held: held.length });
     })().catch(error => String(error.message || error));
     steps.codeHintNotFirst = await (async () => {
       await browser.agent('open', { url: rowAt('hintfirst') }, byAssistant);
       const found = await browser.agent('codebox', {}, handedOver);
-      const filled = await browser.agent('codefill', { code: '318406' }, handedOver);
+      const filled = await browser.agent('codefill', { requestId: found.requestId, code: '318406' }, handedOver);
       const held = await pageAt(rowAt('hintfirst')).executeJavaScript("[document.querySelector('input[name=linkedin]').value, document.querySelector('input[name=mailcode]').value]");
       return found.status === 'field' && filled.status === 'filled' && held[0] === '' && held[1] === '318406' || JSON.stringify({ found: found.status, filled: filled.status, lengths: held.map(value => value.length) });
     })().catch(error => String(error.message || error));

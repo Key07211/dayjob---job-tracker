@@ -3,6 +3,21 @@ import { currentLanguage } from '../i18n.jsx';
 // The local API, the scrapers and the MCP server speak English, since Claude
 // reads the same messages. The interface shows the ones a user meets in Chinese.
 const EXACT = {
+  'The list lost focus. Read the form again.': '下拉框已失去焦点，请重新读取表单。',
+  'This contact selection is invalid or stale. Read the form again.': '这份联系信息填写计划已失效，请重新读取表单。',
+  'Dayjob could not confirm the attachment. Ask the user to check the file before retrying or sending the form.': '尚未确认附件。请先在页面上核对文件，再决定是否重试或提交。',
+  'The form did not keep the cover letter. Check the current page.': '表单未保留求职信，请核对当前页面。',
+  'The form changed. Read it again before filling.': '表单已经变化，请重新读取后再填写。',
+  'The dropdown changed. Read the form again.': '下拉菜单已变化，请重新读取表单。',
+  'Use the field ref from a fresh reading of this embedded form.': '请重新读取嵌入表单，并使用最新的字段编号。',
+  'Enter one date component at a time without appending or pressing Enter.': '请分别填写日期的各部分，不要追加内容或按回车。',
+  'The date component did not accept that number. Read the form again.': '日期控件没有接受这个数字，请重新读取表单。',
+  'The user has written to you. Read their message before filling the form.': '你刚刚发了新消息，助手将先阅读消息再填表。',
+  'Several resumes could fit. Ask the user to choose a resume before attaching a file.': '有多份简历可能适用，请先选择要附的简历。',
+  'The form changed since the letter was saved. Check the job and give its postingId.': '保存求职信后表单已变更。请核对岗位并指定岗位编号。',
+  'That letter belongs to another application.': '这封求职信属于另一份申请。',
+  'The embedded application changed. Read the form again.': '嵌入的申请页已变化，请重新读取表单。',
+  'The embedded target moved or changed. Read the form again.': '嵌入表单中的控件已移动或变化，请重新读取。',
   // 技能需求 (the skills page's word list)
   'Skill name is required.': '请填写技能名称。',
   'Skill name must be 40 characters or fewer.': '技能名称最多 40 个字符。',

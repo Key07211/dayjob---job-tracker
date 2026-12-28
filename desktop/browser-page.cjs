@@ -7,13 +7,15 @@ const { PICK_SOURCE } = require('./page-pick.cjs');
 const { OVERLAYS_SOURCE } = require('./page-overlays.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const { CODE_SOURCE } = require('./page-code.cjs');
+const { DATE_SOURCE } = require('./page-date.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // pickOption: page-pick.cjs, which says which row of a list some words mean.
 // makeOverlays: page-overlays.cjs, which says what lies over a spot and how it is cleared.
 // makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
-function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
-  if (globalThis.dayjobPage) return globalThis.dayjobPage;
+function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dateSegment, prefix = 'e') {
+  if (globalThis.dayjobPage && globalThis.dayjobPrefix === prefix) return globalThis.dayjobPage;
+  globalThis.dayjobPrefix = prefix;
   const hidden = makeHidden();
   const overlays = makeOverlays();
   const refs = new Map();
@@ -37,8 +39,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
   const { upOf, drawnIn, within, around, byId, deepAll, deepText } = shade;
   const textOf = node => clean(node?.innerText || node?.textContent || '', 200) || deepText(node, 200);
 
-  // The document, its same-origin frames and open shadow roots; other sites'
-  // frames cannot be read from here, so their links are listed instead.
+  // This document, same-origin frames and open shadow roots. The desktop
+  // independently checks and merges supported cross-site job frames.
   function roots() {
     const found = [];
     const frames = [];
@@ -80,12 +82,44 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     return element.matches('[aria-haspopup]:not([aria-haspopup="false"])') ? 'button' : tag.toLowerCase();
   }
 
+  // Wrapped controls contribute their options or initial answer to innerText.
+  // Keep a stable question for the model and for exact read-back matching.
+  function labelText(label) {
+    if (!label.querySelector('select,textarea,[role="listbox"]')) return textOf(label);
+    const copy = label.cloneNode(true);
+    for (const choices of copy.querySelectorAll('select,textarea,[role="listbox"]')) choices.remove();
+    return clean(copy.textContent, 200);
+  }
+  // Some career portals identify a question by a generated cards[...] name.
+  // Its caption is beside the field, outside the label of each option.
+  function applicationLabel(element) {
+    if (!/^cards\[[^\]]+\]\[field\d+\]/.test(element.getAttribute('name') || '')) return null;
+    const row = element.closest('.application-question');
+    const caption = row?.querySelector('.application-label');
+    return caption && !hidden(caption) ? caption : null;
+  }
+  function describeChoices(element, item) {
+    if (!['checkbox', 'radio'].includes(element.type)) return;
+    const caption = applicationLabel(element);
+    if (!caption) return;
+    const label = labelText(caption).replace(/[\s*✱]+$/, '');
+    if (!label || (element.type === 'checkbox' && (!caption.classList.contains('multiple-select')
+      || !/\b(?:select|check|choose) all (?:that )?apply\b/i.test(label)))) return;
+    const choices = [...caption.closest('.application-question').querySelectorAll('input')]
+      .filter(input => input.type === element.type && input.form === element.form && input.name === element.name);
+    if (choices.length < 2) return;
+    const group = { id: refFor(choices[0]), label };
+    if (element.type === 'radio') item.radioGroup = group;
+    else item.multiple = group;
+  }
   function name(element) {
+    const section = dateSegment(element);
+    if (section) return section.label;
     const aria = element.getAttribute('aria-label');
     if (aria?.trim()) {
       // A dropdown that repeats its choice in what it says of itself ("State Select One", "Country Canada Required":
       // Workday's do) is named by its label, so that its name stays the same whatever is chosen.
-      const label = element.labels?.length && HAS_POPUP.test(element.getAttribute('aria-haspopup') || '') ? clean([...element.labels].map(textOf).filter(Boolean).join(' ')) : '';
+      const label = element.labels?.length && HAS_POPUP.test(element.getAttribute('aria-haspopup') || '') ? clean([...element.labels].map(labelText).filter(Boolean).join(' ')) : '';
       if (label && clean(aria).toLowerCase().startsWith(label.replace(/[\s*:]+$/, '').toLowerCase())) return label;
       return clean(aria);
     }
@@ -95,9 +129,11 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       if (joined) return clean(joined);
     }
     if (element.labels?.length) {
-      const joined = [...element.labels].map(textOf).filter(Boolean).join(' ');
+      const joined = [...element.labels].map(labelText).filter(Boolean).join(' ');
       if (joined) return clean(joined);
     }
+    const caption = applicationLabel(element);
+    if (caption && !choice(element)) return clean(labelText(caption));
     if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type)) return clean(element.value || element.alt || element.type);
     const own = ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) ? '' : textOf(element);
     if (own) return clean(own);
@@ -106,6 +142,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
 
   // Custom checkboxes hide the real input and draw its label instead.
   function clickable(element) {
+    const section = dateSegment(element);
+    if (section) return section.display;
     const rect = element.getBoundingClientRect();
     const hidden = rect.width < 2 || rect.height < 2 || element.ownerDocument.defaultView.getComputedStyle(element).opacity === '0';
     if (!hidden || !element.labels?.length) return element;
@@ -361,7 +399,15 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     return names.length >= 2 ? names : null;
   }
   function value(element) {
-    if (element.tagName === 'SELECT') return clean(element.selectedOptions[0]?.text || '', 200);
+    if (editable(element) && secret(element)) return element.value ? '(filled)' : undefined;
+    const section = dateSegment(element);
+    if (section) return section.read() || undefined;
+    if (element.tagName === 'SELECT') {
+      const option = element.selectedOptions[0];
+      if (element.selectedIndex === 0 && !option?.getAttribute('value') && applicationLabel(element)
+          && /^(?:select\b|click here\b|choose\b)/i.test(option?.text?.trim())) return undefined;
+      return clean(option?.text || '', 200);
+    }
     if (element.isContentEditable) return textOf(element);
     if (opensList(element)) {
       // What it shows as chosen: its own words, less its label when the label is drawn inside it ("Code +1").
@@ -374,10 +420,19 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     if (searchPrompt(element)) return chosen(element) || clean(element.value, 300) || undefined;
     if (suggests(element) && !element.value) return held(element) || undefined;
     if (!editable(element) || typeof element.value !== 'string' || !element.value) return undefined;
-    return secret(element) ? '(filled)' : clean(element.value, 300);
+    return clean(element.value, 300);
   }
 
+  // The model sees a short preview. Local verification needs the actual
+  // contents through the full plan limit (5,000), plus one for overflow.
+  function answerOf(element) {
+    if (!editable(element) || secret(element)) return '';
+    const section = dateSegment(element);
+    if (section) return section.read();
+    return String(element.isContentEditable ? element.innerText : element.value ?? '');
+  }
   // How a control stands: checked, open, pressed, chosen, and what it holds.
+  const invalidAnswer = element => element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false;
   function stateOf(element) {
     const state = {};
     if (choice(element)) state.checked = element.checked;
@@ -386,7 +441,12 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       if (element.hasAttribute(attribute)) state[key] = element.getAttribute(attribute) === 'true';
     }
     const current = value(element);
-    if (current) state.value = current;
+    if (current) {
+      state.value = current;
+      if (invalidAnswer(element)) state.invalid = true;
+      const length = answerOf(element).length;
+      if (length > (element.isContentEditable ? 200 : 300)) Object.assign(state, { valueLength: length, preview: true });
+    }
     return state;
   }
 
@@ -417,6 +477,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     if (item.role === 'radio' || item.role === 'checkbox') {
       const group = question(element);
       if (group && group !== item.name) item.group = group;
+      if (mark) describeChoices(element, item);
     }
     if (element.tagName === 'A' && element.href) item.href = element.href.slice(0, 300);
     if (element.tagName === 'INPUT' && item.role === 'textbox' && element.type !== 'text') item.type = element.type;
@@ -451,7 +512,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     let ref = ids.get(element);
     if (!ref) {
       next += 1;
-      ref = `e${next}`;
+      ref = prefix + next;
       ids.set(element, ref);
       refs.set(ref, new WeakRef(element));
       marks.set(ref, markOf(element));
@@ -594,6 +655,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
   function aim(element) {
     const info = { ref: refFor(element), role: role(element), name: name(element), disabled: disabled(element), risky: riskyAt(element, element), editable: typable(element) };
     if (picksFile(element)) info.picksFile = true;
+    const section = dateSegment(element);
+    if (section) info.segment = section.part;
     if (element.tagName === 'SELECT') info.select = true;
     else if (opensList(element)) info.opens = 'list';
     else if (suggests(element)) info.opens = 'suggestions';
@@ -848,7 +911,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       const joined = element.getAttribute('aria-labelledby').split(/\s+/).map(id => textOf(byId(element, id))).filter(Boolean).join(' ');
       if (joined) return 'aria-labelledby';
     }
-    if (element.labels?.length && [...element.labels].map(textOf).some(Boolean)) return 'label element';
+    if (element.labels?.length && [...element.labels].map(labelText).some(Boolean)) return 'label element';
     if (element.tagName === 'INPUT' && BUTTON_TYPES.includes(element.type)) return 'value';
     if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) && textOf(element)) return 'text';
     if (element.getAttribute('placeholder')) return 'placeholder';
@@ -1123,15 +1186,31 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     return bytes;
   }
 
+  // Internal, document-local identity. Never combine a newsletter and
+  // the application beside it just because both have contact fields.
+  const owners = new WeakMap();
+  let ownerIndex = 0;
+  function ownerOfField(input) {
+    const form = input.form || around(input, 'form,[role=form]') || input.ownerDocument;
+    if (!owners.has(form)) owners.set(form, prefix + '-form' + (++ownerIndex));
+    return owners.get(form);
+  }
+
   return (globalThis.dayjobPage = {
-    snapshot({ query = '', maxChars = 15000, maxElements = 250 } = {}) {
+    snapshot({ query = '', maxChars = 15000, maxElements = 250, formOnly = false } = {}) {
       const { found, frames } = roots();
       const wanted = clean(query, 200).toLowerCase();
       const elements = [];
       let count = 0;
       const alike = new Map();
+      const forms = new Map(), formOwners = {};
       for (const element of controls(found)) {
         const item = describe(element, refFor(element));
+        if (formOnly && !wanted && element.matches('input, textarea, select, [role=combobox], [role=textbox]')) {
+          formOwners[item.ref] = ownerOfField(element);
+          const form = element.form || around(element, 'form,[role=form]');
+          if (form) forms.set(form, (forms.get(form) || 0) + 1);
+        }
         const mark = marks.get(item.ref);
         alike.set(markKey(mark), alike.has(markKey(mark)) ? null : mark);
         if (wanted && ![item.name, item.href, item.value].some(text => text?.toLowerCase().includes(wanted))) continue;
@@ -1139,8 +1218,25 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
         if (elements.length < maxElements) elements.push(item);
       }
       for (const mark of alike.values()) if (mark) mark.only = true;
-      const text = pageText(found);
-      return { title: document.title, text: text.slice(0, maxChars), textTruncated: text.length > maxChars, elements, elementCount: count, otherSiteFrames: frames, jobPosting: jobPosting() };
+      // Only narrow a reading on explicit request. Keep all controls and
+      // external alerts, and fall back to the page for unstructured forms.
+      const scoped = [...forms.values()].some(n => n >= 3);
+      let text;
+      if (scoped) {
+        const messages = found.flatMap(root => [...root.querySelectorAll('[role="alert"], [aria-live="assertive"], [role="status"]')])
+          .filter(node => ![...forms.keys()].some(form => form.contains(node)) && shown(node));
+        text = pageText([...messages, ...forms.keys()]);
+        // Chromium can append every native option to innerText. The
+        // control already exposes its options and can still be searched.
+        // Remove only a whole consecutive list, never single matching lines.
+        for (const form of forms.keys()) for (const select of form.querySelectorAll('select')) {
+          if (select.options.length < 4) continue;
+          const list = [...select.options].map(item => item.text.trim()).filter(Boolean);
+          if (list.length >= 4) text = text.replace(list.join('\n'), '\n');
+        }
+      } else text = pageText(found);
+      return { title: document.title, text: text.slice(0, maxChars), textTruncated: text.length > maxChars, elements, elementCount: count, otherSiteFrames: frames,
+        ...(formOnly ? { formOwners } : {}), ...(scoped ? { formScoped: true } : {}), jobPosting: scoped ? null : jobPosting() };
     },
 
     // 申请页面记录: what a page is made of, read without giving or changing a ref (refFor) or what a ref stood for
@@ -2015,8 +2111,19 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       if (secret(element)) return { error: 'secret', name: name(element) };
       if (disabled(element) || element.readOnly) return { error: 'disabled' };
       element.scrollIntoView({ block: 'center', behavior: 'instant' });
-      element.focus();
       const doc = element.ownerDocument;
+      // A background child may update activeElement without dispatching
+      // focus events. Supply them only for that case, once, on this input.
+      const newlyFocused = prefix !== 'e' && focused() !== element;
+      let received = false;
+      const note = () => { received = true; };
+      if (newlyFocused) element.addEventListener('focusin', note, { once: true });
+      element.focus();
+      if (newlyFocused) element.removeEventListener('focusin', note);
+      if (newlyFocused && !received && focused() === element) {
+        element.dispatchEvent(new FocusEvent('focus', { composed: true }));
+        element.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      }
       if (element.isContentEditable) {
         const range = doc.createRange();
         range.selectNodeContents(element);
@@ -2026,20 +2133,48 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       } else if (append) {
         try { element.setSelectionRange(element.value.length, element.value.length); } catch { /* email and number fields */ }
       } else element.select();
-      return { name: name(element), focused: focused() === element };
+      return { name: name(element), focused: focused() === element, empty: !answerOf(element) };
     },
 
-    read({ ref }) {
+    date({ ref, text }) {
+      const element = find(ref);
+      const section = dateSegment(element);
+      if (!section || disabled(element) || hidden(element) || secret(element)) return { error: 'missing' };
+      const ok = section.write(text);
+      return { ok, value: section.read() };
+    },
+
+    read({ ref, guarded = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
-      return { ...stateOf(element), value: value(element) ?? '' };
+      const state = { ...stateOf(element), value: value(element) ?? '' };
+      if (guarded && role(element) === 'radio') {
+        // A different answer can be selected without changing this radio's
+        // checked flag. Never replace the user's choice with a planned one.
+        describeChoices(element, state);
+        if (element.type === 'radio' && element.name) {
+          state.otherChosen = [...element.getRootNode().querySelectorAll('input[type="radio"]:checked')]
+            .some(other => other !== element && other.name === element.name && other.form === element.form);
+        } else {
+          const group = around(element, '[role="radiogroup"]');
+          state.otherChosen = Boolean(group && [...group.querySelectorAll('[role="radio"][aria-checked="true"]')].some(other => other !== element));
+        }
+      }
+      return state;
     },
 
     // For fields that did not take typed text: set the value the way a user's
     // edit would, so page frameworks notice it.
-    fill({ ref, text, append = false }) {
+    fill({ ref, text, append = false, focused: mustFocus = false, keepEdits = false, expected }) {
       const element = find(ref);
-      if (!element) return { error: 'missing' };
+      if (!element || (mustFocus && focused() !== element)) return { error: 'missing' };
+      if (!editable(element)) return { error: 'not-editable', role: role(element) };
+      if (secret(element)) return { error: 'secret', name: name(element) };
+      if (disabled(element) || element.readOnly) return { error: 'disabled' };
+      if (keepEdits && (answerOf(element) || !shown(element) || (expected && (expected.name !== name(element)
+          || expected.role !== role(element) || (expected.owner && expected.owner !== ownerOfField(element)))))) {
+        return { error: 'The form changed. Read it again before filling.' };
+      }
       const next = append ? `${element.isContentEditable ? element.innerText : element.value}${text}` : text;
       if (element.isContentEditable) element.textContent = next;
       else element.value = next;
@@ -2053,7 +2188,10 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     choose({ ref, option, exact = false }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
-      if (element.tagName !== 'SELECT') return { error: 'not-select', role: role(element) };
+      const subject = /\bfield of study\b|^major(?:\s*\*|\s*\(.*\))?$|^academic discipline$|^专业/i.test(name(element))
+        || /field.?of.?study/i.test(element.id + ' ' + element.getAttribute('data-uxi-multiselect-id'));
+      if (element.tagName !== 'SELECT') return { error: 'not-select', role: role(element), subject };
+      if (subject) exact = true;
       if (disabled(element)) return { error: 'disabled' };
       const wanted = clean(option, 200).toLowerCase();
       const options = [...element.options];
@@ -2076,6 +2214,24 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
       return { name: name(element) };
     },
 
+    // A search result may appear a long time after typing. A real Enter
+    // sent to the current focus could now be delivered to a Submit button.
+    // Dispatch only to the original, still-focused picker in one task.
+    listEnter({ ref }) {
+      const field = find(ref);
+      if (!field || field !== focused() || !shown(field) || !typable(field) || disabled(field) || secret(field)
+          || !(searchPrompt(field) || suggests(field))) return false;
+      const options = { key: 'Enter', code: 'Enter', which: 13, keyCode: 13, bubbles: true, composed: true, cancelable: true };
+      const block = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+      const view = field.ownerDocument.defaultView;
+      view.addEventListener('submit', block, true);
+      try {
+        field.dispatchEvent(new KeyboardEvent('keydown', options));
+        if (field.isConnected && field === focused()) field.dispatchEvent(new KeyboardEvent('keyup', options));
+        return true;
+      } finally { view.removeEventListener('submit', block, true); }
+    },
+
     // Whether a key press on the focused element could submit something.
     keyRisk({ key }) {
       const element = focused();
@@ -2089,6 +2245,22 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
     // 上传按钮: the places of the page a file is given to without a file field (see uploadButton and dropZones).
     // Each has the button to press (ref, name) and the box to drop on (zone), whichever there is, and the words of
     // its part of the form (about), which say what the file is.
+    framePath({ ref }) {
+      const node = find(ref);
+      if (!node || !shown(node)) return null;
+      let frame = node.ownerDocument.defaultView;
+      const indices = [];
+      while (frame !== window) {
+        const parent = frame.parent;
+        if (parent === frame || !frame.frameElement || indices.length >= 8) return null;
+        let index = 0;
+        while (index < parent.frames.length && parent.frames[index] !== frame) index++;
+        if (index >= parent.frames.length) return null;
+        indices.unshift(index);
+        frame = parent;
+      }
+      return indices;
+    },
     uploaders() {
       const { found } = roots();
       const buttons = controls(found).filter(uploadButton).slice(0, 12);
@@ -2221,11 +2393,14 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
           item.checked = choice(element) ? element.checked : element.getAttribute('aria-checked') === 'true';
           const group = question(element);
           if (group && group !== item.label) item.group = group;
+          describeChoices(element, item);
         } else if (kind === 'secret') item.filled = Boolean(element.value);
         else if (kind === 'file') item.files = [...(element.files || [])].map(file => clean(file.name, 120));
         else {
-          const now = value(element);
-          if (now) item.value = now;
+          const now = kind === 'text' ? answerOf(element) : value(element);
+          if (now) item.value = now.slice(0, 5001);
+          if (now && invalidAnswer(element)) item.invalid = true;
+          if (now?.length > 5000) item.overflow = true;
         }
         if (element.required || element.getAttribute('aria-required') === 'true') item.required = true;
         fields.push(item);
@@ -2364,4 +2539,6 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode) {
   });
 }
 
-exports.PAGE_SOURCE = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE})`;
+const source = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE}, ${DATE_SOURCE}`;
+exports.PAGE_SOURCE = source + ')';
+exports.pageInFrame = prefix => source + ', ' + JSON.stringify(prefix) + ')';

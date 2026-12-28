@@ -4,11 +4,12 @@
 // is sent only the values for its own matched fields.
 
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
+const { DATE_SOURCE } = require('./page-date.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 
-// Runs in the page: in an isolated world for the top frame (which also reaches
-// same-site frames and open shadow roots), and in other sites' frames directly,
-// under a name chosen for each run so the page cannot stand in for it.
+// Runs in the top document or a supported application frame's isolated
+// world. Same-origin frames and open shadow roots are reached from there.
+// Each run has its own short-lived registry of fields.
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
 // A control that leads out to the employer's own site, or to what was sent before, is never a send, whatever its
@@ -16,11 +17,12 @@ const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const WAY_OUT = /\bapply\s+(externally|(on|at|via|through)\s+(the\s+)?(company|employer|external)(['’]?s)?(\s+(career\s+|careers\s+)?(site|website|page|portal))?)\b|\bexternal\s+application\b|\bview\s+(the\s+|your\s+|my\s+)?application\b|\bcontinue\s+to\b|外部申请|前往申请|跳转申请/i;
 const isWayOut = text => WAY_OUT.test(String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
 
-function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
+function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
   if (globalThis[name]) return globalThis[name];
   const hidden = makeHidden();
   let registry = [];
   let uploads = [];
+  let receipt = null;
   const clean = (value, max = 200) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   // 组件 (page-shadow.cjs): the ways through open shadow roots. shade.seen(): the page has one (see roots).
   const shade = makeShadow();
@@ -162,16 +164,35 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
         }
         const index = registry.push([element]) - 1;
         const item = { index, kind: type === 'select' ? 'select' : type === 'checkbox' ? 'checkbox' : type === 'file' ? 'file' : type === 'text' && combo(element) ? 'combo' : 'text', type, ...describe(element) };
-        if (type === 'select') {
+        const segment = dateSegment(element);
+        if (segment) {
+          item.label = segment.label;
+          item.segment = segment.part;
+          item.filled = Boolean(segment.read());
+        } else if (type === 'select') {
           item.options = [...element.options].map(option => clean(option.text, 120));
           item.filled = element.selectedIndex >= 0 && !placeholderOption(element.options[element.selectedIndex]);
+          if (item.filled && /phone.?country|phone (number )?country|mobile country/i.test(item.name + ' ' + item.label)) item.selected = element.selectedIndex;
         } else if (type === 'checkbox') item.filled = element.checked;
         else if (type === 'file') {
           item.filled = element.files?.length > 0;
           // Named as files() names it: by the line over its box when its own name says nothing.
           const over = clean(uploadLabel(element)).replace(/\s*\*$/, '');
           if (over) item.label = over;
-        } else item.filled = Boolean(clean(element.value));
+        } else {
+          item.filled = Boolean(clean(element.value));
+          // ADP displays just the dialing prefix before the first digit is
+          // entered. Keep masks and local-number controls separate.
+          if (type === 'tel' && /^\+[1-9]\d{0,2}$/.test(element.value.trim()) &&
+              element.value === element.defaultValue && element.closest('.PhoneInput')?.querySelector('select[name="phoneCountry"]')) {
+            item.dialPrefix = element.value.trim();
+            item.filled = false;
+          }
+        }
+        // A visible value can still be a rejected autocomplete query. Keep
+        // it marked filled to preserve the user's input on the next pass.
+        if (item.filled && ['text', 'combo', 'select'].includes(item.kind)
+            && (element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false)) item.invalid = true;
         fields.push(item);
       }
     }
@@ -183,7 +204,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
     });
   }
 
-  // Hands fields over to the page reader (browser-page.cjs), which runs beside this script in the top frame's
+  // Hands fields over to the page reader (browser-page.cjs), which runs beside this script in the frame's
   // isolated world: it gives each a ref, so that Dayjob's mouse can work a dropdown the way it does for Claude.
   function hand(indexes) {
     globalThis.dayjobHanded = indexes.map(index => registry[index]?.[0] || null);
@@ -194,11 +215,18 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
   const glow = element => { try { element.animate([{ boxShadow: '0 0 0 3px rgba(18, 130, 94, 0.55)' }, { boxShadow: '0 0 0 3px rgba(18, 130, 94, 0)' }], { duration: 1800 }); } catch { /* cosmetic */ } };
   function fill(items) {
     let filled = 0;
+    const refused = [];
     for (const item of items) {
       const group = registry[item.index];
       const element = group?.[0];
-      if (!element?.isConnected) continue;
+      if (!element?.isConnected) { refused.push(item.index); continue; }
       if (typeof item.value === 'string') {
+        const segment = dateSegment(element);
+        if (segment) {
+          if (segment.write(item.value)) filled += 1;
+          else refused.push(item.index);
+          continue;
+        }
         element.focus({ preventScroll: true });
         const set = setter(element);
         if (set) set.call(element, item.value); else element.value = item.value;
@@ -225,7 +253,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
       }
     }
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur?.();
-    return { filled };
+    return { filled, refused };
   }
 
   // The button that sends the form most of the fields belong to.
@@ -550,6 +578,9 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
         size += bytes.length;
         transfer.items.add(new File([bytes], item.name, { type: item.mime, lastModified: Date.now() }));
       }
+      const doc = element.ownerDocument;
+      const before = fileText(doc);
+      receipt = { element, doc, expected: [...transfer.files].map(({ name, size }) => ({ name, size, prior: before.includes(name.normalize('NFC')) })) };
       element.files = transfer.files;
       const attached = element.files?.length === 1 + more.length && [...element.files].reduce((sum, file) => sum + file.size, 0) === size;
       element.dispatchEvent(new Event('input', { bubbles: true }));
@@ -559,7 +590,29 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT) {
     } catch (error) { return { error: String(error?.message || error).slice(0, 200) }; }
   }
 
-  return (globalThis[name] = { scan, hand, fill, submit, confirmation, watch, files, attach });
+  // Check after the site's change handlers and network activity settle. A widget
+  // may replace the picker with a receipt, or clear it after a rejected upload.
+  // Previously displayed filenames and files in other fields are not receipts.
+  const fileText = doc => (doc.body?.innerText || '').normalize('NFC');
+  function fileKept({ index }) {
+    if (!receipt || receipt.element !== uploads[index]) return false;
+    const { element, doc, expected } = receipt;
+    receipt = null;
+    if (!doc.defaultView || doc.defaultView.document !== doc) return false;
+    if (element.isConnected) {
+      if (element.getAttribute('aria-invalid') === 'true' || element.validity?.customError) return false;
+      const files = element.files;
+      if (files?.length) return files.length === expected.length && expected.every(({ name, size }, i) =>
+        files[i].name === name && files[i].size === size);
+    }
+    const after = fileText(doc);
+    return expected.every(({ name, prior }) => !prior && after.includes(name.normalize('NFC')));
+  }
+  function textKept({ index, text }) {
+    const box = registry[index]?.[0];
+    return box?.isConnected && box.tagName === 'TEXTAREA' && box.value === text.replace(/\r\n?/g, '\n');
+  }
+  return (globalThis[name] = { scan, hand, fill, submit, confirmation, watch, files, attach, fileKept, textKept });
 }
 
 // ---------- matching, outside the page ----------
@@ -682,6 +735,7 @@ function phonePart(field) {
     if (!text || !PHONE_WORDS.test(text)) continue;
     if (/\bext(ension)?\b|分机/.test(text)) return 'extension';
     if (/\b(country|area|dial(ing)?|calling) (phone )?code\b|\bphone code\b|\bprefix\b|区号|国家代码/.test(text)) return 'code';
+    if (field.kind === 'select' && /\b(?:phone|mobile|telephone) (?:number )?country\b/.test(text)) return 'country';
     if (/\b(phone|device|number) type\b|\btype of (phone|number)\b|电话类型|号码类型/.test(text)) return 'type';
     return null;
   }
@@ -713,8 +767,25 @@ function keyFor(field) {
   const label = words(field.label);
   const attributes = words(`${field.name} ${field.id} ${field.placeholder}`);
   if (SKIP.test(label) || (!label && SKIP.test(attributes))) return null;
-  if (phonePart(field)) return null;
+  // These need a separate answer. A name is not its pronunciation and
+  // a second website or alternate legal name cannot be inferred.
+  if (/\bpronounc|\bpronunciation\b|\bphonetic\b|姓名读音|拼音/.test(label)
+      || /\bname\b.*\bif (?:it is )?different\b|^other (?:website|portfolio)\b/.test(label)) return null;
+  // Ask the eligibility rules first, even when the question also says
+  // "in the country" or "at this location".
+  if (/\b(?:country|location)\b/.test(label)) {
+    const eligibility = RULES.find(([key, pattern]) => YES_NO_KEYS.includes(key) && pattern.test(label));
+    if (eligibility) return eligibility[0];
+  }
+  // The profile has only a street line, never a unit, a second address or
+  // an employer's address. Some sites mark *both* lines street-address.
+  const addressHint = label + ' ' + attributes;
+  if (/^address-line[23]$/.test(autocomplete) || /\b(?:street |address ?(?:line ?)?|line )[23]\b|\b(?:second|third|additional) (?:street |address)|\b(?:apt|apartment|suite|unit)\b|\baddress (?:lookup|finder|search)\b|地址(行)?[二三23]|公寓号/.test(addressHint)) return null;
+  if (/\b(?:address|street)\b/.test(addressHint) && /\b(?:billing|shipping|previous|former|employer|emergency)\b/.test(addressHint + ' ' + words(field.section))) return null;
+  const phone = phonePart(field);
+  if (phone) return phone === 'country' ? 'country' : null;
   const part = partOf(field);
+  if (field.segment && (!part || field.segment === 'day')) return null;
   if (field.kind === 'checkbox') {
     return part === 'experience' && /current|presently|still (work|employed)|work here|至今|在职/.test(`${label} ${attributes}`) ? 'workCurrent' : null;
   }
@@ -793,6 +864,9 @@ function optionFor(key, answer, options) {
   if (key.startsWith('eeo')) return answer === 'decline' ? pick(option => DECLINE.test(option)) : -1;
   const value = norm(answer);
   if (!value) return -1;
+  // A discipline is not a parent category or a related programme.
+  // "Industrial Engineering Technology" is not "Industrial Engineering".
+  if (key === 'major') return pick(option => option === value);
   if (key === 'country') {
     const names = COUNTRY_NAMES.find(group => group.includes(value)) || [value];
     const exact = pick(option => names.includes(option));
@@ -843,6 +917,7 @@ function optionFor(key, answer, options) {
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 // Which part of a date a field asks for, from its label and placeholder.
 function datePart(field) {
+  if (field.segment) return field.segment;
   const hint = words(`${field.label} ${field.placeholder}`);
   const month = /\bmonth\b|^mm$|月份?$/.test(hint) || words(field.placeholder) === 'mm';
   const year = /\byear\b|^yyyy$|年份?$/.test(hint) || words(field.placeholder) === 'yyyy';
@@ -901,7 +976,7 @@ const searchFor = pick => (pick.place ? pick.place.city : pick.answer);
 function rowFor(pick, options) {
   if (pick.place) return placeRow(options, pick.place);
   const index = optionFor(pick.key, pick.answer, options);
-  if (index >= 0 || !SEARCH_KEYS.includes(pick.key)) return index;
+  if (index >= 0 || pick.key === 'major' || !SEARCH_KEYS.includes(pick.key)) return index;
   // A school or a subject is listed in the list's own way ("University of California - Berkeley"): the row
   // that holds every word of the answer.
   const said = norm(pick.answer).split(' ').filter(Boolean);
@@ -972,13 +1047,24 @@ function planFill(fields, profile) {
   const fills = [];
   const picks = [];
   // A form with a field for the country code takes the number without it.
-  const codeApart = fields.some(field => phonePart(field) === 'code');
+  const codes = new Set(), dialing = new Map(), prefixes = new Map();
+  for (const field of fields) {
+    const part = phonePart(field);
+    if (field.selectedDial) prefixes.set(field.frame + ':' + (field.index + 1), field.selectedDial);
+    if (part === 'code') codes.add(field.frame);
+    if (part === 'country') dialing.set(field.frame, field);
+  }
   const used = [];
   const seen = new Map();
+  let streetTaken = false;
   for (const field of fields) {
     if (field.kind === 'file') continue;
     const key = keyFor(field);
     if (!key) continue;
+    if (key === 'address') {
+      if (streetTaken) continue;
+      streetTaken = true;
+    }
     let n = 0;
     if (ENTRY_KEYS[key]) {
       const part = partOf(field);
@@ -993,7 +1079,35 @@ function planFill(fields, profile) {
     if (field.filled) continue;
     let answer = String(answerFor(key, profile, n) || '').trim();
     if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field);
-    if (answer && key === 'phone' && codeApart) answer = nationalNumber(answer);
+    // ADP separates the country menu from the national number. Neither
+    // guess an unknown international prefix nor overwrite a different country.
+    const menu = dialing.get(field.frame);
+    if (menu && (field === menu || key === 'phone')) {
+      const phone = String(profile.phone || '').trim();
+      const international = phone.startsWith('+');
+      const country = international ? phoneCountry(phone, profile.country) : profile.country;
+      const where = country ? optionFor('country', country, menu.options) : -1;
+      if (!phone || where < 0 || (menu.filled && menu.selected !== where)) continue;
+      if (field === menu) answer = country;
+      else {
+        if (!/^[+\d\s().-]+$/.test(phone)) continue;
+        const digits = phone.replace(/\D/g, '');
+        const code = international && PHONE_CODES.find(([part]) => digits.startsWith(part));
+        answer = code ? digits.slice(code[0].length) : digits;
+        if (answer.length < 6 || answer.length > 15) continue;
+        if (field.dialPrefix) {
+          if (code && field.dialPrefix !== '+' + code[0]) continue;
+          answer = field.dialPrefix + answer;
+          if (answer.length > 16) continue;
+        }
+      }
+    } else if (answer && key === 'phone') {
+      const prefix = prefixes.get(field.frame + ':' + field.index);
+      if (prefix) {
+        if (!answer.startsWith('+') || !answer.startsWith(prefix)) continue;
+        answer = answer.slice(prefix.length).trim();
+      } else if (codes.has(field.frame)) answer = nationalNumber(answer);
+    }
     // The country asked in the phone's own part of the form is the number's.
     if (key === 'country' && PHONE_WORDS.test(words(field.section))) answer = phoneCountry(profile.phone, profile.country) || answer;
     if (!answer) continue;
@@ -1005,7 +1119,7 @@ function planFill(fields, profile) {
       if (option < 0) continue;
       fills.push({ frame: field.frame, index: field.index, option });
     } else if (field.kind === 'combo' && PICK_KEYS.includes(key)) {
-      // Chosen with the mouse, where Dayjob can reach the box (ref: the top frame's). Not counted as filled here.
+      // Chosen with the mouse, where the page reader has given the box a ref. Not counted as filled here.
       // text: what goes into the box as words when its list has no row for the answer and the answer can stand
       // as text (a place, a school): some boxes that suggest keep what is typed (see pickFor in browser.cjs).
       if (!field.ref) continue;
@@ -1176,7 +1290,7 @@ function acceptsFile(accept, { name = '', mime = '' }) {
 
 // The code that runs one step in a frame.
 function autofillScript(name, method, args) {
-  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
+  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
 module.exports = { autofillScript, isWayOut, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };

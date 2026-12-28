@@ -154,7 +154,7 @@ function installCode() {
     const labels = [...(input.labels || [])].map(label => label.innerText || label.textContent || '').join(' ');
     return {
       said: clean(`${input.getAttribute('aria-label') || ''} ${labelled} ${labels} ${input.title || ''} ${input.placeholder || ''}`),
-      keys: clean(`${input.name || ''} ${input.id || ''}`, 200),
+      keys: clean(`${input.name || ''} ${input.id || ''}`, 200).replace(/\b(verification|confirmation|authentication|activation|oneTime)[_-]?Code\b/gi, '$1 code'),
       maxLength: input.maxLength, left: rect.left, top: rect.top, width: rect.width, height: rect.height,
       chars: Math.max(0, inner) / (font * 0.55),
       code: /one-time-code/.test(input.autocomplete || ''), email: input.type === 'email',

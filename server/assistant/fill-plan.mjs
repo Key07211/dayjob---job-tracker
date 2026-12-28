@@ -226,18 +226,47 @@ export function compare(plan, values, { uploads = {} } = {}) {
     const actual = field.value ?? '';
     const planned = item.value ?? '';
     const fits = field.kind === 'choice' ? (planned ? sameChoice(planned, actual) : !actual) : planned ? sameText(planned, actual) : !String(actual).trim();
-    if (fits) matched += 1;
+    if (field.invalid) differ.push({ ...at, planned, actual: actual || null, why: 'the site marked the answer invalid' });
+    else if (fits && !field.overflow) matched += 1;
     else differ.push({ ...at, planned, actual: actual || null, why: !String(actual).trim() ? 'empty' : field.kind === 'choice' ? 'another option is chosen' : 'holds something else' });
   }
   // A required field the plan says nothing of, still empty.
   const covered = new Set([...used]);
   const radioGroups = new Map();
+  const selected = new Set();
   for (const field of fields) {
+    if (field.radioGroup && field.checked) selected.add(field.radioGroup.id);
     if (field.kind === 'radio' && field.group) radioGroups.set(field.group, [...(radioGroups.get(field.group) || []), field]);
   }
   const requiredEmpty = [];
+  const pendingGroups = new Set();
   for (const field of fields) {
-    if (!field.required || covered.has(field.ref) || field.kind === 'file') continue;
+    if (covered.has(field.ref) || field.kind === 'file') continue;
+    if (field.invalid) {
+      requiredEmpty.push({ label: field.label || field.ref, ref: field.ref, invalid: true });
+      continue;
+    }
+    if (!field.required) continue;
+    // A required radio applies to its named group, even if several
+    // questions have the same wording or all their choices are Yes/No.
+    if (field.kind === 'radio' && field.radioGroup) {
+      const { id, label } = field.radioGroup;
+      if (!selected.has(id) && !pendingGroups.has(id)) {
+        pendingGroups.add(id);
+        requiredEmpty.push({ ref: field.ref, label });
+      }
+      continue;
+    }
+    // Keep the page's live required flags. Report one outstanding
+    // multi-select question once, never merge separate consent boxes.
+    if (field.kind === 'check' && field.multiple) {
+      const { id, label } = field.multiple;
+      if (!field.checked && !pendingGroups.has(id)) {
+        pendingGroups.add(id);
+        requiredEmpty.push({ ref: field.ref, label });
+      }
+      continue;
+    }
     if (field.kind === 'radio' && field.group) {
       const all = radioGroups.get(field.group) || [];
       if (all.some(one => covered.has(one.ref) || one.checked)) continue;
@@ -266,8 +295,12 @@ export function compare(plan, values, { uploads = {} } = {}) {
 export function checkResult(outcome) {
   const clean = !outcome.differ.length && !outcome.requiredEmpty.length && !outcome.uploads.length;
   if (clean) return { check: outcome.total === 1 ? 'the 1 planned item matches' : `all ${outcome.total} match` };
+  // The plan and the page stay local. A mismatch should not make the
+  // assistant pay for (or rewrite) a pair of multi-paragraph essays.
+  const preview = text => typeof text !== 'string' || text.length <= 280 ? text
+    : `${text.slice(0, 160)}… [${text.length} characters] …${text.slice(-70)}`;
   return { check: `${outcome.matched} of ${outcome.total} match`,
-    ...(outcome.differ.length ? { differ: outcome.differ.map(item => ({ label: item.label, ...(item.ref ? { ref: item.ref } : {}), planned: item.planned, actual: item.actual, why: item.why })) } : {}),
+    ...(outcome.differ.length ? { differ: outcome.differ.map(item => ({ label: item.label, ...(item.ref ? { ref: item.ref } : {}), planned: preview(item.planned), actual: preview(item.actual), why: item.why })) } : {}),
     ...(outcome.requiredEmpty.length ? { requiredEmpty: outcome.requiredEmpty } : {}),
     ...(outcome.uploads.length ? { uploads: outcome.uploads } : {}) };
 }

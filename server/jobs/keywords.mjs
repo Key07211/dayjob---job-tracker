@@ -84,6 +84,12 @@ export function rankResumes(posting, resumes) {
     .sort((a, b) => b.overlap - a.overlap || String(b.uploadedAt).localeCompare(String(a.uploadedAt)));
 }
 
+// A ranking can suggest a default without authorizing an upload. With
+// multiple files require a positive, unique leader or an explicit choice.
+export function ambiguousResume(ranking) {
+  return Boolean(ranking?.length > 1 && (!ranking[0].overlap || ranking[0].overlap === ranking[1].overlap));
+}
+
 // The resume a posting goes with: the one that shares most of its keywords, unless the user chose one by hand
 // (resume_manual), which stays for as long as that resume is there.
 export function pickResume(row, index) {

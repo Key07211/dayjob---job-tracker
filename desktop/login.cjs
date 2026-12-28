@@ -87,6 +87,18 @@ function installLogin(makeHidden, makeShadow, makeCode) {
   }
   const disabled = element => element.disabled || element.getAttribute('aria-disabled') === 'true';
   const label = element => clean(element.innerText || element.value || element.getAttribute('aria-label') || element.title || deepText(element, 80), 80);
+  // On the public TikTok careers sign-in page, one button sits outside
+  // the form. Never borrow a button from a different form or from a reset.
+  function adjacentSignIn(box) {
+    const form = box.form;
+    if (!form || box.type !== 'password' || !['https://lifeattiktok.com', 'https://www.lifeattiktok.com'].includes(location.origin)
+        || !/^\/login\/?$/i.test(location.pathname) || !SIGNS_IN.test(document.title)) return null;
+    const part = form.parentElement;
+    if (!part || part.querySelectorAll('form').length !== 1 || form.querySelectorAll('input[type="password"]').length !== 1) return null;
+    const matches = [...part.querySelectorAll('button')].filter(b => !b.form && !hidden(b) && b.getBoundingClientRect().width > 0
+      && /^(?:sign in|log in|登录|登入)$/i.test(label(b)));
+    return matches.length === 1 ? matches[0] : null;
+  }
   // The button that sends the form a box is in: the form's own submit button, or one named like signing in.
   function sender(box) {
     const scope = scopeOf(box, box.getRootNode());
@@ -94,7 +106,7 @@ function installLogin(makeHidden, makeShadow, makeCode) {
       .filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button) && !ELSEWHERE.test(label(button)));
     const submits = button => box.form && button.form === box.form && (button.tagName === 'INPUT' || (button.type || 'submit') === 'submit');
     return buttons.find(button => submits(button) && SENDS.test(label(button))) || buttons.find(button => SENDS.test(label(button)))
-      || (buttons.filter(submits).length === 1 ? buttons.find(submits) : null);
+      || (buttons.filter(submits).length === 1 ? buttons.find(submits) : adjacentSignIn(box));
   }
   // Sends a box's form: its button, or the form itself, or Enter in the box (pressed by Dayjob as real input).
   function send(box) {
@@ -109,7 +121,7 @@ function installLogin(makeHidden, makeShadow, makeCode) {
   function ownButtons(password, scope) {
     const buttons = deepAll(scope, 'button, input[type="submit"], [role="button"]').filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button));
     const own = buttons.filter(button => !password.form || button.form === password.form).filter(button => button.tagName === 'INPUT' || (button.type || 'submit') === 'submit');
-    return (own.length ? own : buttons).map(label).join(' | ');
+    return (own.length ? own : buttons).map(label).join(' | ') || (adjacentSignIn(password)?.innerText || '').trim();
   }
   const headed = scope => clean([...scope.querySelectorAll('h1, h2, h3, legend')].map(item => item.innerText).join(' ') || document.querySelector('h1')?.innerText || '', 300);
   // Whether a form sets a new password for an account that is there (a reset): its heading, its button or the
@@ -118,6 +130,21 @@ function installLogin(makeHidden, makeShadow, makeCode) {
     const says = ownButtons(password, scope);
     if (SIGNS_IN.test(says) || SIGNS_UP.test(says)) return false;
     return RENEWS.test(`${says} ${headed(scope)} ${document.title} ${location.pathname.replace(/[-_/]+/g, ' ')}`);
+  }
+  // Some recruitment portals deliberately disable browser autofill with
+  // new-password on their sign-in page. Require all the independent signals
+  // of an existing-account form before overriding that hint.
+  function explicitSignIn(password, scope, user) {
+    const path = location.pathname.replace(/[-_]+/g, ' ');
+    if (!['https://lifeattiktok.com', 'https://www.lifeattiktok.com'].includes(location.origin)) return false;
+    if (!user || !SIGNS_IN.test(path) || SIGNS_UP.test(path) || RECOVERS.test(path)) return false;
+    const action = ownButtons(password, scope);
+    const before = scope.previousElementSibling;
+    const heading = headed(scope) || (before?.matches('h1,h2,h3') ? label(before) : '');
+    return SIGNS_IN.test(action) && !SIGNS_UP.test(action) && !RENEWS.test(action)
+      && !SIGNS_UP.test(heading) && !RENEWS.test(heading)
+      && (SIGNS_IN.test(heading) || SIGNS_IN.test(document.title))
+      && (user.type === 'email' || USERISH.test(describe(user)));
   }
   // The login or sign-up form on the page, if there is one.
   function form() {
@@ -129,8 +156,10 @@ function installLogin(makeHidden, makeShadow, makeCode) {
         if (boxes.length > 2) continue;
         // A form that sets a new password is not a login form, even with one plain box: a saved sign-in is never
         // filled into it, let alone sent.
-        const signup = boxes.length === 2 || password.autocomplete === 'new-password' || renews(boxes[0], scope);
-        return { kind: signup ? 'signup' : 'login', password: boxes[0], again: boxes[1] || null, user: userBox(boxes[0], scope) };
+        const user = userBox(boxes[0], scope);
+        const signup = boxes.length === 2 || renews(boxes[0], scope)
+          || (password.autocomplete === 'new-password' && !explicitSignIn(password, scope, user));
+        return { kind: signup ? 'signup' : 'login', password: boxes[0], again: boxes[1] || null, user };
       }
     }
     return null;
@@ -253,7 +282,9 @@ function installLogin(makeHidden, makeShadow, makeCode) {
   function recoverBox() {
     if (roots().some(root => [...root.querySelectorAll('input[type="password"]')].some(usable))) return null;
     const boxes = roots().flatMap(root => [...root.querySelectorAll('input')]).filter(input => usable(input) && ['text', 'email', 'tel'].includes(input.type));
-    const box = boxes.find(input => /username|email/.test(input.autocomplete || '') || input.type === 'email' || USERISH.test(describe(input)));
+    const ibm = ['https://www.ibm.com', 'https://login.ibm.com', 'https://ibm.com'].includes(location.origin);
+    const box = boxes.find(input => /username|email/.test(input.autocomplete || '') || input.type === 'email' || USERISH.test(describe(input))
+      || (ibm && [input.id, input.name].some(id => /^ibmid$/i.test(id))));
     if (!box || /search/i.test(`${box.type} ${describe(box)}`)) return null;
     const scope = box.form || box.closest('[role="form"], [role="dialog"], section, main') || document.body;
     const buttons = [...scope.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(button => button.isConnected && button.getBoundingClientRect().width > 0 && !hidden(button)).map(label).join(' | ');
@@ -306,28 +337,37 @@ function installLogin(makeHidden, makeShadow, makeCode) {
   const linkSent = () => ({ sent: LINK_SENT.test(clean(`${document.body?.innerText || ''} ${document.title}`, 3000)) });
   // What Dayjob needs to know before it reads the user's mail: is there such a box, how long a code it takes, is
   // it empty, and does the page say the code came by mail (mail) or some other way (other: a phone, an app).
-  function code() {
+  const ibmResetCode = box => ['https://www.ibm.com', 'https://login.ibm.com', 'https://ibm.com'].includes(location.origin)
+    && (box.maxLength === 14 || /\b14[- ]digit\b/i.test(around(box)))
+    && /reset|recover|ibmid/i.test(location.pathname + ' ' + around(box));
+  let requested = null;
+  function code({ requestId } = {}) {
     const found = codeBoxes();
+    if (requestId) requested = found ? { requestId, boxes: found.boxes } : null;
     if (!found) return { box: false };
     const about = `${around(found.boxes[0])} ${found.boxes.map(codes.describe).map(box => box.said).join(' ')}`;
-    const max = found.kind === 'row' ? found.boxes.length : found.boxes[0].maxLength > 0 ? found.boxes[0].maxLength : null;
+    const max = found.kind === 'row' ? found.boxes.length : ibmResetCode(found.boxes[0]) ? 14 : found.boxes[0].maxLength > 0 ? found.boxes[0].maxLength : null;
     return { box: true, kind: found.kind, count: found.boxes.length, length: max, filled: found.boxes.some(box => box.value), mail: BY_MAIL.test(about), other: BY_OTHER.test(about) };
   }
   // Putting the code in goes as a person types it (browser.cjs, codefill): Dayjob's side presses the keys, a
   // character into each box of a row or the whole code into the one box, and this side only says where.
   // codeHold: the boxes are found and held; whether the code fits them (why: no-field, typed, length).
   let held = null;
-  function codeHold({ length = 0, digits = false }) {
+  function codeHold({ length = 0, digits = false, requestId }) {
     const found = codeBoxes();
     held = null;
     if (!found) return { ok: false, why: 'no-field' };
+    if (requestId && (requested?.requestId !== requestId || requested.boxes.length !== found.boxes.length
+        || requested.boxes.some((box, index) => box !== found.boxes[index]))) return { ok: false, why: 'no-field' };
     if (found.boxes.some(box => box.value)) return { ok: false, why: 'typed' };
     if (found.kind === 'row' && length !== found.boxes.length) return { ok: false, why: 'length' };
     if (found.kind === 'one') {
       const [box] = found.boxes;
+      if (ibmResetCode(box) ? length !== 14 || !digits : length > 10) return { ok: false, why: 'length' };
       if (box.maxLength > 0 && length > box.maxLength) return { ok: false, why: 'length' };
       if (box.type === 'number' && !digits) return { ok: false, why: 'length' };
     }
+    requested = null;
     held = found;
     return { ok: true, kind: found.kind, boxes: found.boxes.length };
   }

@@ -256,3 +256,24 @@ test('the assistant is told how a cover letter is written', () => {
   assert.match(SYSTEM_PROMPT, /passages from different samples/);
   assert.match(SYSTEM_PROMPT, /never carried over/);
 });
+
+test('a letter saved from a manually opened form is found in this conversation only',async t=>{
+  const writes=[];
+  const browser={async run(action,input){
+    if (action==='letter') writes.push(input.text);
+    return {letter:{as:'text',field:'Cover Letter'},page:{id:'tab-2',url:'https://careers.example/apply'}};
+  }};
+  const {chat,add,engine}=await start(t,{browser});
+  const one=add('501'), two=add('502','Example','Developer');
+  const view=await chat('call:browser_open {"url":"https://careers.example/apply"}');
+  const saved=await chat(`call:save_cover_letter ${JSON.stringify({postingId:one.id,text:LETTER})}`,view.id);
+  await chat('call:browser_cover_letter {}',saved.id);
+  assert.equal(engine.results.at(-1).ok,true);
+  assert.deepEqual(writes,[LETTER]);
+  await chat('call:browser_cover_letter {}');
+  assert.equal(engine.results.at(-1).ok,false);
+  await chat(`call:open_application ${JSON.stringify({id:two.id})}`,saved.id);
+  await chat('call:browser_cover_letter {}',saved.id);
+  assert.equal(engine.results.at(-1).ok,false,'the saved letter is not reused on another job');
+  assert.deepEqual(writes,[LETTER]);
+});
