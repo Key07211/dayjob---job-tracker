@@ -13,6 +13,17 @@ const USAGE = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWrite
 const GMAIL = { name: 'claude.ai Gmail', status: 'connected', tools: ['search_threads', 'get_thread', 'send_message', 'trash_thread', 'create_draft'] };
 const SEARCH = 'mcp__claude_ai_Gmail__search_threads';
 
+test('only a matching IBMid reset accepts its 14 digit email format', () => {
+  const shape = { site: 'ibm.com', length: 14 };
+  const mail = 'CODE 1234567 7654321\nFROM mail.ibm.com';
+  assert.equal(readCode(mail, shape)?.code.length, 14);
+  assert.equal(readCode(mail, { ...shape, site: 'ibm.com.other.example' }), null);
+  assert.equal(readCode(mail, { ...shape, length: 6 }), null);
+  assert.equal(readCode(mail.replace('mail.ibm.com', 'test.invalid'), shape), null);
+  assert.equal(readCode(mail.replace('123', 'ABC'), shape), null);
+  assert.equal(readCode('CODE 123456', shape), null);
+});
+
 test('the code is read out of the helper\'s answer, and nothing else is', () => {
   assert.deepEqual(readCode('CODE 482913\nFROM example.com'), { code: '482913', from: 'example.com' });
   assert.deepEqual(readCode('code: 482-913\nfrom: no-reply@mail.example.com\n'), { code: '482913', from: 'mail.example.com' });

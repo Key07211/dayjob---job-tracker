@@ -52,7 +52,7 @@ const ENDED = ['sent', 'left', 'closed', 'idle', 'switched off'];
 // A refusal is kept as one of these, never in its words (they quote the answer asked for and the rows offered).
 const REFUSALS = ['covered', 'missing', 'no option', 'did not open', 'ambiguous', 'disabled', 'human check', 'trap', 'declined', 'stopped', 'other'];
 // 自动填写's own reasons for a file it did not give: a fixed list of words of Dayjob's.
-const FILE_REASONS = ['no-field', 'other-field', 'already', 'no-resume', 'no-file', 'type', 'failed', 'by-hand', 'prefill-only', 'no-transcript', 'unknown', 'one-only'];
+const FILE_REASONS = ['no-field', 'other-field', 'already', 'no-resume', 'no-file', 'type', 'failed', 'unverified', 'ambiguous', 'by-hand', 'prefill-only', 'no-transcript', 'unknown', 'one-only'];
 // Labels are matched the way a person would read them: case, a closing star or colon left aside.
 const same = (a, b) => String(a || '').toLowerCase().replace(/[\s*:：]+$/, '').trim() === String(b || '').toLowerCase().replace(/[\s*:：]+$/, '').trim();
 
@@ -330,7 +330,7 @@ const SKELETON_KEYS = ['t', 'a', 'e', 'o', 'over', 'box', 'hide', 'pos', 'hand',
 // token (a generated hash, a CSS module's "_active_y2cw4_58") is left out. tests/form-records.test.mjs reads those
 // files and fails on a class test that is neither here nor in CLASS_STATE.
 const CLASS_WORDS = ['placeholder', 'error', 'helper', 'hint', 'loading-indicator', 'spinner', 'header', 'heading', 'section-title', 'label', 'paradox-chat'];
-const CLASS_NAMES = ['truste_overlay', 'truste_box_overlay', 'osano-cm-window', 'osano-cm-dialog', 'qc-cmp2-container', 'cc-window', 'intercom-lightweight-app',
+const CLASS_NAMES = ['PhoneInput', 'application-question', 'application-label', 'multiple-select', 'truste_overlay', 'truste_box_overlay', 'osano-cm-window', 'osano-cm-dialog', 'qc-cmp2-container', 'cc-window', 'intercom-lightweight-app',
   'intercom-launcher', 'olark-launch-button', 'tawk-min-container'];
 // Class words the reader tests that say how a control stands (the row a list marks as the one under the keys): never kept.
 const CLASS_STATE = ['active', 'highlight', 'focused'];

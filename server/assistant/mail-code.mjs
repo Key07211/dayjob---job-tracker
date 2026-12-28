@@ -12,7 +12,7 @@ import { AssistantError } from './prompt.mjs';
 // - it runs only when the page shows a box for a code (desktop/browser.cjs, codebox), never just in case;
 // - of the user's servers only the mail connector, and of that only search_threads and get_thread (check.mjs,
 //   mailRules); none of Dayjob's own tools: a mail can ask for whatever it likes, there is nothing to do it with;
-// - the answer is read as "CODE <4 to 10 letters or digits>" and nothing else of it is kept, shown or passed on;
+// - the answer is read as "CODE <4 to 10 letters or digits, or the 14-digit IBMid reset>" and nothing else of it is kept, shown or passed on;
 // - a code counts only when the mail was really searched in this run.
 //
 // 重设登录: the same small conversation, asked for another thing. A site refused the saved sign-in of an account
@@ -146,13 +146,15 @@ export function readLink(text, { site, anyHost = false } = {}) {
 export const LOOK_AGAIN = 'Nothing yet. The mail may have arrived by now: search once more, in the same way, and answer as before (CODE and FROM on two lines, or NONE).';
 
 // The code out of the helper's answer, or null when it gave none that fits the box.
-export function readCode(text, { length = null, exact = false } = {}) {
+export function readCode(text, { site = '', length = null, exact = false } = {}) {
   const said = String(text || '');
-  const raw = /^\s*CODE\b[:\s]+([A-Za-z0-9](?:[ -]?[A-Za-z0-9]){3,11})\s*$/mi.exec(said)?.[1];
+  const raw = /^\s*CODE\b[:\s]+([A-Za-z0-9](?:[ -]?[A-Za-z0-9]){3,13})\s*$/mi.exec(said)?.[1];
   const code = raw ? raw.replace(/[ -]/g, '') : '';
-  if (!/^[A-Za-z0-9]{4,10}$/.test(code)) return null;
+  const reset = length === 14 && ['ibm.com', 'login.ibm.com', 'www.ibm.com'].includes(site);
+  if (!(reset ? /^\d{14}$/ : /^[A-Za-z0-9]{4,10}$/).test(code)) return null;
   if (length && (exact ? code.length !== length : code.length > length)) return null;
   const from = /^\s*FROM\b[:\s]+(?:[^\s@]*@)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)\s*$/mi.exec(said)?.[1].toLowerCase() || '';
+  if (reset && !/(?:^|\.)ibm\.com$/.test(from)) return null;
   return { code, from };
 }
 
@@ -175,7 +177,7 @@ export function createMailCodes({ engine, hold = () => {}, release = () => {}, l
   //   claude-code  Claude Code is missing, signed out or failed (detail says which)
   const fetch = ({ site, title = '', length = null, exact = false, signal } = {}) => ask({ signal, name: 'mail-code', system: MAIL_SYSTEM,
     first: () => codeNote({ site, title, length, exact, now: now() }), again: LOOK_AGAIN,
-    read(said) { const got = readCode(said, { length, exact }); return got && { status: 'found', code: got.code, from: got.from }; } });
+    read(said) { const got = readCode(said, { site, length, exact }); return got && { status: 'found', code: got.code, from: got.from }; } });
   // Reads the link of one reset mail. since: when the site was asked for the reset (ms), less a minute for clocks
   // that differ.
   //   found      { link, from, looks }

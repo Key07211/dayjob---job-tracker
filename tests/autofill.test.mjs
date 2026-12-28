@@ -279,3 +279,59 @@ test('a way out to the employer\'s site is never a send, whatever its words; a s
   assert.match(autofillScript('dayjobWatchX', 'watch'), /apply\\s\+\(externally/);
   assert.match(fs.readFileSync(new URL('../desktop/autofill.cjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n'), /if \(WAY_OUT\.test\(words\)\) return;\n\s*if \(\(button\.type === 'submit' && button\.form\) \|\| SENDS\.test\(words\)\) sent\(\);/);
 });
+
+test('a separate phoneCountry menu gets the dialing country, the tel field only local digits', () => {
+  const prefix = choice('Phone number country', ['Choose', 'United States', 'Canada', 'United Kingdom'], { name: 'phoneCountry' });
+  const tel = field('Mobile Number', { id: 'login_view_phone', name: 'phone', type: 'tel', autocomplete: 'tel' });
+  const profile = { country:'Canada', phone:'+1 (416) 555-0111' };
+  assert.equal(keyFor(prefix),'country');
+  assert.deepEqual(planFill([prefix,tel],profile).fills.map(x=>x.value??x.option),[2,'4165550111']);
+  assert.deepEqual(planFill([prefix,tel],{country:'Canada',phone:'+442012345678'}).fills.map(x=>x.value??x.option),[3,'2012345678']);
+  assert.equal(planFill([prefix,{...tel,frame:1}],profile).fills.at(-1).value,profile.phone);
+  assert.equal(planFill([prefix,tel],{country:'Canada',phone:'+999123456'}).fills.length,0);
+});
+
+test('the first street line is not repeated in address suffixes, search helpers, or a second address group', () => {
+  const profile={ address:'42 Test Street',city:'Toronto',postalCode:'A1A 1A1' };
+  const line=field('Street Address', {name:'addressLine1',autocomplete:'address-line1'});
+  const shadows=[
+    field('Address Line 2'),field('Address 3'),field('Apt or Suite', {name:'address2',autocomplete:'street-address'}),
+    field('Street Address',{autocomplete:'address-line2'}),field('Address lookup'),field('Address city',{autocomplete:'address-level2'}),
+    field('Street address',{section:'Billing address'}),field('Address',{section:'Mailing address'}),
+  ];
+  const steps=planFill([line,...shadows],profile);
+  assert.deepEqual(steps.used.map(f=>f.key),['address','city']);
+  assert.equal(planFill([{...line,filled:true},...shadows],profile).used.some(f=>f.key==='address'),false);
+  assert.equal(planFill([field('Address line 2')],profile).fills.length,0);
+  assert.equal(planFill([field('Email address')],{email:'case@example.invalid'}).fills.length,1);
+});
+
+test('a different major is never picked by substring or by reordered words', () => {
+  const rows=['Select One','Industrial Engineering Technology','Industrial and Systems Engineering','Engineering'];
+  assert.equal(optionFor('major','Industrial Engineering',rows),-1);
+  assert.equal(autofill.rowFor({key:'major',answer:'Computer Science'}, ['Science of Computer Engineering','Computer Science Education']),-1);
+  assert.equal(optionFor('major','Engineering',['Engineering Management','Engineering']),1);
+  assert.equal(optionFor('major','Computer-Science',['COMPUTER SCIENCE']),0);
+  const major=choice('Field of Study',rows,{section:'Education'});
+  assert.equal(planFill([major],PROFILE).fills.length,0);
+});
+
+test('a name, a portfolio and a country do not answer different application questions', () => {
+  for (const label of [
+    'Name Pronunciation | How do you pronounce your name?',
+    'Legal Name (if different than above)',
+    'Other website',
+  ]) assert.equal(keyFor(field(label)), null, label);
+  assert.equal(keyFor(field('Are you legally authorized to work in the country for which you are applying?')), 'workAuthorized');
+  assert.equal(keyFor(field('Full legal name')), 'fullName');
+  assert.equal(keyFor(field('Portfolio URL')), 'website');
+  assert.equal(keyFor(field('Country of residence')), 'country');
+});
+
+test('a neighbouring phone selector never receives an international number with a different prefix', () => {
+  const prefix = field('Search', { kind: 'combo', selectedDial: '+86', filled: true });
+  const phone = field('Phone number');
+  assert.deepEqual(planFill([prefix, phone], { phone: '+1 416 555 0111' }).fills, []);
+  assert.equal(planFill([prefix, phone], { phone: '+86 138 0013 8000' }).fills[0].value, '138 0013 8000');
+  assert.equal(planFill([prefix, { ...phone, frame: 1 }], { phone: '+1 416 555 0111' }).fills[0].value, '+1 416 555 0111');
+});

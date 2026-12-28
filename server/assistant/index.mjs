@@ -17,6 +17,8 @@ import { ASK_MINUTES, SCHEDULE_CHANGERS } from './schedule-tools.mjs';
 import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, mailRules, mailSince, pagesFor } from './check.mjs';
 import { createMailCodes } from './mail-code.mjs';
 import { FALLBACK_MODEL, HELPER_TOOLS, fillWithHelper } from './helper.mjs';
+import { BROWSER_ANSWERS_MAX } from '../validation.mjs';
+import { localBatch, profileReceipt } from './local-fill.mjs';
 import { allMatch } from './fill-plan.mjs';
 import { localDay } from '../jobs/scheduler.mjs';
 import { BATCH_LIMITS, TASK_LIMITS } from '../jobs/schedule-rules.mjs';
@@ -489,21 +491,38 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const engine = available[conversation.engine];
     const own = tools.list.filter(tool => HELPER_TOOLS.includes(tool.name));
     // 追加消息: a message from the user ends the helper after the step it is on, so the main model reads it soon.
-    const runs = await fillWithHelper({ engine, model, fallback: FALLBACK_MODEL, plan, signal: context.signal, heed: context.heed, unread: context.unread,
+    const reading = context.memo?.planPage;
+    const batch = localBatch(plan, reading, BROWSER_ANSWERS_MAX);
+    if (plan.fromProfile && !batch) throw new HttpError(409, 'This contact selection is invalid or stale. Read the form again.');
+    let incomplete = false;
+    if (batch) {
+      context.signal?.throwIfAborted();
+      if (context.unread?.()) throw new HttpError(409, 'The user has written to you. Read their message before filling the form.');
+      const step = await tools.run('browser_answers', { answers: batch.answers }, {
+        ...context, helper: true, noSend: true, planGuard: batch.guard,
+      });
+      // No second attempt after dispatch. The check below tells the main
+      // model only about missed or changed fields. Never replay a write.
+      if (!step.ok) throw new HttpError(409, step.error);
+      incomplete = step.result.answered !== batch.answers.length || Boolean(step.result.failed);
+    }
+    const runs = batch ? [] : await fillWithHelper({ engine, model, fallback: FALLBACK_MODEL, plan, signal: context.signal, heed: context.heed, unread: context.unread,
       definitions: tools.definitions(HELPER_TOOLS), offered: own,
       callTool: (name, input, id) => runTool(conversation, name, input, { helper: id }),
       onStep: step => live.step?.(step),
       offer: (id, entry) => helpers.set(id, entry), withdraw: id => helpers.delete(id) });
-    const { outcome, result } = await tools.checkPlan(plan, context);
+    const { outcome, result: checked } = await tools.checkPlan(plan, context);
+    const result = plan.fromProfile ? profileReceipt(checked, reading, context.memo?.page) : checked;
     const helper = runs.map(item => ({ model: item.model, ended: item.status, rounds: item.rounds, ...(item.why ? { why: item.why } : {}), ...(item.left.length ? { left: item.left } : {}) }));
     let next = null;
     const unread = Boolean(context.unread?.());
-    if (plan.next && allMatch(outcome) && !unread) {
+    if (plan.next && !incomplete && allMatch(outcome) && !unread) {
       const went = await tools.run('browser_click', plan.next, { ...context, noSend: true });
       next = went.ok ? { clicked: went.result.clicked?.name || plan.next.text || plan.next.ref, page: went.result.page ? { title: went.result.page.title, url: went.result.page.url } : null,
         note: 'Read the new page before planning it.' } : { notClicked: went.error };
     } else if (plan.next) next = { notClicked: unread ? 'The user has written to you: read their message before going on.' : 'Dayjob goes on to the next page only when everything matches.' };
-    return { ...result, helper, ...(next ? { next } : {}) };
+    return { ...result, helper, ...(batch ? { local: true } : {}),
+      ...(incomplete ? { note: 'The form changed or a field was refused. Check the current page before continuing.' } : {}), ...(next ? { next } : {}) };
   }
 
   // The groups of tools a conversation plainly needs from its first request (the others load when the model asks,

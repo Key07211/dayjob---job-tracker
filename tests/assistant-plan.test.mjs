@@ -536,3 +536,105 @@ test('on the Claude API a picture is an image block, and only the newest one sta
   const held = requests[3].messages.flatMap(message => (Array.isArray(message.content) ? message.content : [])).filter(block => block.type === 'tool_result');
   assert.deepEqual(held.map(block => (typeof block.content === 'string' ? block.content : 'image')), ['{"picture":"An older picture 1 was here."}', 'image']);
 });
+
+test('one exact read-backed plan uses the restricted browser batch and verifies locally without a second model', async t => {
+  const { browser } = formBrowser({read: () => ({page:{id:'tab-1',url:PAGE.url}, text:'', elements:[
+    {ref:'e1',role:'textbox',name:'First name'},
+    {ref:'e2',role:'select',name:'Country',options:['Choose','United States']},
+    {ref:'e3',role:'checkbox',name:'I agree',checked:true},
+  ]})});
+  const engine=playing(doneHelper);
+  const {app,chat}=await start({browser,engines:withEngine(engine)});
+  t.after(()=>app.close());
+  const view=await chat('call:browser_read {}');
+  const plan={fields:HPLAN.fields.slice(0,2)};
+  await chat(`call:browser_fill_plan ${JSON.stringify(plan)}`,view.id);
+  assert.equal(engine.helpers.length,0);
+  assert.deepEqual(browser.calls.map(item=>item.action),['read','answers','values']);
+  assert.equal(browser.calls[1].context.helper,true);
+  assert.equal(browser.calls[1].context.noSend,true);
+  assert.equal(browser.calls[1].input.guard.page.id,'tab-1');
+  assert.equal(last({'claude-cli':engine}).value.check,'all 2 match');
+  assert.equal(last({'claude-cli':engine}).value.local,true);
+});
+
+test('a form reading can bind selected contact fields without returning their values or invoking another model', async t => {
+  const email = 'case@example.invalid';
+  const values = [{ ref: 'e1', kind: 'text', label: 'First name *' }, { ref: 'e2', kind: 'text', label: 'Email' }];
+  const browser = fakeBrowser({
+    read: () => ({ page: { id: 'tab-1', url: PAGE.url }, elements: [
+      { ref: 'e1', name: 'First name *', role: 'textbox' }, { ref: 'e2', name: 'Email', role: 'textbox', type: 'email' },
+      { ref: 'e3', name: 'Salary', role: 'textbox', required: true }, { ref: 'e4', name: 'Consent', role: 'checkbox', required: true },
+      { ref: 'e5', name: 'Last name', role: 'textbox' },
+    ] }),
+    answers: ({ answers }) => {
+      for (const answer of answers) values.find(f => f.ref === answer.ref).value = answer.value;
+      return { answered: answers.length, failed: 0, answers };
+    },
+    values: () => ({ fields: values, shown: {} }),
+  });
+  const engine = playing(doneHelper);
+  const { app, call, chat, engines } = await start({ browser, engines: withEngine(engine) });
+  t.after(() => app.close());
+  await call('/api/settings', { method: 'PATCH', body: { applicant: { firstName: 'Casey', email, salary: '80000' } } });
+  const opened = await chat('call:browser_read {"formOnly":true}');
+  const reading = last(engines).value;
+  assert.deepEqual(reading.profile?.refs, { e1: 'firstName', e2: 'email' });
+  assert.ok(!JSON.stringify(reading).includes(email));
+  const plan = { profile: reading.profile.id, profileRefs: ['e2', 'e1'] };
+  await chat('call:browser_fill_plan ' + JSON.stringify(plan), opened.id);
+  assert.equal(last(engines).value.local, true);
+  assert.equal(last(engines).value.check, 'all 2 match');
+  assert.equal(values[0].value, 'Casey');
+  assert.equal(values[1].value, email);
+  assert.equal(engine.helpers.length, 0);
+  assert.ok(!last(engines).content.includes(email));
+  await chat('call:browser_fill_plan ' + JSON.stringify(plan), opened.id);
+  assert.equal(last(engines).ok, false, 'consumed plans never replay');
+  assert.equal(browser.calls.filter(c => c.action === 'answers').length, 1);
+  assert.equal(engine.helpers.length, 0);
+
+  await chat('call:browser_read {"formOnly":true}', opened.id);
+  const next = last(engines).value.profile.id;
+  browser.answers.values = { fields: [
+    { ref: 'e2', label: 'Email', kind: 'text', value: 'different@example.invalid' },
+    { ref: 'e3', label: 'Salary', kind: 'text', required: true },
+    { ref: 'e4', label: 'New terms', kind: 'check', required: true },
+    { ref: 'e9', label: 'New question', kind: 'text', required: true },
+  ] };
+  await chat('call:browser_fill_plan ' + JSON.stringify({ profile: next, profileRefs: ['e2'] }), opened.id);
+  assert.equal(last(engines).value.differ[0].ref, 'e2');
+  assert.ok(!last(engines).content.includes('@example.invalid'), 'local discrepancy does not echo contact values');
+  assert.deepEqual(last(engines).value.requiredEmptyRefs, ['e3'], 'only a previously visible, matching requirement can omit its label');
+  assert.deepEqual(last(engines).value.requiredEmpty, [{ ref: 'e4', label: 'New terms' }, { ref: 'e9', label: 'New question' }]);
+  assert.equal(engine.helpers.length, 0);
+});
+
+test('autofill can return a current reading in the same model turn and never retries writes when reading fails', async t => {
+  const browser = fakeBrowser({
+    autofill: { filled: [{ label: 'First name', key: 'firstName' }], left: [], submitted: false },
+    read: { text: 'Your details', elements: [{ ref: 'e2', role: 'textbox', name: 'First name' }] },
+  });
+  const { app, chat, engines } = await start({ browser });
+  t.after(() => app.close());
+  await chat('call:browser_autofill {"resume":false,"readAfter":true}');
+  assert.deepEqual(browser.calls.map(call => call.action), ['autofill', 'read']);
+  assert.equal(browser.calls[1].input.formOnly, true);
+  assert.equal(browser.calls[0].input.readAfter, undefined);
+  const reply = last(engines);
+  assert.ok(reply.ok && reply.value.form.elements.includes('First name'));
+  assert.ok(reply.outcome.stale && !reply.outcome.stale.includes('e2 textbox'));
+  browser.answers.read = () => { throw Object.assign(new Error('unavailable'), { status: 504 }); };
+  await chat('call:browser_autofill {"readAfter":true}');
+  const failedRead = last(engines);
+  assert.ok(failedRead.ok && failedRead.value.readAgain);
+  assert.equal(failedRead.value.filled.length, 1);
+  assert.deepEqual(browser.calls.map(call => call.action), ['autofill', 'read', 'autofill', 'read']);
+  browser.answers.autofill = { filled: [], page: { id: 'tab-1', url: PAGE.url, formVersion: 3 } };
+  browser.answers.read = { text: 'A different job', elements: [], page: { id: 'tab-1', url: PAGE.url, formVersion: 4 } };
+  await chat('call:browser_autofill {"readAfter":true}');
+  const changed = last(engines);
+  assert.equal(changed.value.readAgain, true);
+  assert.equal(changed.value.form, undefined);
+  assert.ok(!changed.content.includes('A different job'));
+});

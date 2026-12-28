@@ -25,11 +25,18 @@ const plain = text => String(text ?? '').toLowerCase().replace(/\s+/g, ' ').repl
 // One thing on the page as a line: e12 textbox "Email" value="mei@example.com" required
 // A dropdown the page draws itself says so (opens-list: a click opens its list; suggests-list: it suggests as you
 // type), so that what is typed in and what is chosen from can be told apart before the first answer.
-export function elementLine(item, { href = true } = {}) {
+export function elementLine(item, { href = true, radioLabels } = {}) {
   const parts = [item.ref, item.role, quote(item.name)];
-  if (item.group) parts.push(`group=${quote(item.group)}`);
+  if (item.multiple && item.multiple.id === item.ref) parts.push('multi=' + quote(item.multiple.label));
+  if (item.radioGroup) {
+    const { id, label } = item.radioGroup;
+    const known = radioLabels?.get(id);
+    parts.push(`group=${known || quote(label)}`);
+    if (!known) radioLabels?.set(id, item.ref);
+  } else if (item.group) parts.push(`group=${quote(item.group)}`);
   if (item.type) parts.push(`type=${item.type}`);
   if (item.value !== undefined && item.value !== null && item.value !== '') parts.push(`value=${quote(item.value)}`);
+  if (item.preview) parts.push(`preview-of-${item.valueLength}-characters`);
   if (item.checked !== undefined) parts.push(item.checked ? 'checked' : 'unchecked');
   if (item.selected) parts.push('selected');
   if (item.pressed !== undefined) parts.push(item.pressed ? 'pressed' : 'unpressed');
@@ -39,6 +46,7 @@ export function elementLine(item, { href = true } = {}) {
   // A button that only opens the computer's file dialog: the file is attached with the upload tools instead.
   if (item.picksFile) parts.push('opens-file-dialog');
   if (item.required) parts.push('required');
+  if (item.invalid) parts.push('invalid');
   // A box put there to catch robots: nothing is ever typed in it.
   if (item.trap) parts.push('trap-leave-empty');
   if (item.disabled) parts.push('disabled');
@@ -59,7 +67,11 @@ export function isForm(elements) {
 // The page's text without the lines the list of things already says.
 function unsaid(text, elements) {
   const said = new Set();
-  for (const item of elements) for (const value of [item.name, item.group, item.value, ...(Array.isArray(item.options) ? item.options : [])]) if (value) said.add(plain(value));
+  for (const item of elements) {
+    const set = item.radioGroup || item.multiple;
+    if (set?.id === item.ref && set?.label) said.add(plain(set.label));
+    for (const value of [item.name, item.group, item.value, ...(Array.isArray(item.options) ? item.options : [])]) if (value) said.add(plain(value));
+  }
   const kept = [];
   for (const line of String(text || '').split('\n')) {
     const words = plain(line);
@@ -77,6 +89,7 @@ export function leanReading(read, { full = false, maxChars = null } = {}) {
   if (full || !Array.isArray(read?.elements)) return read;
   const elements = read.elements;
   const form = isForm(elements);
+  const radioLabels = new Map();
   const whole = String(read.text || '');
   let text = unsaid(whole, elements);
   let cut = Boolean(read.textTruncated);
@@ -90,7 +103,7 @@ export function leanReading(read, { full = false, maxChars = null } = {}) {
   // What the short reading leaves out, said only when it did.
   // Dropdowns the page draws itself whose options this reading cannot tell: one call reads them all.
   const unlisted = form ? elements.filter(item => item.opens && !item.disabled && !Array.isArray(item.options)).map(item => item.ref) : [];
-  const left = [form && elements.some(item => item.href) ? 'link addresses' : '', text.length < whole.trim().length && !cut ? 'text that repeats a name in the list' : '',
+  const left = [read.formScoped ? 'text outside the form' : '', form && elements.some(item => item.href) ? 'link addresses' : '', text.length < whole.trim().length && !cut ? 'text that repeats a name in the list' : '',
     cut ? 'part of the text' : ''].filter(Boolean);
   return {
     page: read.page ? { id: read.page.id, url: read.page.url, title: read.page.title || read.title || '' } : { title: read.title || '' },
@@ -98,9 +111,10 @@ export function leanReading(read, { full = false, maxChars = null } = {}) {
     kind: form ? 'form' : 'page',
     text,
     ...(cut ? { textTruncated: true } : {}),
-    elements: elements.map(item => elementLine(item, { href: !form })).join('\n'),
+    elements: elements.map(item => elementLine(item, { href: !form, radioLabels })).join('\n'),
     ...(unlisted.length ? { dropdowns: `${unlisted.length === 1 ? 'A dropdown shows' : `${unlisted.length} dropdowns show`} no options yet (${unlisted.slice(0, 12).join(' ')}${unlisted.length > 12 ? ' …' : ''}): browser_options reads them in one call, before you answer (browser_answers then answers many fields in one call).` } : {}),
     ...(read.elementCount > elements.length ? { elementCount: read.elementCount } : {}),
+    ...(read.embeddedForms ? { embeddedForms: read.embeddedForms } : {}),
     ...(read.otherSiteFrames?.length ? { otherSiteFrames: read.otherSiteFrames } : {}),
     ...(posting && Object.keys(posting).length ? { jobPosting: posting } : {}),
     ...(left.length ? { left: `${left.join(', ')} (full: true gives everything)` } : {}),

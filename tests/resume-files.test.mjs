@@ -292,3 +292,23 @@ test('Claude attaches a resume through Dayjob, by id or by the job, and never ge
     await client.close();
   } finally { await app.close(); }
 });
+
+test('automatic attachments stop on ties, missing matches and lack of evidence', () => {
+  const {repo,db}=memoryRepo();
+  try {
+    const keep=name=>repo.addResume({name,mime:'application/pdf',size:1,text:DATA,file:Buffer.from('example')});
+    const a=keep('a.pdf'), b=keep('b.pdf');
+    const auto=input=>repo.pickResumeFile({forUpload:true,...input});
+    assert.equal(auto({url:'https://jobs.example/form',title:'Apply'}).reason,'ambiguous');
+    assert.equal(auto({title:'Data scientist',description:DATA}).resume,null);
+    assert.equal(auto({resumeId:a.id}).resume.id,a.id);
+    const jobRow=repo.upsertPosting(job());
+    assert.equal(auto({url:job().jobUrl}).reason,'ambiguous','a stored automatic tie is not a user choice');
+    repo.setPostingResume(jobRow.id,b.id);
+    assert.equal(auto({url:job().jobUrl}).resume.id,b.id);
+    const missing=repo.addResume({name:'chosen.pdf',mime:'application/pdf',size:1,text:DATA});
+    repo.setPostingResume(jobRow.id,missing.id);
+    assert.equal(auto({url:job().jobUrl}).reason,'no-file');
+    assert.equal(auto({url:job().jobUrl}).resume,null);
+  } finally {db.close();}
+});

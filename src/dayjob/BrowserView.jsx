@@ -497,9 +497,12 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
   const byHandText = (outcome, file) => (outcome.button
     ? t(`这个页面只能用它自己的按钮上传。请点一下“${outcome.button}”，自己选${file ? ` ${file}` : '文件'}。`, `This page takes the file only through its own button. Click “${outcome.button}” and choose ${file || 'the file'} yourself.`)
     : t(`这个页面只能在它的上传框里放文件。请自己把${file ? ` ${file} ` : '文件'}放进去。`, `This page takes the file only in its own upload box. Put ${file || 'the file'} in yourself.`));
+  const verifyAttachment = () => ({ ok: false, text: t('尚未确认附件。请先在页面上核对文件，再决定是否重试或提交。',
+    'Check the attachment on the page before retrying or sending the form.') });
   // How attaching a transcript went, in a line.
   const transcriptLine = outcome => {
     if (!outcome) return null;
+    if (outcome.reason === 'unverified' || outcome.shown === false) return verifyAttachment();
     const field = outcome.field ? `“${outcome.field}”` : '';
     if (outcome.attached) {
       const names = outcome.transcripts.map(item => item.name).join(', ');
@@ -521,6 +524,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
   // How attaching the resume went, in a line (null when there was nothing to say).
   const resumeLine = outcome => {
     if (!outcome) return null;
+    if (outcome.reason === 'unverified' || outcome.shown === false) return verifyAttachment();
     const field = outcome.field ? `“${outcome.field}”` : '';
     if (outcome.attached) return { ok: true, text: t(`已附上简历 ${outcome.resume.name}（${field}）`, `Attached ${outcome.resume.name} to ${field}`) };
     const text = {
@@ -528,6 +532,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
       'other-field': t('页面上的上传栏都不是给简历用的，没有附上。', 'None of the upload fields on this page is for a resume, so nothing was attached.'),
       'prefill-only': t('页面上唯一的上传框只是读简历来预填表单的，Dayjob 不用它，没有附上。简历的上传栏可能在下面或下一步；没有的话请自己附上。', 'The only upload box on this page just reads a resume to fill the form in. Dayjob does not use it, so nothing was attached. The resume\'s own field may be further down or on a later step; if there is none, attach it yourself.'),
       already: t(`${field} 里已经有文件了，没有再附。`, `${field} already has a file, so nothing was attached.`),
+      ambiguous: t('无法确认该用哪份简历。请先选择简历，再附到表单。', 'Choose the resume to attach. This page does not identify a single match.'),
       'no-resume': t('还没有上传简历，所以没有附上。', 'No resume has been uploaded yet, so none was attached.'),
       'no-file': t('Dayjob 里只有简历的文字，没有原件，所以没有附上。', 'Dayjob has only the text of your resume, not its file, so none was attached.'),
       type: t(`${field} 只收 ${outcome.accept}，${outcome.resume?.name || ''} 不是这种格式，没有附上。`, `${field} takes ${outcome.accept} only, and ${outcome.resume?.name || 'the resume'} is not one, so it was not attached.`),
@@ -663,11 +668,15 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
             {fill.left.length ? (
               <>
                 <p className="warn">{t('还需要你来填：', 'Still yours to fill in:')}</p>
-                <ul>{fill.left.map((item, index) => <li key={index}>{item.kind === 'file' ? <FileUp size={12} /> : null}{item.label || t('（没有名字的必填项）', '(an unnamed required field)')}</li>)}</ul>
+                <ul>{fill.left.map((item, index) => <li key={index}>{item.kind === 'file' ? <FileUp size={12} /> : null}
+                  {item.label || t('（没有名字的必填项）', '(an unnamed required field)')}
+                  {item.invalid && t('（网站未接受）', ' (not accepted by the site)')}</li>)}</ul>
               </>
             ) : null}
             {fill.optionalLeft ? <small>{t(`另有 ${fill.optionalLeft} 个选填项空着。`, `${fill.optionalLeft} optional ${fill.optionalLeft === 1 ? 'field is' : 'fields are'} still empty.`)}</small> : null}
-            {state.autoSubmit && !fill.submitted && fill.left.length ? <small>{t('还有必填项空着，所以没有自动提交。', 'Required fields are still empty, so it was not submitted.')}</small> : null}
+            {state.autoSubmit && !fill.submitted && fill.left.length ? <small>{fill.left.some(item => item.invalid)
+              ? t('有内容未通过网站校验，已暂停自动提交。', 'Check the invalid fields before submitting.')
+              : t('还有必填项空着，所以没有自动提交。', 'Required fields are still empty, so it was not submitted.')}</small> : null}
             {fill.noButton ? <small>{t('没找到提交按钮，请自己点提交。', 'No submit button was found; submit it yourself.')}</small> : null}
             {fill.submitted ? (
               <p className={fill.confirmed ? 'ok' : 'warn'}>{fill.confirmed ? t('已提交，页面显示申请已收到。', 'Submitted. The page says the application was received.')

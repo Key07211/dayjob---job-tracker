@@ -48,6 +48,10 @@ Under **Settings → AI → Scoring**, the defaults are 40 jobs per run and 4 at
 
 A degree due within 12 months counts as complete for education. The default 39-point cap applies only to specific mandatory requirements your resume clearly shows you cannot meet. See the [scoring rules](docs/guide.en.md#ai-scoring).
 
+## Forms and attachments
+
+Dayjob can read supported Greenhouse and iCIMS applications inside company sites. It asks you to choose a resume when matches tie. With the helper enabled, Dayjob can execute and verify simple plans locally. The assistant can select contact fields by reference and let Dayjob supply the values from your profile. Autofill can also return the updated form in the same call. See [embedded forms and verification](docs/guide.en.md#embedded-forms-and-verification).
+
 ## Browser conversation groups
 
 The assistant opens pages in its own group. Each scheduled application run has a separate group. Groups show their start time, earliest first.
