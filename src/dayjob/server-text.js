@@ -99,6 +99,9 @@ const EXACT = {
   'Only a Claude API key has a workspace.': '只有 Claude API 的 key 有工作区。',
   'Codex was not found. Install it and sign in with ChatGPT, or set its path under Settings → AI → Accounts & spending.': '没有找到 Codex。请安装并用 ChatGPT 账号登录，或在“设置 → AI → 账号与花费”填写路径。',
   'Codex is not signed in. Run codex in a terminal and choose Sign in with ChatGPT, then check again.': 'Codex 还没有登录。在终端运行 codex 并选择用 ChatGPT 登录，登录后点“重新检测”。',
+  'This model is not available on your ChatGPT plan. Choose another model in Settings → AI → Models.': '你的 ChatGPT 方案不支持这个模型。请到“设置 → AI → 模型”选择其他模型。',
+  'Codex usage limit reached. Try again after it resets.': 'Codex 用量已达上限，请等额度重置后再试。',
+  'The Codex CLI is too old for this model. Update Codex and try again.': 'Codex CLI 版本过旧，无法使用这个模型。请更新 Codex 后再试。',
   'Other models': '其他模型',
   'Add a key for Gemini API under Settings → AI → Accounts & spending.': '请到“设置 → AI → 账号与花费”添加 Gemini API key。',
   'Add a key for Other models under Settings → AI → Accounts & spending.': '请到“设置 → AI → 账号与花费”为其他模型添加地址、密钥和模型 ID。',
@@ -254,6 +257,9 @@ const RULE_TEXT = {
 };
 
 const PATTERNS = [
+  [/^Codex exited with (-?\d+|null)\.$/, (all, code) => `Codex 运行失败（退出码 ${code}）。`],
+  [/^The model (\S+) was not found at (OpenAI API|Gemini API|Other models)\.$/, (all, model, service) => `在${serverText(service)}中找不到模型 ${model}。`],
+  [/^You are out of credit for (OpenAI API|Gemini API|Other models)\. Add credit or switch keys\.$/, (all, service) => `${serverText(service)} 的余额已用完。请充值或更换密钥。`],
   [/^No API key is set for (Gemini API|Other models)\.$/, (all, name) => `请为${serverText(name)}添加 API key。`],
   [/^The API key for (Gemini API|Other models) was rejected\.$/, (all, name) => `${serverText(name)} 的 API key 被拒绝了，请检查后重新填写。`],
   [/^Could not reach (Gemini API|Other models|the OpenAI API)\.$/, (all, name) => `无法连接${serverText(name.replace('the ', ''))}。`],

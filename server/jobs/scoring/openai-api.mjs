@@ -2,6 +2,7 @@ import { effortFor, modelFor, modelInfo } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore } from './prompt.mjs';
 import { formulaOf } from './formula.mjs';
 import { openAiUsage } from './usage.mjs';
+import { checkModelAndCredit } from './api-error.mjs';
 
 const ENDPOINT = 'https://api.openai.com/v1/responses';
 
@@ -59,9 +60,10 @@ export function createOpenAiProvider({ getSettings, now, fetch = globalThis.fetc
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
+        checkModelAndCredit(response.status, data?.error?.code ?? data?.code, 'OpenAI API', request.model);
         if (response.status === 401) throw new Error('The OpenAI API key was rejected.');
         if (response.status === 429) throw new Error('The OpenAI API is rate limiting requests; scoring will resume on the next run.');
-        throw new Error(`OpenAI API error ${response.status}${data?.error?.message === 'Unsupported value' ? ': Unsupported value' : ''}`);
+        throw new Error(`OpenAI API error ${response.status}.`);
       }
       const text = openAiReply(data);
       let value;

@@ -1,4 +1,5 @@
 import { fromJSONSchema } from 'zod';
+import { checkModelAndCredit } from './api-error.mjs';
 import { compatibleBase } from './base-url.mjs';
 import { effortFor, modelFor, validModelId } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore, parseJsonText, withSchema } from './prompt.mjs';
@@ -8,15 +9,33 @@ import { openAiUsage } from './usage.mjs';
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/openai/';
 const promptOnly = new Set();
 
-async function refusesSchema(response) {
+async function errorDetail(response) {
   const text = response.text ? await response.text().catch(() => '') : '';
-  let detail;
   try {
     const body = response.text ? JSON.parse(text) : await response.json();
-    detail = body.error ?? body;
-  } catch { detail = text; }
-  const reason = typeof detail === 'string' ? detail : [detail?.param, detail?.message, detail?.code].join(' ');
-  return /json_schema|response_format/i.test(reason);
+    return body?.error ?? body;
+  } catch { return text; }
+}
+
+// Only use the field names to decide whether to retry. Never surface the error text.
+function refusesSchema(detail) {
+  const namesSchema = value => typeof value === 'string' && /json_schema|response_format/i.test(value);
+  if ([detail, detail?.param, detail?.message, detail?.code, detail?.detail].some(namesSchema)) return true;
+  return Array.isArray(detail?.detail) && detail.detail.some(issue =>
+    namesSchema(issue?.msg) || (Array.isArray(issue?.loc) && issue.loc.some(namesSchema)));
+}
+
+// A prompt cannot enforce exact keys or integer formatting. Keep only
+// declared properties and leave missing fields and type errors for Zod.
+function cleanPromptReply(value, schema) {
+  if (schema?.type === 'integer' && Number.isFinite(value)) return Math.round(value);
+  if (schema?.type === 'array' && Array.isArray(value)) return value.map(item => cleanPromptReply(item, schema.items));
+  if (schema?.type === 'object' && schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
+    return Object.fromEntries(Object.entries(schema.properties)
+      .filter(([name]) => Object.hasOwn(value, name))
+      .map(([name, field]) => [name, cleanPromptReply(value[name], field)]));
+  }
+  return value;
 }
 
 // Never propagate response bodies, fetch errors (which may include headers)
@@ -61,7 +80,9 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
           throw new Error(`Could not reach ${label}.`);
         }
         if (!response.ok) {
-          if (strict && response.status === 400 && await refusesSchema(response)) {
+          const detail = await errorDetail(response);
+          checkModelAndCredit(response.status, detail?.code, label, model);
+          if (strict && (response.status === 400 || response.status === 422) && refusesSchema(detail)) {
             strict = false;
             promptOnly.add(base);
             continue;
@@ -75,8 +96,10 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
         if (choice?.finish_reason === 'length') throw new Error('The AI reply was cut off.');
         if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') throw new Error('The model declined this request.');
         let value;
-        try { value = fromJSONSchema(schema).parse(parseJsonText(choice?.message?.content)); }
-        catch { throw new Error('The AI reply did not match the requested JSON schema.'); }
+        try {
+          const raw = parseJsonText(choice?.message?.content);
+          value = fromJSONSchema(schema).parse(strict ? raw : cleanPromptReply(raw, schema));
+        } catch { throw new Error('The AI reply did not match the requested JSON schema.'); }
         return { value, provider: id, model, effort: effort || null, usage: openAiUsage(data.usage), turns: 1, chars: system.length + content.length };
       }
     },

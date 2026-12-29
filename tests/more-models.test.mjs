@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { clock, memoryRepo } from './helpers.mjs';
 import { compatibleBase } from '../server/jobs/scoring/base-url.mjs';
 import { createChatProvider, GEMINI_BASE } from '../server/jobs/scoring/chat-api.mjs';
+import { createOpenAiProvider } from '../server/jobs/scoring/openai-api.mjs';
+import { SCORE_SCHEMA } from '../server/jobs/scoring/prompt.mjs';
 import { FAMILIES, PROVIDERS, CODEX_MODELS, GEMINI_MODELS, effortFor, CLAUDE_HELPERS, modelFor, modelInfo, scoringChoice } from '../server/jobs/scoring/models.mjs';
 import { costOf, priceOf } from '../server/jobs/scoring/prices.mjs';
 import { openAiUsage } from '../server/jobs/scoring/usage.mjs';
@@ -219,6 +222,44 @@ test('the Gemini environment fallback is available without exposing credentials 
   }
 });
 
+test('API errors use the requested ID, a fixed service name and only recognized status or code values', async () => {
+  for (const [service, model, make] of [
+    ['OpenAI API', 'gpt-6.2-sol', fetch => createOpenAiProvider({ getSettings: () => ({ ai: { openaiApiKey: key } }), fetch })],
+    ['Gemini API', 'gemini-helium', fetch => provider({ provider: 'gemini-api', geminiApiKey: key }, fetch)],
+    ['Other models', 'example/model', fetch => provider(compatible, fetch)],
+  ]) {
+    const missing = `The model ${model} was not found at ${service}.`;
+    const credit = `You are out of credit for ${service}. Add credit or switch keys.`;
+    for (const [status, code, expected] of [
+      [404, null, missing], [400, 'model_not_found', missing],
+      [402, null, credit], [429, 'insufficient_quota', credit],
+      [400, 'unrecognized', `${service} error 400.`],
+    ]) {
+      const client = make(async () => Response.json({ error: { code, message: 'Example: model_not_found insufficient_quota', model: 'wrong-model' } }, { status }));
+      await assert.rejects(client.ask(request), { message: expected });
+    }
+  }
+});
+
+test('the new scoring errors have Chinese translations, including the service and requested ID', async () => {
+  const source = readFileSync(new URL('../src/dayjob/server-text.js', import.meta.url), 'utf8')
+    .replace(/^import .*$/m, "const currentLanguage = () => 'zh';");
+  const { serverText } = await import('data:text/javascript,' + encodeURIComponent(source));
+  for (const message of [
+    'This model is not available on your ChatGPT plan. Choose another model in Settings → AI → Models.',
+    'Codex usage limit reached. Try again after it resets.',
+    'The Codex CLI is too old for this model. Update Codex and try again.',
+    'Codex exited with 2.',
+  ]) assert.match(serverText(message), /[\u4e00-\u9fff]/);
+  for (const service of ['OpenAI API', 'Gemini API', 'Other models']) {
+    const name = service === 'Other models' ? '其他模型' : service;
+    const missing = serverText(`The model example/model was not found at ${service}.`);
+    assert.ok(missing.includes(name) && missing.includes('example/model') && missing.includes('找不到'));
+    const credit = serverText(`You are out of credit for ${service}. Add credit or switch keys.`);
+    assert.ok(credit.includes(name) && credit.includes('余额'));
+  }
+});
+
 test('schema refusal retries once, caches only that base and rejects malformed replies locally', async () => {
   const calls = [];
   const service = provider(compatible, async (url, init) => {
@@ -239,6 +280,58 @@ test('schema refusal retries once, caches only that base and rejects malformed r
   await assert.rejects(other.ask(request), error => error.message.includes('400') && !error.message.includes(key));
   assert.equal(attempts, 1);
   await assert.rejects(provider(compatible, async () => { throw new Error(key); }).ask(request), error => !error.message.includes(key));
+});
+
+test('prompt-only replies drop extra fields recursively and round numbers only for integer fields', async () => {
+  const score = { parts: { skills: 80.5, experience: 80.4, level: 80, domain: 80, education: 80, logistics: 80, extra: true },
+    blocker: false, adjust: 0, adjust_reason: '', strengths: [], gaps: [], missing_keywords: [], summary: 'Example', extra: 1 };
+  const answers = [score, { ...skill, requirements: [{ name: 'Example', kind: 'must', extra: true }] },
+    { ...score, parts: { ...score.parts, skills: '80.5' } }, { ...score, parts: { ...score.parts, level: undefined } },
+    { ...skill, requirements: [{ kind: 'must' }] }, { ...skill, requirements: 'Example' }];
+  const client = provider({ ...compatible, compatibleBaseUrl: 'https://example.invalid/clean/' }, async (url, init) => {
+    if (JSON.parse(init.body).response_format) return Response.json({ error: { param: 'response_format' } }, { status: 400 });
+    return reply(answers.shift());
+  });
+  const askScore = () => client.ask({ ...request, schema: SCORE_SCHEMA });
+  const { value } = await askScore();
+  assert.deepEqual(value.parts, { skills: 81, experience: 80, level: 80, domain: 80, education: 80, logistics: 80 });
+  assert.equal(Object.hasOwn(value, 'extra'), false);
+  assert.deepEqual((await client.ask(request)).value, { ...skill, requirements: [{ name: 'Example', kind: 'must' }] });
+  await assert.rejects(askScore(), /schema/);
+  await assert.rejects(askScore(), /schema/);
+  await assert.rejects(client.ask(request), /schema/);
+  await assert.rejects(client.ask(request), /schema/);
+  const strict = provider({ ...compatible, compatibleBaseUrl: 'https://example.invalid/strict/' }, async () => reply(score));
+  await assert.rejects(strict.ask({ ...request, schema: SCORE_SCHEMA }), /schema/);
+});
+
+test('422 schema refusals retry once and the next call to that base goes straight to the prompt', async () => {
+  for (const field of ['response_format', 'json_schema']) {
+    const ai = { ...compatible, compatibleBaseUrl: 'https://example.invalid/' + field };
+    const strict = [];
+    const fetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      strict.push(Boolean(body.response_format));
+      if (strict.length <= 2) return Response.json({ error: { message: 'Unsupported ' + field } }, { status: 422 });
+      assert.ok(body.messages[1].content.includes(JSON.stringify(SKILL_SCHEMA)));
+      return reply(skill);
+    };
+    await assert.rejects(provider(ai, fetch).ask(request), /422/);
+    assert.deepEqual((await provider(ai, fetch).ask(request)).value, skill);
+    assert.deepEqual(strict, [true, false, false]);
+  }
+  const structured = provider({ ...compatible, compatibleBaseUrl: 'https://example.invalid/structured/' }, async (url, init) => {
+    if (JSON.parse(init.body).response_format) return Response.json({ detail: [{ loc: ['body', 'response_format'] }] }, { status: 422 });
+    return reply(skill);
+  });
+  assert.deepEqual((await structured.ask(request)).value, skill);
+  let attempts = 0;
+  const other = provider({ ...compatible, compatibleBaseUrl: 'https://example.invalid/unrelated' }, async () => {
+    attempts++;
+    return Response.json({ error: { message: 'Example' } }, { status: 422 });
+  });
+  await assert.rejects(other.ask(request), /422/);
+  assert.equal(attempts, 1);
 });
 
 test('old stored choices survive opening and saving unrelated settings', () => {

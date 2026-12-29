@@ -8,7 +8,7 @@ import { createSignInState, isSignedOut } from '../../claude-sign-in.mjs';
 
 // Failures that would repeat for every posting, so a batch stops at the first.
 // Claude Code's sign-in that has expired is one of them (claude-sign-in.mjs).
-const FATAL = /API key|(Claude Code|Codex) was not found|rate limit/i;
+const FATAL = /API key|(Claude Code|Codex) was not found|rate limit|usage limit|out of credit/i;
 const fatal = error => Boolean(error?.signedOut) || FATAL.test(error?.message || '') || isSignedOut(error?.message);
 const pausedError = () => Object.assign(new Error('AI scoring is paused. Resume it in Dayjob first.'), { status: 409, paused: true });
 
