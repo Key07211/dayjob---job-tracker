@@ -34,7 +34,7 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
       const available = Boolean(keyOf(ai) && baseOf(ai));
       return { available, detail: available ? label : `Add a key for ${label} under Settings → AI → Accounts & spending.` };
     },
-    async ask({ system, prompt, schema, signal, use, image }) {
+    async ask({ system, prompt, schema, signal, use }) {
       const { ai } = getSettings();
       const key = keyOf(ai);
       const base = baseOf(ai);
@@ -47,8 +47,7 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
       let strict = !promptOnly.has(base);
       for (;;) {
         const content = strict ? prompt : withSchema(prompt, schema);
-        const user = image ? [{ type: 'text', text: content }, { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data}` } }] : content;
-        const body = { model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+        const body = { model, messages: [{ role: 'system', content: system }, { role: 'user', content }],
           ...(effort ? { reasoning_effort: effort } : {}),
           ...(strict ? { response_format: { type: 'json_schema', json_schema: { name: 'reply', strict: true, schema } } } : {}) };
         let response;

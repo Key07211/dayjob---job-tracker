@@ -128,7 +128,7 @@ Anthropic 的 key 有两种。限定在一个工作区的 key 填进 **设置 �
 
 ### 模型和推理强度
 
-**设置 → AI → 模型** 中，打分、助手和跑腿按 Claude、ChatGPT、Gemini 和其他模型分组。每项都显示连接方式。缺少密钥或尚未登录时，从这里前往 **账号与花费** 设置。升级会保留已保存的选择。
+**设置 → AI → 模型** 中，打分模型按 Claude、ChatGPT、Gemini 和其他模型分组，技能读取共用这些选项。助手和跑腿使用 Claude Code 或 Claude API。每项都显示连接方式。缺少密钥或尚未登录时，从这里前往 **账号与花费** 设置。升级会保留已保存的选择。
 
 使用 **其他模型** 时，在添加密钥处填写可信的基础地址（如 `https://example.invalid/v1/`）和模型 ID（如 `example/model`）。Dayjob 会在地址后加上 `chat/completions`。仅限 HTTPS，本机 localhost、127.0.0.1 和 [::1] 也可用 HTTP。地址中不能带登录凭据、查询参数或片段。更换主机或端口后需要重新输入密钥，调用不会跟随重定向。只有这个分组的模型 ID 可以含斜杠。服务会收到你交给它处理的内容，包括打分用的简历文字。
 
@@ -473,7 +473,7 @@ Handshake 的岗位页有两个坑：职位描述默认只显示开头，要点 
 3. 无论哪种方式，Dayjob 都会读回实际结果。普通文本按计划允许的长度核对，模型看到的长文本预览会注明长度。只有核对全部通过、没有新的用户消息时，才会按计划点下一页。发生差异时，助手会收到未完成项和简短摘要。
 4. 不一样的地方、要问你的问题、求职信、账号和最后要不要提交，仍由对话的模型来做，和以前一样。
 
-**设置 → AI → 模型 → 跑腿模型** 可以选 **关**、Claude 跑腿模型（默认 Haiku 5.5，也可选 Sonnet 5.6 或 5.5）、ChatGPT、Gemini 或已配置的 **其他模型**。所选服务会收到填写计划。跑腿模型的每次请求在回复的每一步明细里单独一行，标着“跑腿”和它的模型（见[每一步的 token](#每一步的-token)）。表单里填的值不写进问题反馈文件和账单。
+**设置 → AI → 模型 → 跑腿模型** 可以选 **关**、**Claude Haiku 5.5**（默认）、**Claude Sonnet 5.6** 或 **Claude Sonnet 5.5**。关掉后一切和以前一样。跑腿模型的每次请求在回复的每一步明细里单独一行，标着“跑腿”和它的模型（见[每一步的 token](#每一步的-token)）。表单里填的值不写进问题反馈文件和账单。
 
 长列表（几百个国家）不再整张发给模型：读选项时给一个想要的值，只回最接近的 3 到 5 项和一共多少项；选不上时，错误里也只列最接近的几项。Dayjob 自己只选和原话一致的那一项，从不替模型挑“最接近的”。
 
@@ -627,11 +627,6 @@ Claude Code 引擎自己管理它的上下文，中间两项对它不适用；�
 | --- | --- |
 | Claude Code（默认） | 用这台电脑上已登录的 Claude Code，不需要 API key，用的是订阅额度。每段对话启动一个 `claude -p` 进程：内置工具全部关掉，只接 Dayjob 自己的工具，不加载你在 Claude Code 里配的其他 MCP 服务器，也不在 Claude Code 里留下会话记录。 |
 | Claude API | 用你自己的 Anthropic API key（在 **设置 → AI → 账号与花费 → API key** 里填），按量计费。默认模型是 Claude Opus 5.6，可以在 **设置 → AI → 模型 → 助手** 换。提示词和已经聊过的内容走提示缓存，连续对话更省。 |
-| ChatGPT | 用 ChatGPT 登录的 Codex 或用密钥调用的 OpenAI API。 |
-| Gemini | 用当前密钥调用 Gemini API。 |
-| 其他模型 | 使用当前密钥配置的 Chat Completions 服务和模型 ID。 |
-
-切换后继续对话会将之前的消息交给新服务。这些新增引擎通过结构化文本请求使用 Dayjob 工具。跑腿模型接收填表计划，只能使用有限的工具。没有单独指定跑腿服务时，切换到 Claude 以外的引擎会用该引擎的快速模型或自定义 ID。技能读取跟随打分服务，Claude 使用所选的 Claude 跑腿模型或 Haiku，其他服务使用打分模型。
 
 助手和浏览器里管自动填写、密码的“浏览器助手”栏不是一回事（替你投递时它用的就是那一栏背后的自动填写和密码箱），和下面的“连接 Claude（MCP）”也是两回事：那个是让外面的 Claude Code / Claude Desktop 来用 Dayjob，助手就在 Dayjob 窗口里，不用另外配置。
 
@@ -900,7 +895,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-windows-build.ps1 -Versi
 server/            本机 HTTP 服务（只监听 127.0.0.1）
   jobs/scrapers/   LinkedIn、Indeed、公司招聘页、JobSpy 桥接
   jobs/scoring/    Claude、ChatGPT、Gemini、其他模型打分，models.mjs 是模型和推理强度列表
-  assistant/       窗口里的助手：工具和撤销、在浏览器里投递、多种模型引擎、保留的对话
+  assistant/       窗口里的助手：工具和撤销、在浏览器里投递、Claude Code 与 Claude API 两种引擎、保留的对话
   jobs/            SQLite、搜索、每个来源的数量、找公司招聘页、追踪、定时（规则和排队）、简历匹配、Claude 推荐、每月目标、主页统计
 integrations/      Claude MCP 服务器
 desktop/           Electron 主进程、托盘、Claude 一键连接、内置浏览器和自动填写、自动更新

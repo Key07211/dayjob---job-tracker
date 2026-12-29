@@ -1085,7 +1085,7 @@ export function SettingsMenu({ current, choose, dirty }) {
           </section>
         ))}
       </nav>
-      <Select className="settings-picker" aria-label={label} value={current} onChange={event => choose(event.target.value)}>
+      <Select repick className="settings-picker" aria-label={label} value={current} onChange={event => choose(event.target.value)}>
         {available.map(([group, title, ids]) => (
           <optgroup key={group} label={t(...title)}>
             {ids.map(id => <option key={id} value={id}>{name(id)}</option>)}
@@ -1126,7 +1126,16 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   if (selection.focusAt !== focusAt || selection.focus !== focus || (step && step !== selection.step)) select(destination());
   const { id, target } = selection;
   const waiting = id === 'assistant' && !info;
-  useEffect(() => { void assistant.refresh(); }, [ai.hasApiKey, ai.hasOpenaiApiKey, ai.hasGeminiApiKey, ai.hasCompatibleApiKey, ai.claudeCommand, ai.codexCommand]);
+  useEffect(() => { void assistant.refresh(); }, [ai.hasApiKey, ai.claudeCommand]);
+  const [codex, setCodex] = useState(null);
+  useEffect(() => {
+    if (id !== 'models' && id !== 'scoring') return;
+    let cancelled = false;
+    api('/api/scoring/status?provider=codex-cli').then(state => {
+      if (!cancelled) setCodex(state);
+    }).catch(() => { if (!cancelled) setCodex(null); });
+    return () => { cancelled = true; };
+  }, [id, ai.codexCommand]);
   useLayoutEffect(() => {
     try { sessionStorage.setItem('dayjob-settings-screen', id); } catch { /* optional */ }
     if (selection.step || waiting) return;
@@ -1146,9 +1155,9 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   }, [selection, waiting]);
 
   const content = {
-    models: <ModelSettings ai={ai} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
+    models: <ModelSettings ai={ai} codex={codex} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
     scoring: <>
-      <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
+      <ScoringSettings boot={boot} codex={codex} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
       <SkillWordsSettings active={id === 'scoring'} reload={reload} />
     </>,
     accounts: (

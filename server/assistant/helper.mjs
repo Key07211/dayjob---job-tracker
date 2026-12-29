@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AssistantError } from './prompt.mjs';
 
 // 跑腿 ("Opus 指挥，Haiku 跑腿"): the conversation's own model reads a form and decides what goes into it; the routine
-// filling-in is handed to a cheaper helper model, in a short conversation of its own on the selected engine, with the
+// filling-in is handed to a cheaper helper model, in a short conversation of its own on the same engine, with the
 // plan the main model wrote (fill-plan.mjs) as its whole memory; and Dayjob's code checks the form afterwards
 // (index.mjs). No model is switched inside a conversation: the cache, and the thinking, belong to the model that
 // made them.
@@ -13,7 +13,7 @@ import { AssistantError } from './prompt.mjs';
 //   refused before the user is ever asked, a link is not followed, and an option is chosen only when it is the
 //   answer as written;
 // - it has HELPER_ROUNDS requests and HELPER_MS to do it in, and the parent's stop button stops it;
-// - when it breaks off (an error, too many rounds, nothing done), Claude routes try once more with Claude Sonnet 5.6,
+// - when it breaks off (an error, too many rounds, nothing done), it is tried once more with Claude Sonnet 5.6,
 //   and then what is left goes back to the main model.
 
 export const HELPER_TOOLS = ['browser_read', 'browser_options', 'browser_answers', 'browser_type', 'browser_select', 'browser_click', 'browser_scroll', 'browser_upload_resume', 'browser_upload_transcript'];
@@ -45,7 +45,7 @@ export function readReport(text) {
   return { done: /^\s*DONE\s*$/im.test(said) && !left.length, left };
 }
 
-// One run of a helper model. engine: the selected helper engine; tools: the
+// One run of a helper model. engine: the parent conversation's engine (engine-api.mjs or engine-cli.mjs); tools: the
 // helper's tool definitions for the Claude API engine and its tool objects for Claude Code (offer: (id, entry) makes the
 // tool endpoint answer the helper's Claude Code process with them, and is undone with withdraw(id)); callTool(name,
 // input, id): runs one of its calls on the parent's reply; onStep: each request it makes, as a step of the parent's

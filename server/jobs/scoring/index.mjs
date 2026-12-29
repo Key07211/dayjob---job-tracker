@@ -13,13 +13,13 @@ const fatal = error => Boolean(error?.signedOut) || FATAL.test(error?.message ||
 const pausedError = () => Object.assign(new Error('AI scoring is paused. Resume it in Dayjob first.'), { status: 409, paused: true });
 
 // signIn: the app's Claude Code 登录过期 state, which the Claude Code provider sets and clears.
-export function createScorer({ repo, providers, log = console.warn, signIn = createSignInState(), now = () => new Date() }) {
+export function createScorer({ repo, providers, detectCodex, log = console.warn, signIn = createSignInState(), now = () => new Date() }) {
   const getSettings = () => repo.getSettings();
   // providers: stand-ins, or a factory with the same dependencies as the built-in providers.
   const available = (typeof providers === 'function' ? providers({ getSettings, signIn, now }) : providers) || {
     'claude-cli': createClaudeCliProvider({ getSettings, signIn, now }),
     'anthropic-api': createApiProvider({ getSettings, now }),
-    'codex-cli': createCodexCliProvider({ getSettings, now }),
+    'codex-cli': createCodexCliProvider({ getSettings, now, detect: detectCodex }),
     'openai-api': createOpenAiProvider({ getSettings, now }),
     'gemini-api': createChatProvider({ id: 'gemini-api', getSettings, now }),
     'compatible-api': createChatProvider({ id: 'compatible-api', getSettings, now }),
@@ -262,8 +262,11 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
 
   return {
     status,
-    // The assistant can reuse the same structured request providers and sign-in checks.
-    modelProvider: id => available[id],
+    // Pickers can check a scoring provider without changing the selected one.
+    async providerStatus(id, refresh = false) {
+      const state = await available[id]?.status(refresh);
+      return { available: Boolean(state?.available), signedOut: Boolean(state?.signedOut) };
+    },
     async close() {
       closing.abort();
       stopAll(closing.signal.reason);

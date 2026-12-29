@@ -6,10 +6,11 @@ import { randomUUID } from 'node:crypto';
 import { clock, memoryRepo } from './helpers.mjs';
 import { compatibleBase } from '../server/jobs/scoring/base-url.mjs';
 import { createChatProvider, GEMINI_BASE } from '../server/jobs/scoring/chat-api.mjs';
-import { FAMILIES, PROVIDERS, CODEX_MODELS, GEMINI_MODELS, effortFor, helperChoice, modelFor, modelInfo, scoringChoice } from '../server/jobs/scoring/models.mjs';
+import { FAMILIES, PROVIDERS, CODEX_MODELS, GEMINI_MODELS, effortFor, CLAUDE_HELPERS, modelFor, modelInfo, scoringChoice } from '../server/jobs/scoring/models.mjs';
 import { costOf, priceOf } from '../server/jobs/scoring/prices.mjs';
 import { openAiUsage } from '../server/jobs/scoring/usage.mjs';
-import { createModelEngine } from '../server/assistant/engine-model.mjs';
+import { ENGINES, HELPER_DEFAULT, HELPER_MODELS } from '../server/assistant/index.mjs';
+import { FALLBACK_MODEL } from '../server/assistant/helper.mjs';
 import { readModel, estimate, SKILL_SCHEMA } from '../server/jobs/skill-model.mjs';
 import { apiKeyInput, publicSettings, settingsPatch } from '../server/validation.mjs';
 
@@ -241,18 +242,15 @@ test('old stored choices survive opening and saving unrelated settings', () => {
   }
 });
 
-test('an assistant and helper use the selected route, preserving tool restrictions and usage', async () => {
-  assert.deepEqual(helperChoice({ engine: 'gemini-api', helper: 'claude-haiku-5-5' }), { provider: 'gemini-api', model: 'gemini-3.5-flash-lite' });
-  assert.deepEqual(helperChoice({ engine: 'openai-api', helperProvider: 'compatible-api', helper: '' }, 'example/model'), { provider: 'compatible-api', model: 'example/model' });
-  const actions = [{ tool: 'example', input: '{}', text: '' }, { tool: '', input: '', text: 'Example' }, { tool: 'unavailable', input: '{}', text: '' }];
-  const engine = createModelEngine(provider(compatible, async () => reply(actions.shift(), { prompt_tokens: 30, completion_tokens: 2 })));
-  const called = [];
-  let text = '';
-  const turn = { system: 'Example', model: 'example/model', text: 'Example', tools: [{ name: 'example' }],
-    onThinking() {}, onRound() {}, onText(value) { text += value; }, callTool(name) { called.push(name); return { ok: true, content: 'Example' }; } };
-  const result = await engine.send(turn);
-  assert.equal(text, 'Example');
-  assert.equal(result.usage.inputTokens, 60);
-  await assert.rejects(engine.send(turn), /invalid action|schema/);
-  assert.deepEqual(called, ['example']);
+test('only Claude engines run the assistant and the Claude skills reader shares its helper choices', () => {
+  assert.deepEqual(ENGINES, ['claude-cli', 'anthropic-api']);
+  assert.deepEqual(HELPER_MODELS, ['off', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5']);
+  assert.deepEqual(CLAUDE_HELPERS, HELPER_MODELS.slice(1));
+  assert.equal(HELPER_DEFAULT, 'claude-haiku-5-5');
+  assert.equal(FALLBACK_MODEL, 'claude-sonnet-5-6');
+  for (const provider of ENGINES) {
+    for (const helper of HELPER_MODELS) assert.equal(readModel({ provider }, helper), helper === 'off' ? HELPER_DEFAULT : helper);
+  }
+  assert.equal(readModel({ provider: 'gemini-api', model: 'gemini-4-carbon' }, FALLBACK_MODEL), 'gemini-4-carbon');
+  assert.equal(readModel(compatible, HELPER_DEFAULT), 'example/model');
 });

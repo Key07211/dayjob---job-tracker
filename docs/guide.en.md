@@ -124,7 +124,7 @@ Anthropic keys come in two kinds. A key made for one workspace works as soon as 
 
 ### Model and reasoning effort
 
-**Settings → AI → Models** groups scoring, assistant and helper choices under Claude, ChatGPT, Gemini and Other models. Each model shows how it connects. Use **Accounts & spending** to resolve a missing key or sign-in. Upgrading preserves saved choices.
+**Settings → AI → Models** groups scoring choices under Claude, ChatGPT, Gemini and Other models. Skills share those choices. The assistant and its helper use Claude Code or the Claude API. Each model shows how it connects. Use **Accounts & spending** to resolve a missing key or sign-in. Upgrading preserves saved choices.
 
 For **Other models**, add a key with a trusted base URL such as `https://example.invalid/v1/` and an ID such as `example/model`. Dayjob appends `chat/completions`. Use HTTPS except for HTTP on localhost, 127.0.0.1 or [::1]. Leave credentials, query and fragment out of the URL. Changing the origin requires re-entering the key. Dayjob does not follow redirects. Only this provider accepts a slash in a model ID. The service receives the content you ask it to process, including resume text for scoring.
 
@@ -469,7 +469,7 @@ Each additional model turn may read the earlier conversation and page again. Wit
 3. Dayjob reads the answers back and checks them against the plan. Long previews show their length, while the check uses the full planned answer. Dayjob can click a requested next step only after a complete match and with no new messages from you. The assistant sees a short summary of any differences.
 4. What differs, the questions for you, the cover letter, accounts and the decision to send stay with the conversation's model, as before.
 
-Under **Settings → AI → Models → Helper model**, choose **Off**, a Claude helper (Haiku 5.5 by default, Sonnet 5.6 or 5.5), a ChatGPT or Gemini model, or your configured **Other models** service. The selected service receives the plan. Every request of the helper is a row of its own in a reply's steps, marked as the helper's with its model (see [Tokens for every step](#tokens-for-every-step)). The values typed into a form go neither into the feedback file nor into the bill.
+**Settings → AI → Models → Helper model**: **Off**, **Claude Haiku 5.5** (default), **Claude Sonnet 5.6** or **Claude Sonnet 5.5**. Off, everything is as before. Every request of the helper is a row of its own in a reply's steps, marked as the helper's with its model (see [Tokens for every step](#tokens-for-every-step)). The values typed into a form go neither into the feedback file nor into the bill.
 
 A long list (hundreds of countries) no longer goes to the model whole: reading the options with a wanted value gives back only the 3 to 5 closest and how many there are in all, and an option that is not there is refused with the closest ones. Dayjob itself only ever chooses the option that is the answer as written, never "the closest" on its own.
 
@@ -623,11 +623,6 @@ Choose the engine and model under **Settings → AI → Models → Assistant**. 
 | --- | --- |
 | Claude Code (default) | Uses the Claude Code signed in on this computer: no API key, and it draws on your subscription. Each conversation starts one `claude -p` process with every built-in tool switched off and only Dayjob's own tools connected. It does not load the other MCP servers you set up in Claude Code and leaves no session behind there. |
 | Claude API | Uses your own Anthropic API key (entered under **Settings → AI → Accounts & spending → API key**), billed by use. The default model is Claude Opus 5.6 and can be changed under **Settings → AI → Models → Assistant**. The prompt and what has already been said go through prompt caching, so a running conversation costs less. |
-| ChatGPT | Codex with ChatGPT sign-in or OpenAI API with a key. |
-| Gemini | Gemini API with the active key. |
-| Other models | The Chat Completions endpoint and model ID configured for the active key. |
-
-Continuing after switching shares previous messages with the new service. These additional engines use structured text to request Dayjob tools. A helper receives the form plan and has a limited tool set. If you have not selected a separate helper, switching away from Claude uses the fast model on the selected engine or your compatible ID. Skills always follow the scoring provider and use its scoring model, except for Claude, which uses the Claude helper or Haiku.
 
 The assistant is not the "Browser assistant" panel inside the browser, which handles autofill and passwords (when it applies for you, it uses the autofill and the vault behind that panel). It is also separate from "Connect Claude (MCP)" below: that lets a Claude Code or Claude Desktop outside Dayjob use it, while the assistant lives in the Dayjob window and needs no setup.
 

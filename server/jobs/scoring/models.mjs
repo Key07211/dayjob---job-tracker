@@ -70,17 +70,6 @@ export const PROVIDER_IDS = Object.keys(PROVIDERS);
 export const FAMILIES = [...new Set(PROVIDER_IDS.map(id => PROVIDERS[id].family))];
 export const CLAUDE_HELPERS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
 
-// A legacy Claude helper follows the Claude engine. When first switching to
-// another family, keep the plan on that engine unless a helper was explicitly chosen.
-export function helperChoice({ engine, helper, helperProvider }, compatibleModel = '') {
-  const provider = helperProvider || engine;
-  if (helper === 'off') return { provider, model: 'off' };
-  if (provider === 'compatible-api') return { provider, model: compatibleModel };
-  const { models, family } = PROVIDERS[provider];
-  const model = helperProvider || family === 'claude' ? helper : models.find(item => item.tag === 'fast').id;
-  return { provider, model };
-}
-
 export const modelFor = (provider, model) => model || PROVIDERS[provider]?.defaultModel || '';
 
 // The catalog entry, or null for a typed-in id or the CLI's default model.

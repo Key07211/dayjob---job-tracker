@@ -192,42 +192,62 @@ test('new keys stay masked, change of host loses authorization, and MCP cannot s
   }
 });
 
-test('the assistant uses the selected Gemini model and attributes each request to its key exactly once', async t => {
+test('scoring uses the selected Gemini model and attributes each request to its key exactly once', async t => {
   const requests = [];
   const fetchReply = async (url, init) => {
     requests.push(JSON.parse(init.body).model);
-    const reply = requests.length === 1 ? { text: '', tool: 'list_postings', input: '{}' } : { text: 'Example', tool: '', input: '' };
+    const reply = { parts: { skills: 80, experience: 80, level: 80, domain: 80, education: 80, logistics: 80 },
+      blocker: false, adjust: 0, adjust_reason: '', strengths: [], gaps: [], missing_keywords: [], summary: 'Example' };
     return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }], usage: { prompt_tokens: 1000, completion_tokens: 10 } });
   };
-  const { app, boot, call, url } = await start({ providers: deps => ({
+  const { app, call } = await start({ providers: deps => ({
     'claude-cli': { id: 'claude-cli', status: () => ({ available: false }) },
     'gemini-api': createChatProvider({ ...deps, id: 'gemini-api', fetch: fetchReply }),
   }) });
   t.after(() => app.close());
   const account = app.repo.addApiKey({ service: 'gemini', key: randomUUID() }).entry;
-  const config = { engine: 'gemini-api', models: { 'gemini-api': 'gemini-4-carbon' } };
-  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: config })).status, 200);
-  const response = await fetch(url + '/api/assistant/chat', { method: 'POST', body: JSON.stringify({ text: 'Example' }),
-    headers: { 'content-type': 'application/json', 'x-dayjob-token': boot.csrfToken } });
-  const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+  const ai = { provider: 'gemini-api', model: 'gemini-4-carbon', scoreMode: 'manual' };
+  assert.equal((await call('/api/settings', { method: 'PATCH', body: { ai } })).status, 200);
+  app.repo.addResume({ name: 'Example', mime: 'text/plain', size: 7, text: 'Example' });
+  const { id } = app.repo.upsertPosting(posting({ site: 'manual', externalId: 'example', title: 'Example', company: 'Example', jobUrl: 'https://example.invalid/' }));
+  for (const force of [false, true]) {
+    const result = await call(`/api/postings/${id}/score`, { method: 'POST', body: { force } });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.score.summary, 'Example');
+  }
   assert.deepEqual(requests, ['gemini-4-carbon', 'gemini-4-carbon']);
-  assert.equal(events.at(-1).conversation.turns.at(-1).text, 'Example');
   const spend = app.repo.usageSpend();
   assert.equal(spend.month.calls, 2);
   assert.deepEqual([spend.keys[0].id, spend.keys[0].monthUsd], [account.id, 0.0084]);
 });
 
-test('assistant and helper choices accept the new routes and restrict model IDs by route', async t => {
+test('assistant and helper settings refuse scoring-only routes and model lists', async t => {
   const { app, call } = await start();
   t.after(() => app.close());
   const save = body => call('/api/assistant/settings', { method: 'PATCH', body });
   for (const [engine, id] of [['gemini-api', 'gemini-helium'], ['compatible-api', 'example/model'], ['codex-cli', 'gpt-6.1-terra'], ['openai-api', 'gpt-6.2-sol']]) {
-    const result = await save({ engine, models: { [engine]: id }, helperProvider: engine, helper: engine === 'compatible-api' ? '' : id });
-    assert.equal(result.status, 200);
-    assert.deepEqual([result.body.engine, result.body.models[engine], result.body.helperProvider], [engine, id, engine]);
-    if (engine !== 'compatible-api') assert.equal((await save({ models: { [engine]: 'example/model' } })).status, 400);
+    assert.equal((await save({ engine })).status, 400);
+    assert.equal((await save({ models: { [engine]: id } })).status, 400);
+    assert.equal((await save({ helper: id })).status, 400);
   }
-  assert.equal((await save({ helperProvider: 'openai-api', helper: 'gemini-helium' })).status, 400);
+  for (const engine of ['claude-cli', 'anthropic-api']) {
+    assert.equal((await save({ models: { [engine]: 'example/model' } })).status, 400);
+  }
+  const { engine, helper } = app.assistant.settings();
+  assert.deepEqual([engine, helper], ['claude-cli', 'claude-haiku-5-5']);
+});
+
+test('scoring can check Codex sign-in without selecting it or making it an assistant engine', async t => {
+  const { app, call } = await start({ providers: {
+    'claude-cli': { id: 'claude-cli', status: () => ({ available: true }) },
+    'codex-cli': { id: 'codex-cli', status: () => ({ available: false, signedOut: true, detail: 'Example' }) },
+  } });
+  t.after(() => app.close());
+  const result = await call('/api/scoring/status?provider=codex-cli');
+  assert.deepEqual(result.body, { available: false, signedOut: true });
+  assert.equal((await call('/api/scoring/status')).body.provider, 'claude-cli');
+  assert.equal((await call('/api/scoring/status?provider=example')).status, 400);
+  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'codex-cli' } })).status, 400);
 });
 
 test('several API keys can be kept; one per service is in use, and a key comes back only when asked to be shown', async () => {

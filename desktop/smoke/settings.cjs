@@ -34,6 +34,29 @@ async function checkScreens(narrow) {
     } else button(id).click();
     return wait(() => current()?.dataset.screen === id && document.activeElement === current().querySelector('h2'));
   }
+  // Re-picking a model should only close the list. Observe the real save path
+  // without inspecting request bodies or recording any settings values.
+  async function repickModel(control, list, step) {
+    const selected = list.querySelector('[role=option][aria-selected=true]');
+    if (!selected) { missed.push(step + '-selection'); return; }
+    const original = window.fetch;
+    let saves = 0;
+    const note = control.closest('.model-row')?.querySelector('.model-saved');
+    const observer = new MutationObserver(() => { if (note.textContent) missed.push(step + '-saved-note'); });
+    if (note) observer.observe(note, { childList: true, subtree: true, characterData: true });
+    window.fetch = (path, options) => {
+      if (options?.method === 'PATCH' && (path === '/api/settings' || path === '/api/assistant/settings')) saves++;
+      return original(path, options);
+    };
+    try {
+      selected.click();
+      if (!await wait(() => control.getAttribute('aria-expanded') === 'false')) missed.push(step + '-close');
+      if (saves) missed.push(step + '-save');
+    } finally {
+      window.fetch = original;
+      observer.disconnect();
+    }
+  }
   if (!narrow) {
     button('models').focus();
     for (const [key, id] of [['ArrowDown', 'scoring'], ['ArrowUp', 'models']]) {
@@ -63,14 +86,23 @@ async function checkScreens(narrow) {
         control.click();
         const list = () => document.getElementById(control.getAttribute('aria-controls'));
         if (!await wait(() => list()?.querySelector('[role=option]'))) missed.push(id + '-picker-open-' + index);
-        else if (index !== 2) {
+        else if (skills || index < 2) {
           const labels = [...list().querySelectorAll('.picker-group')].map(node => node.textContent);
           if (!/^Claude,ChatGPT,Gemini,(其他模型|Other models)$/.test(labels.join(','))) missed.push(id + '-picker-groups-' + index);
-          if ((skills || [1, 4, 5].includes(index)) && !['GPT-6.2 Sol', 'Gemini Helium'].every(name => list().textContent.includes(name))) missed.push('picker-models-' + index);
+          if ((skills || index === 1) && !['GPT-6.2 Sol', 'Gemini Helium'].every(name => list().textContent.includes(name))) missed.push('picker-models-' + index);
+          await repickModel(control, list(), id + '-repick-' + index);
+        } else if (index >= 3) {
+          const entries = [...list().querySelectorAll('[role=option]')].map(item => item.textContent);
+          const expected = [2, 16, 4][index - 3]; // engines, Claude models plus default, helpers plus Off
+          if (entries.length !== expected || entries.some(label => /Codex|GPT|Gemini|其他模型|Other models/.test(label))) missed.push('assistant-picker-' + index);
+          await repickModel(control, list(), 'assistant-repick-' + index);
         }
         if (control.getAttribute('aria-expanded') === 'true') control.click();
         await wait(() => !list());
       }
+      // In the narrow settings menu the same selection must reopen the
+      // screen, return focus to its heading, and scroll back to the top.
+      if (narrow && !skills && (!await choose(id) || pane.scrollTop)) missed.push('settings-menu-repick');
     }
     if (id === 'tracking' && !await wait(() => all('#screen-tracking .status-check-options input').length === 3)) missed.push('status');
     if (id === 'browser') {

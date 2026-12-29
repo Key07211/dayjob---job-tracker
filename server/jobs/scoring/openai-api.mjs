@@ -7,14 +7,13 @@ const ENDPOINT = 'https://api.openai.com/v1/responses';
 
 // One Responses API request. Strict structured outputs keep the reply
 // schema-valid; nothing is stored on OpenAI's side.
-export function openAiRequest({ ai, system, prompt, schema, image }) {
+export function openAiRequest({ ai, system, prompt, schema }) {
   const model = modelFor('openai-api', ai.model);
   const effort = effortFor('openai-api', model, ai.effort);
   return {
     model,
     instructions: system,
-    input: image ? [{ role: 'user', content: [{ type: 'input_text', text: prompt },
-      { type: 'input_image', image_url: `data:${image.mimeType};base64,${image.data}` }] }] : prompt,
+    input: prompt,
     store: false,
     max_output_tokens: effort === 'xhigh' || effort === 'max' ? 32000 : 16000,
     ...(effort ? { reasoning: { effort } } : {}),
@@ -43,11 +42,11 @@ export function createOpenAiProvider({ getSettings, now, fetch = globalThis.fetc
       return { available: Boolean(key), detail: key ? `OpenAI API · ${modelFor('openai-api', ai.model)}` : 'Add an OpenAI API key under Settings → AI → Accounts & spending.' };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
-    async ask({ system, prompt, schema, signal, use, image }) {
+    async ask({ system, prompt, schema, signal, use }) {
       const ai = { ...getSettings().ai, ...use };
       const apiKey = keyOf(ai);
       if (!apiKey) throw new Error('No OpenAI API key is set.');
-      const request = openAiRequest({ ai, system, prompt, schema, image });
+      const request = openAiRequest({ ai, system, prompt, schema });
       const response = await fetch(ENDPOINT, {
         redirect: 'error',
         method: 'POST',

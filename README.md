@@ -46,7 +46,7 @@ Windows x64。程序还没有签名，第一次打开时点“更多信息 → �
 
 在 **简历与资料** 上传简历，页首会显示打分模型和每次上限。到 **设置 → AI → 模型** 分别选择打分、助手和跑腿用的模型。选好就保存，手填模型 ID 时按回车或点到框外保存。
 
-模型按 **Claude、ChatGPT、Gemini、其他模型** 分组。升级保留已选模型。OpenAI API 默认用 GPT-6.2 Sol，Gemini API 默认用 Helium。技能读取跟随打分服务。
+打分和技能读取模型按 **Claude、ChatGPT、Gemini、其他模型** 分组。助手和跑腿使用 Claude Code 或 Claude API。升级保留已选模型。OpenAI API 默认用 GPT-6.2 Sol，Gemini API 默认用 Helium。技能读取跟随打分服务。
 
 到 **设置 → AI → 账号与花费** 添加密钥。Gemini 免费层发送的内容（包括简历）可能用于改进 Google 产品，付费密钥不会。Carbon 和 Neon 仅限付费层。选择 **其他模型** 时填写可信的 Chat Completions 基础地址、密钥和模型 ID。Dayjob 记录 token 用量，费用未知，预算无法限制。
 

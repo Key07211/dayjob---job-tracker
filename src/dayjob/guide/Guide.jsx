@@ -131,7 +131,7 @@ export function Guide({ views, startView, goTo, openItem, theme, hasBrowser }) {
   // Whether the assistant can answer yet, for what it says about itself at the end.
   const engine = info?.settings.engine;
   const ready = !engine || !info.engines[engine] || info.engines[engine].available;
-  const state = ready ? 'ready' : engine === 'codex-cli' ? 'no-codex' : engine === 'claude-cli' ? 'no-cli' : 'no-key';
+  const state = ready ? 'ready' : engine === 'claude-cli' ? 'no-cli' : 'no-key';
   const lines = spoken(step, lang, { seen: inSight, state });
 
   const measure = useCallback(() => {
@@ -327,7 +327,7 @@ export function Guide({ views, startView, goTo, openItem, theme, hasBrowser }) {
               {paged ? null : <ol className="guide-dots" aria-hidden="true">{steps.slice(1).map((item, order) => <li key={item.id} className={order + 1 < index ? 'done' : order + 1 === index ? 'now' : ''} />)}</ol>}
               {paged && index === 0 ? null : <button type="button" className="button" onClick={previous}><ArrowLeft size={15} />{t('上一步', 'Back')}</button>}
               {last && !paged && state === 'ready' ? <button type="button" className="button" onClick={() => finish({ then: () => { goTo(back.current); assistant.setForm('side'); } })}><MessageCircle size={15} />{t('和助手说句话', 'Say hello')}</button> : null}
-              {last && !paged && state !== 'ready' ? <button type="button" className="button" onClick={() => finish({ then: () => openItem('settings', state === 'no-key' ? 'api-keys' : 'ai-status') })}><Settings size={15} />{t('去设置', 'Open Settings')}</button> : null}
+              {last && !paged && state !== 'ready' ? <button type="button" className="button" onClick={() => finish({ then: () => openItem('settings', state === 'no-key' ? 'api-keys' : 'models') })}><Settings size={15} />{t('去设置', 'Open Settings')}</button> : null}
               <button type="button" className="button primary" ref={forward} onClick={next}>{last ? <>{t('完成', 'Done')}<Check size={15} /></> : <>{t('下一步', 'Next')}<ArrowRight size={15} /></>}</button>
             </>
           )}

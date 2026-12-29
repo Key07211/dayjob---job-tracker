@@ -142,7 +142,7 @@ export async function createApp(options = {}) {
       if (scoringBatch) void scoringBatch.finally(() => { void startScoring(ids, ids.length); });
       else void startScoring(ids, ids.length);
     } });
-  const scorer = options.scorer || createScorer({ repo, providers: options.providers, log, signIn, now });
+  const scorer = options.scorer || createScorer({ repo, providers: options.providers, detectCodex: options.detectCodex, log, signIn, now });
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
@@ -314,7 +314,13 @@ export async function createApp(options = {}) {
     if (pathname === '/api/status') return status();
     if (pathname === '/api/claude') return signIn.view();
     if (pathname === '/api/sites') return sites(flag(params.get('refresh')));
-    if (pathname === '/api/scoring/status') return scorer.status(flag(params.get('refresh')));
+    if (pathname === '/api/scoring/status') {
+      const refresh = flag(params.get('refresh'));
+      const provider = params.get('provider');
+      if (!provider) return scorer.status(refresh);
+      if (!Object.hasOwn(PROVIDERS, provider)) throw new HttpError(400, 'Unknown scoring provider.');
+      return scorer.providerStatus(provider, refresh);
+    }
     if (pathname === '/api/scoring/usage') return repo.usageSummary(now());
     if (pathname === '/api/usage/spend') return repo.usageSpend(now());
     if (pathname === '/api/postings') {
@@ -795,7 +801,7 @@ export async function createApp(options = {}) {
   }
 
   // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
-  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, modelProvider: scorer.modelProvider, signIn,
+  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, signIn,
     companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },

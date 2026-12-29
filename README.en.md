@@ -46,7 +46,7 @@ Desktop Settings has 13 screens in four groups. Choose one on the left or use th
 
 Upload resumes under **Resume & profile**. The scoring model and limit appear at the top. Choose the scoring, assistant and helper models under **Settings → AI → Models**. Choices save immediately. For a typed model ID, press Enter or leave the box.
 
-The pickers group **Claude**, **ChatGPT**, **Gemini** and **Other models**. Existing selections stay in place. The OpenAI API defaults to GPT-6.2 Sol and the Gemini API to Helium. Skills follow the scoring provider.
+The scoring and skills pickers group **Claude**, **ChatGPT**, **Gemini** and **Other models**. The assistant and helper use Claude Code or the Claude API. Existing selections stay in place. The OpenAI API defaults to GPT-6.2 Sol and the Gemini API to Helium. Skills follow the scoring provider.
 
 Add keys in **Settings → AI → Accounts & spending**. On Gemini's free tier Google may use sent content, including your resume, to improve its products. This does not apply to paid keys. Carbon and Neon require the paid tier. For **Other models**, enter a trusted Chat Completions base URL, key and model ID. Dayjob records tokens, but the cost is unknown and budgets cannot limit it.
 
