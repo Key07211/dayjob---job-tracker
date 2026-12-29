@@ -1,3 +1,4 @@
+import { ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -295,7 +296,7 @@ test('the helper stops at what the plan does not settle, and the check says what
   assert.ok(!browser.calls.some(item => item.action === 'click'));
 });
 
-test('the helper cannot send, nor use a tool that is not its own', async t => {
+for (const engineId of ASSISTANT_ENGINES) test(engineId + ' the helper cannot send, nor use a tool that is not its own', async t => {
   const { browser } = formBrowser();
   const tried = [];
   const engine = playing(async ({ callTool, onStep, onText, model }) => {
@@ -307,8 +308,12 @@ test('the helper cannot send, nor use a tool that is not its own', async t => {
     onText('LEFT Country: not done');
     return { usage: HUSAGE, model, rounds: 2 };
   });
-  const { app, chat } = await start({ browser, engines: withEngine(engine) });
+  engine.id = engineId;
+  const engines = { 'claude-cli': scripted('claude-cli'), [engineId]: engine };
+  const { app, chat, call } = await start({ browser, engines });
   t.after(() => app.close());
+  const model = { 'openai-api': 'gpt-6-luna', 'gemini-api': 'gemini-helium', 'compatible-api': 'example/model' }[engineId] || 'claude-haiku-5-5';
+  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { helper: engineId + '|' + model } })).status, 200);
   const before = app.repo.getSettings().applicant.salary;
   await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
   for (const [name, outcome] of tried.slice(0, 9)) {
@@ -637,4 +642,49 @@ test('autofill can return a current reading in the same model turn and never ret
   assert.equal(changed.value.readAgain, true);
   assert.equal(changed.value.form, undefined);
   assert.ok(!changed.content.includes('A different job'));
+});
+
+for (const [engineId, model, fallback] of [
+  ['openai-api', 'gpt-6-luna', 'gpt-6.2-sol'], ['gemini-api', 'gemini-3.5-flash-lite', 'gemini-helium'],
+  ['compatible-api', 'example/model', null],
+]) test(engineId + ' helper runs independently, charges its service and stays in family on failure', async t => {
+  const { browser } = formBrowser();
+  const helper = playing(async request => {
+    request.onStep({ model: request.model, usage: HUSAGE });
+    if (request.model === model) throw new Error('Example failure');
+    return doneHelper(request);
+  });
+  helper.id = engineId;
+  const main = scripted('claude-cli');
+  const { app, chat, call } = await start({ browser, engines: { 'claude-cli': main, [engineId]: helper } });
+  t.after(() => app.close());
+  const save = await call('/api/assistant/settings', { method: 'PATCH', body: { helper: engineId + '|' + model } });
+  assert.equal(save.status, 200);
+  const charges = [];
+  const log = app.repo.logUsage;
+  app.repo.logUsage = item => { charges.push(item.provider); return log(item); };
+  const { id, reply } = await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  assert.deepEqual(helper.helpers.map(item => item.model), [model, fallback].filter(Boolean));
+  assert.ok(helper.helpers.every(item => item.tools.every(tool => HELPER_TOOLS.includes(tool.name))));
+  const steps = app.repo.listSteps(id).filter(step => step.kind === 'helper');
+  assert.ok(steps.length && steps.every(step => step.provider === engineId));
+  assert.equal(charges.filter(provider => provider === engineId).length, steps.length);
+  assert.equal(charges.filter(provider => provider === 'claude-cli').length, 1);
+  assert.equal(reply.steps.filter(step => step.kind === 'helper').every(step => (step.cost == null) === !fallback), true);
+  assert.equal(main.results.at(-1).value.check, fallback ? 'all 4 match' : '0 of 4 match');
+});
+
+test('an unavailable helper tells the assistant which service needs setup, without switching', async t => {
+  const { browser } = formBrowser();
+  const main = scripted('claude-cli');
+  const helper = scripted('gemini-api');
+  helper.status = () => ({ available: false, detail: 'Add a key for Gemini API under Settings → AI → Accounts & spending.' });
+  const { app, chat, call } = await start({ browser, engines: { 'claude-cli': main, 'gemini-api': helper } });
+  t.after(() => app.close());
+  await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'gemini-api|gemini-helium' } });
+  await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);
+  assert.match(main.results.at(-1).value.error, /key for Gemini/);
+  assert.equal(main.sent.length, 1);
+  assert.equal(helper.sent.length, 0);
+  assert.equal(browser.calls.length, 0);
 });

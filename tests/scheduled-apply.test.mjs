@@ -1,3 +1,4 @@
+import { ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
 // 定时投递 (apply_batch): a schedule that applies to postings Dayjob picks, and sends them without asking. No model is
 // called and no site is opened: the engines and the Dayjob browser are stand-ins, and where a fence lives in the
 // desktop browser (desktop/browser.cjs), its rule is read from the source and its signs are tested here, and the
@@ -297,7 +298,10 @@ test('a try that never ended (Dayjob was closed) is put down as stopped, and the
 });
 
 // ---------- 4. what is the user's alone ----------
-test('the stop signs: single sign-on, an assessment, a payment and a human check, from real-looking pages; a site\'s own sign-in is none', () => {
+for (const engineId of ASSISTANT_ENGINES) {
+const gate = (name, work) => test(engineId + ' ' + name, work);
+
+gate('the stop signs: single sign-on, an assessment, a payment and a human check, from real-looking pages; a site\'s own sign-in is none', () => {
   const sso = ['https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x', 'https://northwind.okta.com/app/northwind_workday/exk1/sso/saml',
     'https://idp.state-university.edu/idp/profile/SAML2/Redirect/SSO?execution=e1s1', 'https://sso.example.edu/cas/login?service=x', 'https://adfs.contoso.test/adfs/ls/?SAMLRequest=x'];
   for (const url of sso) assert.equal(stopSign({ url, title: 'Sign in' }), 'sso', url);
@@ -327,7 +331,7 @@ test('the stop signs: single sign-on, an assessment, a payment and a human check
   for (const words of ['Submit application', 'Verify your email', 'Verify', 'Next', 'I consent to a background security check', 'Holding company']) assert.ok(!humanWords(words), words);
 });
 
-test('the desktop browser ends a batch\'s application at a stop sign, a human check, a sign-in reset or an account it may not make', () => {
+gate('the desktop browser ends a batch\'s application at a stop sign, a human check, a sign-in reset or an account it may not make', () => {
   const approve = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function approve('), BROWSER_SOURCE.indexOf('function answer(id, allowed)'));
   const batch = approve.indexOf('if (context.batch) {');
   assert.ok(batch > 0 && batch < approve.indexOf('if (!context.scheduled && (autoSubmit || context.takeover)) return true;'), 'the batch is decided before takeover or auto-submit');
@@ -359,7 +363,7 @@ test('the desktop browser ends a batch\'s application at a stop sign, a human ch
 });
 
 // ---------- 5. a fact of the user is never guessed ----------
-test('a field that asks a fact of the user takes only the profile\'s answer; none is "needs you" when required (D1)', () => {
+gate('a field that asks a fact of the user takes only the profile\'s answer; none is "needs you" when required (D1)', () => {
   const profile = { workAuthorized: 'yes', education: [{ school: 'State University', degree: "Master's" }], salary: '' };
   const authorized = { label: 'Are you legally authorized to work in the United States?', type: 'radio', options: ['Yes', 'No'], required: true };
   assert.deepEqual(factVerdict(authorized, 'Yes', profile), { key: 'workAuthorized', ok: true, missing: false, expected: 'Yes' });
@@ -388,7 +392,7 @@ test('a field that asks a fact of the user takes only the profile\'s answer; non
 });
 
 // ---------- 6. the rules a batch keeps ----------
-test('a batch runs daily, on weekdays or once, at most twice a day, and its options keep their ranges', async t => {
+gate('a batch runs daily, on weekdays or once, at most twice a day, and its options keep their ranges', async t => {
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), log: () => {}, notify: () => {},
     detectJobspy: async () => ({ available: false }), browser: fakeBrowser(), fetch: async () => { throw new Error('No site is opened in these tests.'); } });
   t.after(() => app.close());
@@ -453,14 +457,14 @@ function standIn(id) {
 }
 
 async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', batchHoldMs } = {}) {
-  const engine = standIn('claude-cli');
+  const engine = standIn(engineId);
   const notes = [];
   const app = await createApp({ dataDir, startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), log: () => {},
     notify: item => notes.push(item), detectJobspy: async () => ({ available: false }), ...(batchHoldMs !== undefined ? { batchHoldMs } : {}),
     // The close check before each start asks the job's page: here every page is there (no site is opened).
     fetch: async () => new Response('<h1>Data Analyst</h1>', { status: 200, headers: { 'content-type': 'text/html' } }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
-    assistantEngines: { 'claude-cli': engine, 'anthropic-api': standIn('anthropic-api') }, browser });
+    assistantEngines: { 'claude-cli': standIn('claude-cli'), [engineId]: engine }, browser });
   let closed = false;
   const close = async () => { if (!closed) { closed = true; await app.close(); } };
   t.after(close);
@@ -472,7 +476,7 @@ async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', batchHo
       body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
     return { status: response.status, body: await response.json().catch(() => null) };
   };
-  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'claude-cli', helper: 'off' } });
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: engineId, helper: 'off' } });
   const add = (key, company, extra = {}) => {
     const item = app.repo.upsertPosting(posting({ site: 'company', externalId: key, title: `Data Analyst ${key}`, company, jobUrl: `https://careers.${key}.test/jobs/${key}`, description: 'SQL.', ...extra }));
     app.repo.setPostingStatus(item.id, 'saved');
@@ -490,7 +494,7 @@ async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', batchHo
 }
 const batchBody = (options = {}) => ({ kind: 'apply_batch', name: 'Apply every morning', rule: { kind: 'daily', time: '09:00' }, options: { ...BATCH_DEFAULTS, ...options } });
 
-test('a batch sends without a card in manual confirm, ends what is the user\'s as "needs you", and records each truly', async t => {
+gate('a batch sends without a card in manual confirm, ends what is the user\'s as "needs you", and records each truly', async t => {
   const ends = (why, what) => Object.assign(new Error(what), { status: 409, ends: 'needs-user', why });
   const browser = fakeBrowser({
     click: input => {
@@ -580,7 +584,7 @@ test('a batch sends without a card in manual confirm, ends what is the user\'s a
   engine.open('user-app');
 });
 
-test('every assistant tool is named as offered to a batch\'s application or refused in one, and sign-up goes by the schedule', async t => {
+gate('every assistant tool is named as offered to a batch\'s application or refused in one, and sign-up goes by the schedule', async t => {
   const { app, call } = await start(t);
   await call('/api/assistant/settings', { method: 'PATCH', body: { helper: 'claude-haiku-5-5' } });
   const names = app.assistant.tools.list.map(tool => tool.name);
@@ -601,7 +605,7 @@ test('every assistant tool is named as offered to a batch\'s application or refu
   for (const word of words) assert.doesNotMatch(word, /vault|password|secret|delete|key|script/i);
 });
 
-test('sign-up is offered only when the schedule allows it', async t => {
+gate('sign-up is offered only when the schedule allows it', async t => {
   const { app, engine, add, call } = await start(t);
   add('foxtrot', 'Foxtrot Labs');
   engine.apply = async (job, { use }) => {
@@ -623,7 +627,7 @@ test('sign-up is offered only when the schedule allows it', async t => {
 });
 
 // ---------- 9. the second yes, and MCP ----------
-test('making a batch, or changing it to do more, takes a second yes in the page; MCP may only read and stop it', async t => {
+gate('making a batch, or changing it to do more, takes a second yes in the page; MCP may only read and stop it', async t => {
   const { app, call } = await start(t);
   assert.equal((await call('/api/schedules', { method: 'POST', body: { ...batchBody(), confirm: true }, mcp: true })).status, 403);
   const made = (await call('/api/schedules', { method: 'POST', body: { ...batchBody({ count: 10, minScore: 75, budget: 8, perCompany: 2, scope: ['saved'], signUp: false }), confirm: true } })).body;
@@ -666,7 +670,7 @@ test('making a batch, or changing it to do more, takes a second yes in the page;
   assert.equal((await call('/api/schedules', { method: 'POST', body: { kind: 'digest', rule: { kind: 'daily', time: '08:00' } }, mcp: true })).status, 201);
 });
 
-test('the assistant proposes a batch on a card with its lines, and running one now asks first; "apply to N a day" is this kind', async t => {
+gate('the assistant proposes a batch on a card with its lines, and running one now asks first; "apply to N a day" is this kind', async t => {
   const { app, call, engine, url } = await start(t);
   assert.match(SYSTEM_PROMPT, /apply_batch/);
   assert.match(SYSTEM_PROMPT, /"apply to 20 jobs a day"/);
@@ -710,7 +714,7 @@ test('the assistant proposes a batch on a card with its lines, and running one n
 });
 
 // ---------- 7. a user's application goes first; the run goes on by itself, stops, and does not come back ----------
-test('an application the user starts mid-batch goes before the batch\'s next one', async t => {
+gate('an application the user starts mid-batch goes before the batch\'s next one', async t => {
   const { app, call, engine, add, until } = await start(t);
   await call('/api/assistant/settings', { method: 'PATCH', body: { parallel: 1 } });
   add('hotel', 'Hotel Data');
@@ -737,7 +741,7 @@ test('an application the user starts mid-batch goes before the batch\'s next one
   assert.equal(app.schedules.get(made.id).lastResult.tried, 2);
 });
 
-test('a long run lets the 定时 queue go on, says it is running, can be stopped, and does not come back after a restart', async t => {
+gate('a long run lets the 定时 queue go on, says it is running, can be stopped, and does not come back after a restart', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-batch-'));
   const first = await start(t, { dataDir, batchHoldMs: 30 });
   const { app, call, engine, add, until } = first;
@@ -777,7 +781,7 @@ test('a long run lets the 定时 queue go on, says it is running, can be stopped
 });
 
 // ---------- 6. each application's limits ----------
-test('a batch\'s application stops at its limit of steps or of cost, and its row says which', async t => {
+gate('a batch\'s application stops at its limit of steps or of cost, and its row says which', async t => {
   const { app, call, engine, add } = await start(t);
   add('mike', 'Mike Data');
   add('november', 'November Data');
@@ -793,11 +797,18 @@ test('a batch\'s application stops at its limit of steps or of cost, and its row
   assert.equal(byJob['Mike Data'].outcome, 'limit');
   assert.equal(byJob['Mike Data'].reason, `It stopped at the limit of ${BATCH_LIMITS.steps} steps.`);
   assert.equal(byJob['Mike Data'].steps, BATCH_LIMITS.steps);
+  if (engineId === 'compatible-api') {
+    const unknown = tries.find(item => item.steps === 2);
+    assert.equal(unknown.cost, null);
+    assert.notEqual(unknown.outcome, 'limit');
+    assert.equal(app.schedules.get(made.id).lastResult.cost, null);
+  } else {
   assert.equal(byJob['November Data'].outcome, 'limit');
   assert.match(byJob['November Data'].reason, /cost limit of \$2\.00/);
   assert.ok(byJob['November Data'].cost >= BATCH_LIMITS.cost);
   // The run's budget counted what they spent.
   assert.ok(app.schedules.get(made.id).lastResult.cost >= BATCH_LIMITS.cost);
+  }
   // The limit of minutes is a timer on each application's flight, cleared when it ends.
   const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(index, /conversation\.run\.batch \? setTimeout\(\(\) => endRun\(conversation, 'limit', BATCH_ENDS\.minutes\), BATCH_LIMITS\.minutes \* 60e3\)/);
@@ -805,7 +816,7 @@ test('a batch\'s application stops at its limit of steps or of cost, and its row
 });
 
 // ---------- 8. the tabs left for the user (B13; since tab-groups: asleep in the run's group, nothing closed) ----------
-test('the tabs of a batch\'s applications not sent and recorded sleep in the run\'s group; one on show or waiting sleeps once left; none is closed for room', () => {
+gate('the tabs of a batch\'s applications not sent and recorded sleep in the run\'s group; one on show or waiting sleeps once left; none is closed for room', () => {
   assert.equal(BATCH_LIMITS.keptTabs, undefined);
   const rest = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('function restRuns('), BROWSER_SOURCE.indexOf('  function fresh(tab) {'));
   assert.match(rest, /if \(tab === active \|\| waitingOn\(tab\)\) \{ tab\.sleepy = true; continue; \}/);
@@ -816,7 +827,7 @@ test('the tabs of a batch\'s applications not sent and recorded sleep in the run
 });
 
 // ---------- 1. the close check before a start ----------
-test('before a start the site is asked whether the job is open where it can say; found open lately, it is not asked', async () => {
+gate('before a start the site is asked whether the job is open where it can say; found open lately, it is not asked', async () => {
   const { createTracker } = await import('../server/jobs/tracker.mjs');
   const { fakeHttp } = await import('./helpers.mjs');
   const now = clock('2026-12-07T17:00:00Z');
@@ -842,7 +853,7 @@ test('before a start the site is asked whether the job is open where it can say;
 });
 
 // ---------- the first review of PR #95 ----------
-test('pausing a scheduled applying that is running stops the run; a code in the mail with reading mail off ends the application', async t => {
+gate('pausing a scheduled applying that is running stops the run; a code in the mail with reading mail off ends the application', async t => {
   const { app, call, engine, add, until } = await start(t, { batchHoldMs: 30 });
   add('mike', 'Mike Data', { datePosted: '2026-12-01' });
   add('november', 'November Data', { datePosted: '2026-12-05' });
@@ -869,7 +880,7 @@ test('pausing a scheduled applying that is running stops the run; a code in the 
     ['Mike Data', 'stopped', ''], ['November Data', 'needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.']]);
 });
 
-test('the browser holds a fact however the answer would go in: a row of buttons, the keys, and its own look before a send or a next (review of PR #95)', () => {
+gate('the browser holds a fact however the answer would go in: a row of buttons, the keys, and its own look before a send or a next (review of PR #95)', () => {
   // A question drawn as two buttons is told as a choice: its question, the buttons' words as the options.
   const row = { label: 'Are you legally authorized to work in the United States', kind: 'radio', type: '', options: ['Yes', 'No'], required: true, choice: 'button' };
   assert.deepEqual(factVerdict(row, 'No', PROFILE), { key: 'workAuthorized', ok: false, missing: false, expected: 'Yes' });
@@ -907,7 +918,7 @@ test('the browser holds a fact however the answer would go in: a row of buttons,
 });
 
 // ---------- an application acts only in a window that is drawn ----------
-test('a window that cannot be drawn ends the user\'s own application at once; another "ends" still ends only a batch\'s', async t => {
+gate('a window that cannot be drawn ends the user\'s own application at once; another "ends" still ends only a batch\'s', async t => {
   const why = 'Dayjob 的窗口没有显示，页面无法操作 / The Dayjob window is not shown, so the page cannot be worked on';
   const browser = fakeBrowser({
     click: input => {
@@ -945,3 +956,4 @@ test('a window that cannot be drawn ends the user\'s own application at once; an
   assert.equal(hiddenRun.forced, null);
   void app;
 });
+}

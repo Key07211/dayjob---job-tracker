@@ -1,3 +1,4 @@
+import { ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -258,7 +259,7 @@ function scripted(id, mail = {}) {
     } };
 }
 async function start({ browser, mail } = {}) {
-  const engines = { 'claude-cli': scripted('claude-cli', mail), 'anthropic-api': scripted('anthropic-api') };
+  const engines = Object.fromEntries(ASSISTANT_ENGINES.map(id => [id, scripted(id, id === 'claude-cli' ? mail : {})]));
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {},
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
@@ -291,7 +292,7 @@ test('with reading mail off, nothing is asked of the page or the mailbox', async
   assert.equal(engines['claude-cli'].helper.length, 0);
 });
 
-test('the assistant has Dayjob read the mail and open its link in a new tab, and sees neither', async t => {
+for (const engineId of ASSISTANT_ENGINES) test(engineId + ' the assistant has Dayjob read the mail and open its link in a new tab, and sees neither', async t => {
   const since = Date.parse('2026-12-09T05:00:00Z');
   const browser = fakeBrowser({
     linkwait: { status: 'asked', site: SITE, since, title: 'Check your email', allowed: 'auto' },
@@ -300,8 +301,8 @@ test('the assistant has Dayjob read the mail and open its link in a new tab, and
   });
   const { app, call, chat, engines } = await start({ browser, mail: { answer: `LINK ${LINK}\nFROM mail.northwind.example.com` } });
   t.after(() => app.close());
-  await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true, engine: 'anthropic-api' } });
-  const told = () => engines['anthropic-api'].results.at(-1);
+  await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true, engine: engineId } });
+  const told = () => engines[engineId].results.at(-1);
   const first = await chat('call:browser_mail_link {}');
   const value = told().value;
   assert.deepEqual({ status: value.status, site: value.site, from: value.from, asking: value.asking, page: value.page.url },

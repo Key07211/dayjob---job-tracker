@@ -256,7 +256,7 @@ test('the chat line says the company, the steps, the total and the three dearest
   assert.equal(billLine(bill, en), 'This application: Acme · 38 steps · $0.8312 · dearest tools: browser_read $0.3100, browser_fill $0.1200, browser_options $0.0800');
   // On Claude Code the dollars are what it would have cost.
   assert.equal(billLine({ ...bill, engine: 'claude-cli', steps: 1, top: [{ tool: 'browser_read', cost: 0.31 }] }, en), 'This application: Acme · 1 step · ≈ $0.8312 · dearest tools: browser_read ≈ $0.3100');
-  assert.equal(billLine({ ...bill, company: '', cost: null, top: [] }, zh), '这次申请：Analyst · 38 步');
+  assert.equal(billLine({ ...bill, company: '', cost: null, top: [] }, zh), '这次申请：Analyst · 38 步 · 费用未知');
   assert.equal(billLine(null, zh), '');
 });
 

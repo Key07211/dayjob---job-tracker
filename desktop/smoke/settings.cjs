@@ -93,8 +93,12 @@ async function checkScreens(narrow) {
           await repickModel(control, list(), id + '-repick-' + index);
         } else if (index >= 3) {
           const entries = [...list().querySelectorAll('[role=option]')].map(item => item.textContent);
-          const expected = [2, 16, 4][index - 3]; // engines, Claude models plus default, helpers plus Off
-          if (entries.length !== expected || entries.some(label => /Codex|GPT|Gemini|其他模型|Other models/.test(label))) missed.push('assistant-picker-' + index);
+          const labels = [...list().querySelectorAll('.picker-group')].map(node => node.textContent);
+          if (!/^Claude,ChatGPT,Gemini,(其他模型|Other models)$/.test(labels.join(','))) missed.push('assistant-groups-' + index);
+          const expected = index === 3 ? ['Claude Code', 'Claude API', 'OpenAI API', 'Gemini API']
+            : ['Claude Haiku 5.5', 'GPT-6.2 Sol', 'Gemini Helium'];
+          if (entries.some(label => /Codex/.test(label)) || !expected.every(name => entries.some(label => label.includes(name)))
+            || !entries.some(label => /其他模型|Other models/.test(label))) missed.push('assistant-picker-' + index);
           await repickModel(control, list(), 'assistant-repick-' + index);
         }
         if (control.getAttribute('aria-expanded') === 'true') control.click();

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { gateTest as test } from './engine-gates.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

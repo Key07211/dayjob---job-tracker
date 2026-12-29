@@ -342,7 +342,7 @@ async function createWindow() {
   window.removeMenu();
   if (smoke) {
     window.webContents.on('console-message', event => {
-      if (event.level === 'error' && smokeLog.length < 20) smokeLog.push(`${event.message} (${event.sourceId}:${event.lineNumber})`);
+      if (event.level === 'error' && smokeLog.length < 20) smokeLog.push(`renderer error at line ${event.lineNumber}`);
     });
     window.webContents.on('render-process-gone', (_event, details) => smokeLog.push(`renderer gone: ${details.reason}`));
   }
@@ -390,7 +390,7 @@ async function createWindow() {
     fs.writeFileSync(path.join(profileDir, 'browser.json'), JSON.stringify({ activeTab: 1, tabs: [{ url: `http://127.0.0.1:${KEPT_PORT}/kept`, title: 'Kept one' },
       { url: 'https://kept.invalid/two', title: 'Kept two' }, { url: 'file:///etc/hosts', title: 'Not a page' }, { url: `${origin}/`, title: 'Dayjob itself' }] }));
   }
-  browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke,
+  browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke, hidePopups: smoke,
     getProfile: backend.profile, vault, onView: backend.publish, fileVersion: backend.fileVersion,
     resumes: backend.resumes, transcripts: backend.transcripts, track: backend.track,
     // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
@@ -3521,14 +3521,14 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const arrived = await until(() => popTabs().some(tab => tab.url === `${base}/pop/target?via=late` && !tab.loading), 6000);
       const handText = arrived ? await tabAt(`${base}/pop/target?via=late`).executeJavaScript('document.body.innerText') : '';
       const byHand = arrived && popTabs().length === handBefore + 1 && /opener=yes/.test(handText);
-      return (byRun && byHand && windowsNow() === popWindows) || JSON.stringify({ byRun, byHand, clicked: clicked.page, windows: windowsNow() - popWindows, tabs: counts, text: JSON.stringify(read.text || read).slice(0, 200), handText, note: clicked.note, emptyTab: clicked.emptyTab || "" });
+      return (byRun && byHand && windowsNow() === popWindows) || JSON.stringify({ byRun, byHand, windows: windowsNow() - popWindows, tabs: counts, emptyTab: Boolean(clicked.emptyTab) });
     })().catch(error => String(error.message || error));
     steps.tabPostArrives = await (async () => {
       await tidy();
       await browser.agent('open', { url: popAt }, byAssistant);
       const clicked = await clickOn('post into tab', handedOver);
       const text = await tabAt(`${base}/pop/posted`)?.executeJavaScript('document.body.innerText');
-      return (clicked.page?.url === `${base}/pop/posted` && /method=POST body=a=1&b=two/.test(text || '') && windowsNow() === popWindows) || JSON.stringify({ page: clicked.page, text });
+      return (clicked.page?.url === `${base}/pop/posted` && /method=POST body=a=1&b=two/.test(text || '') && windowsNow() === popWindows) || JSON.stringify({ arrived: clicked.page?.url === `${base}/pop/posted`, posted: /method=POST body=a=1&b=two/.test(text || ''), windows: windowsNow() - popWindows });
     })().catch(error => String(error.message || error));
     steps.tabDirectAsBefore = await (async () => {
       await tidy();
@@ -6645,7 +6645,7 @@ function smokeAssistantEngines() {
       return { usage: used(1300, 6900), model: 'claude-opus-5-5', rounds: 3 };
     },
   });
-  return { 'claude-cli': stand('claude-cli'), 'anthropic-api': stand('anthropic-api') };
+  return Object.fromEntries(['claude-cli', 'anthropic-api', 'openai-api', 'gemini-api', 'compatible-api'].map(id => [id, stand(id)]));
 }
 
 // The first time Dayjob opens on a computer, the assistant steps out once the opening has gone, greets the user and
@@ -6873,6 +6873,7 @@ async function runSmoke() {
   const response = await fetch(`${origin}/api/bootstrap`);
   const state = await response.json();
   const rendererLoaded = WORDS[startedIn].every(item => renderer.content.includes(item));
+  delete renderer.content; // Only the check, never the page text, belongs in the report.
   const opening = appSteps ? await smokeOpening(startedIn, shows, started, timings) : await smokeSettle(startedIn, shows);
   const browserCheck = backendSmoke
     ? await require('./smoke/backend.cjs').checkBackend({ backend, origin, window, browser, until, crash: () => smokeOwner.kill() })

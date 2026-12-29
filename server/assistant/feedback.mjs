@@ -1,3 +1,4 @@
+import { ASSISTANT_NAMES as ENGINES } from '../jobs/scoring/models.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { STATUS_WORDS, runStatus } from './run-status.mjs';
@@ -30,7 +31,6 @@ const OUTCOMES = {
 };
 const STEPS = { open: ['打开页面', 'Opening the page'], login: ['登录', 'Signing in'], fill: ['填写表单', 'Filling in the form'], resume: ['附简历', 'Attaching the resume'],
   questions: ['回答问题', 'Answering questions'], confirm: ['确认提交', 'Confirming'], record: ['记录', 'Recording'] };
-const ENGINES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API' };
 
 // Nothing that looks like an address, a number of six digits or more (a code, a phone number) or a line break goes
 // into the file; text is cut to `max`.
@@ -45,7 +45,7 @@ const money = value => (value === null || value === undefined ? null : `$${value
 const pad = value => String(value).padStart(2, '0');
 const stamp = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 
-// What the steps of a reply used together. cost is null when no step had a price.
+// Sum known charges for budget enforcement. A displayed total needs every price.
 export function sumSteps(steps = []) {
   const total = { steps: steps.length, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: null };
   for (const step of steps) {
@@ -67,7 +67,9 @@ export function entryText(entry, english = false) {
   const seconds = Math.max(0, Math.round((entry.durationMs || 0) / 1000));
   const took = seconds >= 60 ? t(`${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`, `${Math.floor(seconds / 60)} min ${seconds % 60} s`) : t(`${seconds} 秒`, `${seconds} s`);
   const input = total.inputTokens + total.cacheReadTokens + total.cacheWriteTokens;
-  const cost = money(total.cost);
+  const cost = entry.steps?.every(step => step.cost != null) ? money(total.cost) : null;
+  const helpers = [...new Set((entry.steps || []).filter(step => step.kind === 'helper' && step.provider)
+    .map(step => [ENGINES[step.provider], plain(step.model, 100)].join(' · ')))];
   const lines = [
     `## ${stamp(entry.at)} · ${plain(entry.job || t('（没有岗位名）', '(no job name)'), 160)}${entry.again || entry.resumed ? t('（接着上一次）', ' (continued)') : ''}`,
     '',
@@ -79,10 +81,11 @@ export function entryText(entry, english = false) {
     ...(entry.view?.width ? [`- ${t('浏览器', 'Browser')}: ${Math.round(entry.view.width)} x ${Math.round(entry.view.height)}${t('，缩放 ', ', shown at ')}${Number(entry.view.zoom || 1).toFixed(2)}`] : []),
     ...(entry.cleared && Object.keys(entry.cleared).length ? [`- ${t('Dayjob 清掉的遮挡', 'Cleared by Dayjob')}: ${Object.entries(entry.cleared).map(([kind, count]) => `${pair(CLEARED[kind]) || plain(kind, 20)} ${Math.round(Number(count) || 0)}`).join(t('，', ', '))}`] : []),
     `- ${t('引擎和模型', 'Engine and model')}: ${ENGINES[entry.engine] || entry.engine || '?'}${entry.model ? ` · ${entry.model}` : ''}`,
+    ...(helpers.length ? [`- ${t('跑腿', 'Helper')}: ${helpers.join(', ')}`] : []),
     `- ${t('用时', 'Time')}: ${took}${t(`，共 ${total.steps} 步`, `, ${total.steps} ${total.steps === 1 ? 'step' : 'steps'}`)}`,
     `- Token: ${t(`输入 ${grouped(input)}（其中读缓存 ${grouped(total.cacheReadTokens)}，写缓存 ${grouped(total.cacheWriteTokens)}），输出 ${grouped(total.outputTokens)}`,
       `input ${grouped(input)} (${grouped(total.cacheReadTokens)} read from the cache, ${grouped(total.cacheWriteTokens)} written to it), output ${grouped(total.outputTokens)}`)}`
-      + (cost ? t(`；约 ${cost}${entry.engine === 'claude-cli' ? '（Claude Code 走订阅，这是按 API 价格折算的参考数）' : ''}`, `; about ${cost}${entry.engine === 'claude-cli' ? ' (Claude Code runs on a subscription; this is what it would cost at API prices)' : ''}`) : ''),
+      + (cost ? t(`；约 ${cost}${entry.engine === 'claude-cli' ? '（Claude Code 走订阅，这是按 API 价格折算的参考数）' : ''}`, `; about ${cost}${entry.engine === 'claude-cli' ? ' (Claude Code runs on a subscription; this is what it would cost at API prices)' : ''}`) : total.steps ? t('，费用未知', ', cost unknown') : ''),
   ];
   // The three steps that used the most, so the costly part of an application can be told at a glance.
   const weight = step => (typeof step.cost === 'number' ? step.cost : ((step.inputTokens || 0) + (step.cacheWriteTokens || 0) * 1.25 + (step.cacheReadTokens || 0) * 0.05 + (step.outputTokens || 0) * 5) / 1e6);

@@ -42,13 +42,13 @@ export const BATCH_DID_WORDS = { account: ['注册了账号', 'Made an account']
 
 // 定时投递: the limits every batch keeps (BATCH_LIMITS), in a line.
 export const batchLimitsText = (lang = 'zh') => pick(lang,
-  `每个申请最多 ${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟、${BATCH_LIMITS.cost} 美元；每次运行最多 ${BATCH_LIMITS.runHours} 小时；所有定时投递加起来每天最多投出 ${BATCH_LIMITS.sentPerDay} 个；每个定时每天最多运行 ${BATCH_LIMITS.perDay} 次。用 Claude Code 引擎时花费同样按价格算进预算。`,
-  `Each application: at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and ${BATCH_LIMITS.cost} dollars; each run at most ${BATCH_LIMITS.runHours} hours; at most ${BATCH_LIMITS.sentPerDay} sent a day by every scheduled applying together; each schedule runs at most ${BATCH_LIMITS.perDay} times a day. With the Claude Code engine the cost counts against the budget the same way, at API prices.`);
+  `每个申请最多 ${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟、${BATCH_LIMITS.cost} 美元；每次运行最多 ${BATCH_LIMITS.runHours} 小时；所有定时投递加起来每天最多投出 ${BATCH_LIMITS.sentPerDay} 个；每个定时每天最多运行 ${BATCH_LIMITS.perDay} 次。Claude Code 按 API 价格计入预算。预算无法限制价格未知的调用。`,
+  `Each application: at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and ${BATCH_LIMITS.cost} dollars; each run at most ${BATCH_LIMITS.runHours} hours; at most ${BATCH_LIMITS.sentPerDay} sent a day by every scheduled applying together; each schedule runs at most ${BATCH_LIMITS.perDay} times a day. With the Claude Code engine the cost counts against the budget the same way, at API prices. The budget cannot limit calls with unknown prices.`);
 
 // 定时投递: how a run came out, "投出 14 · 待核实 1 · 需要你 4 · 没成 2 · $6.10".
 export const batchCounts = (result, lang = 'zh') => pick(lang,
-  `投出 ${result.sent || 0} · 待核实 ${result.unconfirmed || 0} · 需要你 ${result.needsUser || 0} · 没成 ${result.failed || 0}${result.closed ? ` · 已关闭 ${result.closed}` : ''} · $${Number(result.cost || 0).toFixed(2)}`,
-  `Sent ${result.sent || 0} · to check ${result.unconfirmed || 0} · needs you ${result.needsUser || 0} · did not go through ${result.failed || 0}${result.closed ? ` · closed ${result.closed}` : ''} · $${Number(result.cost || 0).toFixed(2)}`);
+  `投出 ${result.sent || 0} · 待核实 ${result.unconfirmed || 0} · 需要你 ${result.needsUser || 0} · 没成 ${result.failed || 0}${result.closed ? ` · 已关闭 ${result.closed}` : ''} · ${result.cost == null ? '费用未知' : '$' + Number(result.cost).toFixed(2)}`,
+  `Sent ${result.sent || 0} · to check ${result.unconfirmed || 0} · needs you ${result.needsUser || 0} · did not go through ${result.failed || 0}${result.closed ? ` · closed ${result.closed}` : ''} · ${result.cost == null ? 'Cost unknown' : '$' + Number(result.cost).toFixed(2)}`);
 // Why a batch ended, in words; '' for the usual (it sent its count) and for a stop.
 const BATCH_ENDED = { budget: ['预算用完', 'budget used up'], hours: [`到了 ${BATCH_LIMITS.runHours} 小时上限`, `hit the ${BATCH_LIMITS.runHours}-hour limit`],
   day: [`今天的 ${BATCH_LIMITS.sentPerDay} 个已投满`, `today's ${BATCH_LIMITS.sentPerDay} are sent`], tries: ['尝试次数到了上限', 'hit its number of tries'], none: ['没有更多可投的岗位', 'no more jobs to apply to'],
@@ -57,8 +57,8 @@ const BATCH_ENDED = { budget: ['预算用完', 'budget used up'], hours: [`到�
 
 // 定时任务: what one run may use and how many a day, in a line (TASK_LIMITS, server/jobs/schedule-rules.mjs).
 export const taskLimitsText = (lang = 'zh') => pick(lang,
-  `每次最多 ${TASK_LIMITS.steps} 步、${TASK_LIMITS.minutes} 分钟、约 ${TASK_LIMITS.cost} 美元；每天最多运行 ${TASK_LIMITS.perDay} 次。`,
-  `Each run: at most ${TASK_LIMITS.steps} steps, ${TASK_LIMITS.minutes} minutes and about ${TASK_LIMITS.cost} dollar; at most ${TASK_LIMITS.perDay} runs a day.`);
+  `每次最多 ${TASK_LIMITS.steps} 步、${TASK_LIMITS.minutes} 分钟、约 ${TASK_LIMITS.cost} 美元；每天最多运行 ${TASK_LIMITS.perDay} 次。金额限制不适用于价格未知的调用。`,
+  `Each run: at most ${TASK_LIMITS.steps} steps, ${TASK_LIMITS.minutes} minutes and about ${TASK_LIMITS.cost} dollar; at most ${TASK_LIMITS.perDay} runs a day. Cost limits cannot cover calls with unknown prices.`);
 
 // "每天 08:30", "周一、周三、周五 09:00", "每 6 小时", "2026-10-25 14:00 一次".
 export function ruleText(rule, lang = 'zh', { atStart = false } = {}) {

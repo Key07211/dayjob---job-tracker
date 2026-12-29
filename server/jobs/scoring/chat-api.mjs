@@ -9,12 +9,18 @@ import { openAiUsage } from './usage.mjs';
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/openai/';
 const promptOnly = new Set();
 
-async function errorDetail(response) {
+export async function errorDetail(response) {
   const text = response.text ? await response.text().catch(() => '') : '';
   try {
     const body = response.text ? JSON.parse(text) : await response.json();
     return body?.error ?? body;
   } catch { return text; }
+}
+
+export function chatError(status, label) {
+  if (status === 401 || status === 403) return `The API key for ${label} was rejected.`;
+  if (status === 429) return `${label} is rate limiting requests. Try again later.`;
+  return `${label} error ${status}.`;
 }
 
 // Only use the field names to decide whether to retry. Never surface the error text.
@@ -87,9 +93,7 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
             promptOnly.add(base);
             continue;
           }
-          if (response.status === 401 || response.status === 403) throw new Error(`The API key for ${label} was rejected.`);
-          if (response.status === 429) throw new Error(`${label} is rate limiting requests. Try again later.`);
-          throw new Error(`${label} error ${response.status}.`);
+          throw new Error(chatError(response.status, label));
         }
         const data = await response.json().catch(() => null);
         const choice = data?.choices?.[0];

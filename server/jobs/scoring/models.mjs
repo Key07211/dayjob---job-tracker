@@ -70,6 +70,29 @@ export const PROVIDER_IDS = Object.keys(PROVIDERS);
 export const FAMILIES = [...new Set(PROVIDER_IDS.map(id => PROVIDERS[id].family))];
 export const CLAUDE_HELPERS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
 
+// The assistant can use only services whose tools Dayjob controls.
+export const ASSISTANT_ENGINES = ['claude-cli', 'anthropic-api', 'openai-api', 'gemini-api', 'compatible-api'];
+export const ASSISTANT_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API', 'compatible-api': 'Other models' };
+
+// Before 0.85 a bare helper ID followed the conversation's Claude service.
+// A new selection pins the service, even for Claude. The empty compatible
+// model follows the active account's configured model.
+export function helperChoice(value, conversation) {
+  if (CLAUDE_HELPERS.includes(value)) return { engine: conversation === 'anthropic-api' ? conversation : 'claude-cli', model: value };
+  if (typeof value !== 'string') return null;
+  const [engine, model, extra] = value.split('|');
+  if (!ASSISTANT_ENGINES.includes(engine) || model === undefined || extra !== undefined) return null;
+  const valid = engine === 'compatible-api' ? !model || validModelId(engine, model)
+    : PROVIDERS[engine].family === 'claude' ? CLAUDE_HELPERS.includes(model)
+      : PROVIDERS[engine].models.some(item => item.id === model);
+  return valid ? { engine, model } : null;
+}
+
+export function claudeReader(settings) {
+  const choice = helperChoice(settings?.helper, settings?.engine);
+  return choice && PROVIDERS[choice.engine].family === 'claude' ? choice.model : settings?.claudeHelper || CLAUDE_HELPERS[0];
+}
+
 export const modelFor = (provider, model) => model || PROVIDERS[provider]?.defaultModel || '';
 
 // The catalog entry, or null for a typed-in id or the CLI's default model.

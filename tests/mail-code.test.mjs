@@ -1,3 +1,4 @@
+import { ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -171,7 +172,7 @@ function scripted(id, mail = {}) {
     } };
 }
 async function start({ browser, mail } = {}) {
-  const engines = { 'claude-cli': scripted('claude-cli', mail), 'anthropic-api': scripted('anthropic-api') };
+  const engines = Object.fromEntries(ASSISTANT_ENGINES.map(id => [id, scripted(id, id === 'claude-cli' ? mail : {})]));
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {},
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
@@ -210,17 +211,17 @@ test('reading codes from the mail is off until the user switches it on', async t
   assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { apply: 'takeover' } })).body.mailCodes, true);
 });
 
-test('the assistant has Dayjob fetch the code and type it in, and never sees it', async t => {
+for (const engineId of ASSISTANT_ENGINES) test(engineId + ' the assistant has Dayjob fetch the code and type it in, and never sees it', async t => {
   const browser = fakeBrowser({
     codebox: { status: 'field', site: 'careers.northwind.example.com', title: 'Verify your email', boxes: 6, length: 6 },
     codefill: input => ({ status: 'filled', site: 'careers.northwind.example.com', boxes: 6, got: undefined, seen: input.code.length }),
   });
   const { app, call, chat, engines } = await start({ browser, mail: { answer: 'CODE 482913\nFROM mail.northwind.example.com' } });
   t.after(() => app.close());
-  await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true, engine: 'anthropic-api' } });
+  await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true, engine: engineId } });
   // The chat runs on the Claude API here; the mail is read on Claude Code all the same.
   const done = await chat('call:browser_mail_code {}');
-  const told = engines['anthropic-api'].results.at(-1);
+  const told = engines[engineId].results.at(-1);
   assert.equal(told.ok, true);
   assert.deepEqual({ status: told.value.status, site: told.value.site, from: told.value.from, boxes: told.value.boxes }, { status: 'filled', site: 'careers.northwind.example.com', from: 'mail.northwind.example.com', boxes: 6 });
   assert.match(told.value.what, /click the button that confirms the code/);
@@ -246,7 +247,7 @@ test('the assistant has Dayjob fetch the code and type it in, and never sees it'
   browser.answers.codebox = { status: 'field', site: 'careers.northwind.example.com', boxes: 1, length: null };
   await chat('call:browser_mail_code {}', done.id);
   assert.ok(logged.some(row => row.provider === 'claude-cli' && row.model === 'claude-haiku-5-5' && row.kind === 'assistant'));
-  assert.ok(logged.some(row => row.provider === 'anthropic-api'));
+  assert.ok(logged.some(row => row.provider === engineId));
   assert.equal(JSON.stringify(logged).includes('482913'), false);
 });
 

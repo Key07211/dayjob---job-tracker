@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { gateTest as test } from './engine-gates.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import autofill from '../desktop/autofill.cjs';

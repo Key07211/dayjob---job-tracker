@@ -47,13 +47,9 @@ const STARTERS = [
 const APPLY_STARTER = ['帮我投今天分数最高的那个岗位', 'Apply to today\'s best-scoring job for me'];
 // What went wrong, in the user's language; anything not listed shows the server's own words.
 const ERRORS = {
-  'no-key': ['还没有可用的 Anthropic API key。到“设置 → AI → 账号与花费 → API key”里添加一个，或在“设置 → AI → 模型”切换到 Claude Code。', 'There is no Anthropic API key yet. Add one under Settings → AI → Accounts & spending → API key, or switch the assistant to Claude Code under Settings → AI → Models.'],
-  'bad-key': ['这个 Anthropic API key 被拒绝了：可能填错了，或者已经停用、删除或过期。请到“设置 → AI → 账号与花费 → API key”里检查。', 'The Anthropic API key was rejected: it may be mistyped, disabled, deleted or expired. Check it under Settings → AI → Accounts & spending → API key.'],
+  // Service-specific failures are translated by serverText.
   'needs-workspace': ['这把 Anthropic API key 可在各个工作区使用，需要一个工作区 ID。到“设置 → AI → 账号与花费 → API key”里，点这把 key 旁边的“检查”。', 'This Anthropic API key works in every workspace, so it needs a workspace ID. Press Check beside the key under Settings → AI → Accounts & spending → API key.'],
   'bad-workspace': ['和 Anthropic API key 一起保存的工作区 ID 没有被接受。请到“设置 → AI → 账号与花费 → API key”里检查。', 'The workspace ID saved with the Anthropic API key was not accepted. Check it under Settings → AI → Accounts & spending → API key.'],
-  'rate-limit': ['Claude API 现在限流，稍等一会儿再试。', 'The Claude API is rate limiting requests. Try again in a moment.'],
-  offline: ['连不上 Claude API，请检查网络。', 'Could not reach the Claude API. Check the network connection.'],
-  refusal: ['Claude 没有接这个请求。', 'Claude declined this request.'],
   'cut-off': ['回答太长被截断了，换个小一点的问题再问一次。', 'The reply was cut off. Ask again in a smaller piece.'],
   'too-many-steps': ['这件事步骤太多了，拆成几句小的再说。', 'That took too many steps. Ask again in smaller pieces.'],
   'no-cli': ['没有找到 Claude Code。请先安装并登录，或者在“设置 → AI → 账号与花费”填写路径。', 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.'],
@@ -511,7 +507,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
         {failure?.code === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
         {engineState && !engineState.available ? (
           <p className="asst-engine-off"><TriangleAlert size={14} />
-            {engine === 'claude-cli' ? t('没有找到 Claude Code。', 'Claude Code was not found.') : t('还没有 Anthropic API key。', 'There is no Anthropic API key yet.')}
+            {engine === 'claude-cli' ? t('没有找到 Claude Code。', 'Claude Code was not found.') : serverText(engineState.detail)}
             <button type="button" className="asst-link" onClick={() => openItem('settings', engine === 'claude-cli' ? 'ai-status' : 'api-keys')}>{t('去设置', 'Open Settings')}</button>
           </p>
         ) : null}

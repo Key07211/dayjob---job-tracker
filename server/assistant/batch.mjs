@@ -113,7 +113,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         const did = DID.filter(word => (info?.did || []).includes(word));
         q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ?, did = ? WHERE id = ?')
           .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), did.join(','), item.tryId);
-        if (cost) tally.cost += cost;
+        if (cost == null && info?.steps) tally.unpriced = true;
+        tally.cost += info?.priced ?? cost ?? 0;
         // 页面不应答: tries in a row that ended on a browser that did not answer.
         tally.silentRow = SENT.includes(outcome) || !info?.silent ? 0 : (tally.silentRow || 0) + 1;
         if (did.includes('reset')) tally.resets += 1;
@@ -138,7 +139,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       if (sentSoFar() >= options.count) return 'count';
       if (tally.tried >= cap) return 'tries';
       // What the ones still at work have spent so far counts too.
-      const spending = unfinished().reduce((sum, id) => sum + (applications.info(id)?.cost || 0), 0);
+      const spending = unfinished().reduce((sum, id) => sum + (applications.info(id)?.priced ?? applications.info(id)?.cost ?? 0), 0);
       if (tally.cost + spending >= options.budget) return 'budget';
       if (now().getTime() >= deadline) return 'hours';
       if (sentToday() >= limits.sentPerDay) return 'day';
@@ -219,7 +220,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     // is theirs, and its tabs stay awake.
     const left = [...mine.keys()].filter(id => { const info = applications.info(id); return info && !mine.get(id).rested && info.outcome !== 'submitted'; });
     try { applications.rest(left, { endGroup: group.id }); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
-    const cost = Math.round(tally.cost * 100) / 100;
+    const cost = tally.unpriced ? null : Math.round(tally.cost * 100) / 100;
     const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', group: group.id, sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
       failed: tally.failed, closed: tally.closed, tried: tally.tried, resets: tally.resets, cost, ...(runId !== null ? { runId } : {}) };
     // One notification for the whole run, with its numbers.

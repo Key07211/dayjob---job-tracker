@@ -46,7 +46,9 @@ Desktop Settings has 13 screens in four groups. Choose one on the left or use th
 
 Upload resumes under **Resume & profile**. The scoring model and limit appear at the top. Choose the scoring, assistant and helper models under **Settings → AI → Models**. Choices save immediately. For a typed model ID, press Enter or leave the box.
 
-The scoring and skills pickers group **Claude**, **ChatGPT**, **Gemini** and **Other models**. The assistant and helper use Claude Code or the Claude API. Existing selections stay in place. The OpenAI API defaults to GPT-6.2 Sol and the Gemini API to Helium. Skills follow the scoring provider.
+Scoring, skills, the assistant and its form helper all offer **Claude**, **ChatGPT**, **Gemini** and **Other models**. Under **Settings → AI → Models**, you can choose separate services for the assistant and helper. The helper defaults to Claude Haiku 5.5. Switching providers sends the open conversation’s text to the new provider on the next turn.
+
+For ChatGPT in the assistant or helper, use the OpenAI API. Codex sign-in cannot disable its own file and command tools. Status checks and emailed codes and links still use the Gmail connector in Claude Code. Existing selections stay in place. The OpenAI API defaults to GPT-6.2 Sol and the Gemini API to Helium. Skills follow the scoring provider.
 
 Add keys in **Settings → AI → Accounts & spending**. On Gemini's free tier Google may use sent content, including your resume, to improve its products. This does not apply to paid keys. Carbon and Neon require the paid tier. For **Other models**, enter a trusted Chat Completions base URL, key and model ID. Dayjob records tokens, but the cost is unknown and budgets cannot limit it.
 

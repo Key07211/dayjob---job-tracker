@@ -1,3 +1,4 @@
+import { ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -183,7 +184,7 @@ function scripted(id, mail = {}) {
     } };
 }
 async function start({ browser, mail } = {}) {
-  const engines = { 'claude-cli': scripted('claude-cli', mail), 'anthropic-api': scripted('anthropic-api') };
+  const engines = Object.fromEntries(ASSISTANT_ENGINES.map(id => [id, scripted(id, id === 'claude-cli' ? mail : {})]));
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {},
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
@@ -219,7 +220,7 @@ test('a reset needs the mail switch: with it off nothing is asked of the site or
   assert.equal(engines['claude-cli'].helper.length, 0);
 });
 
-test('the assistant has Dayjob fill in the account, fetch the link and set the password, and sees none of them', async t => {
+for (const engineId of ASSISTANT_ENGINES) test(engineId + ' the assistant has Dayjob fill in the account, fetch the link and set the password, and sees none of them', async t => {
   const since = Date.parse('2026-12-01T23:05:00Z');
   const browser = fakeBrowser({
     resetask: { status: 'filled', site: SITE, allowed: 'auto' },
@@ -229,8 +230,8 @@ test('the assistant has Dayjob fill in the account, fetch the link and set the p
   });
   const { app, call, chat, engines } = await start({ browser, mail: { answer: `LINK ${LINK}\nFROM mail.northwind.example.com` } });
   t.after(() => app.close());
-  await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true, engine: 'anthropic-api' } });
-  const told = () => engines['anthropic-api'].results.at(-1);
+  await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true, engine: engineId } });
+  const told = () => engines[engineId].results.at(-1);
 
   const first = await chat('call:browser_reset_sign_in {"step":"ask"}');
   assert.deepEqual({ status: told().value.status, step: told().value.step, site: told().value.site }, { status: 'filled', step: 'ask', site: SITE });

@@ -19,7 +19,7 @@ import { createSearchRunner } from './jobs/search-runner.mjs';
 import { createScorer } from './jobs/scoring/index.mjs';
 import { createClaudeAuth } from './jobs/scoring/claude-cli.mjs';
 import { createSignInState } from './claude-sign-in.mjs';
-import { scoringChoice, belongsTo, validModelId, PROVIDERS } from './jobs/scoring/models.mjs';
+import { claudeReader, scoringChoice, belongsTo, validModelId, PROVIDERS } from './jobs/scoring/models.mjs';
 import { createTracker } from './jobs/tracker.mjs';
 import { createScheduler, localDay } from './jobs/scheduler.mjs';
 import { createSchedules } from './jobs/schedules.mjs';
@@ -146,7 +146,7 @@ export async function createApp(options = {}) {
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
-    helper: () => repo.getMeta('assistant')?.helper });
+    helper: () => claudeReader(repo.getMeta('assistant')) });
   repo.onScore(postingId => { skillReader.afterScore(postingId); });
   const tracker = createTracker({ repo, http: httpClient, now, notify, log });
   const scheduler = createScheduler({ repo, runner, scorer, tracker, notify, now, log });

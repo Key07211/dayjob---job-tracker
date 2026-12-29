@@ -298,8 +298,8 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
             <label>{t('每家公司最多', 'At most per company')}<input type="number" name="perCompany" min={BATCH_OPTIONS.perCompany.least} max={BATCH_OPTIONS.perCompany.most} value={batch.perCompany} onChange={event => setBatchPart('perCompany', event.target.value)} />
               <Tip>{t('一次运行里同一家公司最多投几个。', 'How many jobs of one company in a run.')}</Tip></label>
             <label>{t('每次预算（美元）', 'Budget per run (dollars)')}<input type="number" name="budget" min={BATCH_OPTIONS.budget.least} max={BATCH_OPTIONS.budget.most} value={batch.budget} onChange={event => setBatchPart('budget', event.target.value)} />
-              <Tip>{t(`${BATCH_OPTIONS.budget.least} 到 ${BATCH_OPTIONS.budget.most}。正在填的申请花的也算；到了就不再开始新的。一个申请大约花 0.3 到 1 美元。用 Claude Code 引擎时也按 API 价格算进预算。`,
-                `${BATCH_OPTIONS.budget.least} to ${BATCH_OPTIONS.budget.most}. What the ones under way spend counts too; once it is reached no new one starts. One application costs roughly 0.3 to 1 dollar. With the Claude Code engine the cost counts too, at API prices.`)}</Tip></label>
+              <Tip>{t(`${BATCH_OPTIONS.budget.least} 到 ${BATCH_OPTIONS.budget.most}。正在填的申请花的也算；到了就不再开始新的。Claude Code 按 API 价格计入预算。预算无法限制价格未知的助手或跑腿调用。`,
+                `${BATCH_OPTIONS.budget.least} to ${BATCH_OPTIONS.budget.most}. What the ones under way spend counts too; once it is reached no new one starts. Claude Code counts at API prices. The budget cannot limit assistant or helper calls with unknown prices.`)}</Tip></label>
             <div className="field-group batch-access" role="radiogroup" aria-label={t('权限', 'Access')}>
               <span className="field-label">{t('权限', 'Access')}</span>
               {[['limited', ['限制', 'Limited']], ['full', ['全部', 'Full']]].map(([value, words]) => (
