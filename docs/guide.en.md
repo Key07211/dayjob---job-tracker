@@ -128,6 +128,8 @@ Anthropic keys come in two kinds. A key made for one workspace works as soon as 
 
 For **Other models**, add a key with a trusted base URL such as `https://example.invalid/v1/` and an ID such as `example/model`. Dayjob appends `chat/completions`. Use HTTPS except for HTTP on localhost, 127.0.0.1 or [::1]. Leave credentials, query and fragment out of the URL. Changing the origin requires re-entering the key. Dayjob does not follow redirects. Only this provider accepts a slash in a model ID. The service receives the content you ask it to process, including resume text for scoring.
 
+Set **Context size** on each compatible key to the model’s window in tokens, from 32,000 to 2,000,000. Blank and older keys use 128,000. Filling in applications needs at least 64,000 tokens. Smaller windows use shorter instructions and tool descriptions.
+
 If Gemini or a compatible endpoint rejects JSON Schema with HTTP 400, Dayjob retries once with the schema in the prompt, validates the answer locally and remembers that choice for this endpoint until restart.
 
 | Provider | Models |
@@ -604,7 +606,7 @@ Every conversation can be archived or deleted. The buttons are at the right of t
 
 **A long conversation is compacted**, the way Claude Code does it: the model writes a summary of what has been said, and the conversation goes on from that summary plus what comes after it. A long conversation then neither fills the model's context nor pays for all of its old turns again with every message.
 
-- **By itself**: once the context reaches about 167,000 tokens (107,000 with Claude Haiku 4.5 and 18,000 for an unknown compatible model) it is compacted, either before your next message joins it or between two steps of a longer piece of work, which then carries on. With the Claude Code engine this is Claude Code's own auto-compaction, which Dayjob runs with a 200,000-token compaction window (yours, if you have set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` yourself). When a very long kept conversation is opened again, its older part is summarised first instead of being left out.
+- **By itself**: once the context reaches about 167,000 tokens (107,000 with Claude Haiku 4.5, or a threshold based on **Context size** for Other models) it is compacted, either before your next message joins it or between two steps of a longer piece of work, which then carries on. With the Claude Code engine this is Claude Code's own auto-compaction, which Dayjob runs with a 200,000-token compaction window (yours, if you have set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` yourself). When a very long kept conversation is opened again, its older part is summarised first instead of being left out.
 - **On request**: press the compact button in the assistant's header, or type `/compact` in the chat box. Words after it say what the summary should pay attention to, for example `/compact keep my salary requirements`.
 - A line saying **Conversation compacted** marks the place, and **Read summary** shows what the model wrote. Nothing disappears from the screen; only what the model sees from then on is the summary. A kept conversation stores its summaries with it.
 - Once the context is half way to that size, a line above the chat box says how full it is, with **Compact now** beside it.

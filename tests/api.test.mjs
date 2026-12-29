@@ -192,6 +192,42 @@ test('new keys stay masked, change of host loses authorization, and MCP cannot s
   }
 });
 
+test('compatible context size belongs to one key, resets to the default and cannot be edited by MCP', async t => {
+  const { app, call } = await start();
+  t.after(() => app.close());
+  const add = (service, fields = {}) => call('/api/keys', { method: 'POST', body: { service, key: randomUUID(),
+    ...(service === 'compatible' ? { baseUrl: 'https://example.invalid/v1', model: 'example/model' } : {}), ...fields } });
+  const change = (id, body, headers = {}) => call('/api/keys/' + id, { method: 'PATCH', body, headers });
+  const size = () => app.repo.getSettings().ai.compatibleContextSize;
+  const first = (await add('compatible')).body.id;
+  assert.equal(size(), 128000);
+  assert.equal(Object.hasOwn(app.repo.getApiKey(first), 'contextSize'), false);
+  const second = (await add('compatible', { contextSize: 2000000 })).body.id;
+  assert.equal(size(), 128000);
+  const changed = await change(first, { contextSize: 32000 });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.keys.find(item => item.id === first).contextSize, 32000);
+  for (const contextSize of [31999, 2000001, 64000.5, '64000', true, {}]) {
+    assert.equal((await add('compatible', { contextSize })).status, 400);
+    assert.equal((await change(first, { contextSize })).status, 400);
+  }
+  const headers = { 'x-dayjob-client': 'mcp' };
+  assert.equal((await change(first, { contextSize: 64000 }, headers)).status, 403);
+  assert.equal((await call('/api/settings', { method: 'PATCH', body: { ai: { compatibleContextSize: 64000 } }, headers })).status, 403);
+  assert.equal(size(), 32000);
+  await change(second, { active: true });
+  assert.equal(size(), 2000000);
+  await change(second, { contextSize: '' });
+  assert.equal(size(), 128000);
+  await change(first, { active: true });
+  assert.equal(size(), 32000);
+  await change(first, { contextSize: null });
+  assert.equal(size(), 128000);
+  const other = (await add('gemini')).body.id;
+  assert.equal((await add('gemini', { contextSize: 64000 })).status, 400);
+  assert.equal((await change(other, { contextSize: 64000 })).status, 400);
+});
+
 test('scoring uses the selected Gemini model and attributes each request to its key exactly once', async t => {
   const requests = [];
   const fetchReply = async (url, init) => {

@@ -1,6 +1,7 @@
 import { AssistantError } from './prompt.mjs';
 
 const broken = () => new AssistantError('api', 'The model did not finish its reply. Try again.');
+const interrupted = () => Object.assign(broken(), { retryable: true });
 
 // SSE over fetch. A UTF-8 character, line, or event may span network chunks.
 async function* events(body) {
@@ -77,7 +78,8 @@ async function readChat(body, write, failure) {
     }
     if (choice.finish_reason) finish = choice.finish_reason;
   }
-  if (!finish) throw broken();
+  if (!finish) throw interrupted();
+  if (!Object.hasOwn(message, 'role')) message.role = 'assistant';
   return { choices: [{ message, finish_reason: finish }], usage };
 }
 
@@ -107,7 +109,7 @@ async function readResponses(body, write, failure) {
         throw failure(event.response?.error || event.error || event);
     }
   }
-  throw broken();
+  throw interrupted();
 }
 
 // No tool is dispatched on provisional data. On failure rewind the pane.
@@ -121,7 +123,15 @@ export async function modelReply(response, { responses, onText, onDiscard, failu
   }
   try {
     const stream = response.headers?.get('content-type')?.includes('text/event-stream');
-    const data = stream ? await (responses ? readResponses : readChat)(response.body, write, failure) : await response.json();
+    let data;
+    try {
+      data = stream ? await (responses ? readResponses : readChat)(response.body, write, failure) : await response.json();
+    } catch (error) {
+      // Fetch can also fail while consuming the body. A complete but
+      // malformed JSON document is a protocol error, not a disconnect.
+      if (error instanceof AssistantError || error instanceof SyntaxError) throw error;
+      throw interrupted();
+    }
     if (data.error || data.status === 'failed') throw failure(data.error);
     let output, calls, text, cut, refused;
     if (responses) {

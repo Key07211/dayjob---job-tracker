@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Bell, Bot, BriefcaseBusiness, Cpu, Palette, Sparkles, Volume2, BookOpen, CheckCircle2, CircleHelp, ChevronDown, ChevronUp, Clock3, Download, Eye, EyeOff, FileUp, FolderOpen, Globe, KeyRound, KeySquare, LampDesk, Link2, LoaderCircle, Lock, LockOpen, Monitor, Pencil, Plus, Power, RefreshCw, Search,
   ShieldAlert, Sun, Trash2, Wallet, X } from 'lucide-react';
 import { api } from '../api.js';
+import { COMPATIBLE_CONTEXT } from '../../server/jobs/scoring/models.mjs';
 import { LanguageSwitch, useI18n } from '../i18n.jsx';
 import { serverText } from './server-text.js';
 import { AccountStatus, ModelSettings, ScoringSettings } from './AiSettings.jsx';
@@ -102,13 +103,15 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
   const row = useRef(null);
   const [service, setService] = useState(entry?.service || 'anthropic');
   const KEY_SERVICES = keyServices(t);
-  const { form: { name, workspace, baseUrl, model }, set, saved: clearSaved } = useSettingsDraft({
+  const { form: { name, workspace, baseUrl, model, contextSize }, set, saved: clearSaved } = useSettingsDraft({
     name: entry?.name || '', workspace: entry?.workspace || '', baseUrl: entry?.baseUrl || '', model: entry?.model || '',
+    contextSize: String(entry?.contextSize ?? ''),
   });
   const compatible = service === 'compatible';
   const changedUrl = compatible && baseUrl.trim() !== entry?.baseUrl;
   const changedModel = compatible && model.trim() !== entry?.model;
   const endpoint = { ...(changedUrl ? { baseUrl } : {}), ...(changedModel ? { model } : {}) };
+  if (compatible && contextSize !== String(entry?.contextSize ?? '')) endpoint.contextSize = contextSize ? Number(contextSize) : null;
   // typed: null until the field is edited. shown: the saved key, held only while it is on screen.
   const [typed, setTyped] = useState(null);
   const [shown, setShown] = useState(null);
@@ -119,7 +122,7 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
   useEffect(() => { if (!entry) unfold(row.current); }, [entry]);
   const key = (typed ?? '').trim();
   const newWorkspace = entry && workspace.trim() !== (entry.workspace || '');
-  const dirty = Boolean(key) || (entry ? name.trim() !== entry.name || newWorkspace || changedUrl || changedModel : false);
+  const dirty = Boolean(key) || (entry ? name.trim() !== entry.name || newWorkspace || Object.keys(endpoint).length > 0 : false);
   useDirty(Boolean(typed) || (!entry && service !== 'anthropic'));
   // A late reveal (or save) must not put a secret back after we leave.
   const visit = useRef(0);
@@ -223,6 +226,13 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
           <label>{t('模型 ID', 'Model ID')}
             <input value={model} required onChange={event => set('model', event.target.value)} placeholder="example/model" maxLength={100} spellCheck={false} />
           </label>
+          <label>{t('上下文大小', 'Context size')}
+            <input type="number" name="contextSize" min={COMPATIBLE_CONTEXT.min} max={COMPATIBLE_CONTEXT.max} step="1"
+              placeholder={String(COMPATIBLE_CONTEXT.default)} value={contextSize} onChange={event => set('contextSize', event.target.value)} />
+          </label>
+          <p className="hint">{t('按 token 计，范围为 32,000 到 2,000,000。留空时使用 128,000。', 'Enter 32,000 to 2,000,000 tokens. Leave blank for 128,000.')}</p>
+          {contextSize && Number(contextSize) < COMPATIBLE_CONTEXT.full ? <p className="key-check warn">{t(
+            '填写申请表需要至少 64,000 个 token 的上下文。', 'Filling in applications needs a context size of at least 64,000 tokens.')}</p> : null}
           <p className="hint">{t('仅使用你信任的 Chat Completions 服务。请用 HTTPS，本机回环地址可用 HTTP。更换主机后须重新输入 key。费用未知，预算无法限制。',
             'Use a trusted Chat Completions service over HTTPS. HTTP works on loopback only. Re-enter the key after a host change. Cost is unknown and budgets cannot limit it.')}</p>
         </div>

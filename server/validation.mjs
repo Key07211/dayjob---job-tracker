@@ -9,7 +9,7 @@ import { posting } from './jobs/normalize.mjs';
 import { GOAL_METRICS, MAX_GOALS } from './jobs/goals.mjs';
 import { APPLICANT_FIELDS, EDUCATION_FIELDS, EXPERIENCE_FIELDS, LINK_FIELDS, MAX_EDUCATION, MAX_EXPERIENCE, monthOf } from './jobs/applicant.mjs';
 import { compatibleBase } from './jobs/scoring/base-url.mjs';
-import { EFFORTS, PROVIDER_IDS, validModelId, belongsTo } from './jobs/scoring/models.mjs';
+import { COMPATIBLE_CONTEXT, EFFORTS, PROVIDER_IDS, validModelId, belongsTo } from './jobs/scoring/models.mjs';
 import { ADJUST_LIMIT, SCORE_PARTS, WEIGHT_MAX } from './jobs/scoring/formula.mjs';
 import { COUNT_MAX, SHARE_MAX, SOURCE_MODES, TOTAL_MAX } from './jobs/source-quota.mjs';
 import { MAX_SKILL_WORDS, SKILL_LINES } from './jobs/skills.mjs';
@@ -262,6 +262,10 @@ export function apiKeyInput(input, { partial = false } = {}) {
   if (out.service === 'compatible' || (partial && has(input, 'model'))) {
     out.model = text(input.model, 'Model', { max: 100 });
     if (!validModelId('compatible-api', out.model)) fail('Enter a valid model ID.');
+  }
+  if (has(input, 'contextSize')) {
+    if (!partial && out.service !== 'compatible') fail('Only Other models accepts a context size.');
+    out.contextSize = integer(input.contextSize, 'Context size', COMPATIBLE_CONTEXT.min, COMPATIBLE_CONTEXT.max, { nullable: true });
   }
   if (has(input, 'workspace') && (partial || out.service === 'anthropic')) {
     out.workspace = text(input.workspace, 'Workspace ID', { max: 90, optional: true });

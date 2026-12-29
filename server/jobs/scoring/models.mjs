@@ -69,6 +69,7 @@ export const PROVIDERS = {
 export const PROVIDER_IDS = Object.keys(PROVIDERS);
 export const FAMILIES = [...new Set(PROVIDER_IDS.map(id => PROVIDERS[id].family))];
 export const CLAUDE_HELPERS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
+export const COMPATIBLE_CONTEXT = { min: 32_000, max: 2_000_000, default: 128_000, full: 64_000 };
 
 // The assistant can use only services whose tools Dayjob controls.
 export const ASSISTANT_ENGINES = ['claude-cli', 'anthropic-api', 'openai-api', 'gemini-api', 'compatible-api'];

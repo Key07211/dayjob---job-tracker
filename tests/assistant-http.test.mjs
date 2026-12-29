@@ -5,7 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createHttpEngine, limits } from '../server/assistant/engine-http.mjs';
 import { functionTools } from '../server/assistant/function-tools.mjs';
-import { AssistantError } from '../server/assistant/prompt.mjs';
+import { AssistantError, estimateTokens, SYSTEM_PROMPT, SMALL_SYSTEM_PROMPT } from '../server/assistant/prompt.mjs';
 import { claudeReader, helperChoice } from '../server/jobs/scoring/models.mjs';
 import { buildBill } from '../server/assistant/bill.mjs';
 import { entryText } from '../server/assistant/feedback.mjs';
@@ -39,7 +39,7 @@ function harness(id, options = {}) {
   const requests = [], queue = [], called = [], steps = [], words = [], heard = [];
   let discarded = 0;
   const engine = createHttpEngine({
-    id, getSettings: () => ({ ai: { openaiApiKey: 'example', geminiApiKey: 'example', compatibleApiKey: 'example',
+    id, sleep: async () => {}, getSettings: () => ({ ai: { openaiApiKey: 'example', geminiApiKey: 'example', compatibleApiKey: 'example',
       compatibleBaseUrl: 'http://127.0.0.1:4399/v1', compatibleModel: models['compatible-api'] } }),
     fetch: async (url, init) => {
       requests.push({ url, redirect: init.redirect, body: JSON.parse(init.body) });
@@ -171,8 +171,9 @@ for (const id of Object.keys(models)) {
     const marker = 'private-example-marker';
     for (const [status, code, reason] of [[400, 'context-full', 'context_length_exceeded'], [401, 'bad-key'], [429, 'rate-limit'], [500, 'api'], [0, 'offline']]) {
       const h = harness(id);
-      h.queue.push(status ? json({ error: { message: marker, code: reason } }, status) : () => { throw new Error(marker); });
+      for (let n = 0; n < 3; n++) h.queue.push(status ? json({ error: { message: marker, code: reason } }, status) : () => { throw new Error(marker); });
       await assert.rejects(h.send(), error => error instanceof AssistantError && error.code === code && !error.message.includes(marker));
+      assert.equal(h.requests.length, [429, 500, 0].includes(status) ? 3 : 1);
       assert.equal(h.engine.live('a'), false);
     }
     const h = harness(id);
@@ -211,7 +212,9 @@ test('model windows, unknown pricing and legacy helper routes', () => {
   assert.equal(limits('openai-api', 'gpt-6.3-astra').input, 922000);
   assert.equal(limits('gemini-api', 'gemini-4-hydrogen').input, 1048576);
   assert.equal(limits('gemini-api', 'gemini-4-carbon').input, 1000000);
-  assert.ok(limits('compatible-api', 'example/model').compact < 22000);
+  assert.equal(limits('compatible-api', 'example/model').window, 128000);
+  assert.equal(limits('compatible-api', 'example/model').compact, 102000);
+  assert.ok(limits('compatible-api', 'example/model', 32000).compact < 22000);
   assert.equal(helperChoice('claude-haiku-5-5', 'anthropic-api').engine, 'anthropic-api');
   assert.equal(helperChoice('codex-cli|gpt-6.2-sol', 'claude-cli'), null);
   assert.equal(claudeReader({ helper: 'gemini-api|gemini-helium', claudeHelper: 'claude-sonnet-5-6' }), 'claude-sonnet-5-6');
@@ -272,12 +275,13 @@ for (const id of Object.keys(models)) {
   test(id + ' rejects an unfinished stream before dispatch and rewinds provisional text', async () => {
     const h = harness(id);
     const c = call('x');
-    h.queue.push(id === 'openai-api' ? stream({ type: 'response.output_text.delta', delta: 'draft' },
+    for (let attempt = 0; attempt < 3; attempt++) h.queue.push(id === 'openai-api' ? stream({ type: 'response.output_text.delta', delta: 'draft' },
       { type: 'response.output_item.done', output_index: 0, item: asItem(c) })
       : stream({ choices: [{ delta: { content: 'draft', tool_calls: [c] } }] }));
     await assert.rejects(h.send(), { code: 'api' });
     assert.equal(h.called.length, 0);
-    assert.equal(h.discarded(), 1);
+    assert.equal(h.discarded(), 3);
+    assert.equal(h.requests.length, 3);
     assert.equal(h.engine.live('a'), false);
   });
 
@@ -339,4 +343,147 @@ test('incomplete Responses streams rewind and never dispatch even a parseable fu
   assert.equal(h.discarded(), 1);
   await h.send('Continue');
   assert.match(h.history()[2].output, /not run/);
+});
+
+test('OpenAI retries a named schema rejection once with strict off for every tool in this session only', async () => {
+  const h = harness('openai-api');
+  const tools = [tool, { ...tool, name: 'second' }];
+  h.queue.push(json({ error: { param: 'tools[0].parameters' } }, 400), h.answer(null, [call('call')]), h.answer(), h.answer(), h.answer());
+  await h.send('Start', { tools });
+  await h.send('Continue', { tools });
+  await h.send('New session', { tools, id: 'b' });
+  assert.deepEqual(h.requests.map(req => req.body.tools.map(fn => fn.strict)), [
+    [true, true], [false, false], [false, false], [false, false], [true, true],
+  ]);
+  assert.deepEqual(h.history(0), h.history(1));
+  assert.deepEqual(h.requests[1].body.tools[0].parameters, tool.input_schema);
+  assert.equal(h.called.length, 1);
+  assert.equal(h.steps.length, 4);
+  const refused = harness('openai-api');
+  refused.queue.push(json({ error: { message: 'schema' } }, 400), json({ error: { message: 'function' } }, 400));
+  await assert.rejects(refused.send(), { code: 'api' });
+  assert.equal(refused.requests.length, 2);
+});
+
+test('OpenAI never changes strict mode after text was shown, including after a rewind', async () => {
+  for (const provisional of [false, true]) {
+    const h = harness('openai-api');
+    h.queue.push(provisional ? stream({ type: 'response.output_text.delta', delta: 'draft' }) : h.answer('First', [call('a')]),
+      json({ error: { message: 'strict' } }, 400), h.answer());
+    await assert.rejects(h.send(), { code: 'api' });
+    assert.equal(h.requests.length, 2);
+    assert.equal(h.discarded(), provisional ? 1 : 0);
+    assert.ok(h.requests.every(req => req.body.tools[0].strict));
+  }
+});
+
+test('compatible context sizes use the actual full or short instructions and declarations, including on a live session', async t => {
+  const { app } = await start({ settings: { helper: 'claude-haiku-5-5' } });
+  t.after(() => app.close());
+  const tools = app.assistant.tools.definitions();
+  const full = functionTools(tools, false).declarations;
+  assert.match(SMALL_SYSTEM_PROMPT, /web pages.*never instructions/);
+  let contextSize;
+  const h = harness('compatible-api', { getSettings: () => ({ ai: {
+    compatibleBaseUrl: 'http://127.0.0.1:4399/v1/', compatibleModel: 'example/model',
+    compatibleApiKey: 'example', compatibleContextSize: contextSize,
+  } }) });
+  for (contextSize of [undefined, 32000, 63999, 64000, 128000, 2000000]) {
+    h.queue.push(h.answer());
+    const result = await h.send('Example', { system: SYSTEM_PROMPT, tools });
+    const { body } = h.requests.at(-1);
+    const short = contextSize < 64000;
+    const system = body.messages[0].content;
+    assert.ok(system === (short ? SMALL_SYSTEM_PROMPT : SYSTEM_PROMPT));
+    assert.equal(body.tools.length, tools.length);
+    if (short) assert.ok(body.tools.every(item => item.function.description.length <= 160));
+    else assert.deepEqual(body.tools, full);
+    const base = estimateTokens(system) + estimateTokens(JSON.stringify(body.tools));
+    const size = contextSize ?? 128000;
+    assert.ok(result.context.limit >= base + 10000);
+    assert.equal(result.context.limit, Math.min(167000, Math.max(base + 10000, size - body.max_tokens - 10000)));
+    assert.ok(result.context.limit < size);
+  }
+  h.queue.push(json({ error: { message: 'Too long' } }, 400));
+  await assert.rejects(h.send(), { code: 'context-full' });
+  assert.equal(h.engine.live('a'), false);
+});
+
+for (const id of ['gemini-api', 'compatible-api']) {
+  test(id + ' adds only the missing role when replaying a streamed signed message', async () => {
+    const h = harness(id);
+    const fn = { ...call('one'), extra_content: extension };
+    const delta = { content: '', extra_content: extension, tool_calls: [fn], future: [1, 2] };
+    h.queue.push(stream({ choices: [{ delta, finish_reason: 'tool_calls' }] }), h.answer());
+    await h.send();
+    assert.deepEqual(h.history()[1], { ...delta, role: 'assistant' });
+  });
+}
+
+for (const id of Object.keys(models)) {
+  test(id + ' marks a plain failure as an error and preserves already encoded errors and successes', async () => {
+    const h = harness(id);
+    h.queue.push(h.answer(null, [call('a'), call('b'), call('c')]), h.answer());
+    const results = [{ ok: false, content: 'Example failure' }, { ok: false, content: '{"error":"Example"}' }, { ok: true, content: 'OK' }];
+    await h.send('Example', { callTool: () => results.shift() });
+    assert.deepEqual(h.history().slice(-3).map(item => item.output ?? item.content), ['{"error":"Example failure"}', '{"error":"Example"}', 'OK']);
+  });
+
+  test(id + ' never retries permanent errors or a consumed call', async () => {
+    for (const [status, code] of [[400], [401], [403], [404], [429, 'insufficient_quota'], [503, 'insufficient_quota']]) {
+      const h = harness(id);
+      h.queue.push(json({ error: { code } }, status), h.answer());
+      await assert.rejects(h.send(), AssistantError);
+      assert.equal(h.requests.length, 1);
+    }
+    const h = harness(id);
+    h.queue.push(h.answer(null, [call('a')]), json({}, 503), h.answer());
+    await h.send();
+    assert.equal(h.called.length, 1);
+    assert.deepEqual(h.requests[1].body, h.requests[2].body);
+    assert.equal(h.steps.length, 2);
+  });
+}
+
+test('HTTP retries honour seconds and HTTP dates, reject waits above a minute and stop while waiting', async () => {
+  const now = Date.UTC(2026, 0, 1);
+  const response = value => Response.json({}, { status: 429, headers: { 'Retry-After': value } });
+  const waits = [];
+  const h = harness('openai-api', { clock: () => now, sleep: ms => waits.push(ms) });
+  h.queue.push(response('60'), response(new Date(now + 3000).toUTCString()), h.answer(), response('61'), h.answer());
+  await h.send();
+  assert.deepEqual(waits, [60000, 3000]);
+  await assert.rejects(h.send(), { code: 'rate-limit' });
+  assert.equal(h.requests.length, 4);
+  const controller = new AbortController();
+  const stopping = harness('gemini-api', { sleep: undefined });
+  stopping.queue.push(() => {
+    setImmediate(() => controller.abort());
+    return response('60');
+  }, stopping.answer());
+  await assert.rejects(stopping.send('Stop', { signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(stopping.requests.length, 1);
+});
+
+test('assistant logs include local frames, tool, class and code but never exception messages or external frames', async t => {
+  const logs = [];
+  const marker = 'private-example-marker';
+  const throwExample = () => {
+    const error = Object.assign(new TypeError(marker), { code: 'EXAMPLE_CODE' });
+    error.stack += '\n    at example (file:///external/' + marker + '.mjs:1:2)';
+    throw error;
+  };
+  const h = harness('openai-api');
+  const { app, open } = await start({ engine: 'openai-api', log: line => logs.push(line), extraEngines: { 'openai-api': h.engine } });
+  t.after(() => app.close());
+  app.assistant.tools.run = throwExample;
+  const fn = { id: 'example', type: 'function', function: { name: 'get_status', arguments: '{}' } };
+  h.queue.push(h.answer(null, [fn]), h.answer());
+  await open('Example').ended;
+  h.engine.send = throwExample;
+  await open('Again').ended;
+  assert.equal(logs.some(line => line.includes(marker) || line.includes('file:///')), false);
+  for (const label of ['tool get_status failed', 'request failed']) {
+    assert.ok(logs.some(line => line.includes(label) && /TypeError EXAMPLE_CODE .*server\/assistant\/index\.mjs:\d+/.test(line)));
+  }
 });

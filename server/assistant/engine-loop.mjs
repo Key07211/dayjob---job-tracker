@@ -64,7 +64,8 @@ export function createToolEngine({ id: provider, status, prepare, handoverLimit,
       if (!compacting && session.sentAt && clock() - session.sentAt >= CACHE_MS && adapter.canPrune?.(session) !== false) {
         prune(session, adapter.afterCut);
       }
-      const line = compacting ? 0 : compactAt(model);
+      const limit = compactAt?.(model) ?? adapter.compact;
+      const line = compacting ? 0 : limit;
       const usage = NO_USAGE();
       let measured = false;
       let served = model;
@@ -136,7 +137,7 @@ export function createToolEngine({ id: provider, status, prepare, handoverLimit,
             }
           }
           if (!calls.length && (!cut || reply.keepPartial)) {
-            return { usage: measured ? usage : null, model: served, rounds: rounds + 1, context: { tokens: session.context, limit: compactAt(model) || null } };
+            return { usage: measured ? usage : null, model: served, rounds: rounds + 1, context: { tokens: session.context, limit: limit || null } };
           }
           const results = [];
           for (const call of calls) {

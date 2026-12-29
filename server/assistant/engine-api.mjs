@@ -162,12 +162,7 @@ export function createApiEngine({ getSettings, createClient = anthropicClient, m
           if (keyProblem(error)) return new AssistantError(keyProblem(error), keyProblemText(keyProblem(error)));
           if (error instanceof Anthropic.RateLimitError) return new AssistantError('rate-limit', 'The Claude API is rate limiting requests. Try again in a moment.');
           if (error instanceof Anthropic.APIConnectionError) return new AssistantError('offline', 'Could not reach the Claude API. Check the network connection.');
-          // Whitelist useful diagnostics without echoing service responses.
-          if (error instanceof Anthropic.APIError && error.status === 400 && apiDetail(error) === 'messages: too long') return new AssistantError('api', 'Claude API error 400: messages: too long');
-          if (error instanceof Anthropic.APIError && /credit balance/i.test(apiDetail(error))) return new AssistantError('api', 'The Claude API credit balance is too low.');
-          if (error instanceof Anthropic.APIError && /defer_loading/i.test(apiDetail(error))) return new AssistantError('api', 'The Claude API refused defer_loading.');
-          if (error instanceof SyntaxError) return new SyntaxError('Invalid tool input.');
-          if (error instanceof Anthropic.APIError) return new AssistantError('api', `Claude API error ${error.status}.`);
+          if (error instanceof Anthropic.APIError) return new AssistantError('api', `Claude API error ${error.status}: ${apiDetail(error)}`);
           return error;
         },
       };

@@ -50,7 +50,7 @@ Scoring, skills, the assistant and its form helper all offer **Claude**, **ChatG
 
 For ChatGPT in the assistant or helper, use the OpenAI API. Codex sign-in cannot disable its own file and command tools. Status checks and emailed codes and links still use the Gmail connector in Claude Code. Existing selections stay in place. The OpenAI API defaults to GPT-6.2 Sol and the Gemini API to Helium. Skills follow the scoring provider.
 
-Add keys in **Settings → AI → Accounts & spending**. On Gemini's free tier Google may use sent content, including your resume, to improve its products. This does not apply to paid keys. Carbon and Neon require the paid tier. For **Other models**, enter a trusted Chat Completions base URL, key and model ID. Dayjob records tokens, but the cost is unknown and budgets cannot limit it.
+Add keys in **Settings → AI → Accounts & spending**. On Gemini's free tier Google may use sent content, including your resume, to improve its products. This does not apply to paid keys. Carbon and Neon require the paid tier. For **Other models**, enter a trusted Chat Completions base URL, key and model ID. Set **Context size** to match your model. It defaults to 128,000 tokens. Application forms need at least 64,000. Dayjob records tokens, but the cost is unknown and budgets cannot limit it.
 
 Under **Settings → AI → Scoring**, the defaults are 40 jobs per run and 4 at a time. Choose 1–1,000 jobs or **No limit**, and 1–8 at a time. Every job you tick by hand is scored. Each job uses one AI call against your allowance. Click **Save** after changing the scoring rules. Find API keys, sign-in status and spending under **Settings → AI → Accounts & spending**.
 

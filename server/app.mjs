@@ -472,6 +472,7 @@ export async function createApp(options = {}) {
       }
       if (!match[2] && method === 'PATCH') {
         const patch = apiKeyInput(input, { partial: true });
+        if (patch.contextSize !== undefined && entry.service !== 'compatible') throw new HttpError(400, 'Only Other models accepts a context size.');
         if ((patch.baseUrl || patch.model) && entry.service !== 'compatible') throw new HttpError(400, 'Only Other models accepts a base URL and model ID.');
         if (patch.workspace && entry.service !== 'anthropic') throw new HttpError(400, 'Only a Claude API key has a workspace.');
         return keyList(repo.updateApiKey(entry.id, patch));
