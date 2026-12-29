@@ -70,7 +70,7 @@ export function guideSteps({ browser = true } = {}) {
       where: [
         { what: ['几点抓取、每个来源抓多少', 'When it runs and how many per source'], at: ['设置 → 抓取与提醒 → 每日抓取', 'Settings → Search & alerts → Daily search'], in: 'settings' },
         { what: ['用哪个 AI 和模型', 'Which AI and model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
-        { what: ['打分上限、时机和用量', 'Scoring limits, timing and usage'], at: ['设置 → AI → 打分', 'Settings → AI → Scoring'], in: 'settings' },
+        { what: ['低分线、打分上限、时机和用量', 'Low-score line, scoring limits, timing and usage'], at: ['设置 → AI → 打分', 'Settings → AI → Scoring'], in: 'settings' },
       ],
     },
     {
@@ -108,7 +108,7 @@ export function guideSteps({ browser = true } = {}) {
       where: [
         { what: ['填表用的个人资料', 'The details used to fill forms'], at: ['简历与资料 → 申请资料', 'Resume & profile → Application profile'], in: 'resume' },
         { what: ['保存的密码', 'Saved passwords'], at: ['设置 → 助手与投递 → 密码保管', 'Settings → Assistant & applications → Passwords'], in: 'settings' },
-        { what: ['清除登录状态和缓存', 'Clearing sign-ins and cache'], at: ['设置 → 助手与投递 → 浏览器数据', 'Settings → Assistant & applications → Browser data'], in: 'settings' },
+        { what: ['清除登录状态和缓存', 'Clearing sign-ins and cache'], at: ['设置 → 助手与投递 → 浏览器', 'Settings → Assistant & applications → Browser'], in: 'settings' },
       ],
     }] : []),
     {
@@ -147,13 +147,13 @@ export function guideSteps({ browser = true } = {}) {
       id: 'settings', view: 'settings', key: 'settings', target: [key('settings')],
       title: ['设置', 'Settings'],
       say: [
-        { text: ['顶部四个按钮可以跳到对应分组：AI、抓取与提醒、助手与投递、应用。', 'The four buttons at the top jump to AI, Search & alerts, Assistant & applications and App.'] },
+        { text: ['从左侧分组菜单选择一个设置页面。窗口较窄时，在顶部选择。圆点表示还有未保存的修改。', 'Choose a screen from the groups on the left, or from the picker at the top in a narrow window. A dot marks unsaved changes.'] },
         { text: ['选模型时自动保存。改打分规则后点“保存”，改抓取和提醒后点“保存设置”。', 'Model choices save immediately. Click “Save” for scoring rules and “Save settings” for search and alert changes.'] },
       ],
       where: [
         { what: ['哪一组设置看不懂', 'A group of settings you are not sure about'], at: ['点它标题右边的问号，或本页右上角的“讲解设置”，我一项一项讲', 'click the question mark beside its title, or “Explain settings” at the top right of this page, and I go through it'], in: 'settings' },
         { what: ['让电脑上的 Claude 也能用 Dayjob', 'Letting Claude on this computer use Dayjob'], at: ['设置 → AI → 连接 Claude（MCP）', 'Settings → AI → Connect Claude (MCP)'], in: 'settings' },
-        { what: ['关窗口时退出还是留在托盘', 'Quit or stay in the tray when the window closes'], at: ['设置 → 应用 → 后台运行', 'Settings → App → Running in the background'], in: 'settings', desktop: true },
+        { what: ['关窗口时退出还是留在托盘', 'Quit or stay in the tray when the window closes'], at: ['设置 → 应用 → 后台与更新', 'Settings → App → Background & updates'], in: 'settings', desktop: true },
       ].filter(item => browser || !item.desktop),
     },
     {
@@ -199,7 +199,7 @@ export function guideSteps({ browser = true } = {}) {
       ],
       where: [
         { what: ['用 Claude Code 还是 Claude API、哪个模型', 'Claude Code or the Claude API, and which model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
-        { what: ['我替你记着的东西', 'What I keep in mind for you'], at: ['设置 → 助手与投递 → 助手的记忆', 'Settings → Assistant & applications → What the assistant keeps in mind'], in: 'settings' },
+        { what: ['我替你记着的东西', 'What I keep in mind for you'], at: ['设置 → 助手与投递 → 助手 → 助手的记忆', 'Settings → Assistant & applications → Assistant → What the assistant keeps in mind'], in: 'settings' },
         ...(browser ? [{ what: ['投递前先问你，还是全交给我', 'Ask before sending, or leave it all to me'], at: ['对话框旁的“手动确认 / 全权接管”', '“Ask me first / Full takeover” beside the chat box'], in: 'chat' }] : []),
       ],
     },
@@ -234,6 +234,7 @@ export function settingsSteps({ browser = true } = {}) {
       title: ['打分', 'Scoring'],
       say: [
         { text: ['选好打分的数量、时机和分析语言，改完点“保存”。下面能查看用量，也可以给未打分的岗位打分。', 'Choose how many jobs to score, when and in which language, then click “Save”. Below you can check usage and score unscored jobs.'] },
+        { text: ['低分线用来筛选今日岗位。点剔除按钮会移走低于这条线的新岗位，已收藏的岗位不动。', 'Use the low-score line to filter Today. The Remove button moves new jobs below the line to Not interested. Saved jobs stay.'] },
       ],
       terms: [
         { name: ['每次最多打分', 'Scores per run'], means: ['每次抓取或批量打分最多打几个。勾选“不限”就打完全部，手动勾选的岗位始终全部打分。', 'Limits a search or batch. “No limit” scores them all. Every job picked by hand is always scored.'] },
@@ -300,7 +301,7 @@ export function settingsSteps({ browser = true } = {}) {
         { name: ['时间', 'Time'], means: ['每天几点开始。那时电脑关着也不要紧，当天再打开 Dayjob 会补上。', 'When it starts each day. If the computer is off at that time, Dayjob catches up when it next opens that day.'] },
         { name: ['岗位保留天数', 'Keep jobs (days)'], means: ['没收藏、没投递的岗位，过了这么多天自动清掉。', 'Jobs you neither saved nor applied to are cleared after this many days.'] },
       ],
-      note: ['从这里到“通知”，改完点下方的“保存设置”才生效。', 'For these settings through “Notifications”, click “Save settings” below to apply changes.'],
+      note: ['每日抓取、投递追踪和通知各自保存。点“保存设置”只保存当前页的修改。', 'Daily search, Application tracking and Notifications each have a “Save settings” button for that screen.'],
     },
     {
       id: 'sources', target: group('sources'),
@@ -333,6 +334,7 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['投出去以后，Dayjob 替你盯着：该跟进了提醒你，太久没消息的标出来。', 'After you apply, Dayjob keeps watch for you: it reminds you to follow up and flags the applications that have gone quiet.'] },
       ],
       terms: [
+        { name: ['申请状态检查', 'Status check'], means: ['选择是否每天检查、读邮件或查看申请页面。这三个开关自动保存。', 'Choose whether to check daily, read mail or look at application pages. These switches save immediately.'] },
         { name: ['跟进提醒（天）', 'Follow-up reminder (days)'], means: ['投递或状态变化后过这么多天，通知你去问一声。填 0 就不提醒。', 'This many days after you apply or a status changes, a notification suggests you follow up. 0 turns it off.'] },
         { name: ['无回音提示（天）', 'No-reply flag (days)'], means: ['一份投递停在“已投递”超过这么多天，就标成没有回音。', 'An application still at “Applied” after this many days is flagged as having no reply.'] },
         { name: ['每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed'], means: ['去招聘网站看一眼原帖，岗位下架了就告诉你。它就是“定时”里的“岗位还在吗”，查哪些、多少、什么时候查在那里改。', 'Dayjob looks at the original postings and tells you when one has been taken down. It is “Are the jobs still open” under “Schedules”, where what it checks, how many and when are set.'] },
@@ -388,11 +390,13 @@ export function settingsSteps({ browser = true } = {}) {
       ],
     }, {
       id: 'browser', target: group('browser'),
-      title: ['浏览器数据', 'Browser data'],
+      title: ['浏览器', 'Browser'],
       say: [
         { text: ['Dayjob 自带的浏览器有它自己的一份登录状态，和 Chrome、Edge 互不相干。', 'Dayjob\'s own browser keeps its own sign-ins, apart from Chrome and Edge.'] },
       ],
       terms: [
+        { name: ['自动提交', 'Auto-submit'], means: ['自动收录会记下已投出的申请。开启自动提交后，填完必填项就会提交，Claude 也不再询问。重启后自动提交会关闭。', 'Record sent applications automatically. Auto-submit sends completed forms and lets Claude submit without asking. It turns off at restart.'] },
+        { name: ['允许 Claude 使用', 'Let Claude use it'], means: ['关闭后 Claude 不能打开或操作浏览器。', 'Turn this off to prevent Claude from opening or using the browser.'] },
         { name: ['清除登录状态和缓存', 'Clear sign-ins and cache'], means: ['让里面所有网站都退出登录，并清空缓存。某个网站打不开或登录出错时可以试试；密码保管里的密码不受影响。', 'Signs you out of every site in it and empties the cache. Worth a try when a site will not load or a sign-in goes wrong. Passwords kept in the vault are not touched.'] },
         { name: ['记录申请页面的结构', 'Record how application pages are built'], means: ['打开时，见过的申请页面记成结构：几步、每步有哪些框和按钮、谁做了什么、成没成，留在本机做以后的测试。不记填的内容、选的答案、文件名和密码，资料里的名字换成占位符。旁边的按钮打开记录文件夹。',
           'When on, the application pages it sees are kept as structure: how many steps, which boxes and buttons each has, who did what and whether it worked, on this computer, for tests later. What is typed, the answers chosen, file names and passwords are never kept, and names from your profile become placeholders. The button beside it opens the records folder.'] },

@@ -93,7 +93,7 @@ export function searchFailure(site, stderr, code, missing) {
 // builtIn: command is the JobSpy inside the app, so a failure to start is not answered with how to install one.
 export function createJobspyBridge({ command = 'python', builtIn = false, spawn = nodeSpawn, timeoutMs = 10 * 60 * 1000 } = {}) {
   const missing = detail => (builtIn ? `The JobSpy inside Dayjob did not start (${detail}). Installing Dayjob again puts it back.`
-    : noJobspyModule(detail) ? `The Python that Dayjob runs has no JobSpy in it (${detail}). Run: ${command} -m pip install python-jobspy, or name the Python that has JobSpy under Settings, JobSpy.`
+    : noJobspyModule(detail) ? `The Python that Dayjob runs has no JobSpy in it (${detail}). Run: ${command} -m pip install python-jobspy, or name the Python that has JobSpy under Settings → Search & alerts → Daily search → JobSpy.`
       : `JobSpy is not available (${detail}). Install Python and run: pip install python-jobspy`);
   return {
     // A stopped run (signal) ends the Python process at once.

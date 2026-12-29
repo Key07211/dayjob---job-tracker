@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { followHeading } from '../src/dayjob/settings-jump.js';
+import { followHeading } from '../src/dayjob/settings-screens.js';
 
 test('a late account card can move the target back into view, never after a user scroll or blur', t => {
   const original = { ResizeObserver: globalThis.ResizeObserver, document: globalThis.document };

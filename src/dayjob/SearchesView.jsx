@@ -86,7 +86,7 @@ function SearchForm({ initial, sites, countries, quota, onSaved, onCancel }) {
         </label>
         <label>{t('每个网站最多', 'Results per site')}
           <input type="number" min={1} max={200} value={form.resultsWanted} onChange={event => set('resultsWanted', event.target.value)} />
-          {quota ? <small>{t('“设置 → 抓取与提醒”里的“每个来源抓多少”已经按来源定了数量，这个数现在不用。', 'Settings → Search & alerts → “Results per source” sets the numbers by source now, so this one is not used.')}</small>
+          {quota ? <small>{t('“设置 → 抓取与提醒 → 每日抓取”里的“每个来源抓多少”已经按来源定了数量，这个数现在不用。', 'Settings → Search & alerts → Daily search → “Results per source” sets the numbers by source now, so this one is not used.')}</small>
             : <Tip>{t('LinkedIn 每个岗位要多请求一次，数量越大越慢。', 'LinkedIn needs one extra request per job, so more results take longer.')}</Tip>}
         </label>
         <label>{t('Indeed 国家/地区', 'Indeed country')}

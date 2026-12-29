@@ -1,15 +1,18 @@
-import { followHeading } from './settings-jump.js';
-import { useEffect, useRef, useState } from 'react';
-import { BookOpen, CheckCircle2, CircleHelp, ChevronDown, ChevronUp, Clock3, Download, Eye, EyeOff, FileUp, FolderOpen, Globe, KeyRound, KeySquare, LampDesk, Link2, LoaderCircle, Lock, LockOpen, Monitor, Pencil, Plus, Power, RefreshCw, Search,
+import { followHeading, groups, guideScreen, screenFor } from './settings-screens.js';
+import { AgentControl, AutoSubmit, AutoTrack } from './BrowserView.jsx';
+import { StatusCheckSettings } from './assistant/StatusCheck.jsx';
+import { SkillWordsSettings } from './SkillsView.jsx';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Bell, Bot, BriefcaseBusiness, Cpu, Palette, Sparkles, Volume2, BookOpen, CheckCircle2, CircleHelp, ChevronDown, ChevronUp, Clock3, Download, Eye, EyeOff, FileUp, FolderOpen, Globe, KeyRound, KeySquare, LampDesk, Link2, LoaderCircle, Lock, LockOpen, Monitor, Pencil, Plus, Power, RefreshCw, Search,
   ShieldAlert, Sun, Trash2, Wallet, X } from 'lucide-react';
 import { api } from '../api.js';
 import { LanguageSwitch, useI18n } from '../i18n.jsx';
 import { serverText } from './server-text.js';
 import { AccountStatus, ModelSettings, ScoringSettings } from './AiSettings.jsx';
-import { changes, useSettingsDraft } from './settings-draft.js';
+import { DraftScreen, searchForm, searchPatch, sourceNumbers, useDirty, useSettingsDraft } from './settings-draft.js';
 import { assistant, useAssistant } from './assistant/store.js';
 import { AssistantSettings } from './assistant/AssistantSettings.jsx';
-import { guide } from './guide/store.js';
+import { guide, useGuide } from './guide/store.js';
 import { GuideHelp } from './guide/GuideHelp.jsx';
 import { Spend } from './Spend.jsx';
 import { SoundSettings } from './groove/SoundSettings.jsx';
@@ -23,7 +26,7 @@ import { ViewDate } from './ViewDate.jsx';
 import { updateProblem } from './UpdateButton.jsx';
 import { ListenWave } from './groove/ListenWave.jsx';
 import { Select, TimeField } from './groove/Picker.jsx';
-import { COUNT_MAX, SEARCH_LIMIT, SHARE_MAX, TOTAL_MAX, countOf, shareOf, sourcePlan, totalOf } from '../../server/jobs/source-quota.mjs';
+import { COUNT_MAX, SEARCH_LIMIT, SHARE_MAX, TOTAL_MAX, sourcePlan } from '../../server/jobs/source-quota.mjs';
 import { Tip } from './Tip.jsx';
 
 const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : undefined;
@@ -93,7 +96,7 @@ const KEY_CHECKS = {
   offline: ['连不上 Claude API，没能检查。', 'Could not reach the Claude API to check.'],
 };
 
-function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
+function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
   const { t } = useI18n();
   const row = useRef(null);
   const [service, setService] = useState(entry?.service || 'anthropic');
@@ -109,6 +112,16 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
   const key = (typed ?? '').trim();
   const newWorkspace = entry && workspace.trim() !== (entry.workspace || '');
   const dirty = Boolean(key) || (entry ? name.trim() !== entry.name || newWorkspace : false);
+  useDirty(Boolean(typed) || (!entry && service !== 'anthropic'));
+  // A late reveal (or save) must not put a secret back after we leave.
+  const visit = useRef(0);
+  useLayoutEffect(() => {
+    if (active) return;
+    visit.current++;
+    setTyped(null);
+    setShown(null);
+    setShow(false);
+  }, [active]);
   const claude = entry?.service === 'anthropic';
   const found = check?.workspaces || [];
   const wantsWorkspace = check?.state === 'needs-workspace' || check?.state === 'bad-workspace';
@@ -116,8 +129,13 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
   async function toggleShow() {
     setError('');
     if (show) { setShow(false); setShown(null); return; }
+    const started = visit.current;
     if (entry && typed === null) {
-      try { setShown((await api(`/api/keys/${entry.id}/reveal`, { method: 'POST' })).key); }
+      try {
+        const result = await api(`/api/keys/${entry.id}/reveal`, { method: 'POST' });
+        if (visit.current !== started) return;
+        setShown(result.key);
+      }
       catch (failure) { setError(failure.message); return; }
     }
     setShow(true);
@@ -128,11 +146,12 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
     setBusy(true);
     setError('');
     try {
+      const started = visit.current;
       let added = null;
       if (entry) await api(`/api/keys/${entry.id}`, { method: 'PATCH', body: { ...(name.trim() !== entry.name ? { name } : {}), ...(key ? { key } : {}), ...(newWorkspace ? { workspace: workspace.trim() } : {}) } });
       else added = await api('/api/keys', { method: 'POST', body: { service, name, key } });
       if (entry) {
-        if (key && show) setShown(key);
+        if (key && show && started === visit.current) setShown(key);
         setTyped(current => current === typed ? null : current);
         flashSaved();
       }
@@ -208,7 +227,7 @@ function ApiKeyRow({ entry, check, onCheck, onDone, onCancel }) {
   );
 }
 
-function ApiKeys({ boot, reload }) {
+function ApiKeys({ boot, reload, active }) {
   const { t } = useI18n();
   const keys = boot.settings.apiKeys || [];
   const [drafts, setDrafts] = useState([]);
@@ -234,8 +253,8 @@ function ApiKeys({ boot, reload }) {
         'Keys for the Claude API and the OpenAI API. Keep several and add one with the plus button; each service uses the one marked "In use". A key stays hidden until you click the eye. They are stored only in the Dayjob database on this computer.')}</Tip>
       {keys.length || drafts.length ? (
         <div className="key-list">
-          {keys.map(entry => <ApiKeyRow key={entry.id} entry={entry} check={checks[entry.id]} onCheck={check} onDone={done} />)}
-          {drafts.map(id => <ApiKeyRow key={`draft-${id}`} onDone={async change => { await done(change); drop(id); }} onCancel={() => drop(id)} />)}
+          {keys.map(entry => <ApiKeyRow active={active} key={entry.id} entry={entry} check={checks[entry.id]} onCheck={check} onDone={done} />)}
+          {drafts.map(id => <ApiKeyRow active={active} key={`draft-${id}`} onDone={async change => { await done(change); drop(id); }} onCancel={() => drop(id)} />)}
         </div>
       ) : <p className="hint">{t('还没有 key。', 'No keys yet.')}</p>}
       {fromEnv.length ? <p className="hint">{t(`没有填的服务正在使用环境变量 ${fromEnv.join('、')}。`, `With no key filled in, ${fromEnv.join(' and ')} from the environment ${fromEnv.length > 1 ? 'are' : 'is'} used.`)}</p> : null}
@@ -247,7 +266,7 @@ function ApiKeys({ boot, reload }) {
   );
 }
 
-function BrowserData() {
+function BrowserData({ browser, active }) {
   const { t } = useI18n();
   const [state, setState] = useState('');
   if (!desktop?.browser) return null;
@@ -258,15 +277,23 @@ function BrowserData() {
   }
   return (
     <section className="card-section" data-guide="browser">
-      <h2><Globe size={18} />{t('浏览器数据', 'Browser data')}<GuideHelp id="browser" /></h2>
-      <Tip>{t('浏览器里的登录状态和 Cookie 只保存在这台电脑的 Dayjob 数据里，和 Chrome、Edge 分开。连接 Claude 后，Claude 能在里面打开和阅读网页、填写表单；提交或发送之前会先请你在 Dayjob 里确认，密码和文件上传不会交给 Claude。浏览器工具栏里可以随时关掉“允许 Claude 使用”。',
-        'Sign-ins and cookies in the browser stay in Dayjob\'s data on this computer, separate from Chrome and Edge. With Claude connected, Claude can open and read pages there and fill in forms; before anything is submitted or sent it asks you in Dayjob, and it never gets passwords or file uploads. Turn off “Let Claude use it” in the browser toolbar at any time.')}</Tip>
+      <h2><Globe size={18} />{t('浏览器', 'Browser')}<GuideHelp id="browser" /></h2>
+      {browser && active ? (
+        <div className="browser-switches">
+          <AutoTrack state={browser} />
+          <AutoSubmit state={browser} />
+          <AgentControl state={browser} />
+        </div>
+      ) : null}
+      <h2>{t('浏览器数据', 'Browser data')}</h2>
+      <Tip>{t('浏览器里的登录状态和 Cookie 只保存在这台电脑的 Dayjob 数据里，和 Chrome、Edge 分开。连接 Claude 后，Claude 能在里面打开和阅读网页、填写表单；没有开启自动提交时，提交或发送之前会先请你在 Dayjob 里确认。密码和文件上传不会交给 Claude。在这里或浏览器工具栏里可以随时关掉“允许 Claude 使用”。',
+        'Sign-ins and cookies in the browser stay in Dayjob\'s data on this computer, separate from Chrome and Edge. With Claude connected, Claude can open and read pages there and fill in forms; before anything is submitted or sent it asks you in Dayjob unless auto-submit is on. It never gets passwords or file uploads. Turn off “Let Claude use it” here or in the browser toolbar.')}</Tip>
       <div className="form-actions">
         <button className="button" data-fx="sweep" onClick={clear} disabled={state === 'busy'}><Trash2 size={15} />{t('清除登录状态和缓存', 'Clear sign-ins and cache')}</button>
       </div>
       {state === 'done' ? <p className="notice">{t('已清除。', 'Cleared.')}</p> : null}
       {state === 'error' ? <p className="notice error">{t('没能清除，请重试。', 'Could not clear it. Try again.')}</p> : null}
-      <FormRecords />
+      {active ? <FormRecords /> : null}
     </section>
   );
 }
@@ -284,7 +311,7 @@ function FormRecords() {
   if (!records) return null;
   const toggle = event => desktop.browser.setFormRecords(event.target.checked).then(state => setRecords(state.formRecords || null)).catch(() => {});
   return (
-    <div className="form-records" data-guide="form-records">
+    <div className="form-records" id="form-records" data-guide="form-records">
       <label className="check-line"><input type="checkbox" checked={records.on} onChange={toggle} />{t('记录申请页面的结构', 'Record how application pages are built')}</label>
       <Tip>{t('打开时，Dayjob 浏览器把见过的申请页面记成结构：有几步、每步有哪些框、下拉、上传和按钮，以及谁做了什么、成没成。用来以后做测试。不记你填的内容、选的答案、文件名或密码，资料里的姓名、邮箱、学校这类字会换成占位符。只存在这台电脑上，不发给助手、Claude 或任何网站。',
         'When on, the Dayjob browser keeps the application pages it sees as structure: how many steps, which boxes, dropdowns, uploads and buttons each has, and who did what and whether it worked. It is for tests later. What you type, the answers chosen, file names and passwords are never kept, and words from your profile such as your name, email and school become placeholders. It stays on this computer and goes to no assistant, Claude or website.')}</Tip>
@@ -306,6 +333,7 @@ function VaultForm({ entry, onCancel, onSaved }) {
   const [site, setSite] = useState(entry?.site || '');
   const [username, setUsername] = useState(entry?.username || '');
   const [password, setPassword] = useState('');
+  useDirty(Boolean(password) || site !== (entry?.site || '') || username !== (entry?.username || ''));
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -390,6 +418,7 @@ function LockForm({ mode, onCancel, onDone }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [again, setAgain] = useState('');
+  useDirty(Boolean(current || next || again));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { unfold(form.current); }, []);
@@ -511,7 +540,18 @@ function GoogleWay() {
   );
 }
 
-function PasswordVault() {
+function PasswordVault({ active }) {
+  const { t } = useI18n();
+  if (!desktop?.vault) return null;
+  return (
+    <section className="card-section" id="vault" data-guide="vault">
+      <h2><KeyRound size={18} />{t('密码保管', 'Passwords')}<GuideHelp id="vault" /></h2>
+      {active ? <VaultContents /> : null}
+    </section>
+  );
+}
+
+function VaultContents() {
   const { t } = useI18n();
   const [data, setData] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -535,7 +575,8 @@ function PasswordVault() {
       desktop.vault.reveal().then(found => { if (showing.current) setSecrets(found); }).catch(() => { showing.current = false; setSecrets(null); });
     }).catch(() => {});
     load();
-    return desktop.vault.onChanged(load);
+    const stop = desktop.vault.onChanged(load);
+    return () => { showing.current = false; stop(); };
   }, []);
   useEffect(() => {
     if (!note) return undefined;
@@ -601,8 +642,7 @@ function PasswordVault() {
   const words = query.trim().toLowerCase();
   const matching = (data?.entries || []).filter(entry => !words || entry.site.includes(words) || entry.username.toLowerCase().includes(words));
   return (
-    <section className="card-section" id="vault" data-guide="vault">
-      <h2><KeyRound size={18} />{t('密码保管', 'Passwords')}<GuideHelp id="vault" /></h2>
+    <>
       <Tip>{t('密码只保存在这台电脑上，由系统加密。Dayjob 浏览器打开对应网站的登录页时会自动填进去并登录，密码箱上锁时也照样填写；只有你在这里点“显示密码”时才会显示出来，也不会交给 Claude。助手替你注册新账户时，密码由 Dayjob 生成并存进这里，助手同样看不到；用 Google 注册的账户也记在这里，没有密码，登录时点网站的 Google 按钮。可以从 Edge、Chrome 导出的 CSV 一次导入。',
         'Passwords stay on this computer, encrypted by the system. They are filled into their own site\'s login page in the Dayjob browser to sign in, also while the vault is locked. They show only when you click “Show passwords” here, and are never given to Claude. When the assistant creates an account for you, Dayjob makes the password up and keeps it here; the assistant does not see it either. An account made with Google is kept here too, with no password: it signs in with the site\'s Google button. A CSV exported from Edge or Chrome imports them all at once.')}</Tip>
       {data && !data.available ? <p className="notice error">{t('这台电脑不能加密保存密码，所以暂时不能使用。', 'This computer cannot encrypt saved passwords, so the vault is not available.')}</p> : null}
@@ -669,7 +709,7 @@ function PasswordVault() {
       {data?.available && !data?.locked ? <AutoLogin /> : null}
       {data?.available ? <GoogleWay /> : null}
       {error ? <p className="notice error">{error}</p> : null}
-    </section>
+    </>
   );
 }
 
@@ -683,7 +723,7 @@ function Background({ boot, reload }) {
     catch (failure) { setError(serverText(failure.message)); }
   };
   return (
-    <section className="card-section" data-guide="close">
+    <section className="card-section" id="close" data-guide="close">
       <h2><Power size={18} />{t('后台运行', 'Running in the background')}<GuideHelp id="close" /></h2>
       <Tip>{t('开着这一项，关掉窗口后 Dayjob 留在任务栏右下角的托盘里，按时做每日抓取、发提醒，Claude 也能随时通过 MCP 使用它；要完全退出，在托盘图标的菜单里点“退出 Dayjob”。关掉这一项，关窗口就完全退出，不在后台运行；错过的每日抓取会在当天下次打开 Dayjob 时补上。',
         'With this on, closing the window leaves Dayjob in the tray at the bottom right of the taskbar, so the daily search and reminders still run and Claude can use it through MCP at any time; to quit completely, choose “Quit Dayjob” from the tray icon\'s menu. With it off, closing the window quits Dayjob and nothing keeps running; a daily search it missed runs when you next open Dayjob that day.')}</Tip>
@@ -713,7 +753,7 @@ function Updates({ boot, reload, update }) {
   }
   const text = update.status === 'available' ? t(`有新版本 v${update.latest}`, `Version ${update.latest} is available`) : t(...(UPDATE_STATES[update.status] || [update.status, update.status]));
   return (
-    <section className="card-section" data-guide="updates">
+    <section className="card-section" id="updates" data-guide="updates">
       <h2><Download size={18} />{t('更新', 'Updates')}<GuideHelp id="updates" /></h2>
       <Tip>{t('从 GitHub Releases 检查新版本。有新版本时，左侧栏的“检查更新”会变成圆形下载按钮；下载完点“重启并更新”，数据会保留。',
         'Dayjob looks for new versions on GitHub Releases. When one is out, “Check for updates” in the sidebar turns into a round download button; once downloaded, click “Restart to update”. Your data stays.')}</Tip>
@@ -750,11 +790,6 @@ function HoldNote({ hold }) {
 }
 
 const SOURCE_MODES = [['search', '按每个搜索', 'By each search'], ['count', '按个数', 'By number'], ['share', '按比例', 'By share']];
-const wholeNumber = (value, max) => Math.min(max, Math.max(0, Math.round(Number(value)) || 0));
-// What the form holds for the boards' numbers, as the whole numbers that are saved.
-const sourceNumbers = (value, siteIds) => ({ mode: value.mode, total: Math.max(1, wholeNumber(value.total, TOTAL_MAX)),
-  counts: Object.fromEntries(siteIds.map(site => [site, wholeNumber(value.counts[site], COUNT_MAX)])),
-  shares: Object.fromEntries(siteIds.map(site => [site, wholeNumber(value.shares[site], SHARE_MAX)])) });
 
 // How many results each job board is asked for in one run: as each search says, a number per board, or a share of one total.
 function SourceQuota({ value, onChange, sites, searches }) {
@@ -819,56 +854,19 @@ function SourceQuota({ value, onChange, sites, searches }) {
   );
 }
 
-function SearchSettings({ boot, reload }) {
+function DailyFields({ form, set, sites, searches }) {
   const { t } = useI18n();
-  const settings = boot.settings;
-  const stored = { scheduleEnabled: settings.schedule.enabled, time: settings.schedule.time,
-    followUpDays: settings.tracking.followUpDays, ghostDays: settings.tracking.ghostDays, checkClosed: settings.tracking.checkClosed,
-    desktop: settings.notifications.desktop, minScore: settings.notifications.minScore, pythonCommand: settings.jobspy.pythonCommand, runner: settings.jobspy.runner,
-    retentionDays: settings.retentionDays,
-    sources: { mode: settings.sources.mode, total: totalOf(settings.sources),
-      counts: Object.fromEntries(boot.sites.map(site => [site.id, countOf(settings.sources, site.id)])),
-      shares: Object.fromEntries(boot.sites.map(site => [site.id, shareOf(settings.sources, site.id)])) } };
-  const { form, set, saved: clearSaved } = useSettingsDraft(stored);
-  const [sites, setSites] = useState(boot.sites);
-  useEffect(() => { setSites(boot.sites); }, [boot.sites]);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [saved, flashSaved] = useSaved();
-  const settingsFor = form => ({
-    schedule: { enabled: form.scheduleEnabled, time: form.time },
-    sources: sourceNumbers(form.sources, sites.map(site => site.id)),
-    tracking: { followUpDays: Number(form.followUpDays), ghostDays: Number(form.ghostDays), checkClosed: form.checkClosed },
-    notifications: { desktop: form.desktop, minScore: Number(form.minScore) },
-    jobspy: { runner: form.runner, pythonCommand: form.pythonCommand },
-    retentionDays: Number(form.retentionDays),
-  });
-
-  async function save(event) {
-    event.preventDefault();
-    setError('');
-    setSaving(true);
-    try {
-      const body = changes(settingsFor(stored), settingsFor(form));
-      if (Object.keys(body).length) await api('/api/settings', { method: 'PATCH', body });
-      await reload();
-      clearSaved();
-      setSites(await api('/api/sites?refresh=1'));
-      flashSaved();
-    } catch (failure) { setError(failure.message); } finally { setSaving(false); }
-  }
   const jobspy = sites.find(site => site.engine === 'jobspy');
-
   return (
-    <form className="card-section" onSubmit={save}>
+    <>
       <h2 data-guide="daily">{t('每日抓取', 'Daily search')}<GuideHelp id="daily" /></h2>
       <div className="form-grid" data-guide="daily">
         <label className="check-line"><input type="checkbox" checked={form.scheduleEnabled} onChange={event => set('scheduleEnabled', event.target.checked)} />{t('每天自动抓取', 'Search every day')}</label>
         <label>{t('时间', 'Time')}<TimeField value={form.time} onChange={event => set('time', event.target.value)} /><Tip>{t('电脑关机错过时，下次打开 Dayjob 会补上当天的抓取。要按星期几或每隔几小时抓，到“搜索与公司”上方的“定时”里改。', 'If the computer was off, Dayjob catches up when it next opens that day. To search on some days of the week or every few hours, change it under “Schedules” at the top of Searches.')}</Tip></label>
         <label>{t('岗位保留天数', 'Keep jobs (days)')}<input type="number" min={7} max={365} value={form.retentionDays} onChange={event => set('retentionDays', event.target.value)} /><Tip>{t('未收藏、未投递的旧岗位到期清理。', 'Old jobs you did not save or apply to are cleared after this.')}</Tip></label>
       </div>
-      <SourceQuota value={form.sources} onChange={value => set('sources', value)} sites={sites} searches={boot.searches} />
-      <h2 data-guide="jobspy">{jobspy?.builtIn ? 'JobSpy' : t('JobSpy（可选）', 'JobSpy (optional)')}<GuideHelp id="jobspy" /></h2>
+      <SourceQuota value={form.sources} onChange={value => set('sources', value)} sites={sites} searches={searches} />
+      <h2 id="jobspy" data-guide="jobspy">{jobspy?.builtIn ? 'JobSpy' : t('JobSpy（可选）', 'JobSpy (optional)')}<GuideHelp id="jobspy" /></h2>
       {jobspy?.builtIn ? (
         <>
           <Tip>{t('Glassdoor、ZipRecruiter、Google Jobs 通过 JobSpy 抓取。Dayjob 自带 JobSpy，装好就能用，不需要另外安装 Python。LinkedIn、Indeed 和公司招聘页不经过它。',
@@ -899,19 +897,58 @@ function SearchSettings({ boot, reload }) {
               `This Python has no JobSpy in it (${jobspy.reason}). On a computer with several Pythons, JobSpy has to go into the one Dayjob runs: ${jobspy.command} -m pip install python-jobspy. Or change the Python command to the one that has it, py for example. Then click “Save settings” to check again.`)
             : jobspy?.reason ? t(`未检测到 JobSpy（${jobspy.reason}）。装好后点“保存设置”会重新检测。`, `JobSpy was not found (${jobspy.reason}). Install it, then click “Save settings” to check again.`)
               : t('未检测到 JobSpy。装好后点“保存设置”会重新检测。', 'JobSpy was not found. Install it, then click “Save settings” to check again.')}</p>
-      <h2 data-guide="tracking">{t('投递追踪', 'Application tracking')}<GuideHelp id="tracking" /></h2>
-      <div className="form-grid" data-guide="tracking">
-        <label>{t('跟进提醒（天）', 'Follow-up reminder (days)')}<input type="number" min={0} max={90} value={form.followUpDays} onChange={event => set('followUpDays', event.target.value)} /><Tip>{t('投递或状态变化后多少天提醒你跟进；0 为关闭。', 'Days after applying or a status change before Dayjob reminds you; 0 turns it off.')}</Tip></label>
-        <label>{t('无回音提示（天）', 'No-reply flag (days)')}<input type="number" min={0} max={180} value={form.ghostDays} onChange={event => set('ghostDays', event.target.value)} /><Tip>{t('“已投递”状态超过这么多天没有变化时提示。', 'Flag an application still at “Applied” after this many days.')}</Tip></label>
-        <label className="check-line"><input type="checkbox" checked={form.checkClosed} onChange={event => set('checkClosed', event.target.checked)} />{t('每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed')}<Tip>{t('它是“定时”里的“岗位还在吗”：查哪些、每次多少、什么时候查，在那里改。', 'This is “Are the jobs still open” under “Schedules”: what it checks, how many and when are changed there.')}</Tip></label>
-      </div>
-      <h2 data-guide="notify">{t('通知', 'Notifications')}<GuideHelp id="notify" /></h2>
-      <div className="form-grid" data-guide="notify">
-        <label className="check-line"><input type="checkbox" checked={form.desktop} onChange={event => set('desktop', event.target.checked)} />{t('Windows 桌面通知', 'Windows desktop notifications')}</label>
-        <label>{t('高匹配分数线', 'Strong-match score')}<input type="number" min={0} max={100} value={form.minScore} onChange={event => set('minScore', event.target.value)} /><Tip>{t('每日汇总里单独列出高于这个分数的新岗位。', 'The daily summary lists new jobs scoring at least this.')}</Tip></label>
-      </div>
+    </>
+  );
+}
+
+function SearchSettings({ screen, boot, reload, active }) {
+  const { t } = useI18n();
+  const stored = searchForm(screen, boot);
+  const { form, set, saved: clearSaved } = useSettingsDraft(stored);
+  const [sites, setSites] = useState(boot.sites);
+  useEffect(() => { setSites(boot.sites); }, [boot.sites]);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saved, flashSaved] = useSaved();
+  async function save(event) {
+    event.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const body = searchPatch(screen, stored, form, sites);
+      if (Object.keys(body).length) await api('/api/settings', { method: 'PATCH', body });
+      await reload();
+      clearSaved();
+      if (screen === 'daily') setSites(await api('/api/sites?refresh=1'));
+      flashSaved();
+    } catch (failure) { setError(failure.message); } finally { setSaving(false); }
+  }
+
+  return (
+    <form className="card-section" onSubmit={save}>
+      {screen === 'daily' ? <DailyFields form={form} set={set} sites={sites} searches={boot.searches} /> : null}
+      {screen === 'tracking' ? (
+        <>
+          <h2 data-guide="tracking">{t('投递追踪', 'Application tracking')}<GuideHelp id="tracking" /></h2>
+          <div className="form-grid" data-guide="tracking">
+            <label>{t('跟进提醒（天）', 'Follow-up reminder (days)')}<input type="number" min={0} max={90} value={form.followUpDays} onChange={event => set('followUpDays', event.target.value)} /><Tip>{t('投递或状态变化后多少天提醒你跟进；0 为关闭。', 'Days after applying or a status change before Dayjob reminds you; 0 turns it off.')}</Tip></label>
+            <label>{t('无回音提示（天）', 'No-reply flag (days)')}<input type="number" min={0} max={180} value={form.ghostDays} onChange={event => set('ghostDays', event.target.value)} /><Tip>{t('“已投递”状态超过这么多天没有变化时提示。', 'Flag an application still at “Applied” after this many days.')}</Tip></label>
+            <label className="check-line"><input type="checkbox" checked={form.checkClosed} onChange={event => set('checkClosed', event.target.checked)} />{t('每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed')}<Tip>{t('它是“定时”里的“岗位还在吗”：查哪些、每次多少、什么时候查，在那里改。', 'This is “Are the jobs still open” under “Schedules”: what it checks, how many and when are changed there.')}</Tip></label>
+          </div>
+        </>
+      ) : null}
+      {screen === 'notify' ? (
+        <>
+          <h2 data-guide="notify">{t('通知', 'Notifications')}<GuideHelp id="notify" /></h2>
+          <div className="form-grid" data-guide="notify">
+            <label className="check-line"><input type="checkbox" checked={form.desktop} onChange={event => set('desktop', event.target.checked)} />{t('Windows 桌面通知', 'Windows desktop notifications')}</label>
+            <label>{t('高匹配分数线', 'Strong-match score')}<input type="number" min={0} max={100} value={form.minScore} onChange={event => set('minScore', event.target.value)} /><Tip>{t('每日汇总里单独列出高于这个分数的新岗位。', 'The daily summary lists new jobs scoring at least this.')}</Tip></label>
+          </div>
+        </>
+      ) : null}
       {error ? <p className="notice error">{error}</p> : null}
       <div className="form-actions"><button className="button primary" type="submit" disabled={saving}><SavedLabel saved={saved}>{t('保存设置', 'Save settings')}</SavedLabel></button></div>
+      {screen === 'tracking' && active ? <StatusCheckSettings /> : null}
     </form>
   );
 }
@@ -960,43 +997,155 @@ function Appearance({ boot }) {
   );
 }
 
-const GROUPS = {
-  ai: ['AI', 'AI'],
-  search: ['抓取与提醒', 'Search & alerts'],
-  applying: ['助手与投递', 'Assistant & applications'],
-  app: ['应用', 'App'],
+const screens = {
+  models: [Cpu, '模型', 'Models'],
+  scoring: [Sparkles, '打分', 'Scoring'],
+  accounts: [Wallet, '账号与花费', 'Accounts & spending'],
+  mcp: [Link2, '连接 Claude（MCP）', 'Connect Claude (MCP)'],
+  daily: [Search, '每日抓取', 'Daily search'],
+  tracking: [BriefcaseBusiness, '投递追踪', 'Application tracking'],
+  notify: [Bell, '通知', 'Notifications'],
+  assistant: [Bot, '助手', 'Assistant'],
+  vault: [KeyRound, '密码保管', 'Passwords'],
+  browser: [Globe, '浏览器', 'Browser'],
+  look: [Palette, '语言、外观与数据', 'Language, look and data'],
+  sound: [Volume2, '声音', 'Sound'],
+  background: [Power, '后台与更新', 'Background & updates'],
 };
 
-function SettingsGroup({ id, children }) {
+const available = groups.map(([group, label, ids]) => [group, label,
+  ids.filter(id => desktop || !['vault', 'browser', 'background'].includes(id))]);
+const screenIds = available.flatMap(([, , ids]) => ids);
+// Like the selected sidebar page, keep this only for the current window.
+function lastScreen() {
+  try {
+    const saved = sessionStorage.getItem('dayjob-settings-screen');
+    if (screenIds.includes(saved)) return saved;
+  } catch { /* storage may be disabled */ }
+  return 'models';
+}
+
+export function SettingsMenu({ current, choose, dirty }) {
   const { t } = useI18n();
+  const label = t('设置页面', 'Settings screen');
+  const name = id => {
+    const [Icon, zh, en] = screens[id];
+    return (
+      <>
+        <Icon size={16} aria-hidden="true" />{t(zh, en)}
+        {dirty[id] ? <span className="settings-dot"><span>{t('未保存的更改', 'Unsaved changes')}</span></span> : null}
+      </>
+    );
+  };
+  function move(event) {
+    const by = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    const buttons = [...event.currentTarget.querySelectorAll('button')];
+    buttons[(buttons.indexOf(event.target) + by + buttons.length) % buttons.length].focus();
+  }
   return (
-    <section className="settings-group" id={id} aria-labelledby={`group-${id}`}>
-      <h2 className="group-heading" tabIndex={-1} id={`group-${id}`}>{t(...GROUPS[id])}</h2>
-      {children}
-    </section>
+    <>
+      <nav className="settings-menu" aria-label={label} onKeyDown={move}>
+        {available.map(([group, title, ids]) => (
+          <section key={group} aria-labelledby={`group-${group}`}>
+            <h2 id={`group-${group}`}>{t(...title)}</h2>
+            {ids.map(id => (
+              <button key={id} type="button" aria-controls={`screen-${id}`} aria-current={current === id ? 'page' : undefined}
+                onClick={() => choose(id)}>{name(id)}</button>
+            ))}
+          </section>
+        ))}
+      </nav>
+      <Select className="settings-picker" aria-label={label} value={current} onChange={event => choose(event.target.value)}>
+        {available.map(([group, title, ids]) => (
+          <optgroup key={group} label={t(...title)}>
+            {ids.map(id => <option key={id} value={id}>{name(id)}</option>)}
+          </optgroup>
+        ))}
+      </Select>
+    </>
   );
 }
 
-export function SettingsView({ boot, reload, update, status, focus, focusAt = 0, openItem }) {
+function SettingsScreen({ id, active, setDirty, children }) {
+  const report = useCallback((field, changed) => setDirty(previous => {
+    const next = new Set(previous[id]);
+    if (changed) next.add(field); else next.delete(field);
+    return { ...previous, [id]: next.size ? next : null };
+  }), [id, setDirty]);
+  return (
+    <div className="settings-screen" data-screen={id} id={`screen-${id}`} hidden={!active}>
+      <DraftScreen.Provider value={report}>{children}</DraftScreen.Provider>
+    </div>
+  );
+}
+
+export function SettingsView({ boot, reload, update, status, focus, focusAt = 0, openItem, browser }) {
   const { t } = useI18n();
   const { ai } = boot.settings;
   const { info } = useAssistant();
-  const ready = Boolean(info);
+  const tour = useGuide();
+  const step = tour.on && tour.tour === 'settings' ? tour.at || 'models' : null;
+  const pane = useRef(null);
+  const [dirty, setDirty] = useState({});
+  const destination = () => {
+    const id = step ? guideScreen(step) : screenFor(focus);
+    return { id: screenIds.includes(id) ? id : lastScreen(), target: step ? null : focus, focus, focusAt, step };
+  };
+  const [selection, select] = useState(destination);
+  // New pointings, including repeats, take precedence over local menu choices.
+  if (selection.focusAt !== focusAt || selection.focus !== focus || (step && step !== selection.step)) select(destination());
+  const { id, target } = selection;
+  const waiting = id === 'assistant' && !info;
   useEffect(() => { void assistant.refresh(); }, [ai.hasApiKey, ai.claudeCommand]);
-  useEffect(() => {
-    if (!focus) return;
-    document.getElementById(focus)?.scrollIntoView({ block: 'start' });
-  }, [focus, focusAt, ready]);
-  useEffect(() => {
-    // Let the next Tab reach the jumped-to group's first control.
-    if (!Object.hasOwn(GROUPS, focus)) return;
-    const heading = document.getElementById(`group-${focus}`);
-    heading?.focus({ preventScroll: true });
-    return followHeading(heading);
-  }, [focus, focusAt]);
+  useLayoutEffect(() => {
+    try { sessionStorage.setItem('dayjob-settings-screen', id); } catch { /* optional */ }
+    if (selection.step || waiting) return;
+    const page = pane.current;
+    const screen = page.querySelector('[data-screen]:not([hidden])');
+    page.scrollTop = 0;
+    const part = target !== id && target && document.getElementById(target);
+    const deep = part && screen.contains(part);
+    const heading = deep ? (part.matches('h2') ? part : part.querySelector('h2') || part) : screen.querySelector('h2');
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    if (deep) {
+      part.scrollIntoView({ block: 'start' });
+      return followHeading(heading, part);
+    }
+  }, [selection, waiting]);
+
+  const content = {
+    models: <ModelSettings ai={ai} reload={reload} />,
+    scoring: <>
+      <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
+      <SkillWordsSettings active={id === 'scoring'} reload={reload} />
+    </>,
+    accounts: (
+      <section className="card-section accounts" id="accounts">
+        <h2><Wallet size={18} />{t('账号与花费', 'Accounts & spending')}</h2>
+        <ApiKeys boot={boot} reload={reload} active={id === 'accounts'} />
+        <AccountStatus ai={ai} status={status || boot} reload={reload} />
+        <Spend boot={boot} reload={reload} active={id === 'accounts'} focused={target === 'api-spend'} />
+      </section>
+    ),
+    mcp: <ClaudeConnection />,
+    assistant: <AssistantSettings focus={target} focusAt={focusAt} />,
+    vault: <PasswordVault active={id === 'vault'} />,
+    browser: <BrowserData browser={browser} active={id === 'browser'} />,
+    look: <Appearance boot={boot} />,
+    sound: <SoundSettings />,
+    background: <>
+      <h2 className="background-heading">{t('后台与更新', 'Background & updates')}</h2>
+      <Background boot={boot} reload={reload} />
+      <Updates boot={boot} reload={reload} update={update} />
+    </>,
+  };
 
   return (
-    <section className="settings-page">
+    <section className="settings-page settings-hub">
       <header className="view-header"><ListenWave /><div className="title-block"><ViewDate /><h1>{t('设置', 'Settings')}</h1></div>
         {/* The guide of the first day, again: the assistant shows what each page is for and where its settings are. */}
         <div className="header-actions">
@@ -1005,36 +1154,16 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
           <button type="button" className="button" title={t('让助手带你把 Dayjob 看一遍', 'Have the assistant show you around Dayjob')} onClick={() => guide.start()}><BookOpen size={15} />{t('用户指南', 'User guide')}</button>
         </div>
       </header>
-      <nav className="settings-jumps" aria-label={t('跳到设置分组', 'Jump to settings group')}>
-        {Object.entries(GROUPS).map(([id, label]) => (
-          <button key={id} type="button" className="button" aria-controls={id} onClick={() => openItem('settings', id)}>{t(...label)}</button>
-        ))}
-      </nav>
-      <SettingsGroup id="ai">
-        <ModelSettings ai={ai} reload={reload} />
-        <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} />
-        <section className="card-section accounts" id="accounts">
-          <h2><Wallet size={18} />{t('账号与花费', 'Accounts & spending')}</h2>
-          <ApiKeys boot={boot} reload={reload} />
-          <AccountStatus ai={ai} status={status || boot} reload={reload} />
-          <Spend boot={boot} reload={reload} focused={focus === 'api-spend'} />
-        </section>
-        <ClaudeConnection />
-      </SettingsGroup>
-      <SettingsGroup id="search">
-        <SearchSettings boot={boot} reload={reload} />
-      </SettingsGroup>
-      <SettingsGroup id="applying">
-        <AssistantSettings focus={focus} focusAt={focusAt} />
-        <PasswordVault />
-        <BrowserData />
-      </SettingsGroup>
-      <SettingsGroup id="app">
-        <Appearance boot={boot} />
-        <SoundSettings />
-        <Background boot={boot} reload={reload} />
-        <Updates boot={boot} reload={reload} update={update} />
-      </SettingsGroup>
+      <div className="settings-layout">
+        <SettingsMenu current={id} dirty={dirty} choose={next => select({ focus, focusAt, id: next })} />
+        <div className="settings-pane" ref={pane}>
+          {screenIds.map(screen => (
+            <SettingsScreen key={screen} id={screen} active={screen === id} setDirty={setDirty}>
+              {content[screen] || <SearchSettings screen={screen} active={screen === id} boot={boot} reload={reload} />}
+            </SettingsScreen>
+          ))}
+        </div>
+      </div>
     </section>
   );
 }

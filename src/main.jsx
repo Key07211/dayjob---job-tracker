@@ -605,7 +605,7 @@ function App() {
               {view === 'schedules' ? <SchedulesView {...shared} browserGroups={browser?.groups || []} /> : null}
               {view === 'skills' ? <SkillsView {...shared} browser={browser} /> : null}
               {view === 'resume' ? <ResumeView focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} openItem={openItem} /> : null}
-              {view === 'settings' ? <SettingsView focus={focusFor('settings')} focusAt={focusAt('settings')} {...shared} status={status} openItem={openItem} update={update} /> : null}
+              {view === 'settings' ? <SettingsView focus={focusFor('settings')} focusAt={focusAt('settings')} browser={browser} {...shared} status={status} openItem={openItem} update={update} /> : null}
             </>
           )}
         </div>

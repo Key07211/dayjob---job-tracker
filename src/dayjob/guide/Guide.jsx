@@ -46,7 +46,7 @@ const easeInOut = part => (part < 0.5 ? 4 * part ** 3 : 1 - ((-2 * part + 2) ** 
 // Where the gramophone lives when it is not showing anyone around.
 const home = () => (document.querySelector('.sidebar-foot .assistant-card .gramophone') || document.querySelector('.sidebar-foot .assistant-card'))?.getBoundingClientRect() || null;
 // The part of the window that scrolls while the Settings guide is up.
-const pageOf = () => document.querySelector('.main-view');
+const pageOf = () => document.querySelector('.settings-pane');
 // Where that part has to be scrolled to for a group (its boxes) to rest at the top of it.
 function restOf(page, boxes) {
   const top = Math.min(...boxes.map(box => box.top)) - page.getBoundingClientRect().top;
@@ -95,18 +95,17 @@ function Spoken({ lines, lang, instant, rush, onSpeaking }) {
 export function Guide({ views, startView, goTo, openItem, theme, hasBrowser }) {
   const { t, lang } = useI18n();
   const { info } = useAssistant();
-  const { tour, at, scrollY } = useGuide();
+  const { tour, at } = useGuide();
   // paged: the Settings guide, whose card keeps to its column while the page moves under the light.
   const paged = tour === 'settings';
   const short = useMedia(SHORT_WINDOW);
   const steps = useMemo(() => {
     if (!paged) return guideSteps({ browser: hasBrowser });
-    // Only the groups this Settings page shows (the desktop app has more of them than the page in a web browser).
-    const all = settingsSteps({ browser: hasBrowser });
-    const shown = all.filter(item => document.querySelector(item.target[0]));
-    return shown.length ? shown : all;
+    return settingsSteps({ browser: hasBrowser });
   }, [paged, hasBrowser]);
-  const [index, setIndex] = useState(() => (paged ? Math.max(0, steps.findIndex(item => item.id === at)) : 0));
+  // The menu and the guide read the same step before layout is measured.
+  const [appIndex, setIndex] = useState(0);
+  const index = paged ? Math.max(0, steps.findIndex(item => item.id === at)) : appIndex;
   const [speaking, setSpeaking] = useState(false);
   const [rush, setRush] = useState(false);
   const [box, setBox] = useState(null);         // { spot, left, top, tail } once the card has been measured
@@ -122,6 +121,7 @@ export function Guide({ views, startView, goTo, openItem, theme, hasBrowser }) {
   // Where the lit group of settings rests once the page has brought it up. The card stands level with that, and
   // stays there while the page is on its way and while the user turns the wheel.
   const rest = useRef(null);
+  const previousScreen = useRef(null);
   const still = reducedMotion();
   const step = steps[index];
   const intro = !paged && index === 0;
@@ -150,14 +150,15 @@ export function Guide({ views, startView, goTo, openItem, theme, hasBrowser }) {
     if (!paged) return undefined;
     const page = pageOf();
     if (!page) { rest.current = null; return undefined; }
-    // Until now the page scrolled with the window; the part that scrolls takes over from where that was.
-    if (!entered.current && scrollY && !page.scrollTop) page.scrollTop = scrollY;
     const boxes = step.target.flatMap(boxesOf);
     if (!boxes.length) { rest.current = null; return undefined; }
+    const screen = page.querySelector('[data-screen]:not([hidden])');
+    const changed = previousScreen.current !== screen;
+    previousScreen.current = screen;
     const from = page.scrollTop;
     const to = restOf(page, boxes);
     rest.current = spotBox(boxes.map(item => ({ left: item.left, right: item.right, top: item.top - (to - from), bottom: item.bottom - (to - from) })), windowSize());
-    if (still || !entered.current || Math.abs(to - from) < 1) { page.scrollTop = to; return undefined; }
+    if (changed || still || !entered.current || Math.abs(to - from) < 1) { page.scrollTop = to; return undefined; }
     let raf = 0, began = 0;
     setGliding(true);
     const frame = now => {
@@ -233,11 +234,8 @@ export function Guide({ views, startView, goTo, openItem, theme, hasBrowser }) {
     if (leaving) return;
     if (!paged) guide.markSeen();
     const done = () => {
-      const kept = paged ? pageOf()?.scrollTop || 0 : 0;
-      // At once, so the page scrolls with the window again before it is put back where it was.
       flushSync(() => guide.stop());
       if (then) then(); else if (!paged) goTo(back.current);
-      if (kept && !pageOf()?.scrollTop) window.scrollTo(0, kept);
     };
     const node = card.current;
     const to = home();
@@ -252,9 +250,12 @@ export function Guide({ views, startView, goTo, openItem, theme, hasBrowser }) {
   const next = useCallback(() => {
     if (leaving) return;
     if (!paged) guide.markSeen();
-    if (last) finish(); else setIndex(value => value + 1);
-  }, [leaving, last, finish, paged]);
-  const previous = useCallback(() => { if (!leaving) setIndex(value => Math.max(0, value - 1)); }, [leaving]);
+    if (last) finish(); else if (paged) guide.showStep(steps[index + 1].id); else setIndex(value => value + 1);
+  }, [leaving, last, finish, paged, steps, index]);
+  const previous = useCallback(() => {
+    if (leaving || !index) return;
+    if (paged) guide.showStep(steps[index - 1].id); else setIndex(value => value - 1);
+  }, [leaving, index, paged, steps]);
 
   useEffect(() => {
     const onKey = event => {

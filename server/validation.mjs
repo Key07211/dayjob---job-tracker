@@ -150,6 +150,7 @@ export function settingsPatch(input) {
     scoreMode: item => oneOf(item, SCORE_MODES, 'Scoring mode'),
     language: item => oneOf(item, ['zh', 'en'], 'Language'),
     maxPerRun: item => integer(item, 'Scores per run', 0, 1000),
+    lowScore: item => integer(item, 'Low-score line', 1, 100),
     parallel: item => integer(item, 'Scores at the same time', 1, 8),
     effort: item => (item === '' ? '' : oneOf(item, EFFORTS, 'Effort')),
     // 评分公式: a weight for every part, at least one of them above zero, and the most a score with a hard

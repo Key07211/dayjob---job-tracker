@@ -62,6 +62,56 @@ export function useBrowserState(setView) {
   return state;
 }
 
+export function AutoTrack({ state }) {
+  const { t } = useI18n();
+  return (
+    <label className="check assist-switch" title={t('你或助手在这里投出一份申请、网页显示已收到后，Dayjob 自己把它记进投递追踪并开始追踪，可以一键撤销。关闭后，投出后要自己点“标记已投递”。',
+      'Once you or the assistant send an application here and the page says it was received, Dayjob adds it to Applications by itself and starts tracking; one click takes it back. While off, mark an application as applied yourself after sending it.')}>
+      <input type="checkbox" checked={state.autoTrack !== false} onChange={event => desktop.setAutoTrack(event.target.checked).catch(() => {})} />
+      {t('投出后自动收录', 'Record applications by itself')}
+    </label>
+  );
+}
+
+export function AutoSubmit({ state }) {
+  const { t } = useI18n();
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => { if (state.autoSubmit) setConfirming(false); }, [state.autoSubmit]);
+  function setAutoSubmit(value) {
+    setConfirming(false);
+    desktop.setAutoSubmit(value).catch(() => {});
+  }
+  return (
+    <>
+      <label className="check assist-switch">
+        <input type="checkbox" checked={state.autoSubmit} onChange={event => (event.target.checked ? setConfirming(true) : setAutoSubmit(false))} />
+        {t('自动提交', 'Auto-submit')}
+      </label>
+      {confirming ? (
+        <div className="assist-confirm" role="alertdialog">
+          <p>{t('开启后，自动填写会在必填项都填好时直接点提交；Claude 点提交时也不再先问你。每次打开 Dayjob 都会恢复为关闭。',
+            'When on, autofill clicks submit as soon as every required field is filled, and Claude no longer asks before submitting. It turns off again every time Dayjob opens.')}</p>
+          <div className="form-actions">
+            <button className="button small" onClick={event => leave(event.currentTarget.closest('.assist-confirm'), 'up', () => setConfirming(false))}>{t('取消', 'Cancel')}</button>
+            <button className="button small primary" onClick={() => setAutoSubmit(true)}>{t('开启', 'Turn on')}</button>
+          </div>
+        </div>
+      ) : state.autoSubmit ? <small>{t('已开启：填好就提交，Claude 提交时也不再询问。', 'On: forms are submitted once filled, and Claude no longer asks first.')}</small> : null}
+    </>
+  );
+}
+
+export function AgentControl({ state }) {
+  const { t } = useI18n();
+  return (
+    <label className="check assist-switch" title={t('Claude 可以打开网页、读取内容、帮你填写；密码始终由你来。简历由 Dayjob 附到申请表里，Claude 只知道文件名，拿不到文件。关闭后 Claude 不能打开或操作这个浏览器。',
+      'Claude can open and read pages and help fill them in; passwords are always yours. The resume is attached by Dayjob: Claude learns its file name, never the file. When off, Claude cannot open or use this browser.')}>
+      <input type="checkbox" checked={state.agentControl} onChange={event => desktop.setAgentControl(event.target.checked)} />
+      {t('允许 Claude 使用', 'Let Claude use it')}
+    </label>
+  );
+}
+
 // elsewhere: the question is about a page in another tab than the one on show (an application the assistant works
 // on in a tab of its own); the bar then says which job it is for and offers to go there.
 function Approval({ approval, elsewhere = false }) {
@@ -380,7 +430,6 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
   const [draft, setDraft] = useState(null);
   const [filling, setFilling] = useState(false);
   const [fill, setFill] = useState(null);
-  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
   // 简历: which one goes into the form ('auto' = the one that fits the job, a resume's id, or 'none'), what that
   // comes to for the open page, and how the last attaching went.
@@ -542,10 +591,6 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
     }[outcome.reason];
     return text ? { ok: false, text, fix: outcome.reason === 'no-file' || outcome.reason === 'no-resume' } : null;
   };
-  function setAutoSubmit(value) {
-    setConfirming(false);
-    desktop.setAutoSubmit(value).catch(() => {});
-  }
   const startHold = event => {
     if (event.type === 'keydown' && (event.repeat || (event.key !== 'Enter' && event.key !== ' '))) return;
     if (event.type === 'keydown') event.preventDefault();
@@ -603,11 +648,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
           setLookupKey(key => key + 1);
           if (application) setFill(current => current && { ...current, marked: application });
         }} /> : null}
-        <label className="check assist-switch" title={t('你或助手在这里投出一份申请、网页显示已收到后，Dayjob 自己把它记进投递追踪并开始追踪，可以一键撤销。关闭后，投出后要自己点“标记已投递”。',
-          'Once you or the assistant send an application here and the page says it was received, Dayjob adds it to Applications by itself and starts tracking; one click takes it back. While off, mark an application as applied yourself after sending it.')}>
-          <input type="checkbox" checked={state.autoTrack !== false} onChange={event => desktop.setAutoTrack(event.target.checked).catch(() => {})} />
-          {t('投出后自动收录', 'Record applications by itself')}
-        </label>
+        <AutoTrack state={state} />
       </section>
 
       <section className="assist-section">
@@ -689,20 +730,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
               <button className="link" onClick={() => openItem('applications', (fill.marked || { id: fill.recorded.applicationId }).id)}>{t('查看', 'View')}</button></p> : null}
           </div>
         ) : null}
-        <label className="check assist-switch">
-          <input type="checkbox" checked={state.autoSubmit} onChange={event => (event.target.checked ? setConfirming(true) : setAutoSubmit(false))} />
-          {t('自动提交', 'Auto-submit')}
-        </label>
-        {confirming ? (
-          <div className="assist-confirm" role="alertdialog">
-            <p>{t('开启后，自动填写会在必填项都填好时直接点提交；Claude 点提交时也不再先问你。每次打开 Dayjob 都会恢复为关闭。',
-              'When on, autofill clicks submit as soon as every required field is filled, and Claude no longer asks before submitting. It turns off again every time Dayjob opens.')}</p>
-            <div className="form-actions">
-              <button className="button small" onClick={event => leave(event.currentTarget.closest('.assist-confirm'), 'up', () => setConfirming(false))}>{t('取消', 'Cancel')}</button>
-              <button className="button small primary" onClick={() => setAutoSubmit(true)}>{t('开启', 'Turn on')}</button>
-            </div>
-          </div>
-        ) : state.autoSubmit ? <small>{t('已开启：填好就提交，Claude 提交时也不再询问。', 'On: forms are submitted once filled, and Claude no longer asks first.')}</small> : null}
+        <AutoSubmit state={state} />
         <button className="link" onClick={() => openItem('resume', 'applicant')}>{t('编辑申请资料', 'Edit the application profile')}</button>
       </section>
 
@@ -711,11 +739,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
       <section className="assist-section">
         <h3>Claude</h3>
         {state.agentBusy ? <span className="agent-pill"><Bot size={14} />{t('Claude 正在操作', 'Claude is working')}</span> : null}
-        <label className="check assist-switch" title={t('Claude 可以打开网页、读取内容、帮你填写；密码始终由你来。简历由 Dayjob 附到申请表里，Claude 只知道文件名，拿不到文件。关闭后 Claude 不能打开或操作这个浏览器。',
-          'Claude can open and read pages and help fill them in; passwords are always yours. The resume is attached by Dayjob: Claude learns its file name, never the file. When off, Claude cannot open or use this browser.')}>
-          <input type="checkbox" checked={state.agentControl} onChange={event => desktop.setAgentControl(event.target.checked)} />
-          {t('允许 Claude 使用', 'Let Claude use it')}
-        </label>
+        <AgentControl state={state} />
       </section>
 
       {error ? <p className="notice error" onClick={() => setError('')}>{error}</p> : null}

@@ -345,7 +345,7 @@ export function ResumeView({ boot, reload, focus, focusAt = 0, openItem }) {
         <Sparkles size={15} />
         <span>{t(`打分用 ${name} · ${maxPerRun === 0 ? '每次不限' : '每次最多 ' + maxPerRun + ' 个'}`,
           `Scored by ${name} · ${maxPerRun === 0 ? 'No limit per run' : 'Up to ' + maxPerRun + ' per run'}`)}</span>
-        <button type="button" className="link" onClick={() => openItem('settings', 'ai')}>{t('设置 → AI', 'Settings → AI')}</button>
+        <button type="button" className="link" onClick={() => openItem('settings', 'ai')}>{t('设置 → AI → 模型', 'Settings → AI → Models')}</button>
       </p>
       <div className="page-columns">
         <div className="page-column">

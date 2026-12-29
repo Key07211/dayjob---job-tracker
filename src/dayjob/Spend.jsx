@@ -1,3 +1,4 @@
+import { useDirty } from './settings-draft.js';
 import { useEffect, useRef, useState } from 'react';
 import { CircleDollarSign, TriangleAlert, X } from 'lucide-react';
 import { api } from '../api.js';
@@ -47,6 +48,7 @@ function KeyRow({ item, hint, lowPercent, onDone }) {
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useDirty(editing && (kind !== (allowance?.kind || 'balance') || amount !== (allowance?.kind === 'monthly' ? String(allowance.amount) : '')));
   function edit() {
     setKind(allowance?.kind || 'balance');
     // A balance is typed in fresh each time (it is what the console shows now); a monthly budget usually stays.
@@ -114,7 +116,7 @@ function KeyRow({ item, hint, lowPercent, onDone }) {
   );
 }
 
-export function Spend({ boot, reload, focused }) {
+export function Spend({ boot, reload, focused, active }) {
   const { t } = useI18n();
   const card = useRef(null);
   const [spend, setSpend] = useState(null);
@@ -123,12 +125,13 @@ export function Spend({ boot, reload, focused }) {
   const load = useRef(null);
   load.current = () => api('/api/usage/spend').then(setSpend).catch(() => {});
   // Read when the page opens, when the keys change, and when the window is looked at again.
-  useEffect(() => { void load.current(); }, [stamp]);
+  useEffect(() => { if (active) void load.current(); }, [stamp, active]);
   useEffect(() => {
+    if (!active) return;
     const look = () => { if (document.visibilityState === 'visible') void load.current(); };
     window.addEventListener('focus', look);
     return () => window.removeEventListener('focus', look);
-  }, []);
+  }, [active]);
   // A link that leads here (a notification, the usage lines under Scoring) lands on the card once more when its
   // sums have arrived: until then the card is short, and the page may not have been long enough to bring it up.
   const loaded = Boolean(spend);

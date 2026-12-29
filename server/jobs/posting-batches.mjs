@@ -32,10 +32,10 @@ export function postingBatches(db) {
         db.exec(`DELETE FROM receipts WHERE rowid NOT IN (SELECT rowid FROM receipts ORDER BY rowid DESC LIMIT 8);
           DELETE FROM previous WHERE batch NOT IN (SELECT batch FROM receipts)`);
         q(`INSERT INTO previous(batch,id,root,prior) SELECT ?,id,COALESCE(duplicate_of,id),status FROM postings
-          WHERE (id IN selected OR duplicate_of IN selected) AND status NOT IN ('applied','dismissed')`).run(batch);
+          WHERE (id IN selected OR duplicate_of IN selected) AND status='new'`).run(batch);
       }
       db.exec(`UPDATE postings SET status='dismissed' WHERE (id IN selected OR duplicate_of IN selected)
-        AND status NOT IN ('applied','dismissed')`);
+        AND status='new'`);
       if (visible) q('UPDATE previous SET changed=0 WHERE batch=?').run(batch);
       const selected = ids();
       db.exec('DELETE FROM selected');
@@ -74,7 +74,7 @@ export function postingBatches(db) {
       q(`INSERT OR IGNORE INTO selected SELECT j.value FROM json_each(?) j CROSS JOIN postings p ON p.id=j.value
         WHERE p.status='dismissed'`).run(JSON.stringify(input));
       const result = ids();
-      db.exec(`UPDATE postings SET status='new' WHERE (id IN selected OR duplicate_of IN selected) AND status<>'applied';
+      db.exec(`UPDATE postings SET status='new' WHERE (id IN selected OR duplicate_of IN selected) AND status='dismissed';
         DELETE FROM selected`);
       return result;
     });
