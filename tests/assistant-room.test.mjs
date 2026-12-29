@@ -294,6 +294,31 @@ test('reopening a running reply reserves Stop on the stationary edge throughout 
   assert.equal(roomClass(roomPage.roomFrom(null, true, { ...options, busy: false })), ' in pending');
 });
 
+test('only the reply that was running when the side chat reopened keeps Stop pinned', () => {
+  const opening = roomPage.roomFrom(null, true, { width: 1000, grows: true, still: false, busy: true });
+  const landed = { ...opening, phase: 'on', extra: ROOM, came: 3 };
+  assert.equal(roomClass(opening), ' in pending pin-stop');
+  assert.equal(roomPage.roomForReply(landed, true), landed);
+  assert.equal(roomClass(landed), ' on grow pin-stop');
+
+  const idle = roomPage.roomForReply(landed, false);
+  assert.deepEqual(idle, { phase: 'on', base: 1000, extra: ROOM, came: 3 });
+  assert.equal(roomClass(idle), ' on grow');
+  const nextReply = roomPage.roomForReply(idle, true);
+  assert.equal(nextReply, idle);
+  assert.equal(roomClass(nextReply), ' on grow');
+});
+
+test('a reply ending during opening leaves Stop in place until the move lands', () => {
+  const opening = roomPage.roomFrom(null, true, { width: 1000, grows: true, still: false, busy: true });
+  const growing = { ...opening, extra: ROOM, came: 4 };
+  assert.equal(roomPage.roomForReply(opening, false), opening);
+  assert.equal(roomPage.roomForReply(growing, false), growing);
+  const idle = roomPage.roomForReply({ ...growing, phase: 'on' }, false);
+  assert.deepEqual(idle, { phase: 'on', base: 1000, extra: ROOM, came: 4 });
+  assert.equal(roomClass(roomPage.roomForReply(idle, true)), ' on grow');
+});
+
 // 助手开关时网页不变形: the first commit that sees the chat open or close lays the page out as the change starts from,
 // not in a state the change never passes through (the browser's page is a native view, and it hears every one).
 test('the first look after the chat opens or closes is where the change starts from', () => {

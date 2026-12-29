@@ -49,6 +49,14 @@ export function roomClass(room) {
   return ` ${room.phase} ${how}${room.pinStop && room.extra !== 0 ? ' pin-stop' : ''}`;
 }
 
+// Keep the same placement through both the opening move and the original
+// reply. Removing just the pin preserves the entrance counter and geometry.
+export function roomForReply(room, sameReply) {
+  if (!room?.pinStop || sameReply || room.phase !== 'on') return room;
+  const { pinStop, ...settled } = room;
+  return settled;
+}
+
 // The room a change of the chat starts from. It is what the first commit that sees the chat open or close lays out:
 // the hook below works it out as it renders, before its effect has run, since a commit laid out in any other state
 // is still seen by the native views placed over the page (the browser's page is one, BrowserView.jsx). Opening, the
@@ -102,6 +110,7 @@ export function useAssistantRoom(sideOpen, measured, busy) {
   const settle = useRef(measured);
   settle.current = measured;
   state.current.room = room;
+  state.current.busy = busy;
   // Rendered with the chat just opened or closed, before the effect below has run: the room it starts from.
   const shown = sideOpen === state.current.was ? room
     : roomFrom(room, sideOpen, { width: window.innerWidth, grows: Boolean(bridge()), still: state.current.first || reducedMotion(), busy });
@@ -127,7 +136,7 @@ export function useAssistantRoom(sideOpen, measured, busy) {
     };
     const before = s.room;
 
-    const from = roomFrom(before, sideOpen, { width: window.innerWidth, grows: Boolean(ask), still, busy });
+    const from = roomFrom(before, sideOpen, { width: window.innerWidth, grows: Boolean(ask), still, busy: s.busy });
 
     if (sideOpen) {
       // The entrance is counted when the move starts, so what is on the card rises in step with it.
@@ -153,7 +162,7 @@ export function useAssistantRoom(sideOpen, measured, busy) {
       // A running reply already has a live Stop control. Start making room
       // for it at commit, without waiting two frames for the decorative entrance.
       setRoom(from);
-      if (still || busy) start(); else s.wait = onceDrawn(start);
+      if (still || s.busy) start(); else s.wait = onceDrawn(start);
       return;
     }
 
@@ -169,7 +178,17 @@ export function useAssistantRoom(sideOpen, measured, busy) {
       const leaving = { phase: 'out', extra, base: window.innerWidth - (Number(reply.delta) || 0), came: before.came };
       if (reply.ms > 0) { setRoom(leaving); rest(null, reply.ms + SETTLE_MS); } else rest(null, 0);
     }).catch(() => { if (mine()) inside(); });
-  }, [sideOpen, busy]);
+  }, [sideOpen]);
+
+  useLayoutEffect(() => {
+    if (!sideOpen || !room?.pinStop) return;
+    const s = state.current;
+    // Remember an idle interval even if the next reply begins before landing.
+    if (!busy) s.replyEndedAt = s.turn;
+    const next = roomForReply(room, s.replyEndedAt !== s.turn);
+    if (next !== room) setRoom(next);
+  }, [sideOpen, room, busy]);
+
   useEffect(() => () => { clearTimeout(state.current.timer); state.current.wait(); }, []);
   const coming = Boolean(shown && shown.phase === 'in' && shown.extra !== 0);
   useLayoutEffect(() => {
