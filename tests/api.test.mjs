@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import JSZip from 'jszip';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -12,6 +13,7 @@ import { createApp } from '../server/app.mjs';
 import { createDayjobServer, localBaseUrl } from '../integrations/mcp-server.mjs';
 import { extractResumeText } from '../server/jobs/resume.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
+import { createChatProvider } from '../server/jobs/scoring/chat-api.mjs';
 import { SCORE_SCHEMA } from '../server/jobs/scoring/prompt.mjs';
 import { lowScoreBatch } from '../src/dayjob/low-score.js';
 import { fakeHttp, fixture } from './helpers.mjs';
@@ -163,6 +165,71 @@ test('no language counts as picked until one is saved; saving other settings doe
   } finally { await app.close(); }
 });
 
+test('new keys stay masked, change of host loses authorization, and MCP cannot set credentials or URLs', async t => {
+  const { app, call } = await start();
+  t.after(() => app.close());
+  const headers = { 'x-dayjob-client': 'mcp' };
+  for (const service of ['gemini', 'compatible']) {
+    const key = randomUUID();
+    const body = { service, key, ...(service === 'compatible' ? { baseUrl: 'https://example.invalid/v1', model: 'example/model' } : {}) };
+    const added = await call('/api/keys', { method: 'POST', body });
+    assert.equal(added.status, 201);
+    assert.ok(added.body.keys.at(-1).hint.includes('…'));
+    for (const path of ['/api/bootstrap', '/api/usage/spend', '/api/status', '/api/assistant']) {
+      const result = await call(path);
+      assert.equal(result.status, 200);
+      assert.ok(!JSON.stringify([added.body, result.body]).includes(key));
+    }
+    const path = '/api/keys/' + added.body.id;
+    assert.equal((await call(path + '/reveal', { method: 'POST', headers })).status, 403);
+    assert.equal((await call(path, { method: 'PATCH', headers, body })).status, 403);
+    assert.equal((await call('/api/settings', { method: 'PATCH', headers, body: { ai: body } })).status, 403);
+    if (service === 'compatible') {
+      assert.equal((await call(path, { method: 'PATCH', body: { baseUrl: 'http://example.invalid' } })).status, 400);
+      assert.equal((await call(path, { method: 'PATCH', body: { baseUrl: 'https://other.example.invalid/v1' } })).status, 200);
+      assert.ok(!(await call('/api/bootstrap')).body.settings.ai.hasCompatibleApiKey);
+    }
+  }
+});
+
+test('the assistant uses the selected Gemini model and attributes each request to its key exactly once', async t => {
+  const requests = [];
+  const fetchReply = async (url, init) => {
+    requests.push(JSON.parse(init.body).model);
+    const reply = requests.length === 1 ? { text: '', tool: 'list_postings', input: '{}' } : { text: 'Example', tool: '', input: '' };
+    return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }], usage: { prompt_tokens: 1000, completion_tokens: 10 } });
+  };
+  const { app, boot, call, url } = await start({ providers: deps => ({
+    'claude-cli': { id: 'claude-cli', status: () => ({ available: false }) },
+    'gemini-api': createChatProvider({ ...deps, id: 'gemini-api', fetch: fetchReply }),
+  }) });
+  t.after(() => app.close());
+  const account = app.repo.addApiKey({ service: 'gemini', key: randomUUID() }).entry;
+  const config = { engine: 'gemini-api', models: { 'gemini-api': 'gemini-4-carbon' } };
+  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: config })).status, 200);
+  const response = await fetch(url + '/api/assistant/chat', { method: 'POST', body: JSON.stringify({ text: 'Example' }),
+    headers: { 'content-type': 'application/json', 'x-dayjob-token': boot.csrfToken } });
+  const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(requests, ['gemini-4-carbon', 'gemini-4-carbon']);
+  assert.equal(events.at(-1).conversation.turns.at(-1).text, 'Example');
+  const spend = app.repo.usageSpend();
+  assert.equal(spend.month.calls, 2);
+  assert.deepEqual([spend.keys[0].id, spend.keys[0].monthUsd], [account.id, 0.0084]);
+});
+
+test('assistant and helper choices accept the new routes and restrict model IDs by route', async t => {
+  const { app, call } = await start();
+  t.after(() => app.close());
+  const save = body => call('/api/assistant/settings', { method: 'PATCH', body });
+  for (const [engine, id] of [['gemini-api', 'gemini-helium'], ['compatible-api', 'example/model'], ['codex-cli', 'gpt-6.1-terra'], ['openai-api', 'gpt-6.2-sol']]) {
+    const result = await save({ engine, models: { [engine]: id }, helperProvider: engine, helper: engine === 'compatible-api' ? '' : id });
+    assert.equal(result.status, 200);
+    assert.deepEqual([result.body.engine, result.body.models[engine], result.body.helperProvider], [engine, id, engine]);
+    if (engine !== 'compatible-api') assert.equal((await save({ models: { [engine]: 'example/model' } })).status, 400);
+  }
+  assert.equal((await save({ helperProvider: 'openai-api', helper: 'gemini-helium' })).status, 400);
+});
+
 test('several API keys can be kept; one per service is in use, and a key comes back only when asked to be shown', async () => {
   let asked = null;
   const createClient = options => { asked = options.apiKey; return { beta: { messages: { create: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"score":70,"verdict":"good","summary":"ok","strengths":[],"gaps":[],"missing_keywords":[]}' }] }) } } }; };
@@ -172,7 +239,7 @@ test('several API keys can be kept; one per service is in use, and a key comes b
   delete process.env.OPENAI_API_KEY;
   try {
     assert.deepEqual(boot.settings.apiKeys, []);
-    assert.equal((await call('/api/keys', { method: 'POST', body: { service: 'gemini', key: 'k' } })).status, 400);
+    assert.equal((await call('/api/keys', { method: 'POST', body: { service: 'example', key: 'k' } })).status, 400);
     assert.equal((await call('/api/keys', { method: 'POST', body: { service: 'anthropic', key: '  ' } })).status, 400);
     assert.equal((await call('/api/keys', { method: 'POST', body: { service: 'anthropic', key: 'sk-ant with space' } })).status, 400);
     const first = await call('/api/keys', { method: 'POST', body: { service: 'anthropic', name: 'Personal', key: 'sk-ant-api03-personal-AAAA1111' } });
@@ -472,7 +539,8 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
       asked.push([id, use]);
       return { score: 70, verdict: 'good', summary: 'ok', strengths: [], gaps: [], missingKeywords: [], provider: id, model: use?.model || null, effort: use?.effort || null };
     } });
-  const { app, url, call: api } = await start({ providers: { 'claude-cli': standIn('claude-cli'), 'anthropic-api': standIn('anthropic-api'), 'codex-cli': standIn('codex-cli') } });
+  const { app, url, call: api } = await start({ providers: { 'claude-cli': standIn('claude-cli'), 'anthropic-api': standIn('anthropic-api'), 'codex-cli': standIn('codex-cli'),
+    'gemini-api': standIn('gemini-api'), 'compatible-api': standIn('compatible-api') } });
   const server = createDayjobServer({ baseUrl: `${url}/` });
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -486,8 +554,8 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
     const tool = (await client.listTools()).tools.find(item => item.name === 'dayjob_score_posting');
     assert.deepEqual(Object.keys(tool.inputSchema.properties), ['id', 'force', 'provider', 'model', 'effort']);
     assert.deepEqual(tool.inputSchema.required, ['id'], 'only the posting has to be named');
-    assert.deepEqual(tool.inputSchema.properties.provider.enum, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api']);
-    assert.deepEqual(tool.inputSchema.properties.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max']);
+    assert.deepEqual(tool.inputSchema.properties.provider.enum, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-api', 'compatible-api']);
+    assert.deepEqual(tool.inputSchema.properties.effort.enum, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
     assert.match(tool.inputSchema.properties.model.description, /claude-opus-5-6, claude-fable-5-2.*gpt-6\.1-sol/s, 'the models Dayjob lists are named');
     assert.match(tool.inputSchema.properties.effort.description, /claude-haiku-4-5 takes none/);
     assert.match(tool.description, /settings stay as they are/i);
@@ -504,6 +572,13 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
     const viaApi = await call('dayjob_score_posting', { id: added.id, force: true, provider: 'anthropic-api', effort: 'low' });
     assert.deepEqual(asked.pop(), ['anthropic-api', { model: '', effort: 'low' }]);
     assert.equal(viaApi.score.provider, 'anthropic-api');
+    for (const [provider, model, effort] of [['gemini-api', 'gemini-helium', 'minimal'], ['compatible-api', 'example/model', undefined]]) {
+      const reply = await call('dayjob_score_posting', { id: added.id, force: true, provider, model, effort });
+      assert.equal(reply.score.provider, provider);
+      assert.deepEqual(asked.pop(), [provider, { model, effort: effort || '' }]);
+    }
+    assert.ok((await call('dayjob_score_posting', { id: added.id, force: true, provider: 'claude-cli', model: 'example/model' })).error);
+    assert.ok((await call('dayjob_score_posting', { id: added.id, force: true, provider: 'gemini-api', model: 'gemini-4-carbon', effort: 'xhigh' })).error);
 
     assert.match((await call('dayjob_score_posting', { id: added.id, force: true, provider: 'codex-cli' })).error, /Codex was not found/);
     assert.match((await call('dayjob_score_posting', { id: added.id, force: true, model: 'claude-opus-4-6', effort: 'xhigh' })).error, /takes these efforts: low, medium, high, max/);

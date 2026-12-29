@@ -106,6 +106,7 @@ test('all model choices, scoring rules and paths have one home each, with a sing
   only('#scoring', '.formula-row input', 6);
   only('#scoring', '.formula-cap input', 2);
   only('#scoring', '[data-skills-model=switch]');
+  only('#scoring', '[data-skills-model=picker][aria-label="Skills model"]');
   only('#scoring', '[data-fx=sparkle]');
   only('#accounts', '[name=claudeCommand]');
   only('#accounts', '[name=codexCommand]');
@@ -115,7 +116,7 @@ test('all model choices, scoring rules and paths have one home each, with a sing
   assert.equal(page.querySelector('[name=parallel]').getAttribute('value'), '7');
   assert.ok(page.querySelector('.score-limit [type=checkbox]').hasAttribute('checked'));
   assert.match(resume.querySelector('.resume-scoring').text, /example-custom.*No limit per run.*Settings → AI/);
-  assert.match(render(ResumeView, { provider: 'openai-api', maxPerRun: 19 }).querySelector('.resume-scoring').text, /GPT-6.1 Sol.*19 per run/);
+  assert.match(render(ResumeView, { provider: 'openai-api', maxPerRun: 19 }).querySelector('.resume-scoring').text, /GPT-6\.2 Sol.*19 per run/);
 });
 
 test('existing settings links have unique destinations and the memory link opens its folded editor', () => {

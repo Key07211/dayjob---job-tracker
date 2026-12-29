@@ -1,4 +1,4 @@
-import { effortFor, modelFor } from './models.mjs';
+import { effortFor, modelFor, modelInfo } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore } from './prompt.mjs';
 import { formulaOf } from './formula.mjs';
 import { openAiUsage } from './usage.mjs';
@@ -7,13 +7,14 @@ const ENDPOINT = 'https://api.openai.com/v1/responses';
 
 // One Responses API request. Strict structured outputs keep the reply
 // schema-valid; nothing is stored on OpenAI's side.
-export function openAiRequest({ ai, system, prompt, schema }) {
+export function openAiRequest({ ai, system, prompt, schema, image }) {
   const model = modelFor('openai-api', ai.model);
   const effort = effortFor('openai-api', model, ai.effort);
   return {
     model,
     instructions: system,
-    input: prompt,
+    input: image ? [{ role: 'user', content: [{ type: 'input_text', text: prompt },
+      { type: 'input_image', image_url: `data:${image.mimeType};base64,${image.data}` }] }] : prompt,
     store: false,
     max_output_tokens: effort === 'xhigh' || effort === 'max' ? 32000 : 16000,
     ...(effort ? { reasoning: { effort } } : {}),
@@ -42,24 +43,32 @@ export function createOpenAiProvider({ getSettings, now, fetch = globalThis.fetc
       return { available: Boolean(key), detail: key ? `OpenAI API · ${modelFor('openai-api', ai.model)}` : 'Add an OpenAI API key under Settings → AI → Accounts & spending.' };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
-    async ask({ system, prompt, schema, signal, use }) {
+    async ask({ system, prompt, schema, signal, use, image }) {
       const ai = { ...getSettings().ai, ...use };
       const apiKey = keyOf(ai);
       if (!apiKey) throw new Error('No OpenAI API key is set.');
-      const request = openAiRequest({ ai, system, prompt, schema });
+      const request = openAiRequest({ ai, system, prompt, schema, image });
       const response = await fetch(ENDPOINT, {
+        redirect: 'error',
         method: 'POST',
         headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
         body: JSON.stringify(request),
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
+      }).catch(() => {
+        signal?.throwIfAborted();
+        throw new Error('Could not reach the OpenAI API.');
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (response.status === 401) throw new Error('The OpenAI API key was rejected.');
         if (response.status === 429) throw new Error('The OpenAI API is rate limiting requests; scoring will resume on the next run.');
-        throw new Error(`OpenAI API error ${response.status}: ${String(data.error?.message || response.statusText || 'no detail').slice(0, 300)}`);
+        throw new Error(`OpenAI API error ${response.status}${data?.error?.message === 'Unsupported value' ? ': Unsupported value' : ''}`);
       }
-      return { value: JSON.parse(openAiReply(data)), provider: 'openai-api', model: data.model || request.model, effort: request.reasoning?.effort || null,
+      const text = openAiReply(data);
+      let value;
+      try { value = JSON.parse(text); } catch { throw new Error('The AI reply did not contain JSON.'); }
+      const snapshot = typeof data.model === 'string' && modelInfo('openai-api', data.model.replace(/-\d{4}-\d{2}-\d{2}$/, ''));
+      return { value, provider: 'openai-api', model: snapshot ? data.model : request.model, effort: request.reasoning?.effort || null,
         usage: openAiUsage(data.usage), turns: 1, chars: system.length + prompt.length };
     },
     async score({ resume, posting, signal, use }) {

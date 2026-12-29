@@ -603,7 +603,7 @@ function App() {
               {view === 'applications' ? <ApplicationsView key={`applications-${focusFor('applications')}`} focus={focusFor('applications')} {...shared} /> : null}
               {view === 'searches' ? <SearchesView {...shared} status={status} /> : null}
               {view === 'schedules' ? <SchedulesView {...shared} browserGroups={browser?.groups || []} /> : null}
-              {view === 'skills' ? <SkillsView {...shared} browser={browser} /> : null}
+              {view === 'skills' ? <SkillsView {...shared} openItem={openItem} browser={browser} /> : null}
               {view === 'resume' ? <ResumeView focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} openItem={openItem} /> : null}
               {view === 'settings' ? <SettingsView focus={focusFor('settings')} focusAt={focusAt('settings')} browser={browser} {...shared} status={status} openItem={openItem} update={update} /> : null}
             </>

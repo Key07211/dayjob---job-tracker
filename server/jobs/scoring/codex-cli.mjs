@@ -30,10 +30,11 @@ export function detectCodex(configured, { run = execFile, exists = fs.existsSync
 // The schema and the reply are files in the working folder, named relative
 // to it, so no argument carries a path with spaces through cmd.exe. Without
 // the user's config, Codex starts none of their MCP servers for a score.
-export function codexArgs({ model, effort = '', basic = false }) {
+export function codexArgs({ model, effort = '', basic = false, image }) {
   const args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only'];
   if (!basic) args.push('--ephemeral', '--ignore-user-config', '--color', 'never', '--output-schema', 'schema.json');
   args.push('--output-last-message', 'reply.txt');
+  if (image) args.push('--image', 'page.jpg');
   if (model && MODEL_ID.test(model)) args.push('--model', model);
   if (effort) args.push('-c', `model_reasoning_effort=${effort}`);
   args.push('-');
@@ -65,8 +66,8 @@ export function createCodexCliProvider({ getSettings, now, spawn = nodeSpawn, de
     }
     return cached.result;
   }
-  const execute = (command, args, { input, schema, signal }) => runInTempFolder({ spawn, stop, timeoutMs },
-    { command, args, input, signal, files: { 'schema.json': JSON.stringify(schema) }, read: 'reply.txt' });
+  const execute = (command, args, { input, schema, image, signal }) => runInTempFolder({ spawn, stop, timeoutMs },
+    { command, args, input, signal, files: { 'schema.json': JSON.stringify(schema), ...(image ? { 'page.jpg': Buffer.from(image.data, 'base64') } : {}) }, read: 'reply.txt' });
   return {
     id: 'codex-cli',
     async status(refresh = false) {
@@ -77,28 +78,29 @@ export function createCodexCliProvider({ getSettings, now, spawn = nodeSpawn, de
       return { available: found.available, detail: found.available ? `Codex ${found.version.replace(/^codex(-cli)?\s*/i, '')}${model ? ` · ${model}` : ''}` : NOT_FOUND };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
-    async ask({ system, prompt, schema, signal, use }) {
+    async ask({ system, prompt, schema, signal, use, image }) {
       const found = await info();
       if (!found.available) throw new Error(NOT_FOUND);
       const ai = { ...getSettings().ai, ...use };
       const effort = effortFor('codex-cli', ai.model, ai.effort);
       // --output-schema carries the schema; without that flag it goes in the text.
       let input = `${system}\n\n${NO_TOOLS}\n\n${prompt}`;
-      let result = await execute(found.command, codexArgs({ model: ai.model, effort }), { input, schema, signal });
+      let result = await execute(found.command, codexArgs({ model: ai.model, effort, image }), { input, schema, image, signal });
       // Older Codex releases lack some of these flags; retry with the basics.
       if (result.code !== 0 && /unexpected argument|unknown option|unrecognized/i.test(result.stderr)) {
         input = `${system}\n\n${NO_TOOLS}\n\n${withSchema(prompt, schema)}`;
-        result = await execute(found.command, codexArgs({ model: ai.model, effort, basic: true }), { input, schema, signal });
+        result = await execute(found.command, codexArgs({ model: ai.model, effort, basic: true, image }), { input, schema, image, signal });
       }
       const reply = result.output.trim() || (result.code === 0 ? result.stdout.trim() : '');
       if (!reply) {
         if (SIGNED_OUT_REPLY.test(result.stderr)) { signedOut = Date.now(); throw new Error(SIGNED_OUT); }
-        const last = result.stderr.trim().split('\n').filter(Boolean).pop() || 'no output';
-        throw new Error(`Codex exited with ${result.code}: ${last}`.slice(0, 400));
+        throw new Error(`Codex exited with ${result.code}.`);
       }
       signedOut = 0;
       // Codex does not report what a call used.
-      return { value: parseJsonText(reply), provider: 'codex-cli', model: ai.model || null, effort: effort || null, usage: null, turns: null, chars: input.length };
+      let value;
+      try { value = parseJsonText(reply); } catch { throw new Error('The AI reply did not contain JSON.'); }
+      return { value, provider: 'codex-cli', model: ai.model || null, effort: effort || null, usage: null, turns: null, chars: input.length };
     },
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();

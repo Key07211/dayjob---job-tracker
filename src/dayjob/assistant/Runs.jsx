@@ -201,16 +201,16 @@ export function StepUsage({ turn }) {
   const sum = key => steps.reduce((total, step) => total + (step[key] || 0), 0);
   const input = sum('inputTokens') + sum('cacheReadTokens') + sum('cacheWriteTokens');
   const priced = steps.filter(step => typeof step.cost === 'number');
-  const cost = priced.length ? priced.reduce((total, step) => total + step.cost, 0) : null;
-  const plan = turn.engine === 'claude-cli';
+  const cost = priced.length && priced.length === steps.length ? priced.reduce((total, step) => total + step.cost, 0) : null;
+  const plan = turn.engine?.endsWith('-cli');
   const money = value => (dollars(value) ? `${plan ? '≈ ' : ''}${dollars(value)}` : '');
   return (
     <div className="asst-usage">
       <button type="button" className={open ? 'open' : ''} aria-expanded={open} onClick={() => setOpen(value => !value)}
-        title={plan ? t('Claude Code 走订阅，金额是按 API 价格折算的参考数', 'Claude Code runs on a subscription; the dollars are what it would cost at API prices') : undefined}>
+        title={plan ? t('订阅模型的金额按 API 价格估算', 'Subscription costs are estimates at API prices') : undefined}>
         <ChevronRight size={12} />
         {t(`${steps.length} 步 · 输入 ${compact(input)}（读缓存 ${compact(sum('cacheReadTokens'))}）· 输出 ${compact(sum('outputTokens'))}`,
-          `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} · in ${compact(input)} (${compact(sum('cacheReadTokens'))} cached) · out ${compact(sum('outputTokens'))}`)}{money(cost) ? ` · ${money(cost)}` : ''}
+          `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} · in ${compact(input)} (${compact(sum('cacheReadTokens'))} cached) · out ${compact(sum('outputTokens'))}`)}{money(cost) ? ` · ${money(cost)}` : t(' · 费用未知', ' · Cost unknown')}
       </button>
       {open ? (
         <ol className="asst-usage-steps" ref={list} aria-label={t('每一步的 token', 'Tokens for each step')}>
@@ -219,7 +219,7 @@ export function StepUsage({ turn }) {
               <b>{step.n}</b>
               <span>{step.kind === 'compact' ? t('压缩上文', 'Compacting') : step.kind === 'helper' ? `${t('跑腿', 'Helper')} · ${modelName(step.model)}${step.tools?.length ? ` · ${step.tools.join(', ')}` : ''}`
                 : (step.tools || []).join(', ') || t('只回答', 'Answer only')}</span>
-              <i>{money(step.cost)}</i>
+              <i>{money(step.cost) || t('费用未知', 'Cost unknown')}</i>
               <small>{t(`输入 ${grouped(step.inputTokens)} · 读缓存 ${grouped(step.cacheReadTokens)} · 写缓存 ${grouped(step.cacheWriteTokens)} · 输出 ${grouped(step.outputTokens)}`,
                 `in ${grouped(step.inputTokens)} · cache read ${grouped(step.cacheReadTokens)} · cache write ${grouped(step.cacheWriteTokens)} · out ${grouped(step.outputTokens)}`)}</small>
             </li>
@@ -234,9 +234,9 @@ export function StepUsage({ turn }) {
 // 申请账单: one line once Dayjob has written the bill of the application this reply worked on, and the bills' folder.
 function BillLine({ bill }) {
   const { t } = useI18n();
-  const plan = bill.engine === 'claude-cli';
+  const plan = bill.engine?.endsWith('-cli');
   return (
-    <p className="asst-bill" title={plan ? t('Claude Code 走订阅，金额是按 API 价格折算的参考数', 'Claude Code runs on a subscription; the dollars are what it would cost at API prices') : undefined}>
+    <p className="asst-bill" title={plan ? t('订阅模型的金额按 API 价格估算', 'Subscription costs are estimates at API prices') : undefined}>
       <span>{billLine(bill, t)}</span>
       {desktop?.openDataFolder ? <button type="button" className="icon-button" data-fx="folder" title={t('打开账单文件夹', 'Open the bills folder')} aria-label={t('打开账单文件夹', 'Open the bills folder')}
         onClick={() => desktop.openDataFolder('usage').catch(() => {})}><FolderOpen size={13} /></button> : null}

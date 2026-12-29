@@ -8,7 +8,8 @@ import { WORKSPACE_ID } from './jobs/scoring/anthropic-key.mjs';
 import { posting } from './jobs/normalize.mjs';
 import { GOAL_METRICS, MAX_GOALS } from './jobs/goals.mjs';
 import { APPLICANT_FIELDS, EDUCATION_FIELDS, EXPERIENCE_FIELDS, LINK_FIELDS, MAX_EDUCATION, MAX_EXPERIENCE, monthOf } from './jobs/applicant.mjs';
-import { EFFORTS, PROVIDER_IDS } from './jobs/scoring/models.mjs';
+import { compatibleBase } from './jobs/scoring/base-url.mjs';
+import { EFFORTS, PROVIDER_IDS, validModelId, belongsTo } from './jobs/scoring/models.mjs';
 import { ADJUST_LIMIT, SCORE_PARTS, WEIGHT_MAX } from './jobs/scoring/formula.mjs';
 import { COUNT_MAX, SHARE_MAX, SOURCE_MODES, TOTAL_MAX } from './jobs/source-quota.mjs';
 import { MAX_SKILL_WORDS, SKILL_LINES } from './jobs/skills.mjs';
@@ -111,7 +112,7 @@ function profileEntries(value, fields, max, label) {
   }).filter(entry => Object.entries(fields).some(([key, rule]) => typeof rule === 'number' && entry[key]));
 }
 
-export function settingsPatch(input) {
+export function settingsPatch(input, current = {}) {
   const patch = {};
   const section = (key, build) => {
     if (!has(input, key)) return;
@@ -142,7 +143,8 @@ export function settingsPatch(input) {
     codexCommand: item => text(item, 'Codex path', { max: 1024, optional: true }),
     model: item => {
       const model = text(item, 'Model', { max: 100, optional: true });
-      if (model && !/^[\w.:[\]-]+$/.test(model)) fail('Model must be a model id such as claude-opus-5-6.');
+      const provider = value.provider || current.provider || 'claude-cli';
+      if (model && (!validModelId(provider, model) || !belongsTo(provider, model))) fail('Model must be a model id such as claude-opus-5-6.');
       return model;
     },
     apiKey: item => (item === null ? '' : text(item, 'API key', { max: 400 })),
@@ -253,6 +255,14 @@ export function apiKeyInput(input, { partial = false } = {}) {
     out.key = text(input.key, 'API key', { min: 1, max: 400 });
     if (/\s/.test(out.key)) fail('An API key has no spaces in it.');
   }
+  if (out.service === 'compatible' || (partial && has(input, 'baseUrl'))) {
+    out.baseUrl = compatibleBase(text(input.baseUrl, 'Base URL', { max: 1024 }));
+    if (!out.baseUrl) fail('Use an HTTPS base URL without credentials, query or fragment. HTTP is allowed only on loopback.');
+  }
+  if (out.service === 'compatible' || (partial && has(input, 'model'))) {
+    out.model = text(input.model, 'Model', { max: 100 });
+    if (!validModelId('compatible-api', out.model)) fail('Enter a valid model ID.');
+  }
   if (has(input, 'workspace') && (partial || out.service === 'anthropic')) {
     out.workspace = text(input.workspace, 'Workspace ID', { max: 90, optional: true });
     if (out.workspace && !WORKSPACE_ID.test(out.workspace)) fail('A workspace ID starts with wrkspc_. Copy it from the ID column of the Workspaces page in the Claude Console.');
@@ -280,9 +290,11 @@ export const publicApiKey = ({ key, ...entry }) => ({ ...entry, hint: keyHint(St
 
 // What the interface and MCP see: no key ever comes back in settings.
 export function publicSettings(settings) {
-  const { apiKey, openaiApiKey, workspace, ...ai } = settings.ai;
+  const { apiKey, openaiApiKey, geminiApiKey, compatibleApiKey, compatibleBaseUrl, workspace, ...ai } = settings.ai;
   return { ...settings, apiKeys: (settings.apiKeys || []).map(publicApiKey),
     ai: { ...ai, hasApiKey: Boolean(apiKey), apiKeyFromEnv: !apiKey && Boolean(process.env.ANTHROPIC_API_KEY),
+      hasGeminiApiKey: Boolean(geminiApiKey), geminiKeyFromEnv: !geminiApiKey && Boolean(process.env.GEMINI_API_KEY),
+      hasCompatibleApiKey: Boolean(compatibleApiKey && compatibleBaseUrl),
       hasOpenaiApiKey: Boolean(openaiApiKey), openaiKeyFromEnv: !openaiApiKey && Boolean(process.env.OPENAI_API_KEY) } };
 }
 

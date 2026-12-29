@@ -26,7 +26,7 @@ Dayjob 是 [Daylight](https://github.com/Key07211/daylight) 的求职模式，�
 | 岗位来源 | LinkedIn、Indeed（参照 JobSpy 的做法直接请求）；Greenhouse、Lever、Ashby 公司招聘页（官方公开 JSON）；Glassdoor、ZipRecruiter、Google Jobs 通过 Python 版 JobSpy，Windows 安装版和免安装版自带，装好就能用，不需要另外安装 Python。 |
 | 岗位信息 | 标题、公司、地点、远程、薪资、职位类型和级别、完整职位描述；**发布 / 开放时间**、Dayjob 首次抓取、最近一次出现在搜索中、最近一次检查是否关闭。 |
 | 过滤 | 每个搜索可设关键词（逗号分隔表示“或”）、地点、发布时间范围、职位类型、只要远程、排除词；跨站重复的岗位自动合并。 |
-| AI 打分 | 上传最多 3 份 PDF / Word / 文本简历（比如分别针对数据和软件岗位），每个岗位自动用关键词重合度最高的那份打 0–100 分，列出匹配点、差距和可以补进简历的关键词。默认用本机已登录的 Claude Code（`claude -p`，不需要 API key），也可以用以 ChatGPT 账号登录的 Codex，或自己的 Anthropic / OpenAI API key；模型和推理强度都可以选。打分时可以随时暂停、之后继续；可一键剔除低于自定分数线的新岗位。 |
+| AI 打分 | 上传最多 3 份 PDF / Word / 文本简历（比如分别针对数据和软件岗位），每个岗位自动用关键词重合度最高的那份打 0–100 分，列出匹配点、差距和可以补进简历的关键词。默认用本机已登录的 Claude Code（`claude -p`，不需要 API key），也可以用以 ChatGPT 账号登录的 Codex，或自己的 Claude、OpenAI、Gemini 或兼容服务密钥。模型和推理强度都可以选。打分时可以随时暂停、之后继续；可一键剔除低于自定分数线的新岗位。 |
 | 按简历推荐 | “搜索与公司”里点“让 AI 推荐”，AI 读你的简历，推荐每天要抓的搜索和值得关注的公司（招聘页会先核实存在），选中的一键添加。 |
 | 主页 | 打开就是统计主页：本周 / 本月投递、回复率、测评 / 面试率，每月和每周目标，近 12 周投递趋势、投递漏斗、每日投递热力图、当前状态、各来源效果，以及需要跟进、最近动态和高分还没投的岗位。 |
 | 每月目标 | 设定每月投递、面试 / OA 和自己的目标（比如刷题），自动分成每周任务；主页上用图表显示本周任务、本月进度和每周完成情况。 |
@@ -96,7 +96,7 @@ npm run package:win       # 打包 Windows 安装版和便携版到 release/
 | `npm start` | 项目里的 `data/dayjob.sqlite`（已加入 `.gitignore`） |
 | 自定义 | 设环境变量 `DAYJOB_DATA_DIR`；端口用 `DAYJOB_PORT` |
 
-简历保存两样：提取出的文字（打分和匹配用）和原文件（投递时附到申请表里），都只在本机数据库里。助手写的求职信放在数据库旁边的 `cover-letters` 文件夹里，你的成绩单（PDF）放在 `transcripts` 文件夹里，申请问题反馈文件在 `feedback` 文件夹里。原文件不会发给 Claude 或任何 AI，只会放进你正在填的那张申请表。0.28 之前上传的简历只有文字，在“简历与资料”里点 **补上原件** 就能补上，打分不受影响。API key 在 **设置 → AI → 账号与花费 → API key** 里填写，可以存多个：点加号添加，每种服务（Claude API、OpenAI API）用标着“使用中”的那一个。key 以明文保存在本机数据库里，平时不显示，也不会出现在设置数据里或经 MCP 交给 Claude；只有你在设置里点眼睛时才显示。也可以不保存，改用环境变量 `ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`。
+简历保存两样：提取出的文字（打分和匹配用）和原文件（投递时附到申请表里），都只在本机数据库里。助手写的求职信放在数据库旁边的 `cover-letters` 文件夹里，你的成绩单（PDF）放在 `transcripts` 文件夹里，申请问题反馈文件在 `feedback` 文件夹里。原文件不会发给 Claude 或任何 AI，只会放进你正在填的那张申请表。0.28 之前上传的简历只有文字，在“简历与资料”里点 **补上原件** 就能补上，打分不受影响。API key 在 **设置 → AI → 账号与花费 → API key** 里填写，可以存多个：点加号添加，每种服务（Claude API、OpenAI API、Gemini API、其他模型）用标着“使用中”的那一个。key 以明文保存在本机数据库里，平时不显示，也不会出现在设置数据里或经 MCP 交给 Claude；只有你在设置里点眼睛时才显示。也可以不保存，改用环境变量 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 或 `GEMINI_API_KEY`。
 
 ## 第一次使用
 
@@ -119,22 +119,32 @@ npm run package:win       # 打包 Windows 安装版和便携版到 release/
 | 本机 Claude Code（默认） | 调用 `claude -p`，用你的 Claude 订阅额度，不需要 API key。找不到 `claude` 时可以在“设置 → AI → 账号与花费”里填完整路径，再点 **保存路径**。打分时不带工具，也不启动你在 Claude Code 里配置的 MCP 服务。 |
 | Claude API | 用你自己的 Anthropic API key，默认模型 `claude-opus-5-6`，按用量计费。Opus、Fable、Sonnet 5.6 / 5.5 等模型开启了服务器端回退：如果所选模型拒绝了某次请求，Anthropic 会自动换用备用模型重试一次。 |
 | 本机 Codex（ChatGPT） | 调用 `codex exec`，用你 ChatGPT 方案里的 Codex 额度，不需要 API key。先安装 Codex，在终端运行 `codex` 并选择用 ChatGPT 登录。Codex 在只读沙盒和空文件夹里运行，不加载你的 Codex 配置和 MCP。 |
-| OpenAI API | 用你自己的 OpenAI API key（Responses API），默认模型 `gpt-6.1-sol`，按用量计费，请求不在 OpenAI 那边保存。 |
+| OpenAI API | 使用自己的密钥，通过 Responses API 调用，默认模型为 `gpt-6.2-sol`。 |
+| Gemini API | 使用自己的密钥，默认模型为 `gemini-helium`。免费层发送的内容（包括简历）可能用于改进 Google 产品，付费密钥不会。Carbon 和 Neon 仅限付费层。 |
+| 其他模型 | 使用兼容 OpenAI Chat Completions 的服务，包括 DeepSeek、Qwen、OpenRouter 或本机 Ollama。 |
 | 通过 MCP 让 Claude 分析 | 在 Claude Code 或 Claude Desktop 里说“对照我的简历分析这个岗位”，Claude 读取岗位和简历后用 `dayjob_save_analysis` 把结果写回 Dayjob。 |
 
 Anthropic 的 key 有两种。限定在一个工作区的 key 填进 **设置 → AI → 账号与花费 → API key** 就能用。在 Console 里选了“可在各个工作区使用”的个人 key 或服务账号 key，每次请求还要带上工作区 ID：保存这种 key 时 Dayjob 会问一下 Claude API（不花钱），只有一个工作区就自动填好，有几个就让你选；查不到时，把 Console 的 Workspaces 页里 ID 一栏的 `wrkspc_…` 填在 key 下面。每把 Claude key 旁边有“检查”按钮，随时可以再问一次这把 key 能不能用。
 
 ### 模型和推理强度
 
-在 **设置 → AI → 模型** 的 **打分** 一行选好方式后，**模型** 下拉列出这一方可用的模型，**推理强度** 下拉只列出所选模型支持的档位：
+**设置 → AI → 模型** 中，打分、助手和跑腿按 Claude、ChatGPT、Gemini 和其他模型分组。每项都显示连接方式。缺少密钥或尚未登录时，从这里前往 **账号与花费** 设置。升级会保留已保存的选择。
+
+使用 **其他模型** 时，在添加密钥处填写可信的基础地址（如 `https://example.invalid/v1/`）和模型 ID（如 `example/model`）。Dayjob 会在地址后加上 `chat/completions`。仅限 HTTPS，本机 localhost、127.0.0.1 和 [::1] 也可用 HTTP。地址中不能带登录凭据、查询参数或片段。更换主机或端口后需要重新输入密钥，调用不会跟随重定向。只有这个分组的模型 ID 可以含斜杠。服务会收到你交给它处理的内容，包括打分用的简历文字。
+
+如果 Gemini 或兼容服务用 HTTP 400 拒绝 JSON Schema，Dayjob 会把格式要求放进提示词里重试一次，在本机检查返回格式，并记住该地址的选择直到重启。
 
 | 方式 | 模型 |
 | --- | --- |
 | Claude Code / Claude API | Claude Opus 5.6（推荐）、Fable 5.2（最强）、Sonnet 5.6、Haiku 5.5（快、省），以及 Opus 5.5、Sonnet 5.5、Fable 5.1、Fable 5、Opus 5、Sonnet 5、Opus 4.8 / 4.7 / 4.6、Sonnet 4.6、Haiku 4.5 等旧版。Claude Code 还可以选“跟随 Claude Code 的设置”（默认）。 |
-| Codex | GPT-6.1 Sol（推荐）、GPT-6 Astra（最强）、GPT-6 Sol、GPT-6 Luna（快、省），或“跟随 Codex 的设置”。ChatGPT Free 和 Go 方案在 Codex 里只能用 GPT-6 Luna。 |
-| OpenAI API | 上面四个 GPT-6 模型，以及 GPT-5.6 Sol / Terra / Luna、GPT-5.5、GPT-5 mini。 |
+| ChatGPT（Codex） | GPT-6.2 Sol（推荐）、6.3 Astra（最强）、6 Luna（快）、6.2 Astra、6 Astra、6.1 Sol 和 6.1 Terra。Terra 需要 Codex CLI 0.159.0 或以上版本。Free 和 Go 方案仅支持 Luna。也可跟随 Codex 的设置。 |
+| OpenAI API | 以上七个模型以及旧版 GPT-6 Sol、GPT-5.6 Sol / Terra / Luna、GPT-5.5 和 GPT-5 mini。 |
+| Gemini | Helium（推荐）、4 Carbon（最强）、3.5 Flash-Lite（快）、4 Neon、4 Hydrogen 和 3.8 Flash。 |
+| 其他模型 | 使用当前密钥上填写的模型 ID，无内置列表或价格。 |
 
-打分、助手和跑腿各有一行。选择后自动保存，行旁会短暂显示“已保存”。打分模型不在列表里时，选“其他（输入模型 ID）”，输入后按回车或点到框外保存。推理强度有 低 / 中 / 高 / 很高 / 最高 五档，默认“模型默认”。越高分析越细，但每个岗位更慢、用量更多；Haiku 4.5 没有这个设置。换模型时，新模型不支持的档位会回到“模型默认”。从旧版本升级后打分方式不变：本机 Claude Code 是“跟随 Claude Code 的设置”和“模型默认”，Claude API 保留原来的模型和档位。
+选择后自动保存。打分时可以选“输入当前服务的模型 ID”，输入后按回车或点到框外保存。“模型默认”会省略推理强度。GPT-6 默认中等，可选低到很高。通过 Responses 调用 6.3 Astra 还可以选最高。Codex 保留原有档位。
+
+Gemini 无法关闭思考。Carbon 和 3.8 Flash 可以选低、中、高，默认中。Neon 和 Hydrogen 还可以选很高，默认高。Helium 额外支持最低，默认高。Flash-Lite 和其他模型只用模型默认。切换时，不支持的档位会恢复默认。
 
 每打一个岗位调用一次 AI，会用掉 Claude Code 或 Codex 的额度（或 API 费用）。在“设置 → AI → 打分”的 **什么时候打分** 里选：
 
@@ -151,7 +161,7 @@ Anthropic 的 key 有两种。限定在一个工作区的 key 填进 **设置 �
 
 0.2.0 及以前关掉了“抓取后自动打分”的，升级后是“只在我点的时候打分”。
 
-“设置 → AI → 打分”里的 **用量** 列出今天和近 30 天打了多少次分、输入和输出各用了多少 token，以及最近一次打分的数字。数字来自 AI 自己的报告（Claude Code、Claude API、OpenAI API；Codex 不报告，只记次数），从 0.22.0 开始记录。助手的回答单独列一行。
+“设置 → AI → 打分”里的 **用量** 列出今天和近 30 天打了多少次分、输入和输出各用了多少 token，以及最近一次打分的数字。数字来自 AI 自己的报告（Claude Code、Claude API、OpenAI API、Gemini API 和报告用量的兼容服务，Codex 不报告，只记次数），从 0.22.0 开始记录。助手的回答单独列一行。
 
 ### 评分公式
 
@@ -193,7 +203,9 @@ Anthropic 的 key 有两种。限定在一个工作区的 key 填进 **设置 �
 | 充值余额 | 填控制台里这把 key 现在的余额，从填的那一刻起往下减；充值后再填一次。 |
 | 每月预算 | 填每个月打算最多花多少，每月 1 日重新算，本月已经花的也算在内。 |
 
-剩余降到 15% 和用完时各发一条通知。本机 Claude Code 和 Codex 走订阅，不花 API 的钱，只在旁边列出“同样的用量按 API 价大约多少”作参考。这些数字是 Dayjob 自己记的：只算 Dayjob 里的调用（同一把 key 在别处的用量不在内），价格是 2026-11-13 的标准价（5 分钟缓存写入、OpenAI 标准档，超过长上下文门槛的调用按更高一档），不含批量折扣和税，实际以服务商的账单为准。从 0.22.0 起记下的调用都会补算；价格表里没有的模型不计入，并会说明有几次。
+剩余降到 15% 和用完时各发一条通知。订阅模型的估算仅作参考。没有价格的模型（包括所有兼容服务）只记录报告的 token，显示 **费用未知**，不计入美元合计，预算无法限制这些调用。
+
+价目表更新于 2026-12-28，按调用日期采用 OpenAI 标准价和 Gemini 付费价。GPT-6 输入超过 272,000 个 token 时，整次输入和输出都按长上下文价格计算。缓存写入只计报告的用量，区分 30 分钟和 12 小时。Gemini 3.8 Flash 每百万输入、缓存输入、输出 token 的美元价格从 2027-01-01 起由 0.75 / 0.075 / 3.75 变为 1.50 / 0.15 / 7.50。Gemini 4 从 2027-01-12 起按输入价的 1.25 倍收取缓存写入费用。Dayjob 看不到密钥在别处的用量、折扣和税费。
 
 打分进行时，左下角会显示“AI 正在打分 3/12”和 **暂停打分** 按钮。点暂停会中止所有正在打分的请求，按原顺序保留没打完的岗位。暂停期间新抓到的岗位和手动点的打分也会排队。点 **继续打分** 接着打，跳过这期间标为不感兴趣或已投递的岗位。重启 Dayjob 后仍会保留暂停状态和队列。
 
@@ -310,6 +322,8 @@ Dayjob 自己运行的事都在 **搜索与公司** 页上方切到 **定时** �
 </picture>
 
 主页上的 **技能需求** 卡片打开一页统计：按简历分开看（比如 DA 和 DS 两份简历各自匹配到的岗位），这些岗位的职位描述里大多数都要求哪些技能，各占多少。不感兴趣、已投递、已关闭的岗位也都算，每个岗位只算一次。技能分成三档：**共有**（至少一半岗位要求）、**常见**，以及收起来的 **更多技能**（低于 3%、5% 或 10%，可以选，会记住）。每个技能旁边打钩表示你的简历里写了，还显示其中有多少只是“加分项”。学历、工作年限和工作许可（不提供签证担保、需公民或绿卡、需安全许可）各单独一块。可以对比两份简历、换成表格、按状态 / 时间 / 分数筛选；点一个技能列出提到它的岗位，再点一个就在旁边打开。统计用 Dayjob 自带的词表在这台电脑上比对，不调用模型；打分时经常被列为“缺少”的词会自动加进词表，也可以自己加词、合并或隐藏。
+
+**设置 → AI → 打分** 中的 **技能读取模型** 与打分共用，选择后立即更改打分设置。用 Claude 时这里显示读取技能的跑腿模型，可以到 **模型** 中修改。
 
 **用模型读取（可选，默认关闭）**：在 **设置 → AI → 打分** 勾选“技能需求：允许用模型读职位描述”，点 **保存**。也可以在技能需求页把来源换成 **模型读取**，直接打开开关。打开后，新打分的岗位会顺带读一次；以前的岗位要在页上看过要读的数量、大约的 tokens 和费用（用 Claude Code 或 Codex 订阅时费用只作参考），点 **开始读取** 才会读，读的时候显示进度，可以随时停止，读过的会保留。只发职位描述，不发简历；用的是 AI 打分选的服务（Claude 用跑腿模型，默认 Haiku），用量和打分一样记入 AI 用量（类别 skills），算进 key 的额度。来源选模型时，占比只算模型读过的岗位（页上写着“模型已读 k / n”）；模型读出、词表里没有的技能列在词表里，可以合并或隐藏。
 
@@ -459,7 +473,7 @@ Handshake 的岗位页有两个坑：职位描述默认只显示开头，要点 
 3. 无论哪种方式，Dayjob 都会读回实际结果。普通文本按计划允许的长度核对，模型看到的长文本预览会注明长度。只有核对全部通过、没有新的用户消息时，才会按计划点下一页。发生差异时，助手会收到未完成项和简短摘要。
 4. 不一样的地方、要问你的问题、求职信、账号和最后要不要提交，仍由对话的模型来做，和以前一样。
 
-**设置 → AI → 模型 → 跑腿模型** 可以选 **关**、**Claude Haiku 5.5**（默认）、**Claude Sonnet 5.6** 或 **Claude Sonnet 5.5**。关掉后一切和以前一样。跑腿模型的每次请求在回复的每一步明细里单独一行，标着“跑腿”和它的模型（见[每一步的 token](#每一步的-token)）。表单里填的值不写进问题反馈文件和账单。
+**设置 → AI → 模型 → 跑腿模型** 可以选 **关**、Claude 跑腿模型（默认 Haiku 5.5，也可选 Sonnet 5.6 或 5.5）、ChatGPT、Gemini 或已配置的 **其他模型**。所选服务会收到填写计划。跑腿模型的每次请求在回复的每一步明细里单独一行，标着“跑腿”和它的模型（见[每一步的 token](#每一步的-token)）。表单里填的值不写进问题反馈文件和账单。
 
 长列表（几百个国家）不再整张发给模型：读选项时给一个想要的值，只回最接近的 3 到 5 项和一共多少项；选不上时，错误里也只列最接近的几项。Dayjob 自己只选和原话一致的那一项，从不替模型挑“最接近的”。
 
@@ -613,6 +627,11 @@ Claude Code 引擎自己管理它的上下文，中间两项对它不适用；�
 | --- | --- |
 | Claude Code（默认） | 用这台电脑上已登录的 Claude Code，不需要 API key，用的是订阅额度。每段对话启动一个 `claude -p` 进程：内置工具全部关掉，只接 Dayjob 自己的工具，不加载你在 Claude Code 里配的其他 MCP 服务器，也不在 Claude Code 里留下会话记录。 |
 | Claude API | 用你自己的 Anthropic API key（在 **设置 → AI → 账号与花费 → API key** 里填），按量计费。默认模型是 Claude Opus 5.6，可以在 **设置 → AI → 模型 → 助手** 换。提示词和已经聊过的内容走提示缓存，连续对话更省。 |
+| ChatGPT | 用 ChatGPT 登录的 Codex 或用密钥调用的 OpenAI API。 |
+| Gemini | 用当前密钥调用 Gemini API。 |
+| 其他模型 | 使用当前密钥配置的 Chat Completions 服务和模型 ID。 |
+
+切换后继续对话会将之前的消息交给新服务。这些新增引擎通过结构化文本请求使用 Dayjob 工具。跑腿模型接收填表计划，只能使用有限的工具。没有单独指定跑腿服务时，切换到 Claude 以外的引擎会用该引擎的快速模型或自定义 ID。技能读取跟随打分服务，Claude 使用所选的 Claude 跑腿模型或 Haiku，其他服务使用打分模型。
 
 助手和浏览器里管自动填写、密码的“浏览器助手”栏不是一回事（替你投递时它用的就是那一栏背后的自动填写和密码箱），和下面的“连接 Claude（MCP）”也是两回事：那个是让外面的 Claude Code / Claude Desktop 来用 Dayjob，助手就在 Dayjob 窗口里，不用另外配置。
 
@@ -668,7 +687,7 @@ Claude 需要 Dayjob 保持运行。连接后可以这样说：
 | `dayjob_status` | 运行状态、下次抓取时间、简历和打分状态 |
 | `dayjob_list_postings` / `dayjob_get_posting` | 查岗位（按分数、来源、时间筛选）和详情 |
 | `dayjob_list_resumes` / `dayjob_get_resume` | 列出简历；读某个岗位匹配到的那份简历（或指定的一份） |
-| `dayjob_save_analysis` / `dayjob_score_posting` | 写回 Claude 自己的分析、触发打分。`dayjob_score_posting` 可以带上 `provider`、`model`、`effort`，只管这一次打分用哪个模型和强度，不改“设置 → AI → 模型”里的设置；不带就按设置来。打出来的分会写明用的是哪个模型和强度 |
+| `dayjob_save_analysis` / `dayjob_score_posting` | 写回 Claude 自己的分析、触发打分。`dayjob_score_posting` 可以带上 `provider`、`model`、`effort`，只管这一次打分用哪个模型和强度，不改“设置 → AI → 模型”里的设置；不带就按设置来。结果写明模型和强度。`gemini-api` 和 `compatible-api` 使用 Dayjob 中配置的账号。MCP 不能设置密钥或地址。 |
 | `dayjob_set_posting_status` / `dayjob_add_posting` | 收藏、不感兴趣、手动添加岗位 |
 | `dayjob_mark_applied` / `dayjob_add_application` | 标记已投递、添加 Dayjob 之外的投递 |
 | `dayjob_list_applications` / `dayjob_get_application` / `dayjob_update_application` | 查看和更新投递状态、备注、跟进日期 |
@@ -880,8 +899,8 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-windows-build.ps1 -Versi
 ```
 server/            本机 HTTP 服务（只监听 127.0.0.1）
   jobs/scrapers/   LinkedIn、Indeed、公司招聘页、JobSpy 桥接
-  jobs/scoring/    Claude Code / Claude API / Codex / OpenAI API 打分，models.mjs 是模型和推理强度列表
-  assistant/       窗口里的助手：工具和撤销、在浏览器里投递、Claude Code 与 Claude API 两种引擎、保留的对话
+  jobs/scoring/    Claude、ChatGPT、Gemini、其他模型打分，models.mjs 是模型和推理强度列表
+  assistant/       窗口里的助手：工具和撤销、在浏览器里投递、多种模型引擎、保留的对话
   jobs/            SQLite、搜索、每个来源的数量、找公司招聘页、追踪、定时（规则和排队）、简历匹配、Claude 推荐、每月目标、主页统计
 integrations/      Claude MCP 服务器
 desktop/           Electron 主进程、托盘、Claude 一键连接、内置浏览器和自动填写、自动更新

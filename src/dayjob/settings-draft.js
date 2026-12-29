@@ -1,5 +1,5 @@
 import { createContext, useContext, useId, useLayoutEffect, useState } from 'react';
-import { PROVIDERS, effortFor } from '../../server/jobs/scoring/models.mjs';
+import { PROVIDERS, effortFor, belongsTo } from '../../server/jobs/scoring/models.mjs';
 import { COUNT_MAX, SHARE_MAX, TOTAL_MAX, countOf, shareOf, totalOf } from '../../server/jobs/source-quota.mjs';
 
 // Several independent forms (and several key rows) can share a screen.
@@ -63,7 +63,7 @@ export function modelPatch(ai, key, value) {
   if (key === 'effort') return { effort: value };
   const provider = key === 'provider' ? value : ai.provider;
   const sameFamily = PROVIDERS[provider].family === PROVIDERS[ai.provider].family;
-  const model = key === 'model' ? value.trim() : sameFamily ? ai.model : '';
+  const model = key === 'model' ? value.trim() : sameFamily && belongsTo(provider, ai.model) ? ai.model : '';
   const effort = effortFor(provider, model, ai.effort);
   return changes(ai, { provider, model, effort });
 }

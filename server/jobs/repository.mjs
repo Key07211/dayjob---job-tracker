@@ -21,7 +21,7 @@ export const MAX_RESUMES = 3;
 // auto: after each search; saved: the jobs the user saves; manual: only on request.
 export const SCORE_MODES = ['auto', 'saved', 'manual'];
 // The services an API key can be for, and how many keys Dayjob keeps.
-export const API_SERVICES = ['anthropic', 'openai'];
+export const API_SERVICES = Object.values(KEY_SERVICE);
 export const MAX_API_KEYS = 12;
 
 export const DEFAULT_SETTINGS = {
@@ -114,11 +114,16 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     settings.ai.apiKey = inUse(settings.apiKeys, 'anthropic')?.key || '';
     settings.ai.workspace = inUse(settings.apiKeys, 'anthropic')?.workspace || '';
     settings.ai.openaiApiKey = inUse(settings.apiKeys, 'openai')?.key || '';
+    settings.ai.geminiApiKey = inUse(settings.apiKeys, 'gemini')?.key || '';
+    const compatible = inUse(settings.apiKeys, 'compatible');
+    settings.ai.compatibleApiKey = compatible?.key || '';
+    settings.ai.compatibleBaseUrl = compatible?.baseUrl || '';
+    settings.ai.compatibleModel = compatible?.model || '';
     return settings;
   }
-  // The keys are stored once, in apiKeys; ai.apiKey, ai.workspace and ai.openaiApiKey are read from there.
+  // Only apiKeys stores the credentials and the endpoint paired with each key.
   function saveSettings(settings, { keepLanguage = true } = {}) {
-    const { apiKey, openaiApiKey, workspace, ...ai } = settings.ai || {};
+    const { apiKey, openaiApiKey, geminiApiKey, compatibleApiKey, compatibleBaseUrl, compatibleModel, workspace, ...ai } = settings.ai || {};
     const { language, ...rest } = settings;
     q("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
       .run(JSON.stringify({ ...(keepLanguage ? { language } : {}), ...rest, ai }));
@@ -140,20 +145,27 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   // ---------- API keys ----------
   const getApiKey = id => getSettings().apiKeys.find(item => item.id === id) ?? null;
   // The first key for a service is the one in use.
-  function addApiKey({ service, name = '', key, workspace = '' }) {
+  function addApiKey({ service, name = '', key, workspace = '', baseUrl, model }) {
     const items = getSettings().apiKeys;
-    const entry = { id: randomUUID(), service, name, key, active: !items.some(item => item.service === service), ...(workspace && service === 'anthropic' ? { workspace } : {}) };
+    const entry = { id: randomUUID(), service, name, key, ...(service === 'compatible' ? { baseUrl, model } : {}), active: !items.some(item => item.service === service), ...(workspace && service === 'anthropic' ? { workspace } : {}) };
     return { entry, settings: updateSettings({ apiKeys: [...items, entry] }) };
   }
   // active: true moves "in use" to this key; the other keys of its service give it up.
   // allowance: an amount starts the count again from now; null stops counting.
   // workspace: the ID a key that works in every workspace runs in; '' takes it off.
-  function updateApiKey(id, { name, key, active, allowance, workspace }) {
+  function updateApiKey(id, { name, key, active, allowance, workspace, baseUrl, model }) {
     const target = getApiKey(id);
     if (!target) return null;
     return updateSettings({ apiKeys: getSettings().apiKeys.map(item => {
       if (item.id !== id) return active && item.service === target.service ? { ...item, active: false } : item;
       const next = { ...item, ...(name === undefined ? {} : { name }), ...(key === undefined ? {} : { key }), ...(active ? { active: true } : {}) };
+      if (item.service === 'compatible') {
+        if (model !== undefined) next.model = model;
+        if (baseUrl !== undefined) {
+          if (new URL(baseUrl).origin !== new URL(item.baseUrl).origin) next.key = key || '';
+          next.baseUrl = baseUrl;
+        }
+      }
       if (workspace) next.workspace = workspace;
       else if (workspace === '') delete next.workspace;
       if (allowance === null) delete next.allowance;
@@ -718,9 +730,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     const service = KEY_SERVICE[provider];
     const payer = service ? inUse(getSettings().apiKeys, service) : null;
     const before = allowanceState(payer);
-    const cost = costOf(model, usage, turns);
+    const at = iso();
+    const cost = costOf(model, usage, turns, at, provider);
     q(`INSERT INTO ai_usage (at, kind, posting_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns, chars, duration_ms, key_id, cost_usd)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(iso(), String(kind || 'ask'), postingId, String(provider || 'unknown'), model || null,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(at, String(kind || 'ask'), postingId, String(provider || 'unknown'), model || null,
       usage ? whole(usage.inputTokens) : null, usage ? whole(usage.outputTokens) : null, usage ? whole(usage.cacheReadTokens) : null,
       usage ? whole(usage.cacheWriteTokens) : null, whole(turns), whole(chars), whole(durationMs), payer?.id ?? null, cost);
     const after = before ? allowanceState(payer) : null;
@@ -744,10 +757,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   // Calls logged before costs were kept get theirs now, once.
   function priceUsage() {
     if (getMeta('usagePriced')) return 0;
-    const rows = q('SELECT id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns FROM ai_usage WHERE cost_usd IS NULL AND input_tokens IS NOT NULL').all();
+    const rows = q('SELECT id, at, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns FROM ai_usage WHERE cost_usd IS NULL AND input_tokens IS NOT NULL').all();
     let priced = 0;
     for (const row of rows) {
-      const cost = costOf(row.model, { inputTokens: row.input_tokens, outputTokens: row.output_tokens, cacheReadTokens: row.cache_read_tokens, cacheWriteTokens: row.cache_write_tokens }, row.turns);
+      const cost = costOf(row.model, { inputTokens: row.input_tokens, outputTokens: row.output_tokens, cacheReadTokens: row.cache_read_tokens, cacheWriteTokens: row.cache_write_tokens }, row.turns, row.at, row.provider);
       if (cost === null) continue;
       q('UPDATE ai_usage SET cost_usd = ? WHERE id = ?').run(cost, row.id);
       priced += 1;
@@ -761,14 +774,14 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   // subscription (Claude Code, Codex) would have cost at the same prices;
   // unpriced counts billed calls whose model has no known price.
   const usageTotals = row => ({ calls: row?.calls || 0, measured: row?.measured || 0, inputTokens: row?.input || 0, cachedTokens: row?.cached || 0, outputTokens: row?.output || 0,
-    costUsd: dollars(row?.cost), planUsd: dollars(row?.plan), unpriced: row?.unpriced || 0 });
+    costUsd: row?.unpriced && !row.cost ? null : dollars(row?.cost), planUsd: dollars(row?.plan), unpriced: row?.unpriced || 0 });
   function usageSince(since) {
     const totals = where => usageTotals(q(`SELECT COUNT(*) AS calls, COUNT(input_tokens) AS measured,
       COALESCE(SUM(input_tokens + COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0)), 0) AS input,
       COALESCE(SUM(cache_read_tokens), 0) AS cached, COALESCE(SUM(output_tokens), 0) AS output,
       COALESCE(SUM(CASE WHEN provider IN (${METERED_SQL}) THEN cost_usd END), 0) AS cost,
       COALESCE(SUM(CASE WHEN provider NOT IN (${METERED_SQL}) THEN cost_usd END), 0) AS plan,
-      COUNT(CASE WHEN provider IN (${METERED_SQL}) AND input_tokens IS NOT NULL AND cost_usd IS NULL THEN 1 END) AS unpriced
+      COUNT(CASE WHEN provider IN (${METERED_SQL}) AND cost_usd IS NULL THEN 1 END) AS unpriced
       FROM ai_usage WHERE at >= ? AND ${where}`).get(since));
     return { score: totals("kind = 'score'"), assistant: totals("kind = 'assistant'"), other: totals("kind NOT IN ('score', 'assistant')") };
   }
@@ -780,25 +793,26 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     const month = new Date(at.getFullYear(), at.getMonth(), 1);
     const back = new Date(at.getFullYear(), at.getMonth(), at.getDate() - 29);
     const money = since => {
-      const row = q(`SELECT COALESCE(SUM(cost_usd), 0) AS usd, COUNT(*) AS calls, COUNT(CASE WHEN input_tokens IS NOT NULL AND cost_usd IS NULL THEN 1 END) AS unpriced
+      const row = q(`SELECT COALESCE(SUM(cost_usd), 0) AS usd, COUNT(*) AS calls, COUNT(CASE WHEN cost_usd IS NULL THEN 1 END) AS unpriced
         FROM ai_usage WHERE provider IN (${METERED_SQL}) AND at >= ?`).get(since.toISOString());
-      return { usd: dollars(row.usd), calls: row.calls, unpriced: row.unpriced };
+      return { usd: row.unpriced === row.calls && row.calls ? null : dollars(row.usd), calls: row.calls, unpriced: row.unpriced };
     };
     const plan = q(`SELECT COALESCE(SUM(cost_usd), 0) AS usd, COUNT(*) AS calls FROM ai_usage WHERE provider NOT IN (${METERED_SQL}) AND at >= ?`).get(month.toISOString());
-    const byKey = new Map(q(`SELECT key_id AS id, COALESCE(SUM(cost_usd), 0) AS usd FROM ai_usage WHERE provider IN (${METERED_SQL}) AND at >= ? GROUP BY key_id`)
-      .all(month.toISOString()).map(row => [row.id, row.usd]));
-    const keys = getSettings().apiKeys.map(entry => ({ id: entry.id, service: entry.service, name: entry.name, active: entry.active, monthUsd: dollars(byKey.get(entry.id)),
+    const byKey = new Map(q(`SELECT key_id AS id, SUM(cost_usd) AS usd, COUNT(*) - COUNT(cost_usd) AS unpriced FROM ai_usage WHERE provider IN (${METERED_SQL}) AND at >= ? GROUP BY key_id`)
+      .all(month.toISOString()).map(row => [row.id, row]));
+    const keys = getSettings().apiKeys.map(entry => ({ id: entry.id, service: entry.service, name: entry.name, active: entry.active, monthUsd: entry.service === 'compatible' || byKey.get(entry.id)?.usd === null ? null : dollars(byKey.get(entry.id)?.usd),
+      ...(byKey.get(entry.id)?.unpriced ? { unpriced: byKey.get(entry.id).unpriced } : {}),
       allowance: allowanceState(entry, at) }));
     const held = new Set(keys.map(entry => entry.id));
-    const otherUsd = [...byKey].reduce((sum, [id, usd]) => (held.has(id) ? sum : sum + usd), 0);
+    const otherUsd = [...byKey].reduce((sum, [id, row]) => (held.has(id) ? sum : sum + row.usd), 0);
     const local = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     const days = new Map(Array.from({ length: 30 }, (_, i) => [local(new Date(back.getFullYear(), back.getMonth(), back.getDate() + i)), 0]));
-    for (const row of q(`SELECT at, cost_usd FROM ai_usage WHERE provider IN (${METERED_SQL}) AND cost_usd IS NOT NULL AND at >= ?`).all(back.toISOString())) {
+    for (const row of q(`SELECT at, cost_usd FROM ai_usage WHERE provider IN (${METERED_SQL}) AND at >= ?`).all(back.toISOString())) {
       const key = local(new Date(row.at));
-      if (days.has(key)) days.set(key, days.get(key) + row.cost_usd);
+      if (days.has(key)) days.set(key, row.cost_usd === null || days.get(key) === null ? null : days.get(key) + row.cost_usd);
     }
     return { pricesAsOf: PRICES_AS_OF, lowPercent: LOW_PERCENT, today: money(day), month: money(month), last30: money(back), plan: { usd: dollars(plan.usd), calls: plan.calls },
-      keys, otherUsd: dollars(otherUsd), daily: [...days].map(([date, usd]) => ({ date, usd: dollars(usd) })) };
+      keys, otherUsd: dollars(otherUsd), daily: [...days].map(([date, usd]) => ({ date, usd: usd === null ? null : dollars(usd) })) };
   }
   // Today (local day), the last 30 days, and the newest scoring call.
   function usageSummary(now = new Date()) {

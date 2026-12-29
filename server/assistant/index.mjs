@@ -1,7 +1,8 @@
 import { taskRegistry } from '../jobs/task-registry.mjs';
 import { randomUUID } from 'node:crypto';
 import { HttpError, readJson, respond } from '../http.mjs';
-import { CLAUDE_MODELS, PROVIDERS } from '../jobs/scoring/models.mjs';
+import { createModelEngine } from './engine-model.mjs';
+import { CLAUDE_HELPERS, PROVIDERS, PROVIDER_IDS, belongsTo, validModelId, helperChoice } from '../jobs/scoring/models.mjs';
 import { costOf } from '../jobs/scoring/prices.mjs';
 import { createApiEngine, createTokenCounter } from './engine-api.mjs';
 import { createCliEngine } from './engine-cli.mjs';
@@ -28,7 +29,7 @@ import { bareAddress, createRunStore, tokensOf } from './run-store.mjs';
 import { goneOn } from './gone.mjs';
 import { message } from '../messages.mjs';
 
-export const ENGINES = ['claude-cli', 'anthropic-api'];
+export const ENGINES = PROVIDER_IDS;
 // Sending an application: 'confirm' waits for the user on a card in the chat; 'takeover' lets the assistant send it.
 export const APPLY_MODES = ['confirm', 'takeover'];
 const MODE_NOTES = {
@@ -42,7 +43,7 @@ const HELPER_NOTE = 'Helper model: on. When you fill in a form, browser_fill_pla
 // it keeps in its list before the oldest that are over make room.
 export const PARALLEL = { min: 1, max: 5, default: 3 };
 // 跑腿模型: the model the routine filling-in of a form is handed to (helper.mjs), or off.
-export const HELPER_MODELS = ['off', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
+export const HELPER_MODELS = ['off', ...CLAUDE_HELPERS];
 export const HELPER_DEFAULT = 'claude-haiku-5-5';
 const MAX_RUNS = 40;
 const MAX_LIVE = 8;
@@ -146,7 +147,7 @@ const ASK_MS = ASK_MINUTES * 60 * 1000;
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}… [cut]` : text);
 const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > 40 ? `${line.slice(0, 40)}…` : line; };
 
-// The assistant in the Dayjob window: conversations, the two engines that can run them, and the tools they share.
+// The assistant in the Dayjob window: conversations, engines and the tools they share.
 //
 // A conversation lives in memory. It is written to the database only while the user has "keep this conversation"
 // on; switching that off, or deleting the conversation, removes it again. Archiving keeps a conversation and puts
@@ -179,7 +180,7 @@ const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return 
 // usageDir: the folder of the token bills (bill.mjs; none: no bills are written). tokenCounter: { ready(), count({ model,
 // text, signal }) } that counts tool results for a bill on the Claude API engine (by default the API's own, see
 // engine-api.mjs, except when the engines are stand-ins); countTimeoutMs: how long counting may take.
-export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
+export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, modelProvider, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
@@ -193,6 +194,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const available = engines || {
     'claude-cli': createCliEngine({ getSettings, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
     'anthropic-api': createApiEngine({ getSettings }),
+    ...Object.fromEntries(ENGINES.filter(id => PROVIDERS[id].family !== 'claude' && modelProvider?.(id))
+      .map(id => [id, createModelEngine(modelProvider(id))])),
   };
   // 申请账单: what each application cost, as CSV files beside the feedback file. The applications from before there
   // were bills are added once.
@@ -220,7 +223,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // 邮箱验证码: whether Dayjob may read a verification code from the user's mail. Off until the user says so.
       mailCodes: saved.mailCodes === true,
       // 跑腿模型: on (Claude Haiku 5.5) until the user says otherwise.
-      helper: HELPER_MODELS.includes(saved.helper) ? saved.helper : HELPER_DEFAULT };
+      ...(ENGINES.includes(saved.helperProvider) ? { helperProvider: saved.helperProvider } : {}),
+      helper: ENGINES.includes(saved.helperProvider) || HELPER_MODELS.includes(saved.helper) ? saved.helper : HELPER_DEFAULT };
   }
   function saveSettings(input) {
     const current = settings();
@@ -230,7 +234,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (!input.models || typeof input.models !== 'object' || Array.isArray(input.models)) throw new HttpError(400, 'models must be an object.');
       for (const [id, value] of Object.entries(input.models)) {
         if (!ENGINES.includes(id)) throw new HttpError(400, `Unknown engine ${id}.`);
-        if (typeof value !== 'string' || value.length > 100 || (value && !/^[\w.:[\]-]+$/.test(value))) throw new HttpError(400, 'Model must be a model id such as claude-opus-5-6.');
+        if (value !== '' && (!validModelId(id, value) || !belongsTo(id, value))) throw new HttpError(400, 'Model must be a model id such as claude-opus-5-6.');
         models[id] = value;
       }
     }
@@ -239,9 +243,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       throw new HttpError(400, `parallel must be a whole number from ${PARALLEL.min} to ${PARALLEL.max}.`);
     }
     if (input.mailCodes !== undefined && typeof input.mailCodes !== 'boolean') throw new HttpError(400, 'mailCodes must be true or false.');
-    if (input.helper !== undefined && !HELPER_MODELS.includes(input.helper)) throw new HttpError(400, `helper must be one of: ${HELPER_MODELS.join(', ')}.`);
+    const helperProvider = input.helper === undefined ? current.helperProvider : input.helperProvider;
+    if (input.helperProvider !== undefined && (!ENGINES.includes(input.helperProvider) || input.helper === undefined)) throw new HttpError(400, 'Choose a helper and its provider together.');
+    if (input.helper !== undefined && input.helper !== 'off') {
+      const provider = PROVIDERS[helperProvider];
+      const valid = !provider || provider.family === 'claude' ? CLAUDE_HELPERS.includes(input.helper)
+        : provider.family === 'compatible' ? input.helper === '' : provider.models.some(item => item.id === input.helper);
+      if (!valid) throw new HttpError(400, 'Choose a helper model offered by this provider.');
+    }
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
-      mailCodes: input.mailCodes ?? current.mailCodes, helper: input.helper ?? current.helper });
+      mailCodes: input.mailCodes ?? current.mailCodes, helperProvider, helper: input.helper ?? current.helper });
     // More room at once: the applications that were waiting for it start.
     if (input.parallel !== undefined) pump();
     return settings();
@@ -400,7 +411,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
           + 'changes nothing else (schedules, the memory, the profile, the score formula, searches, other postings). Report what is left for the user.' : null;
     // A tool may wait on the user (the card that asks before an application is sent): the engine does not take
     // that silence for a reply gone quiet.
-    const engine = available[conversation.engine];
+    const engine = available[helpers.get(helper)?.provider || conversation.engine];
     const holding = helper || conversation.id;
     engine?.hold?.(holding, true);
     // run: whose step in the Dayjob browser this is. An application with a conversation of its own works in a tab
@@ -479,16 +490,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
 
   // 跑腿 (helper.mjs, fill-plan.mjs): browser_fill_plan. The helper model carries the plan out in a conversation of
-  // its own on the same engine, its calls running on this reply; then Dayjob reads the form and compares it with the
+  // its own on the chosen engine, its calls running on this reply; then Dayjob reads the form and compares it with the
   // plan; and when all match and the plan names the button to the next page, Dayjob clicks it (never one that sends).
   // Nothing of it is the helper's to decide: what it left, and what differs, goes back to the main model.
   async function fillPlan(plan, context) {
     const conversation = conversations.get(context?.conversationId);
     const live = conversation?.live;
     if (!live) throw new HttpError(409, 'No reply is in progress.');
-    const model = settings().helper;
+    const { model, provider } = helperChoice({ ...settings(), engine: conversation.engine }, getSettings().ai.compatibleModel);
     if (model === 'off') throw new HttpError(409, 'The helper model is switched off.');
-    const engine = available[conversation.engine];
+    const engine = available[provider];
     const own = tools.list.filter(tool => HELPER_TOOLS.includes(tool.name));
     // 追加消息: a message from the user ends the helper after the step it is on, so the main model reads it soon.
     const reading = context.memo?.planPage;
@@ -506,11 +517,11 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (!step.ok) throw new HttpError(409, step.error);
       incomplete = step.result.answered !== batch.answers.length || Boolean(step.result.failed);
     }
-    const runs = batch ? [] : await fillWithHelper({ engine, model, fallback: FALLBACK_MODEL, plan, signal: context.signal, heed: context.heed, unread: context.unread,
+    const runs = batch ? [] : await fillWithHelper({ engine, model, fallback: PROVIDERS[provider].family === 'claude' ? FALLBACK_MODEL : null, plan, signal: context.signal, heed: context.heed, unread: context.unread,
       definitions: tools.definitions(HELPER_TOOLS), offered: own,
       callTool: (name, input, id) => runTool(conversation, name, input, { helper: id }),
-      onStep: step => live.step?.(step),
-      offer: (id, entry) => helpers.set(id, entry), withdraw: id => helpers.delete(id) });
+      onStep: step => live.step?.({ ...step, provider }),
+      offer: (id, entry) => helpers.set(id, { ...entry, provider }), withdraw: id => helpers.delete(id) });
     const { outcome, result: checked } = await tools.checkPlan(plan, context);
     const result = plan.fromProfile ? profileReceipt(checked, reading, context.memo?.page) : checked;
     const helper = runs.map(item => ({ model: item.model, ended: item.status, rounds: item.rounds, ...(item.why ? { why: item.why } : {}), ...(item.left.length ? { left: item.left } : {}) }));
@@ -996,16 +1007,20 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         const step = turn.steps[written];
         try {
           repo.logStep?.({ at: step.at, conversationId: conversation.id, replyAt: at, step: step.n, kind: step.kind || 'reply', postingId: run?.postingId || conversation.memo.posting?.id || null,
-            provider: engineId, model: step.model, tools: step.tools, usage: step, cost: step.cost });
+            provider: step.provider || engineId, model: step.model, tools: step.tools, usage: step, cost: step.cost });
         } catch (error) { log(`[dayjob] assistant: could not log a step: ${error.message}`); }
       }
     };
     // run: 跑腿, which run of a helper model a step of kind 'helper' belongs to (helper.mjs).
-    const onStep = ({ kind = 'reply', model: served = null, usage, run: helperRun = null }) => {
-      if (!usage) return;
-      const step = { n: turn.steps.length + 1, at: iso(), ...(kind === 'reply' ? {} : { kind }), ...(helperRun ? { run: String(helperRun) } : {}), model: served || model || null, tools: [],
-        inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0, cacheReadTokens: usage.cacheReadTokens || 0, cacheWriteTokens: usage.cacheWriteTokens || 0 };
-      step.cost = costOf(step.model, step, 1);
+    const onStep = ({ kind = 'reply', provider = engineId, model: served = null, usage, run: helperRun = null }) => {
+      const perRequest = available[provider]?.perRequest || kind === 'helper';
+      if (!usage && !perRequest) return;
+      const step = { n: turn.steps.length + 1, at: iso(), ...(provider === engineId ? {} : { provider }), ...(kind === 'reply' ? {} : { kind }), ...(helperRun ? { run: String(helperRun) } : {}), model: served || model || null, tools: [],
+        inputTokens: usage?.inputTokens || 0, outputTokens: usage?.outputTokens || 0, cacheReadTokens: usage?.cacheReadTokens || 0, cacheWriteTokens: usage?.cacheWriteTokens || 0 };
+      step.cost = costOf(step.model, usage, 1, step.at, provider);
+      if (perRequest) {
+        try { repo.logUsage?.({ kind: 'assistant', provider, model: step.model, usage, turns: 1 }); } catch { /* optional */ }
+      }
       turn.steps.push(step);
       if (run) {
         run.used.steps += 1;
@@ -1117,7 +1132,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       counted = true;
       // Claude Code answered: its sign-in works (claude-sign-in.mjs).
       if (engineId === 'claude-cli') signIn?.answered();
-      try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: outcome.model, usage: outcome.usage, turns: outcome.rounds, durationMs: Date.now() - started }); } catch { /* optional */ }
+      if (!engine.perRequest) {
+        try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: outcome.model, usage: outcome.usage, turns: outcome.rounds, durationMs: Date.now() - started }); } catch { /* optional */ }
+      }
     } catch (error) {
       if (controller.signal.aborted) {
         turn.stopped = true;
@@ -1144,10 +1161,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       writeSteps(turn.steps.length);
       // A reply that was stopped or broke off used what its steps used: that counts as well.
       if (!counted && turn.steps.length) {
-        const total = sumSteps(turn.steps);
+        const total = sumSteps(turn.steps.filter(step => step.kind !== 'helper'));
         turn.usage = { inputTokens: total.inputTokens, outputTokens: total.outputTokens, cacheReadTokens: total.cacheReadTokens, cacheWriteTokens: total.cacheWriteTokens };
         turn.model = turn.model || turn.steps.at(-1).model;
-        try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: turn.model, usage: turn.usage, turns: turn.steps.length, durationMs: Date.now() - started }); } catch { /* optional */ }
+        if (!engine.perRequest && total.steps) {
+          try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: turn.model, usage: turn.usage, turns: total.steps, durationMs: Date.now() - started }); } catch { /* optional */ }
+        }
       }
       let outcome = null;
       // 工作已不在: the model says the job is gone. That holds only when Dayjob sees it too (gone.mjs).
@@ -1392,9 +1411,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
 
   // ---------- HTTP ----------
   async function state() {
-    const [cli, api] = await Promise.all(ENGINES.map(id => available[id].status()));
-    return { settings: settings(), engines: { 'claude-cli': cli, 'anthropic-api': api },
-      models: CLAUDE_MODELS.map(model => ({ id: model.id, name: model.name, tag: model.tag || null })),
+    const states = await Promise.all(Object.entries(available).map(async ([id, engine]) => [id, await engine.status()]));
+    const catalog = new Map(ENGINES.flatMap(id => PROVIDERS[id].models.map(model => [model.id, model])));
+    return { settings: settings(), engines: Object.fromEntries(states),
+      models: [...catalog.values()].map(model => ({ id: model.id, name: model.name, tag: model.tag || null })),
       defaultModels: Object.fromEntries(ENGINES.map(id => [id, PROVIDERS[id].defaultModel])), kept: store.list(), browser: Boolean(browser), memory: memory.list(),
       runs: runList().map(runView), parallel: PARALLEL, feedback: { file: feedback.file, folder: feedback.folder }, usage: { folder: bills.folder }, check: checkView(),
       tools: tools.list.map(tool => ({ name: tool.name, tier: tool.tier })) };

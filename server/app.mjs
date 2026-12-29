@@ -19,7 +19,7 @@ import { createSearchRunner } from './jobs/search-runner.mjs';
 import { createScorer } from './jobs/scoring/index.mjs';
 import { createClaudeAuth } from './jobs/scoring/claude-cli.mjs';
 import { createSignInState } from './claude-sign-in.mjs';
-import { scoringChoice } from './jobs/scoring/models.mjs';
+import { scoringChoice, belongsTo, validModelId, PROVIDERS } from './jobs/scoring/models.mjs';
 import { createTracker } from './jobs/tracker.mjs';
 import { createScheduler, localDay } from './jobs/scheduler.mjs';
 import { createSchedules } from './jobs/schedules.mjs';
@@ -183,8 +183,8 @@ export async function createApp(options = {}) {
     const choice = skillReader.choice();
     const lengths = unread.map(item => item.length);
     const average = lengths.length ? Math.round(lengths.reduce((sum, value) => sum + value, 0) / lengths.length) : 3000;
-    const result = { on: skillReader.on(), provider: choice.provider, model: choice.model, unread: unread.length, estimate: skillsEstimate(lengths, choice),
-      perPosting: skillsEstimate([average], choice), run: skillReader.status(), paused: scorer.paused };
+    const result = { on: skillReader.on(), provider: choice.provider, model: choice.model, unread: unread.length, estimate: skillsEstimate(lengths, choice, now()),
+      perPosting: skillsEstimate([average], choice, now()), run: skillReader.status(), paused: scorer.paused };
     return Object.defineProperty(result, 'ids', { value: unread.map(item => item.id), enumerable: false });
   }
   // user: the user's own press (a call may go through while Claude Code's sign-in is out: claude-sign-in.mjs).
@@ -421,7 +421,12 @@ export async function createApp(options = {}) {
       : pathname === '/api/transcripts' ? Math.ceil(MAX_TRANSCRIPT_BYTES * 1.4) + 4096 : undefined);
     if (shutdown.signal.aborted) throw new HttpError(503, 'Dayjob is closing.');
     if (pathname === '/api/settings' && method === 'PATCH') {
-      let settings = repo.updateSettings(settingsPatch(input));
+      if (source === 'mcp' && input.ai) throw new HttpError(403, 'AI accounts are managed in Dayjob settings only.');
+      const current = repo.getSettings().ai;
+      const patch = settingsPatch(input, current);
+      if (patch.ai?.provider && patch.ai.provider !== current.provider && patch.ai.model === undefined &&
+        (PROVIDERS[patch.ai.provider].family !== PROVIDERS[current.provider]?.family || !validModelId(patch.ai.provider, current.model) || !belongsTo(patch.ai.provider, current.model))) patch.ai.model = '';
+      let settings = repo.updateSettings(patch);
       // The daily search's switch and time, and "check whether postings closed", are their schedules' now.
       if (input.schedule || input.tracking?.checkClosed !== undefined) { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); settings = repo.getSettings(); }
       await options.onSettings?.(settings);
@@ -461,6 +466,7 @@ export async function createApp(options = {}) {
       }
       if (!match[2] && method === 'PATCH') {
         const patch = apiKeyInput(input, { partial: true });
+        if ((patch.baseUrl || patch.model) && entry.service !== 'compatible') throw new HttpError(400, 'Only Other models accepts a base URL and model ID.');
         if (patch.workspace && entry.service !== 'anthropic') throw new HttpError(400, 'Only a Claude API key has a workspace.');
         return keyList(repo.updateApiKey(entry.id, patch));
       }
@@ -789,7 +795,7 @@ export async function createApp(options = {}) {
   }
 
   // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
-  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, signIn,
+  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, modelProvider: scorer.modelProvider, signIn,
     companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },

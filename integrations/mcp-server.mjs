@@ -4,7 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLAUDE_MODELS, CODEX_MODELS, EFFORTS, OPENAI_MODELS, PROVIDER_IDS } from '../server/jobs/scoring/models.mjs';
+import { CLAUDE_MODELS, CODEX_MODELS, EFFORTS, GEMINI_MODELS, OPENAI_MODELS, PROVIDER_IDS } from '../server/jobs/scoring/models.mjs';
 import { SCORE_SCHEMA } from '../server/jobs/scoring/prompt.mjs';
 
 const session = randomUUID();
@@ -18,7 +18,7 @@ const BROWSER_KEYS = ['Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Space', 
 // What dayjob_score_posting may be given: the models Dayjob lists for each provider, and the ones that do not take
 // every effort.
 const ids = models => models.map(item => item.id).join(', ');
-const FEWER_EFFORTS = [...CLAUDE_MODELS, ...OPENAI_MODELS].filter(item => item.efforts.length < EFFORTS.length)
+const FEWER_EFFORTS = [...CLAUDE_MODELS, ...OPENAI_MODELS, ...GEMINI_MODELS].filter(item => item.efforts.length < 5 || item.id.startsWith('gemini-'))
   .map(item => `${item.id} ${item.efforts.length ? `takes ${item.efforts.join(', ')}` : 'takes none'}`).join('; ');
 
 // Shown to the model by Claude Code and Claude Desktop.
@@ -187,9 +187,9 @@ export function createDayjobServer({ baseUrl = localBaseUrl() } = {}) {
 
   tool('dayjob_score_posting', 'Ask Dayjob to score a posting against its matched resume with an AI scorer on the user\'s computer. With only an id it uses the provider, model and effort set in Dayjob (Settings → AI → Models). provider, model and effort choose them for this one score; Dayjob\'s settings stay as they are. The score that comes back says which provider, model and effort made it. Uses the user\'s Claude or ChatGPT allowance, or their API credit; prefer dayjob_save_analysis when you have already analysed it.', {
     id, force: z.boolean().optional().describe('Score again even if a score exists. Without it an existing score comes back as it is, whatever model is named here.'),
-    provider: z.enum(PROVIDER_IDS).optional().describe('claude-cli: Claude Code on this computer. anthropic-api: the Claude API with the user\'s key. codex-cli: Codex with the user\'s ChatGPT sign-in. openai-api: the OpenAI API with the user\'s key. Left out: the one in Settings → AI → Models (scoring.provider in dayjob_status). One that is not set up on this computer is refused.'),
-    model: z.string().max(100).regex(/^[\w.:[\]-]+$/).optional().describe(`A model id of that provider. claude-cli and anthropic-api: ${ids(CLAUDE_MODELS)}. codex-cli: ${ids(CODEX_MODELS)}. openai-api: ${ids(OPENAI_MODELS)}. Left out: the model in Dayjob's settings, or with a provider other than the settings' one, that provider's default.`),
-    effort: z.enum(EFFORTS).optional().describe(`Reasoning effort. Left out: the one in Dayjob's settings. One the model does not take is refused: ${FEWER_EFFORTS}.`),
+    provider: z.enum(PROVIDER_IDS).optional().describe('Claude: claude-cli (sign-in), anthropic-api (key). ChatGPT: codex-cli (sign-in), openai-api (key). Gemini: gemini-api (key). Other models: compatible-api (base URL and key set in Dayjob only). Set up missing accounts under Settings → AI → Accounts & spending. Left out: the one in Settings → AI → Models (scoring.provider in dayjob_status). One that is not set up on this computer is refused.'),
+    model: z.string().max(100).regex(/^[\w.:[\]/-]+$/).optional().describe(`A model id of that provider. claude-cli and anthropic-api: ${ids(CLAUDE_MODELS)}. codex-cli: ${ids(CODEX_MODELS)}. openai-api: ${ids(OPENAI_MODELS)}. gemini-api: ${ids(GEMINI_MODELS)}. compatible-api only: own ID, including a slash. Left out: the model in Dayjob's settings, or with a provider other than the settings' one, that provider's default.`),
+    effort: z.enum(EFFORTS).optional().describe(`Reasoning effort. Minimal is for Gemini Helium only. Codex keeps low through max. Other models use their own default. Left out: the one in Dayjob's settings. One the model does not take is refused: ${FEWER_EFFORTS}.`),
   }, ({ id: postingId, force, provider, model, effort }) => mutate(`/api/postings/${encodeURIComponent(postingId)}/score`, 'POST', { force: force === true, provider, model, effort }), { openWorldHint: true });
 
   tool('dayjob_set_posting_status', 'Save a posting for later, dismiss it, or move it back to new.', {

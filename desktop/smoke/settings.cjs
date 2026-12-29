@@ -54,6 +54,24 @@ async function checkScreens(narrow) {
       || outer.scrollTop || outer.scrollHeight > outer.clientHeight + 1 || window.scrollY || overflow.length) {
       missed.push({ id, overflow, top: Math.round(heading.top - bounds.top), outer: outer.scrollHeight - outer.clientHeight });
     }
+    if (id === 'models' || id === 'scoring') {
+      const skills = id === 'scoring';
+      const pickers = all(skills ? '#scoring [data-skills-model=picker]' : '#models [role=combobox]');
+      if (pickers.length !== (skills ? 1 : 6)) missed.push(id + '-pickers');
+      for (const [index, control] of pickers.entries()) {
+        control.scrollIntoView({ block: 'nearest' });
+        control.click();
+        const list = () => document.getElementById(control.getAttribute('aria-controls'));
+        if (!await wait(() => list()?.querySelector('[role=option]'))) missed.push(id + '-picker-open-' + index);
+        else if (index !== 2) {
+          const labels = [...list().querySelectorAll('.picker-group')].map(node => node.textContent);
+          if (!/^Claude,ChatGPT,Gemini,(其他模型|Other models)$/.test(labels.join(','))) missed.push(id + '-picker-groups-' + index);
+          if ((skills || [1, 4, 5].includes(index)) && !['GPT-6.2 Sol', 'Gemini Helium'].every(name => list().textContent.includes(name))) missed.push('picker-models-' + index);
+        }
+        if (control.getAttribute('aria-expanded') === 'true') control.click();
+        await wait(() => !list());
+      }
+    }
     if (id === 'tracking' && !await wait(() => all('#screen-tracking .status-check-options input').length === 3)) missed.push('status');
     if (id === 'browser') {
       const submit = all('.browser-switches input')[1];

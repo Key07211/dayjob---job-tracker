@@ -194,11 +194,12 @@ export function guideSteps({ browser = true } = {}) {
       title: ['我就住在这里', 'This is where I live'],
       say: [
         { text: ['点“小对话”，窗口向右变宽一块，我在那里陪着你，页面不会被挤窄；点“全屏”，整页都用来聊。对话默认不保存，想留下的点“保留这段对话”。', 'Click “Side chat” and the window grows at the right to make room for me, so the page is not squeezed; click “Full page” to give the conversation the whole page. Conversations are not saved unless you click “Keep”.'] },
-        { text: ['现在还找不到 Claude Code，所以我暂时回答不了。装好并登录它，或者到“设置 → AI → 模型”改用 Claude API。', 'Claude Code was not found, so I cannot answer yet. Install it and sign in, or switch to the Claude API under Settings → AI → Models.'], state: 'no-cli' },
-        { text: ['还没有 Anthropic API key，所以我暂时回答不了。到“设置 → AI → 账号与花费 → API key”添加一把，或者到“设置 → AI → 模型”改用 Claude Code。', 'There is no Anthropic API key yet, so I cannot answer yet. Add one under Settings → AI → Accounts & spending → API key, or switch to Claude Code under Settings → AI → Models.'], state: 'no-key' },
+        { text: ['找不到 Claude Code。请安装并登录，再到“设置 → AI → 账号与花费”检查连接。', 'Claude Code was not found. Install it and sign in, then check the connection in Settings → AI → Accounts & spending.'], state: 'no-cli' },
+        { text: ['请安装 Codex 并用 ChatGPT 登录。', 'Install Codex and sign in with ChatGPT.'], state: 'no-codex' },
+        { text: ['请到“设置 → AI → 账号与花费”添加所选服务的 API key。', 'Add a key for the selected service under Settings → AI → Accounts & spending.'], state: 'no-key' },
       ],
       where: [
-        { what: ['用 Claude Code 还是 Claude API、哪个模型', 'Claude Code or the Claude API, and which model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
+        { what: ['选择助手引擎和模型', 'Choose an assistant engine and model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
         { what: ['我替你记着的东西', 'What I keep in mind for you'], at: ['设置 → 助手与投递 → 助手 → 助手的记忆', 'Settings → Assistant & applications → Assistant → What the assistant keeps in mind'], in: 'settings' },
         ...(browser ? [{ what: ['投递前先问你，还是全交给我', 'Ask before sending, or leave it all to me'], at: ['对话框旁的“手动确认 / 全权接管”', '“Ask me first / Full takeover” beside the chat box'], in: 'chat' }] : []),
       ],
@@ -221,9 +222,9 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['打分和助手可以各用一个模型。选好就保存，手填模型 ID 时按回车或点到框外。', 'Scoring and the assistant can use different models. Each choice saves straight away. For a typed model ID, press Enter or leave the box.'] },
       ],
       terms: [
-        { name: ['用哪个 AI', 'Provider'], means: ['本机 Claude Code 和 Codex 用订阅额度，Claude API 和 OpenAI API 按用量计费。', 'Claude Code and Codex use your subscription. The Claude and OpenAI APIs bill by usage.'] },
+        { name: ['用哪个 AI', 'Provider'], means: ['Claude Code 和 Codex 使用订阅额度。Claude、OpenAI 和 Gemini 的 API 按用量计费。其他模型使用你自己的服务。', 'Claude Code and Codex use your subscription. Claude, OpenAI and Gemini APIs bill by usage. Other models use your own service.'] },
         { name: ['推理强度', 'Reasoning effort'], means: ['只列出所选模型支持的档位。越高越细致，也越慢。', 'Only choices the model supports appear. Higher levels take a closer look and take longer.'] },
-        { name: ['助手引擎', 'Assistant engine'], means: ['选择 Claude Code 或 Claude API，再选聊天模型。换了还能接着聊。', 'Pick Claude Code or the Claude API, then your chat model. You can continue the same conversation after switching.'] },
+        { name: ['助手引擎', 'Assistant engine'], means: ['选择引擎和聊天模型，切换后能接着聊。', 'Choose an engine and a chat model. You can continue the same conversation after switching.'] },
         { name: ['跑腿模型', 'Helper model'], means: browser
           ? ['负责按计划填表，也用于 Claude 读取技能需求。关闭后由助手填表，读取技能仍用 Haiku。', 'Fills in forms and reads skills with Claude. When off, the assistant fills in forms and Haiku still reads skills.']
           : ['使用 Claude 读取技能需求时用这个模型。选“关”时仍用 Haiku。', 'Used to read skills with Claude. Selecting “Off” still uses Haiku for skills.'] },
@@ -248,7 +249,7 @@ export function settingsSteps({ browser = true } = {}) {
       id: 'keys', target: group('keys'),
       title: ['API key（密钥）', 'API key'],
       say: [
-        { text: ['API key 是向 Claude 或 OpenAI 按用量付费的凭证。只有想用 API 来打分或让助手回答时才需要；用这台电脑上已登录的 Claude Code，就不用填。', 'An API key is what lets Dayjob use Claude or OpenAI and pay by use. You need one only to run scoring or the assistant on the API. With the Claude Code signed in on this computer, none is needed.'] },
+        { text: ['API key 用于 Claude、OpenAI、Gemini 和其他模型。已登录的本机 Claude Code 和 Codex 使用订阅额度。', 'Keys connect Claude, OpenAI, Gemini and other models. Signed-in Claude Code and Codex use your subscription.'] },
       ],
       terms: [
         { name: ['使用中', 'In use'], means: ['存了好几把时，每种服务只用标着“使用中”的那一把；点“用这个”换一把。', 'With several keys saved, each service uses the one marked “In use”. Click “Use this” to switch.'] },

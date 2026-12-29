@@ -438,6 +438,9 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .model-row .form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .settings-screen .form-grid > *, .settings-screen .form-grid input { min-width: 0; }
 .model-row .picker-value { white-space: normal; overflow-wrap: anywhere; }
+.skills-reader { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.skills-reader label { display: grid; gap: 4px; max-width: 100%; min-width: 0; }
+.skills-reader .picker-value { white-space: normal; overflow-wrap: anywhere; }
 .model-id input { margin-top: 6px; width: 100%; }
 .resume-scoring { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
 .resume-scoring > span { overflow-wrap: anywhere; }

@@ -511,8 +511,8 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
         {failure?.code === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
         {engineState && !engineState.available ? (
           <p className="asst-engine-off"><TriangleAlert size={14} />
-            {engine === 'claude-cli' ? t('没有找到 Claude Code。', 'Claude Code was not found.') : t('还没有 Anthropic API key。', 'There is no Anthropic API key yet.')}
-            <button type="button" className="asst-link" onClick={() => openItem('settings', engine === 'claude-cli' ? 'ai-status' : 'api-keys')}>{t('去设置', 'Open Settings')}</button>
+            {engine.endsWith('-cli') ? t('请安装并登录所选命令行工具。', 'Install and sign in to the selected CLI.') : t('请先配置所选服务的 API key。', 'Set up the API key for this service.')}
+            <button type="button" className="asst-link" onClick={() => openItem('settings', engine.endsWith('-cli') ? 'ai-status' : 'api-keys')}>{t('去设置', 'Open Settings')}</button>
           </p>
         ) : null}
         {share >= METER_FROM && !busy ? (

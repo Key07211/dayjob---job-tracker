@@ -1,6 +1,7 @@
 import { createApiProvider } from './anthropic-api.mjs';
 import { createClaudeCliProvider } from './claude-cli.mjs';
 import { createCodexCliProvider } from './codex-cli.mjs';
+import { createChatProvider } from './chat-api.mjs';
 import { createOpenAiProvider } from './openai-api.mjs';
 import { effortFor, modelFor, scoringChoice } from './models.mjs';
 import { createSignInState, isSignedOut } from '../../claude-sign-in.mjs';
@@ -20,6 +21,8 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
     'anthropic-api': createApiProvider({ getSettings, now }),
     'codex-cli': createCodexCliProvider({ getSettings, now }),
     'openai-api': createOpenAiProvider({ getSettings, now }),
+    'gemini-api': createChatProvider({ id: 'gemini-api', getSettings, now }),
+    'compatible-api': createChatProvider({ id: 'compatible-api', getSettings, now }),
   };
   const closing = new AbortController();
   const running = new Map();
@@ -259,6 +262,8 @@ export function createScorer({ repo, providers, log = console.warn, signIn = cre
 
   return {
     status,
+    // The assistant can reuse the same structured request providers and sign-in checks.
+    modelProvider: id => available[id],
     async close() {
       closing.abort();
       stopAll(closing.signal.reason);

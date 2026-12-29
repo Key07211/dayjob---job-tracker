@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { validModelId } from '../jobs/scoring/models.mjs';
 import { PRICES_AS_OF, priceOf } from '../jobs/scoring/prices.mjs';
 import { estimateTokens } from './prompt.mjs';
 
@@ -78,7 +79,7 @@ export const runFolderName = ({ startedAt, company, runId }) => `${localDay(star
 const mainStep = step => !step.kind || step.kind === 'reply' || step.kind === 'compact';
 // The prices a step paid: a model with long-prompt prices pays those when the step's whole prompt is over the line.
 function pricesAt(step) {
-  const price = priceOf(step.model);
+  const price = priceOf(step.model, step.at, step.provider);
   if (!price) return null;
   const prompt = (step.inputTokens || 0) + (step.cacheReadTokens || 0) + (step.cacheWriteTokens || 0);
   return price.long && prompt > price.long.over ? price.long : price;
@@ -165,11 +166,12 @@ export function toolRows(steps, calls) {
 // inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, cost }], calls: [{ name, stepNo, tokens, basis }], english }.
 // Returns the three files' rows and the summary the chat shows.
 export function buildBill(input) {
-  const steps = [...(input.steps || [])].sort((a, b) => a.n - b.n);
+  const steps = (input.steps || []).map(step => ({ provider: input.engine, ...step })).sort((a, b) => a.n - b.n);
   const sum = key => steps.reduce((total, step) => total + (Number(step[key]) || 0), 0);
   const priced = steps.filter(step => typeof step.cost === 'number');
   const cost = priced.length ? priced.reduce((total, step) => total + step.cost, 0) : null;
-  const models = [...new Set(steps.map(step => nameOf(step.model)).filter(Boolean))];
+  const modelName = step => validModelId(step.provider, step.model) ? step.model : '';
+  const models = [...new Set(steps.map(modelName).filter(Boolean))];
   const tools = toolRows(steps, input.calls || []);
   const top = tools.filter(row => typeof row.cost === 'number' && row.cost > 0).slice(0, 3);
   const outcome = OUTCOME_WORDS[input.outcome] ? OUTCOME_WORDS[input.outcome][input.english ? 1 : 0] : '';
@@ -187,7 +189,7 @@ export function buildBill(input) {
   let running = null;
   const stepRows = steps.map(step => {
     if (typeof step.cost === 'number') running = (running || 0) + step.cost;
-    return { step: step.n, at: timeOf(step.at), model: nameOf(step.model), tools: (step.tools || []).map(nameOf).filter(Boolean).join(';'),
+    return { step: step.n, at: timeOf(step.at), model: modelName(step), tools: (step.tools || []).map(nameOf).filter(Boolean).join(';'),
       input_tokens: Number(step.inputTokens) || 0, cache_read_tokens: Number(step.cacheReadTokens) || 0, cache_write_tokens: Number(step.cacheWriteTokens) || 0,
       output_tokens: Number(step.outputTokens) || 0, cost_usd: usd(step.cost), cumulative_usd: usd(running) };
   });
@@ -367,7 +369,7 @@ export function createBills({ dir = null, english = () => false, now = () => new
         group = { conversationId: row.conversation_id, replyAt: row.reply_at, postingId: null, provider: row.provider, steps: [] };
       }
       if (row.posting_id) group.postingId = row.posting_id;
-      group.steps.push({ n: row.step, at: row.at, ...(row.kind && row.kind !== 'reply' ? { kind: row.kind } : {}), model: row.model, tools: row.tools ? row.tools.split(',') : [],
+      group.steps.push({ n: row.step, at: row.at, provider: row.provider, ...(row.kind && row.kind !== 'reply' ? { kind: row.kind } : {}), model: row.model, tools: row.tools ? row.tools.split(',') : [],
         inputTokens: row.input_tokens || 0, outputTokens: row.output_tokens || 0, cacheReadTokens: row.cache_read_tokens || 0, cacheWriteTokens: row.cache_write_tokens || 0,
         cost: typeof row.cost_usd === 'number' ? row.cost_usd : null });
     }

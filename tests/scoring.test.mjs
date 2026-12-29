@@ -295,7 +295,7 @@ test('OpenAI API provider uses strict structured output on the Responses API', a
   assert.deepEqual([result.score, result.provider, result.model], [78, 'openai-api', 'gpt-6.1-sol-2026-09-29']);
   assert.equal(sent.url, 'https://api.openai.com/v1/responses');
   assert.equal(sent.options.headers.authorization, 'Bearer sk-test');
-  assert.deepEqual([sent.body.model, sent.body.reasoning, sent.body.store], ['gpt-6.1-sol', { effort: 'high' }, false]);
+  assert.deepEqual([sent.body.model, sent.body.reasoning, sent.body.store], ['gpt-6.2-sol', { effort: 'high' }, false]);
   assert.match(sent.body.instructions, /career advisor/);
   assert.equal(sent.body.text.format.strict, true);
   assert.equal(openAiRequest({ ai: { model: 'gpt-5-mini', effort: 'max' }, system: 's', prompt: 'p', schema: SCORE_SCHEMA }).reasoning, undefined);
