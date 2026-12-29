@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS = {
   sources: DEFAULT_SOURCES,
   // effort '' is the model's own default.
   // scoreWeights, blockerCap, scoreAdjust: the score formula (scoring/formula.mjs).
-  ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', scoreMode: 'auto', language: 'zh', maxPerRun: 40, parallel: 4, effort: '',
+  ai: { provider: 'claude-cli', claudeCommand: '', codexCommand: '', model: '', apiKey: '', openaiApiKey: '', scoreMode: 'auto', language: 'zh', maxPerRun: 40, parallel: 4, lowScore: 60, effort: '',
     scoreWeights: { ...DEFAULT_WEIGHTS }, blockerCap: DEFAULT_BLOCKER_CAP, scoreAdjust: DEFAULT_ADJUST_MAX },
   tracking: { followUpDays: 7, ghostDays: 21, checkClosed: true },
   notifications: { desktop: true, minScore: 75 },

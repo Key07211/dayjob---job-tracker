@@ -11,6 +11,7 @@ import { DEFAULT_SETTINGS } from '../server/jobs/repository.mjs';
 import { settingsPatch } from '../server/validation.mjs';
 import { memoryRepo } from './helpers.mjs';
 import { changes, modelPatch, scorePatch, searchForm, searchPatch, useSettingsDraft } from '../src/dayjob/settings-draft.js';
+import { matchOptions } from '../src/dayjob/low-score.js';
 import { guideScreen, screenFor } from '../src/dayjob/settings-screens.js';
 import { settingsSteps } from '../src/dayjob/guide/steps.js';
 
@@ -98,6 +99,7 @@ test('all model choices, scoring rules and paths have one home each, with a sing
   only('#scoring', '[name=maxPerRun]');
   only('#scoring', '.score-limit [type=checkbox]');
   only('#scoring', '[name=parallel]');
+  only('#scoring', '[name=lowScore]');
   only('#scoring', '[name=scoreMode]', 3);
   only('#scoring', '.scoring-settings [role=combobox]');
   only('#scoring', '.score-formula');
@@ -281,4 +283,33 @@ test('the shared skills controls write only changed preferences and leave the di
   assert.deepEqual(patch, { skills: { line: 10, source: 'model' } });
   const before = repo.updateSettings({ skills: { hidden: ['example'] } }).skills;
   assert.deepEqual(repo.updateSettings(settingsPatch(patch)).skills, { ...before, ...patch.skills });
+});
+
+test('Scoring saves the low-score line alone as a whole number', () => {
+  const page = render(SettingsView, { lowScore: 68 }, 'scoring');
+  const input = page.querySelector('#scoring [name=lowScore]');
+  assert.deepEqual(['type', 'min', 'max', 'step', 'value'].map(key => input.getAttribute(key)), ['number', '1', '100', '1', '68']);
+  assert.ok(input.hasAttribute('required'));
+  assert.match(input.closest('label').text, /Low-score line/);
+  const ai = DEFAULT_SETTINGS.ai;
+  const patch = scorePatch(ai, { ...ai, lowScore: '68' }, formulaFrom(ai));
+  assert.deepEqual(settingsPatch(patch), { ai: { lowScore: 68 } });
+  assert.deepEqual(scorePatch(ai, { ...ai, lowScore: '60' }, formulaFrom(ai)), {});
+});
+
+test('Today offers one named low-score filter even if the line coincides with a preset', () => {
+  for (const language of [0, 1]) {
+    const t = (...pair) => pair[language];
+    const named = t('≥ 低分线', '≥ low-score line');
+    const presets = ['', '65', '75', '85'];
+    assert.deepEqual(matchOptions(null, t).map(option => option.value), presets);
+    for (const score of [1, 60, 65, 72, 75, 85, 100]) {
+      const options = matchOptions(score, t);
+      assert.deepEqual(options.map(option => option.value), [...new Set([...presets, String(score)])].sort((a, b) => a - b));
+      const matches = options.filter(option => option.label.startsWith(named));
+      assert.equal(matches.length, 1);
+      assert.equal(matches[0].value, String(score));
+      assert.ok(matches[0].label.includes(String(score)));
+    }
+  }
 });

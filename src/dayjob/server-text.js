@@ -170,6 +170,7 @@ const EXACT = {
   // 定时: the schedules.
   'The schedule options must be an object.': '定时的选项格式不对。',
   'The scope must be a list of: applied, saved, new_today, open.': '请至少选一个检查范围。',
+  'Low-score line must be a whole number from 1 to 100.': '低分线必须是 1 到 100 之间的整数。',
   'The limit must be a whole number from 10 to 200.': '每次检查的数量要在 10 到 200 之间。',
   'kind must be one of search, posting_check, assistant_task, digest, apply_batch.': '定时只能抓取岗位、检查岗位还在不在、让助手做一件事、发每日摘要，或者定时投递。',
   'Say in the task what the assistant is to do.': '请写下要助手做的事。',

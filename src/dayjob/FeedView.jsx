@@ -5,6 +5,7 @@ import { Bookmark, BookmarkMinus, CircleCheck, EyeOff, Globe, Inbox, RefreshCw, 
 import { api, query } from '../api.js';
 import { label, recentTime, relativeDay, salaryText } from './format.js';
 import { feedNote } from './run-outcome.js';
+import { lowScoreBatch, matchOptions } from './low-score.js';
 import { scoreBatchFor } from './score-batch.js';
 import { useI18n } from '../i18n.jsx';
 import { ScoreBadge } from './ScoreBadge.jsx';
@@ -24,9 +25,6 @@ import { assistant, useAssistant } from './assistant/store.js';
 
 const SORTS = [{ id: 'posted', label: ['最新发布', 'Newest posted'] }, { id: 'score', label: ['匹配度', 'Best match'] }, { id: 'seen', label: ['最新抓取', 'Newest found'] }, { id: 'company', label: ['公司', 'Company'] }];
 const SINCE = [{ id: '', label: ['全部时间', 'Any time'] }, { id: '1', label: ['今天抓取', 'Found today'] }, { id: '3', label: ['近 3 天', 'Last 3 days'] }, { id: '7', label: ['近 7 天', 'Last 7 days'] }];
-// "Remove low matches" moves new jobs scoring under this to Not interested.
-const LOW_SCORE = 60;
-const SCORES = [{ id: '', label: ['任意匹配度', 'Any match'] }, { id: '65', label: ['≥ 65', '≥ 65'] }, { id: '75', label: ['≥ 75', '≥ 75'] }, { id: '85', label: ['≥ 85', '≥ 85'] }];
 
 // The newest search's note on Today is put away per run: the id of the run whose note was last closed.
 const RUN_NOTE = 'dayjob-run-note';
@@ -64,7 +62,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   // What can be undone: jobs just moved to Not interested, with the bar that offers it rising at the bottom.
   const [movingJobs, setMovingJobs] = useState(false);
   const [undo, setUndo] = useState(null);
-  const [noneLow, setNoneLow] = useState(false);
+  const [noneLow, setNoneLow] = useState(null);
   // Rows on their way out (low scores, folded from the bottom up) or back (undone, from the top down), by id: their place in the wave.
   const [folding, setFolding] = useState({});
   const [returning, setReturning] = useState({});
@@ -82,6 +80,9 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   const [leaving, setLeaving] = useState({});
   const uid = useRef(0);
   const text = useDebounced(filters.q, 250);
+  const lowScore = mode === 'active' ? boot.settings.ai.lowScore : null;
+  // A selected low-score filter follows edits made in another window.
+  const minScore = filters.minScore === 'low' ? String(lowScore) : filters.minScore;
   const scoreMode = boot.settings.ai.scoreMode || 'auto';
   const hasResume = boot.resumes.length > 0;
   // Outside "score everything", the user ticks the jobs worth a Claude call.
@@ -94,7 +95,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
     let cancelled = false;
     setLoading(true);
     const controller = new AbortController();
-    api(`/api/postings${query({ status: mode, q: text, site: filters.site, minScore: filters.minScore, sort: filters.sort,
+    api(`/api/postings${query({ status: mode, q: text, site: filters.site, minScore, sort: filters.sort,
       sinceDays: filters.sinceDays, searchId: filters.searchId, includeClosed: filters.includeClosed ? undefined : '0', limit: 200 })}`, { signal: controller.signal })
       .then(value => {
         if (cancelled) return;
@@ -105,7 +106,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
       .catch(failure => { if (!cancelled) setError(failure.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; controller.abort(); };
-  }, [mode, text, filters.site, filters.minScore, filters.sort, filters.sinceDays, filters.searchId, filters.includeClosed, dataVersion, reloadKey]);
+  }, [mode, text, filters.site, minScore, filters.sort, filters.sinceDays, filters.searchId, filters.includeClosed, dataVersion, reloadKey]);
 
   useLayoutEffect(() => { flip.play(); }, [result, flip]);
   useEffect(() => {
@@ -117,7 +118,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   useEffect(() => { setScoringMessage(''); }, [dataVersion]);
   const sites = useMemo(() => [...new Set(result.items.map(item => item.site))], [result.items]);
   const batch = scoreBatchFor(result.items, picked, boot.settings.ai.maxPerRun, t);
-  const low = mode === 'active' ? result.items.filter(item => item.status === 'new' && item.score && item.score.score < LOW_SCORE).length : 0;
+  const low = useMemo(() => lowScore == null ? null : lowScoreBatch(result.items, lowScore), [result.items, lowScore]);
   useEffect(() => {
     setPicked(current => {
       const still = new Set(result.items.filter(item => current.has(item.id) && !item.score).map(item => item.id));
@@ -189,22 +190,20 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
   }
   // The low rows fold away one by one from the bottom up, an eighth note apart, then the undo bar rises.
   async function removeLow() {
-    if (movingJobs) return;
+    if (movingJobs || !low?.ids.length) return;
     setMovingJobs(true);
     setScoringMessage('');
-    setNoneLow(false);
+    setNoneLow(null);
     cue('removeLow');
-    const lows = result.items.filter(item => item.status === 'new' && item.score && item.score.score < LOW_SCORE).map(item => item.id);
-    if (lows.length && !reducedMotion()) {
+    const lows = low.ids;
+    if (!reducedMotion()) {
       setFolding(Object.fromEntries([...lows].reverse().map((id, index) => [id, Math.min(index, 12)])));
       await new Promise(resolve => setTimeout(resolve, Math.min(lows.length, 12) * E8 + Q * 1.25));
     }
     try {
-      const { batchId, count, visibleDismissed } = await api('/api/postings/dismiss-low', {
-        method: 'POST', body: { below: LOW_SCORE, receipt: true, visibleIds: result.items.map(item => item.id) },
-      });
-      if (count) setUndo({ batchId, ids: visibleDismissed, text: [`已把全部岗位中低于 ${LOW_SCORE} 分的 ${count} 个新岗位移到“不感兴趣”。`, `Moved ${count} new jobs under ${LOW_SCORE} across all pages to Not interested.`] });
-      else setNoneLow(true);
+      const { batchId, count, visibleDismissed } = await api('/api/postings/dismiss-low', { method: 'POST', body: low.body });
+      if (count) setUndo({ batchId, ids: visibleDismissed, text: [`已把全部岗位中低于 ${lowScore} 分的 ${count} 个新岗位移到“不感兴趣”。`, `Moved ${count} new ${count === 1 ? 'job' : 'jobs'} scoring under ${lowScore} across all pages to Not interested.`] });
+      else setNoneLow(lowScore);
       setReloadKey(key => key + 1);
       void refreshStatus();
     } catch (failure) { setScoringMessage(failure.message); } finally { setFolding({}); setMovingJobs(false); }
@@ -287,15 +286,15 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
         <div className="header-actions">
           {batch.ids.length && picked.size ? <button className="button primary" data-fx="sparkle" onClick={scoreJobs} title={batch.title}><Sparkles size={15} />{t('给选中的 ', 'Score ')}<Roll value={batch.ids.length} />{t(' 个岗位打分', batch.ids.length === 1 ? ' picked job' : ' picked jobs')}</button>
             : batch.ids.length && hasResume && scoreAllShown ? <button className="button" data-fx="sparkle" onClick={scoreJobs} title={batch.title}><Sparkles size={15} />{batch.label}</button> : null}
-          {low ? <button className="button" disabled={movingJobs} onClick={removeLow} title={t(`把所有低于 ${LOW_SCORE} 分的新岗位移到“不感兴趣”，已收藏的不动`, `Move every new job scoring under ${LOW_SCORE} to Not interested; saved jobs stay`)}>
-            <EyeOff size={15} />{t(`剔除低于 ${LOW_SCORE} 分的岗位`, `Remove jobs under ${LOW_SCORE}`)}</button> : null}
+          {low?.ids.length ? <button className="button" disabled={movingJobs} onClick={removeLow} title={t(`把所有低于 ${lowScore} 分的新岗位移到“不感兴趣”，已收藏的不动`, `Move every new job scoring under ${lowScore} to Not interested. Saved jobs stay.`)}>
+            <EyeOff size={15} />{t(`剔除低于 ${lowScore} 分的岗位`, `Remove jobs under ${lowScore}`)}</button> : null}
           <button className="icon-button" data-fx="refresh" title={t('刷新', 'Refresh')} onClick={() => { setWave(value => value + 1); setReloadKey(key => key + 1); }}><RefreshCw size={16} /></button>
         </div>
       </header>
       {scoringMessage ? <p className="notice">{scoringMessage}</p> : null}
       {runNote ? <p className="notice run-note">{runNote}<button className="link" onClick={() => setView('searches')}>{t('看抓取记录', 'See the run')}</button>
         <button className="link" onClick={closeRunNote}>{t('知道了', 'OK')}</button></p> : null}
-      {noneLow ? <p className="notice">{t(`没有低于 ${LOW_SCORE} 分的新岗位。`, `No new jobs score under ${LOW_SCORE}.`)}<button className="link" onClick={() => setNoneLow(false)}>{t('知道了', 'OK')}</button></p> : null}
+      {noneLow && noneLow === lowScore ? <p className="notice">{t(`没有低于 ${lowScore} 分的新岗位。`, `No new jobs score under ${lowScore}.`)}<button className="link" onClick={() => setNoneLow(null)}>{t('知道了', 'OK')}</button></p> : null}
       {/* The page is a container (for its own layout), so the bar is placed on the window itself to sit at its bottom. */}
       {undo ? createPortal(
         <div className="undo-bar" role="status">
@@ -314,8 +313,8 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
         <Select value={filters.sort} onChange={event => set('sort', event.target.value)} aria-label={t('排序', 'Sort')}>
           {SORTS.map(option => <option key={option.id} value={option.id}>{t(...option.label)}</option>)}
         </Select>
-        <Select value={filters.minScore} onChange={event => set('minScore', event.target.value)} aria-label={t('匹配度', 'Match')}>
-          {SCORES.map(option => <option key={option.id} value={option.id}>{t(...option.label)}</option>)}
+        <Select value={minScore} onChange={event => set('minScore', event.target.value === String(lowScore) ? 'low' : event.target.value)} aria-label={t('匹配度', 'Match')}>
+          {matchOptions(lowScore, t).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </Select>
         <Select value={filters.sinceDays} onChange={event => set('sinceDays', event.target.value)} aria-label={t('时间', 'Time')}>
           {SINCE.map(option => <option key={option.id} value={option.id}>{t(...option.label)}</option>)}

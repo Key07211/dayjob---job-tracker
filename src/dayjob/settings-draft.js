@@ -71,6 +71,7 @@ export function modelPatch(ai, key, value) {
 export function scorePatch(stored, form, formula) {
   const { language, scoreMode, parallel, maxPerRun, readSkills } = form;
   const ai = changes(stored, { language, scoreMode, parallel: Number(parallel), maxPerRun: Number(maxPerRun), ...formula });
+  if (form.lowScore !== undefined && Number(form.lowScore) !== stored.lowScore) ai.lowScore = Number(form.lowScore);
   // The API validates the six weights together, so send the entire current
   // set only when a weight was edited. The cap and adjustment are independent.
   if (ai.scoreWeights) ai.scoreWeights = formula.scoreWeights;

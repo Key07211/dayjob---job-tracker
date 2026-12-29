@@ -13,6 +13,7 @@ import { createDayjobServer, localBaseUrl } from '../integrations/mcp-server.mjs
 import { extractResumeText } from '../server/jobs/resume.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { SCORE_SCHEMA } from '../server/jobs/scoring/prompt.mjs';
+import { lowScoreBatch } from '../src/dayjob/low-score.js';
 import { fakeHttp, fixture } from './helpers.mjs';
 
 const RESUME = `Jane Doe — Data Scientist\n${'Python, SQL, PyTorch, experimentation, forecasting. '.repeat(12)}`;
@@ -519,6 +520,63 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
     await client.close();
     await app.close();
   }
+});
+
+test('an old settings row reads the low-score default without a migration and the server enforces the range', async t => {
+  const { app, call } = await start();
+  t.after(() => app.close());
+  app.db.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES('app', ?)").run(JSON.stringify({ ai: { parallel: 3 } }));
+  const read = async () => (await call('/api/bootstrap')).body.settings;
+  const save = lowScore => call('/api/settings', { method: 'PATCH', body: { ai: { lowScore } } });
+  const old = await read();
+  assert.equal(old.ai.lowScore, 60);
+  assert.equal(old.ai.parallel, 3);
+  assert.equal(app.db.prepare("SELECT json_type(value, '$.ai.lowScore') AS type FROM settings WHERE key='app'").get().type, null);
+  for (const line of [1, 100]) {
+    assert.equal((await save(line)).status, 200);
+    assert.equal((await read()).ai.lowScore, line);
+  }
+  for (const invalid of [0, 101, 60.5, '60', null]) assert.equal((await save(invalid)).status, 400);
+  const after = await read();
+  assert.equal(after.ai.lowScore, 100);
+  assert.equal(after.notifications.minScore, 75);
+  assert.equal(after.ai.parallel, 3);
+});
+
+test('Today counts new matches below the saved line, dismisses across pages and undoes that batch', async t => {
+  const { app, call } = await start();
+  t.after(() => app.close());
+  const { repo } = app;
+  const resume = repo.addResume({ name: 'Example.txt', mime: 'text/plain', size: 3, text: 'SQL' });
+  function add(key, score) {
+    const { id } = repo.upsertPosting(posting({ site: 'manual', externalId: key, title: 'Example ' + key, company: 'Example', jobUrl: 'https://example.invalid/' + key }));
+    if (score != null) repo.saveScore(id, resume.id, { score, verdict: 'weak', summary: 'Example', strengths: [], gaps: [], missingKeywords: [], provider: 'manual' });
+    return id;
+  }
+  const below = add('below', 71), otherPage = add('other', 61), equal = add('equal', 72), above = add('above', 73);
+  const saved = add('saved', 30), unscored = add('unscored');
+  repo.setPostingStatus(saved, 'saved');
+  const items = (await call('/api/postings')).body.items.filter(item => item.id !== otherPage);
+  assert.equal(lowScoreBatch(items, repo.getSettings().ai.lowScore).ids.length, 0);
+
+  assert.equal((await call('/api/settings', { method: 'PATCH', body: { ai: { lowScore: 72 } } })).status, 200);
+  const line = (await call('/api/bootstrap')).body.settings.ai.lowScore;
+  const button = lowScoreBatch(items, line);
+  assert.deepEqual(button.ids, [below]);
+  assert.equal(button.body.below, line);
+  const matches = (await call('/api/postings?minScore=' + line)).body.items;
+  assert.deepEqual(matches.map(item => item.id).sort(), [equal, above].sort());
+  const moved = await call('/api/postings/dismiss-low', { method: 'POST', body: button.body });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.count, 2);
+  assert.deepEqual(moved.body.visibleDismissed, [below]);
+  const statuses = () => [below, otherPage, equal, above, saved, unscored].map(id => repo.getPosting(id).status);
+  assert.deepEqual(statuses(), ['dismissed', 'dismissed', 'new', 'new', 'saved', 'new']);
+
+  const undo = await call('/api/postings/restore', { method: 'POST', body: { batchId: moved.body.batchId, visibleIds: button.ids } });
+  assert.equal(undo.body.restoredCount, 2);
+  assert.deepEqual(undo.body.visibleRestored, [below]);
+  assert.deepEqual(statuses(), ['new', 'new', 'new', 'new', 'saved', 'new']);
 });
 
 test('removing low matches moves only new jobs under the line, and can be undone; scoring pauses and resumes', async () => {

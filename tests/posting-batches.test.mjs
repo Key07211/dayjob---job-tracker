@@ -30,6 +30,7 @@ test('undo preserves round trips, replacement rows and previous duplicate states
   db.exec("UPDATE postings SET duplicate_of='job-2',status='saved' WHERE id='job-3'");
   const receipt = repo.dismissBatch(60, []);
   assert.equal(receipt.count, 4);
+  assert.equal(repo.getPosting('job-3').status, 'saved', 'a saved duplicate stays saved during dismissal');
   repo.setPostingStatus('job-0', 'saved');
   repo.setPostingStatus('job-0', 'dismissed');
   db.exec("CREATE TEMP TABLE copy AS SELECT * FROM postings WHERE id='job-1'; DELETE FROM postings WHERE id='job-1'; INSERT INTO postings SELECT * FROM copy");
@@ -56,4 +57,14 @@ test('purge promotes a surviving sibling and rolls back on failed deletion', t =
   assert.equal(repo.purgeOldPostings(90), 2);
   assert.equal(repo.getPosting(child).duplicateOf, null);
   assert.equal(repo.listPostings().total, 1);
+});
+
+test('the id-based low-score action and restore also leave saved copies alone', t => {
+  const { db, repo } = seed(t, 2);
+  db.exec("UPDATE postings SET duplicate_of='job-0',status='saved' WHERE id='job-1'");
+  const dismissed = repo.dismissBelowScore(31);
+  assert.deepEqual(dismissed, ['job-0']);
+  assert.equal(repo.getPosting('job-1').status, 'saved');
+  assert.deepEqual(repo.restoreDismissed(dismissed), ['job-0']);
+  assert.equal(repo.getPosting('job-1').status, 'saved');
 });

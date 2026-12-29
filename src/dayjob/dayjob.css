@@ -525,7 +525,10 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .usage-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: 13.5px; line-height: 1.5; }
 .usage-list dt { color: var(--muted); }
 .usage-list dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.scoring-settings { grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); }
+.scoring-settings { grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); }
+@container view (max-width: 800px) {
+  .scoring-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .score-limit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
 .score-limit input:disabled { background: var(--soft); }
 .score-limit .check { flex-direction: row; align-items: center; min-height: 36px; cursor: pointer; }
@@ -534,8 +537,8 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
   .model-row .choice-title { display: flex; align-items: center; gap: 12px; }
 }
 @container view (max-width: 650px) {
-  .model-row .form-grid, .scoring-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .model-row .form-grid:has(.model-id) > :first-child, .score-limit { grid-column: 1 / -1; }
+  .model-row .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-row .form-grid:has(.model-id) > :first-child { grid-column: 1 / -1; }
   .settings-screen .choice-row.three { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .settings-screen .choice-row label { padding: 9px 12px; }
 }

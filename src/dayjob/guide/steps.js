@@ -70,7 +70,7 @@ export function guideSteps({ browser = true } = {}) {
       where: [
         { what: ['几点抓取、每个来源抓多少', 'When it runs and how many per source'], at: ['设置 → 抓取与提醒 → 每日抓取', 'Settings → Search & alerts → Daily search'], in: 'settings' },
         { what: ['用哪个 AI 和模型', 'Which AI and model'], at: ['设置 → AI → 模型', 'Settings → AI → Models'], in: 'settings' },
-        { what: ['打分上限、时机和用量', 'Scoring limits, timing and usage'], at: ['设置 → AI → 打分', 'Settings → AI → Scoring'], in: 'settings' },
+        { what: ['低分线、打分上限、时机和用量', 'Low-score line, scoring limits, timing and usage'], at: ['设置 → AI → 打分', 'Settings → AI → Scoring'], in: 'settings' },
       ],
     },
     {
@@ -234,6 +234,7 @@ export function settingsSteps({ browser = true } = {}) {
       title: ['打分', 'Scoring'],
       say: [
         { text: ['选好打分的数量、时机和分析语言，改完点“保存”。下面能查看用量，也可以给未打分的岗位打分。', 'Choose how many jobs to score, when and in which language, then click “Save”. Below you can check usage and score unscored jobs.'] },
+        { text: ['低分线用来筛选今日岗位。点剔除按钮会移走低于这条线的新岗位，已收藏的岗位不动。', 'Use the low-score line to filter Today. The Remove button moves new jobs below the line to Not interested. Saved jobs stay.'] },
       ],
       terms: [
         { name: ['每次最多打分', 'Scores per run'], means: ['每次抓取或批量打分最多打几个。勾选“不限”就打完全部，手动勾选的岗位始终全部打分。', 'Limits a search or batch. “No limit” scores them all. Every job picked by hand is always scored.'] },

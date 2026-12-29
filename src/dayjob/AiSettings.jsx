@@ -326,7 +326,7 @@ export function ScoringSettings({ boot, reload, scoring, openItem, active }) {
   const { t } = useI18n();
   const { ai, skills } = boot.settings;
   const { info } = useAssistant();
-  const stored = { language: ai.language, scoreMode: ai.scoreMode, maxPerRun: ai.maxPerRun, parallel: ai.parallel,
+  const stored = { language: ai.language, scoreMode: ai.scoreMode, maxPerRun: ai.maxPerRun, parallel: ai.parallel, lowScore: ai.lowScore,
     ...formulaForm(ai), readSkills: skills?.model === true, line: skills.line, source: skills.source };
   const { form, set, edit, saved: clearSaved } = useSettingsDraft(stored);
   const previousLimit = useRef(40);
@@ -379,6 +379,10 @@ export function ScoringSettings({ boot, reload, scoring, openItem, active }) {
         <label>{t('同时打几个', 'At the same time')}
           <input name="parallel" type="number" min={1} max={8} required value={form.parallel} onChange={event => set('parallel', event.target.value)} />
           <Tip>{t('可设为 1 到 8 个。每个岗位调用一次 AI，消耗你的订阅额度或 API 余额。', 'Choose 1–8 jobs at a time. Each job uses one AI call against your plan allowance or API credit.')}</Tip>
+        </label>
+        <label>{t('低分线', 'Low-score line')}
+          <input name="lowScore" type="number" min={1} max={100} step={1} required value={form.lowScore} onChange={event => set('lowScore', event.target.value)} />
+          <Tip>{t('在“今日岗位”点“剔除”会把低于此分数的新岗位移到“不感兴趣”。已收藏的岗位不会移动。', 'The Remove button on Today moves new jobs below this score to Not interested. Saved jobs are never moved.')}</Tip>
         </label>
         <label>{t('分析语言', 'Analysis language')}
           <Select name="language" aria-label={t('分析语言', 'Analysis language')} value={form.language} onChange={event => set('language', event.target.value)}>
