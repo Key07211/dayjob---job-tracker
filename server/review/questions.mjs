@@ -96,14 +96,15 @@ export function questions(data, profile) {
     refs = new Set();
   function fact(key, value, scope = '') {
     if (!value) return;
-    if (!evidence.has(key))
-      evidence.set(key, {
+    const identity = scope + ':' + key;
+    if (!evidence.has(identity))
+      evidence.set(identity, {
         id: id(),
         key,
         ...(scope ? { scope } : {}),
         ...(privateKey.has(key) ? { available: true } : { value }),
       });
-    return evidence.get(key);
+    return evidence.get(identity);
   }
   for (const f of data.fields) {
     if (!f.ref || refs.has(f.ref) || f.overflow || f.kind === 'secret') refuse('REVIEW_PRIVATE');

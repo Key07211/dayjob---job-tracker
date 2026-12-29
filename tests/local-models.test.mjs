@@ -184,3 +184,27 @@ test('insufficient memory falls back without downloading or sending history anyw
   assert.equal(local.status().error, 'MODEL_PRESSURE');
   assert.equal((await local.suggest('data analyst')).tier, 'low');
 });
+
+test('shutdown cancels an exclusive uninstall before disposing of its database', async t => {
+  const { db } = openDatabase(':memory:');
+  const repo = createRepository(db);
+  repo.setMeta('localModelConfig', { selected: 'persistent', large: true, shared: false });
+  const gate = Promise.withResolvers();
+  let given;
+  const runtime = {
+    remove: signal => {
+      given = signal;
+      return gate.promise;
+    },
+    close: async () => {},
+    ready: () => false,
+  };
+  const local = createLocalModels({ db, repo, files: { present: () => false }, runtime });
+  t.after(() => db.close());
+  const removing = local.command({ operation: 'remove', tier: 'persistent' }).catch(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  const closing = local.close();
+  assert.equal(given?.aborted, true);
+  gate.resolve();
+  await Promise.all([closing, removing]);
+});

@@ -82,7 +82,13 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   function view() {
     const nonce = randomUUID();
     const snapshot = facts.view();
-    nonces.set(nonce, { revision: snapshot.revision, expires: Date.now() + 5 * 60_000 });
+    const issues = ledger.status();
+    nonces.set(nonce, {
+      revision: snapshot.revision,
+      expires: Date.now() + 5 * 60_000,
+      intents: new Set(issues.pending.map(x => x.id)),
+      rules: new Set(issues.blocked.map(x => x.rule)),
+    });
     if (nonces.size > 64) nonces.delete(nonces.keys().next().value);
     const { ai } = repo.getSettings();
     return {
@@ -91,7 +97,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       local: local.status(),
       review: settings(),
       keys: { anthropic: !!ai.apiKey, openai: !!ai.openaiApiKey },
-      issues: ledger.status(),
+      issues,
       last,
       usage: reviewer.spend(),
     };
@@ -126,9 +132,11 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       repo.setMeta('applicationReview', next.data);
       facts.changed('policy');
     } else if (input.type === 'clear') {
+      if (!challenge.rules.has(input.rule)) fail('RULE_QUARANTINED');
       ledger.clear(input.rule);
       facts.changed('rule');
     } else if (input.type === 'reconcile') {
+      if (!challenge.intents.has(input.intent)) fail('SEND_UNKNOWN');
       ledger.reconcile(input.intent, input.decision);
       facts.changed('reconcile');
     } else throw new HttpError(400, 'Unsupported application setting.');
@@ -149,6 +157,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     if (posting) {
       if (repo.applicationForPosting(posting.id)) fail('ALREADY_SENT');
       data.postingUrl = posting.jobUrl;
+      data.applyUrl = posting.applyUrl;
       const region = String(posting.country || '')
         .trim()
         .toLowerCase();

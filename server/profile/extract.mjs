@@ -21,7 +21,12 @@ export const eligibilitySchema = z
   .strict()
   .refine(x => !x.validFrom || !x.validThrough || x.validThrough >= x.validFrom);
 export const blankFacts = () => ({ country: '', authorized: '', now: '', future: '', indefinite: '' });
+export const qualification = text =>
+  /sponsor|visa|permit|work auth|authori[sz]ation|eligible|authori[sz]ed to work|right to work|legally work|no longer.*work|cannot work|can['’]t work|担保|工签|签证|许可|合法工作|不能.{0,16}工作|无权.{0,14}工作|不能.{0,16}就业|工作资格|到期|过期/i.test(
+    text
+  );
 export const topic = text =>
+  qualification(text) ||
   /sponsor|visa|work permit|work auth|eligib|authorized to work|right to work|salary|compensation|signed|citizen|担保|工签|签证|工作许可|合法工作|薪资|薪酬|国籍/i.test(
     text
   );

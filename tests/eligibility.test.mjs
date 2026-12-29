@@ -111,3 +111,17 @@ test('unqualified legacy fields and ambiguous countries cannot authorize automat
     assert.equal(plan(text), undefined, text);
   }
 });
+
+test('an explicit country selects its own scope regardless of edit order. No personal pronoun grants US authority', () => {
+  const scopes = [base, { ...base, country: 'CA', authorized: 'no' }];
+  const profile = { eligibility: base, scopes };
+  const answer = (label, p = profile) =>
+    fill.planFill([{ label, required: true, kind: 'select', type: 'select', options: ['Yes', 'No'], frame: 0, index: 0 }], p)
+      .fills[0]?.option;
+  assert.equal(answer('Are you authorized to work in Canada?'), 1);
+  assert.equal(answer('Are you authorized to work in the US?'), 0);
+  assert.equal(answer('Do you require sponsorship?'), undefined);
+  assert.equal(answer('Do you require sponsorship?', { ...profile, jobCountry: 'US' }), 1);
+  assert.equal(answer('Do you need sponsorship from us?'), undefined);
+  assert.equal(answer('Are you authorized to work in Canada?', { ...profile, blocked: true }), undefined);
+});

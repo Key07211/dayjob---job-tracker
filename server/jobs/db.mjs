@@ -428,7 +428,8 @@ const migrations = [
     rule TEXT PRIMARY KEY, reason TEXT NOT NULL, hits INTEGER NOT NULL, blocked INTEGER NOT NULL, updated_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS submission_attempts (
-    id TEXT PRIMARY KEY, target TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    id TEXT PRIMARY KEY, target TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    posting_id TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS application_target ON submission_attempts(target) WHERE state!='cleared';
   CREATE TABLE IF NOT EXISTS submission_aliases (

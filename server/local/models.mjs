@@ -20,6 +20,8 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
   runtime ??= createOllama({ dir: folder && join(folder, 'ollama-v1') });
   const config = () => ({ ...initial, ...repo.getMeta(notice) });
   const update = patch => repo.setMeta(notice, { ...config(), ...patch });
+  const lifetime = new AbortController();
+  let transition, inference, closing;
   let usable = false,
     largeReady = false,
     worker,
@@ -51,7 +53,7 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
     stage,
     error: stressed ? 'MODEL_PRESSURE' : error,
     paused: !!paused,
-    busy: !!job,
+    busy: !!job || !!transition,
     loads,
   });
   function checkMemory() {
@@ -69,6 +71,7 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
     available();
     if (!files.verify) fail('MODEL_UNAVAILABLE');
     if (operation === 'install' && !(await files.verify())) {
+      signal.throwIfAborted();
       stage = 'embedding';
       await files.install({
         signal,
@@ -80,6 +83,7 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
     signal.throwIfAborted();
     stage = 'checking';
     if (!(await files.verify())) fail('MODEL_INTEGRITY');
+    signal.throwIfAborted();
     worker ??= createWorker(files.directory);
     const vector = await worker.vector('Synthetic data analysis', true, signal);
     if (!vector?.length || !vector.every(Number.isFinite)) fail('MODEL_INFERENCE');
@@ -105,7 +109,17 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
       update({ large: true, shared: result.shared });
     }
   }
-  async function command(action) {
+  // A select/remove can await a subprocess while no download is active.
+  // Serialize these short transitions and let shutdown drain every owner.
+  function command(action) {
+    if (closed) return Promise.reject(new Error('MODEL_CANCELLED'));
+    if (transition) return Promise.reject(new Error('MODEL_BUSY'));
+    transition = execute(action).finally(() => {
+      transition = null;
+    });
+    return transition;
+  }
+  async function execute(action) {
     const { operation, tier } = action;
     if (closed || !tiers.includes(tier)) fail('MODEL_UNAVAILABLE');
     if (operation === 'cancel' || operation === 'pause') {
@@ -125,7 +139,7 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
     if (job || loads) fail('MODEL_BUSY');
     if (operation === 'resume') {
       if (!paused) fail('MODEL_CANCELLED');
-      return command(paused);
+      return execute(paused);
     }
     generation++;
     error = '';
@@ -143,22 +157,25 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
         await runtime.close();
       }
       if (tier === 'low' || !files.present() || (tier === 'persistent' && !config().large && usable)) return;
-      return command({ operation: 'check', tier: tier === 'persistent' && !config().large ? 'ultra' : tier, keep: true });
+      return execute({ operation: 'check', tier: tier === 'persistent' && !config().large ? 'ultra' : tier, keep: true });
     }
     if (operation === 'remove') {
       if (tier === 'low' || (tier === 'ultra' && config().large)) fail('MODEL_DEPENDENCY');
       if (tier === 'persistent') {
         if (!config().large) fail('MODEL_UNAVAILABLE');
         if (config().shared) await runtime.close();
-        else await runtime.remove();
+        else await runtime.remove(lifetime.signal);
+        lifetime.signal.throwIfAborted();
         largeReady = false;
         update({ selected: files.present() ? 'ultra' : 'low', large: false, shared: false });
       } else {
         await worker?.close();
         worker = null;
         usable = false;
+        lifetime.signal.throwIfAborted();
         vectors();
         await files.remove();
+        lifetime.signal.throwIfAborted();
         update({ selected: 'low' });
       }
       return;
@@ -190,7 +207,16 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
         controller = null;
       });
   }
-  async function suggest(query, { draft = false, signal } = {}) {
+  function suggest(query, options = {}) {
+    if (closed) return Promise.reject(new Error('MODEL_CANCELLED'));
+    if (inference || transition) return Promise.reject(new Error('MODEL_BUSY'));
+    const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
+    inference = runSuggestion(query, { ...options, signal }).finally(() => {
+      inference = null;
+    });
+    return inference;
+  }
+  async function runSuggestion(query, { draft = false, signal } = {}) {
     if (closed) fail('MODEL_CANCELLED');
     signal?.throwIfAborted();
     if (job || loads) fail('MODEL_BUSY');
@@ -242,13 +268,16 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
     poll = setInterval(checkMemory, 5000);
     poll.unref?.();
   }
-  async function close() {
+  function close() {
+    if (closing) return closing;
     closed = true;
     clearInterval(poll);
+    lifetime.abort();
     controller?.abort();
-    await running;
-    await worker?.close();
-    await runtime.close();
+    closing = Promise.allSettled([transition, inference, running]).then(async () => {
+      await Promise.all([worker?.close(), runtime.close()]);
+    });
+    return closing;
   }
   return { status, start, command, suggest, close, drain: () => running };
 }

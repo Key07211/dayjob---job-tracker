@@ -29,7 +29,9 @@ function template(i, question) {
     i +
     '</title><body>' +
     outer[0] +
-    body +
+    // A shadow host must not hide a second, independently submittable
+    // light-DOM copy. That ambiguous case is covered by the negative suite.
+    (layout === 7 ? '' : body) +
     outer[1] +
     '<script>const root=' +
     (layout === 7 ? 'document.querySelector("#custom").attachShadow({mode:"open"})' : 'document') +

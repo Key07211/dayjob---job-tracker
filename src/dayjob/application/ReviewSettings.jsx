@@ -43,6 +43,26 @@ function Decision({ item, current, state, after, close }) {
       after?.();
     }
   };
+  if (item?.noteOnly)
+    return (
+      <div className="dj-review-card">
+        <blockquote>{item.text}</blockquote>
+        <p>
+          {t(
+            '这条记忆可能影响薪资或个人声明。请先核对申请资料。保留笔记不会自动改变这些答案。',
+            'Review pay and declarations in your profile. Keeping the note does not authorize a new answer.'
+          )}
+        </p>
+        <div className="dj-controls">
+          <button type="button" className="button" disabled={state.working || stale} onClick={() => choose('reject')}>
+            {t('已核对，保留原资料', 'Keep existing profile')}
+          </button>
+          <button type="button" className="link" onClick={close}>
+            {t('取消', 'Cancel')}
+          </button>
+        </div>
+      </div>
+    );
   const option = (key, value) =>
     set(d => {
       const out = { ...d, [key]: value };
@@ -379,6 +399,8 @@ export function ReviewStatus({ active = true, detail = false }) {
   if (!data) return null;
   const { review, issues, usage, last } = data;
   const left = Math.max(0, review.daily - usage.held - usage.spent);
+  const target = item => [item.title, item.company, '#' + item.id.slice(0, 8)].filter(Boolean).join(' · ');
+  const selected = issues.pending.find(item => item.id === confirm?.intent);
   const manage = async input => {
     if (await act(input)) setConfirm(null);
   };
@@ -442,6 +464,7 @@ export function ReviewStatus({ active = true, detail = false }) {
       {issues.pending.map(x => (
         <div key={x.id} className="dj-review-card">
           <strong>{t('提交待核实', 'Unconfirmed submission')}</strong>
+          <p>{target(x)}</p>
           <p>{new Date(x.created_at).toLocaleString()}</p>
           <div className="dj-controls">
             {['sent', 'not-sent'].map(decision => (
@@ -457,15 +480,18 @@ export function ReviewStatus({ active = true, detail = false }) {
           </div>
         </div>
       ))}
-      {confirm && (
+      {confirm && (!confirm.intent || selected) && (
         <div className="dj-review-card" role="alert">
+          <strong>{selected ? target(selected) : confirm.rule}</strong>
           <p>
-            {confirm.decision === 'not-sent'
-              ? t(
-                  '核对网站和邮箱后再解除重投保护。不会自动重发。',
-                  'Check the site and email first. This unlocks future attempts without resending.'
-                )
-              : t('确认已核实这项记录？', 'Have you verified this item?')}
+            {confirm.decision === 'sent'
+              ? t('确认此岗位已投出，保留重投保护？', 'Mark this application as sent and keep duplicate protection?')
+              : confirm.decision === 'not-sent'
+                ? t(
+                    '核对网站和邮箱后再解除重投保护。不会自动重发。',
+                    'Check the site and email first. This unlocks future attempts without resending.'
+                  )
+                : t('确认已核实这项记录？', 'Have you verified this item?')}
           </p>
           <div className="dj-controls">
             <button type="button" className="button primary" disabled={working} onClick={() => manage(confirm)}>

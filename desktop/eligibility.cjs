@@ -27,6 +27,9 @@ function question(raw) {
     )
   )
     return deny;
+  // An employer saying "us" is not a country reference.
+  if (/\b(?:from|by|with|join|for|ask|require|need|employ|work with) us\b|\bus to (?:apply|sponsor|file|provide)\b/.test(q))
+    return deny;
   const regions = [
     ['US', /\bunited states\b|\busa?\b|美国/],
     ['CA', /\bcanad(?:a|ian)\b|加拿大/],
@@ -138,7 +141,11 @@ function answer(field, profile) {
   // Old flat records can be displayed, but never infer a time range for
   // sponsorship. Desktop snapshots always include an explicit scope.
   if (q?.meaning === 'authorized' && !Object.hasOwn(profile, 'eligibility')) return binary(profile.workAuthorized);
-  return resolve(q, profile.eligibility, profile.jobCountry);
+  if (profile.blocked) return '';
+  const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
+  const region = q?.country || profile.jobCountry;
+  const candidates = region ? scopes.filter(scope => scope.country === region) : scopes;
+  return candidates.length === 1 ? resolve(q, candidates[0], profile.jobCountry) : '';
 }
 
 function optionValue(option, key) {

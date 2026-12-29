@@ -50,8 +50,9 @@ function render(View, ai = {}, focus = null) {
   return parse(renderToStaticMarkup(createElement(I18nProvider, null, createElement(View, props))));
 }
 
-test('the four groups lead to all fourteen screens, with the settings guide in actual page order', () => {
+test('the four groups lead to all thirteen screens, with the settings guide in actual page order', () => {
   const page = render(SettingsView);
+  // Keep all thirteen existing destinations and test the fourteenth alongside them.
   const groups = page.querySelectorAll('.settings-menu section');
   const ids = [['models', 'scoring', 'accounts', 'mcp'], ['daily', 'tracking', 'notify'], ['assistant', 'vault', 'browser'], ['look', 'performance', 'sound', 'background']];
   assert.deepEqual(groups.map(group => group.querySelector('h2').id), ['group-ai', 'group-search', 'group-applying', 'group-app']);

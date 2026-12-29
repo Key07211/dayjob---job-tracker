@@ -34,6 +34,11 @@ export const TIERS = ['read', 'undoable', 'browser'];
 export const APPLY_STEPS = ['open', 'login', 'fill', 'resume', 'questions', 'confirm', 'record'];
 export const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', 'resume', 'settings'];
 
+function checkProfileEdit(context) {
+  if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
+    throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
+}
+
 const id = z.string().min(1).max(200);
 // 同时申请: how many postings one start_applications call takes.
 export const BATCH_MAX = 15;
@@ -560,8 +565,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: profileShape,
       label: input => [`记进申请资料：${Object.keys(input).join('、')}`, `Saved to the application profile: ${Object.keys(input).join(', ')}`],
       run(input, context) {
-        if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
-          throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
+        checkProfileEdit(context);
         if (!Object.keys(input).length) throw new HttpError(400, 'Give at least one field to save.');
         const before = repo.getSettings().applicant;
         const { applicant } = settingsPatch({ applicant: input });
@@ -1612,8 +1616,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: { text: z.string().min(2).max(400) },
       label: (input, result) => [`记住了：${short(result.text, 50)}`, `Remembered: ${short(result.text, 50)}`],
       run(input, context) {
-        if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
-          throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
+        checkProfileEdit(context);
         const before = memory.list().length;
         const item = memory.add(input.text, 'assistant');
         if (memory.list().length === before) return { result: { id: item.id, text: item.text, unchanged: true } };
@@ -1630,8 +1633,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: { id: z.string().min(1).max(40) },
       label: (input, result) => [`不再记：${short(result.text, 50)}`, `Forgot: ${short(result.text, 50)}`],
       run(input, context) {
-        if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
-          throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
+        checkProfileEdit(context);
         const removed = need(memory.remove(input.id), 'Note');
         return { result: { id: removed.item.id, text: removed.item.text }, changed: true, ui: { memory: true }, undo: () => memory.restore(removed) };
       },

@@ -1708,6 +1708,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const run=()=>actions[action](input,ctx);
     if (!applicationGuard || !tab) return run();
     if (['answers','type','select'].includes(action)) {
+      const read=await page(tab,'inventory');
+      if (action!=='answers' && !ctx.helper && !ctx.run?.own && !read.frames.length && !read.incomplete && read.browse.includes(input.ref)
+          && read.fields.every(item=>read.browse.includes(item.ref))) return run();
       if (input.pressEnter || input.append) fail(409,'REVIEW_SEPARATE');
       const changes=action==='answers' ? input.answers : [{ref:input.ref,value:action==='type'?input.text:input.option}];
       return applicationGuard.write(tab,ctx,changes,async start=>{
@@ -1716,7 +1719,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         try { return await run(); } finally { ctx.writing=false; }
       });
     }
-    if (action==='key' && !['Tab','Escape','PageDown','PageUp'].includes(input.key)) {
+    if (action==='key' && !['Escape'].includes(input.key)) {
       const read=await page(tab,'inventory');
       const risk=await page(tab,'keyRisk',{key:input.key});
       if (risk.risky && risk.ref && read.actions.some(x=>x.ref===risk.ref && x.label===risk.name && !x.disabled)) {
@@ -3746,24 +3749,28 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
       const advancing = !target.choice && /\b(next|continue|proceed|forward|review)\b|下一步|下一页|继续/i.test(target.name);
-      const asksToSend = !target.choice && /\b(submit|send|finish|apply now|apply for this job)\b|提交|发送|投递/i.test(target.name);
-      let ticket, choiceCheck;
+      const asksToSend = !target.choice && /\b(submit|send|finish|apply now|apply for this job|confirm|complete)\b|提交|发送|投递|确认|完成/i.test(target.name);
+      let ticket, choiceCheck, finalAction=false;
       if (applicationGuard && !context.writing) {
         const state=await page(tab,'inventory');
-        const changing=state.fields.length || state.frames.length || state.incomplete || tab.form;
+        const button=state.actions.find(item=>item.ref===ref);
+        const search=!context.helper && !context.run?.own && state.browse.includes(ref) && !state.incomplete &&
+          !state.frames.length && state.fields.every(item=>state.browse.includes(item.ref));
+        const changing=!search && (state.fields.length || state.frames.length || state.incomplete || tab.form);
+        finalAction=!target.choice && (target.risky || asksToSend || (button?.submits && !search));
         if (target.choice || ['checkbox','radio','switch','option'].includes(target.role)) {
           const data=await applicationGuard.read(tab,context);
           choiceCheck=await applicationGuard.begin(tab,context,applicationGuard.mapEdits(data,[{ref,checked:true}]),data);
-        } else if (changing && (target.risky || advancing || asksToSend)) {
-          ticket=await applicationGuard.ready(tab,context);
+        } else if (changing && (finalAction || advancing)) {
+          ticket=await applicationGuard.ready(tab,context,finalAction?'send':'advance');
           if (!ticket.data.actions.some(button=>button.ref===ref && button.label===target.name && !button.disabled)) fail(409,'FRAME_CHANGED');
         } else if (changing && !['textbox','searchbox','link'].includes(target.role)) fail(409,'REVIEW_SEPARATE');
-        else if ((target.risky || asksToSend) && target.role!=='link') fail(409,'REVIEW_INCOMPLETE');
+        else if (finalAction) fail(409,'REVIEW_INCOMPLETE');
       }
-      const asked = Boolean(target.risky || (ticket && !advancing));
+      const asked = Boolean(target.risky || finalAction);
       // A real checkbox or radio button sends nothing by itself. One that reads like a button that does ("I confirm
       // that…") is still asked about, but nothing is waited for after it and the form does not count as sent.
-      const sends = asked && !target.choice && !(ticket && advancing && !asksToSend);
+      const sends = asked && !target.choice;
       if (asked) {
         auto = await approve(tab, 'click', target.name || target.role, context);
         target = await aim(tab, again);
@@ -3977,6 +3984,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         dropdowns.push(entry);
         if (kind.options) { entry.options = kind.options; if (all && kind.count > kind.options.length) entry.more = kind.count - kind.options.length; continue; }
         if (!kind.opens) { entry.note = `Not a dropdown (${kind.role}).`; continue; }
+        if (applicationGuard) {
+          const pageState=await page(tab,'inventory');
+          if (kind.risky || kind.picksFile || GOES_ON.test(kind.name||'') || pageState.incomplete || pageState.frames.length ||
+              pageState.actions.some(button=>button.ref===ref && button.submits)) fail(409,'REVIEW_SEPARATE');
+        }
         if (kind.disabled) { entry.note = 'Disabled right now.'; continue; }
         let target = await page(tab, 'target', { ref });
         if (!target.error && target.coveredBy) target = await uncover(tab, target, context, cleared);
@@ -3988,7 +4000,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           found = await rows(tab, ref, '', same, 2500, false, true, Boolean(all));
         }
         // A control that does not say whether it is open was open already, and that click closed it.
-        if (!found.count && kind.opens === 'list' && target.expanded === undefined && same()) {
+        if (!applicationGuard && !found.count && kind.opens === 'list' && target.expanded === undefined && same()) {
           await mouse(tab, target);
           found = await rows(tab, ref, '', same, 2500, false, true, Boolean(all));
         }

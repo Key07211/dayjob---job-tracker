@@ -58,3 +58,25 @@ test('a severe rule incident immediately invalidates all same-rule checks', () =
     db.close();
   }
 });
+
+test('a pending send shows the right posting without disclosing its URL, and protects known aliases', t => {
+  const { db } = openDatabase(':memory:');
+  t.after(() => db.close());
+  const ledger = createLedger(db);
+  db.prepare(
+    `INSERT INTO postings(id,site,external_id,title,company,job_url,first_seen_at,last_seen_at)
+    VALUES ('role-1','example','001','Test role','Test team','https://site.test/jobs/1?private=never-show','1','2')`
+  ).run();
+  ledger.reserve({
+    postingId: 'role-1',
+    applyUrl: 'https://apply.example.test/jobs/2',
+    url: 'https://site.test/jobs/1?private=never-show',
+  });
+  assert.throws(() => ledger.reserve({ url: 'https://apply.example.test/jobs/2/apply' }), /SEND_UNKNOWN/);
+  assert.equal(ledger.status().pending[0].title, 'Test role');
+  assert.equal(ledger.status().pending[0].company, 'Test team');
+  assert.doesNotMatch(JSON.stringify(ledger.status()), /never-show|site\.test|role-1/);
+  db.prepare("DELETE FROM postings WHERE id='role-1'").run();
+  assert.equal(ledger.status().pending.length, 1);
+  assert.throws(() => ledger.reserve({ postingId: 'role-1' }), /SEND_UNKNOWN/);
+});

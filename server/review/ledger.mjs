@@ -9,10 +9,10 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 
 // Stable IDs bind aliases. Never use a company/title similarity or the
 // current task ID as an application identity.
-function aliases({ postingId, url, postingUrl }) {
+function aliases({ postingId, url, postingUrl, applyUrl }) {
   const keys = new Set();
   if (postingId) keys.add('posting:' + postingId);
-  for (const address of [postingUrl, url]) {
+  for (const address of [postingUrl, applyUrl, url]) {
     if (!address) continue;
     let link;
     try {
@@ -64,7 +64,14 @@ export function createLedger(db, now = () => new Date()) {
         if (match) refuse(match.state === 'confirmed' ? 'ALREADY_SENT' : 'SEND_UNKNOWN');
       }
       const id = randomUUID();
-      q('INSERT INTO submission_attempts VALUES(?,?,?,?,?)').run(id, keys[0], 'pending', stamp(), stamp());
+      q('INSERT INTO submission_attempts(id,target,state,created_at,updated_at,posting_id) VALUES(?,?,?,?,?,?)').run(
+        id,
+        keys[0],
+        'pending',
+        stamp(),
+        stamp(),
+        target.postingId || null
+      );
       for (const alias of keys) q('INSERT INTO submission_aliases VALUES(?,?)').run(alias, id);
       return id;
     });
@@ -91,7 +98,9 @@ export function createLedger(db, now = () => new Date()) {
     clear: rule => q('DELETE FROM rule_incidents WHERE rule=?').run(rule),
     status: () => ({
       pending: q(
-        "SELECT id,created_at FROM submission_attempts WHERE state='pending' ORDER BY created_at DESC LIMIT 100"
+        `SELECT s.id, s.created_at, substr(p.title,1,140) AS title, substr(p.company,1,100) AS company
+          FROM submission_attempts s LEFT JOIN postings p ON p.id=s.posting_id
+          WHERE s.state='pending' ORDER BY s.created_at DESC LIMIT 100`
       ).all(),
       blocked: q('SELECT rule,hits,reason FROM rule_incidents WHERE blocked=1 ORDER BY updated_at DESC').all(),
     }),

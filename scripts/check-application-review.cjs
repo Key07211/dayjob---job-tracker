@@ -243,6 +243,93 @@ async function main() {
   assert.equal(await moved.executeJavaScript('window.changes'), 0, 'option reordering between two writes stops before change');
   assert.equal(sent, 1);
   console.log('A late edit and reordered options block before any stale DOM write');
+  const submissions = async (id, html, name, action = 'click') => {
+    await visit(id, html);
+    const ref = (await agent('read')).elements.find(e => e.name === name)?.ref;
+    assert.ok(ref, 'Fixture control: ' + name);
+    const before = sent;
+    for (let repeat = 0; repeat < 2; repeat++) {
+      try {
+        if (action === 'click') await agent('click', { ref }, { ...ctx, takeover: true });
+        else await agent('options', { refs: [ref] }, { ...ctx, helper: true, noSend: true });
+      } catch (error) {
+        assert.ok([403, 409].includes(error.status), error.message);
+      }
+    }
+    await wait(130);
+    return sent - before;
+  };
+  const submitJS = "event.preventDefault();fetch('/submitted',{method:'POST'})";
+  const primary =
+    '<form onsubmit="' + submitJS + '"><label>Email<input type="email" value="applicant@example.invalid"></label>';
+  const cases = {};
+  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  cases.disguised = await submissions(
+    6000,
+    primary + '<button aria-haspopup="listbox" type="submit">Submit application</button></form>',
+    'Submit application',
+    'options'
+  );
+  cases.link = await submissions(
+    6001,
+    '<a href="/finish" onclick="' + submitJS + '">Submit application</a>',
+    'Submit application'
+  );
+  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  cases.dual = await submissions(
+    6002,
+    primary + '<button type="button" onclick="' + submitJS + '">Review and apply now</button></form>',
+    'Review and apply now'
+  );
+  cases.next = await submissions(6003, primary + '<button>Confirm and continue</button></form>', 'Confirm and continue');
+  cases.implicit = await submissions(6004, primary + '<button type="submit">Continue</button></form>', 'Continue');
+  cases.hidden = await submissions(
+    6005,
+    primary +
+      '<select hidden name="sponsorship"><option selected>No</option></select><button>Submit application</button></form>',
+    'Submit application'
+  );
+  cases.concealed = await submissions(
+    6006,
+    primary + '<input type="hidden" name="needs_sponsorship" value="no"><button>Submit application</button></form>',
+    'Submit application'
+  );
+  const shadowForm = primary + '<button>Submit application</button></form>';
+  cases.shadowDuplicate = await submissions(
+    6008,
+    '<div id="host"><form><input required name="other"></form></div><script>document.querySelector("#host").attachShadow({mode:"open"}).innerHTML=' +
+      JSON.stringify(shadowForm) +
+      ';</script>',
+    'Submit application'
+  );
+  console.log('Endpoint counts', JSON.stringify(cases));
+  assert.deepEqual(cases, {
+    disguised: 0,
+    link: 0,
+    dual: 1,
+    next: 1,
+    implicit: 1,
+    hidden: 0,
+    concealed: 0,
+    shadowDuplicate: 0,
+  });
+  const pageNext = await visit(6007, primary + '<button type="button" onclick="window.advanced=true">Next</button></form>');
+  const next = (await agent('read')).elements.find(e => e.name === 'Next');
+  await agent('click', { ref: next.ref }, { ...ctx, noSend: true });
+  assert.equal(await pageNext.executeJavaScript('!!window.advanced'), true);
+  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  const searchUrl = origin + '/search';
+  pages.set(
+    searchUrl,
+    '<form role="search" action="/search" method="get"><label>Search jobs<input type="search" name="q"></label><button type="button" onclick="window.filtered=true">Filter</button></form>'
+  );
+  await agent('open', { url: searchUrl, newTab: true }, { by: 'assistant' });
+  const query = webContents.getAllWebContents().find(w => w.getURL() === searchUrl);
+  const search = await agent('read', {}, { by: 'assistant' });
+  await agent('type', { ref: search.elements.find(e => e.name === 'Search jobs').ref, text: 'Designer' }, { by: 'assistant' });
+  await agent('click', { ref: search.elements.find(e => e.name === 'Filter').ref }, { by: 'assistant' });
+  assert.equal(await query.executeJavaScript('!!window.filtered && document.querySelector("input").value'), 'Designer');
+  console.log('Non-submitting Next and an isolated GET job search still work');
   browser.dispose();
   win.destroy();
   await service.close();

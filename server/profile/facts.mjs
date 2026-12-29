@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../jobs/db.mjs';
 import { HttpError } from '../http.mjs';
-import { blankFacts, describeFacts, eligibilitySchema, suggest, topic, sensitive } from './extract.mjs';
+import { qualification, blankFacts, describeFacts, eligibilitySchema, suggest, topic, sensitive } from './extract.mjs';
 
 const conflict = () => {
   throw new HttpError(409, 'Application details changed. Review the latest version.');
@@ -55,6 +55,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
         proposal: row.proposal,
         sources: entries.filter(x => x.scope === row.scope && x.status === 'support').length + 1,
         text: original?.text,
+        noteOnly: Boolean(original && !qualification(original.text)),
         english: describeFacts(row.proposal),
         revision: row.revision,
         conflict: Boolean(
@@ -194,6 +195,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
         const item = view().pending.find(
           x =>
             x.text &&
+            !x.noteOnly &&
             !sensitive(x.text) &&
             !touched.has(x.id) &&
             ((x.status === 'pending' && mode() === 'immediate') ||
@@ -230,6 +232,8 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
         return;
       }
       if (choice === 'accept' && row.status === 'confirmed') return conflict();
+      const original = notes().find(x => 'memory:' + x.id === row?.source);
+      if (original && !qualification(original.text)) conflict();
       const parsed = eligibilitySchema.safeParse(value ?? row?.proposal);
       if (!parsed.success || !parsed.data.country) throw new HttpError(400, 'Confirm the applicable country and time period.');
       const x = parsed.data;

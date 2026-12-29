@@ -180,3 +180,56 @@ test('pre-review cannot use a home country as the job country or pass an absent 
   blank.fields[0].required = false;
   await assert.rejects(b.policy.run({ op: 'before', data: blank, edits: [] }), /REVIEW_INVALID/);
 });
+
+test('a Canadian answer cannot cite US evidence on a mixed-country page', async t => {
+  const { questions } = await import('../server/review/questions.mjs');
+  const form = {
+    fields: ['US', 'Canada'].map((country, index) => ({
+      ref: 'e' + index,
+      kind: 'choice',
+      label: 'Are you authorized to work in ' + country + '?',
+      options: ['Yes', 'No'],
+    })),
+  };
+  const { facts, all } = questions(form, {
+    scopes: [
+      { country: 'US', authorized: 'yes' },
+      { country: 'CA', authorized: 'no' },
+    ],
+  });
+  assert.deepEqual(
+    facts.map(f => [f.scope, f.value]),
+    [
+      ['US', 'yes'],
+      ['CA', 'no'],
+    ]
+  );
+  assert.notEqual(all[0].proof[0], all[1].proof[0]);
+});
+
+test('a profile can expire without a new edit. A pending write and an existing receipt both expire with it', async t => {
+  const a = setup(t);
+  const before = await pre(a.policy);
+  const data = first();
+  a.who.eligibility = null;
+  assert.throws(() => a.policy.live(before.receipt, data), /PROFILE_STALE/);
+  const b = setup(t);
+  const saved = await pre(b.policy);
+  data.fields[0].value = 'Yes';
+  const reply = await b.policy.run({ op: 'after', expected: saved.receipt, data });
+  b.who.eligibility = null;
+  await assert.rejects(b.policy.run({ op: 'send', receipt: reply.receipt, data }), /PROFILE_STALE/);
+  assert.equal(b.ledger.status().pending.length, 0);
+});
+
+test('the same pre-check cannot trigger another paid readback or authorize a second write', async t => {
+  const { policy, calls } = setup(t);
+  const { receipt } = await pre(policy);
+  const data = first();
+  data.fields[0].value = 'Yes';
+  const after = { op: 'after', expected: receipt, data };
+  const replies = await Promise.allSettled([policy.run(after), policy.run(after)]);
+  assert.equal(replies.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(calls.length, 2);
+  assert.throws(() => policy.live(receipt, first()), /FRAME_CHANGED/);
+});

@@ -195,10 +195,13 @@ export function createOllama({ dir, request = fetch }) {
     },
     async remove(signal) {
       if (mode === 'shared') stop('MODEL_SHARED');
-      const base = await local(signal);
-      await verify(base, signal);
-      await call(base, 'delete', { model: MODEL }, signal);
-      await close();
+      try {
+        const base = await local(signal);
+        await verify(base, signal);
+        await call(base, 'delete', { model: MODEL }, signal);
+      } finally {
+        await close();
+      }
     },
   };
 }

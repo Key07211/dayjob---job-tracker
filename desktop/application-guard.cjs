@@ -77,8 +77,8 @@ function createGuard({ review, profile, current, inventory }) {
     saved.set(tab, result);
     return result;
   }
-  async function ready(tab, ctx) {
-    if (ctx.helper || ctx.noSend) block('REVIEW_NO_SEND');
+  async function ready(tab, ctx, op = 'send') {
+    if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     const data = await read(tab, ctx);
     let entry = saved.get(tab);
     if (!entry || entry.consumed || !same(data, entry.data) || Date.now() >= entry.until) {
@@ -89,7 +89,7 @@ function createGuard({ review, profile, current, inventory }) {
     return entry;
   }
   async function commit(tab, ctx, ticket, op) {
-    if (ctx.helper || ctx.noSend) block('REVIEW_NO_SEND');
+    if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     if (ticket.consumed || saved.get(tab) !== ticket) block('FRAME_CHANGED');
     ticket.consumed = true;
     await unchanged(tab, ctx, ticket.data);

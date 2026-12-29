@@ -34,7 +34,40 @@ function makeInventory({
         .trim()
         .replace(/\s+/g, ' ');
     const nodes = new Set(controls(found));
+    const browse = [];
+    const consequential =
+      /sponsor|eligib|authorized|authori[sz]ation|work.?permit|visa|citizen|salary|compensation|consent|signature|担保|签证|工作许可|薪资|授权|同意/i;
     for (const root of found) {
+      // Hidden inputs can be included in a native submit. Do not read,
+      // expose or forward their values. Flag critical hidden fields and
+      // non-empty form controls omitted by the interactive page reader.
+      for (const input of root.querySelectorAll('input,select,textarea')) {
+        if (input.disabled || !input.form || nodes.has(input) || input.type === 'file') continue;
+        const signature = [input.name, input.id, input.getAttribute('aria-label'), input.autocomplete].join(' ');
+        if (
+          consequential.test(signature) ||
+          (input.type !== 'hidden' &&
+            (input.required || (['radio', 'checkbox'].includes(input.type) ? input.checked : !!input.value)))
+        )
+          incomplete = true;
+      }
+      for (const form of root.querySelectorAll('form')) {
+        const inputs = Array.from(form.elements);
+        if (form.method.toLowerCase() !== 'get' || !form.action.startsWith(location.origin + '/')) continue;
+        if (!inputs.some(e => e.type === 'search') && form.getAttribute('role') !== 'search') continue;
+        if (
+          !inputs.every(
+            e =>
+              !consequential.test([e.name, e.id, name(e)].join(' ')) &&
+              (e.type === 'search' ||
+                /^(?:filter|search|search jobs|apply filters|keywords?|find jobs|department|location|职位搜索|搜索|筛选|关键词|地点)$/i.test(
+                  name(e)
+                ))
+          )
+        )
+          continue;
+        for (const input of inputs) if (nodes.has(input)) browse.push(refFor(input));
+      }
       for (const picker of root.querySelectorAll('input[type="file"]'))
         if (!picker.disabled && !picker.closest('[inert]')) nodes.add(picker);
       for (const node of root.querySelectorAll('[role=alert],[aria-live=assertive]')) {
@@ -51,6 +84,7 @@ function makeInventory({
           label: name(element),
           owner: ownerOfField(element),
           disabled: disabled(element),
+          submits: !!element.form && ['submit', 'image'].includes(element.type),
         });
         continue;
       }
@@ -137,7 +171,7 @@ function makeInventory({
       field.invalid = !!field.value && (element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false);
       fields.push(field);
     }
-    return { fields, actions, alerts, frames, incomplete: incomplete || fields.length > 100 };
+    return { fields, actions, alerts, frames, browse, incomplete: incomplete || fields.length > 100 };
   }
   return inventory;
 }

@@ -168,3 +168,19 @@ test('a legacy sponsorship value or a delayed projection is never promoted by a 
   facts.saveSettings({ applicant: { salary: '5000' } });
   assert.equal(facts.current().blocked, true, 'unconfirmed important declarations need desktop review');
 });
+
+test('a revocation in either language pauses stale authorization even without a visa keyword', t => {
+  const { facts, notes } = setup(t);
+  facts.confirm({ choice: 'save', value: expected, changeId: crypto.randomUUID(), baseRevision: 0 });
+  for (const text of [
+    '我已不能在美国工作',
+    'I can no longer legally work in the US.',
+    '我上个月的许可已过期',
+    'My authorization expired.',
+  ]) {
+    const entry = notes.add(text);
+    assert.equal(facts.current().blocked, true, text);
+    notes.remove(entry.id);
+    assert.equal(facts.current().blocked, false);
+  }
+});

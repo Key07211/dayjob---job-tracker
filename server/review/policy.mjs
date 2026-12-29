@@ -26,6 +26,8 @@ const refuse = code => {
 const digest = source => createHash('sha256').update(JSON.stringify(source)).digest('hex');
 const sameSet = (a, b) => a.length === b.length && new Set(b).size === b.length && a.every(x => b.includes(x));
 const lifetime = 5 * 60_000;
+// Effective dates can cross midnight without an event or a new revision.
+const scopeOf = p => digest(p.scopes ?? p.eligibility ?? null);
 function signature(data) {
   const { fields, ...page } = data;
   return digest([page, fields.map(({ value, invalid, verified, planned, files, ...rest }) => rest)]);
@@ -56,7 +58,7 @@ export function createReviewPolicy({
     if (p.blocked) refuse('FACT_CONFLICT');
     return p;
   }
-  function prior(id, phase, data) {
+  function prior(id, phase, data, scope) {
     const r = active.get(id);
     if (
       !r ||
@@ -66,6 +68,7 @@ export function createReviewPolicy({
       !q('SELECT 1 FROM review_receipts WHERE id=?').get(id)
     )
       refuse('FRAME_CHANGED');
+    if (scope !== r.scope) refuse('PROFILE_STALE');
     ledger.check(r.rules);
     return r;
   }
@@ -79,13 +82,15 @@ export function createReviewPolicy({
     clean();
     const { op, data, edits = [], receipt, expected } = request;
     const p = current(data, signal);
+    const scope = scopeOf(p);
     if (op === 'send' || op === 'advance') {
-      const r = prior(receipt, 'after', data);
+      const r = prior(receipt, 'after', data, scope);
       if (!r.ready || r.actual !== digest(data)) refuse('FRAME_CHANGED');
       for (const key of data.history || []) {
         const old = active.get(key);
         if (!old?.advanced || old.actor !== digest([data.task, data.tab, data.postingId, data.revision, data.epoch]))
           refuse('FRAME_CHANGED');
+        if (scope !== old.scope) refuse('PROFILE_STALE');
         ledger.check(old.rules);
       }
       if (op === 'advance') {
@@ -98,7 +103,10 @@ export function createReviewPolicy({
     }
     if (!['before', 'after'].includes(op)) refuse('REVIEW_INVALID');
     const after = op === 'after';
-    const pre = after && prior(expected, 'before', data);
+    const pre = after && prior(expected, 'before', data, scope);
+    // Consume before any asynchronous work. An uncertain readback must
+    // start from a fresh check, even when two replies arrive together.
+    if (after) active.delete(expected);
     const { all, facts } = questions(data, p);
     const rules = all.map(x => x.rule);
     ledger.check(rules);
@@ -124,7 +132,7 @@ export function createReviewPolicy({
       }),
     };
     const response = await reviewer.ask(op, packet, { task: data.task, signal, remaining: remaining(data) });
-    current(data, signal);
+    if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
     ledger.check(rules);
     const parsed = verdict.safeParse(response);
     if (
@@ -171,6 +179,7 @@ export function createReviewPolicy({
       ready,
       until,
       rules,
+      scope,
       shape: signature(data),
       actual: digest(data),
       actor: digest([data.task, data.tab, data.postingId, data.revision, data.epoch]),
@@ -190,8 +199,7 @@ export function createReviewPolicy({
     return { receipt: id, ready, until };
   }
   function live(id, data, signal) {
-    current(data, signal);
-    const r = prior(id, 'before', data);
+    const r = prior(id, 'before', data, scopeOf(current(data, signal)));
     if (!r || r.actor !== digest([data.task, data.tab, data.postingId, data.revision, data.epoch])) refuse('FRAME_CHANGED');
     return true;
   }
