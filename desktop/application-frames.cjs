@@ -1,14 +1,27 @@
-// Known application embeds only. The page reader must run in its own
+// Same-site and known application embeds. The page reader must run in its own
 // isolated world in the actual frame, including out-of-process iframes.
 // A tab-local ref belongs to one document. It cannot be used after navigation.
 const { pageInFrame } = require('./browser-page.cjs');
+const { getDomain } = require('tldts');
 
-function applicationEmbed(value) {
-  let url;
-  try { url = new URL(value); } catch { return false; }
+function applicationEmbed(value, topOrigin) {
+  let url, path;
+  try { url = new URL(value); path = decodeURIComponent(url.pathname); } catch { return false; }
   const { hostname, pathname } = url;
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
-  if (/(?:^|[/_-])(?:captcha|turnstile|payment|signin|sign-in|login|authenticate|oauth|sso|reset|password|verify)(?:[/_.-]|$)/i.test(pathname)) return false;
+  if (/(?:^|[/_-])(?:captcha|turnstile|payment|signin|sign-in|login|authenticate|oauth|sso|reset|password|verify)(?:[/_.-]|$)/i.test(path)) return false;
+  if (/^https?:\/\//.test(topOrigin)) {
+    // Include private suffixes so separate tenants cannot share a profile.
+    const domain = getDomain(topOrigin, { allowPrivateDomains: true });
+    if (domain && domain === getDomain(hostname, { allowPrivateDomains: true })) return true;
+  }
+  if (/^[a-z0-9-]+\.bamboohr\.com$/.test(hostname)) return /^\/careers\/\d+(?:\/apply)?\/?$/i.test(pathname);
+  if (hostname === 'apply.workable.com') return /^\/(?:[a-z0-9_-]+\/)?j\/[a-z0-9]+(?:\/apply)?\/?$/i.test(pathname);
+  if (/^[a-z0-9-]+\.breezy\.hr$/.test(hostname)) return /^\/p\/[a-z0-9]+(?:-[^/]+)?(?:\/apply)?\/?$/i.test(pathname);
+  if (/^[a-z0-9-]+\.applytojob\.com$/.test(hostname)) return /^\/apply\/(?!jobs(?:\/|$))[a-z0-9]+(?:\/[^/]+)?\/?$/i.test(pathname);
+  if (/^[a-z0-9-]+\.recruitee\.com$/.test(hostname)) return /^\/o\/[^/]+(?:\/c\/new)?\/?$/i.test(pathname);
+  if (/^[a-z0-9-]+\.teamtailor\.com$/.test(hostname)) return /^\/jobs\/\d+(?:-[^/]+)?(?:\/applications\/new)?\/?$/i.test(pathname);
+  if (hostname === 'recruiting.paylocity.com') return /^\/recruiting\/jobs\/(?:details|apply)\/\d+(?:\/[^/]+){0,2}\/?$/i.test(pathname);
   if (/^(?:boards|job-boards)(?:\.eu)?\.greenhouse\.(?:io|eu)$/.test(hostname)) return /^\/(?:embed\/(?:job_app|job_board)\b|[^/]+\/jobs\/\d+)/i.test(pathname);
   if (/^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$/.test(hostname)) return /\/job\/[^/]+/i.test(pathname);
   if (/^[a-z0-9-]+\.fa\.[a-z]{2}\d+\.oraclecloud\.com$/.test(hostname)) {
@@ -29,7 +42,7 @@ function applicationEmbed(value) {
 // A same-origin wrapper (including srcdoc) is still the employer's page.
 // A nested ad, identity provider or other cross-site parent is never bridged.
 function embeddedIn(main, frame) {
-  if (frame === main || frame.detached || !applicationEmbed(frame.url) || frame.origin === main.origin) return false;
+  if (frame === main || frame.detached || frame.origin === main.origin || !applicationEmbed(frame.url, main.origin)) return false;
   let node = frame.parent;
   for (let i = 0; i < 5 && node && !node.detached; i++, node = node.parent) {
     if (node === main) return true;
@@ -147,14 +160,7 @@ function applicationFrames(contents, beforeAction = () => {}) {
       return result.value;
     } finally { await command('Runtime.releaseObject', { objectId: object.objectId }).catch(() => {}); }
   }
-  let discovering;
-  function collect() {
-    return discovering ??= discover().finally(() => { discovering = null; });
-  }
-  async function discover() {
-    const top = contents.mainFrame;
-    const candidates = top.framesInSubtree.filter(child => embeddedIn(top, child));
-    if (candidates.length === 0) { documents.clear(); return []; }
+  async function childFrames() {
     await attach();
     const { frameTree } = await command('Page.getFrameTree');
     const parents = new Set([frameTree.frame.id]);
@@ -174,9 +180,34 @@ function applicationFrames(contents, beforeAction = () => {}) {
         if (tree.frame.id === id && parents.has(tree.frame.parentId)) children.push({ frame: tree.frame, session });
       } catch { /* already detached */ }
     }
+    return children;
+  }
+  // Only inspect the owner in the trusted parent. Never run the form reader
+  // in an excluded frame or expose credentials, queries or fragments.
+  async function skippedFrames() {
+    const top = contents.mainFrame;
+    if (!top.framesInSubtree.some(f => !f.detached && f.origin !== top.origin)) return [];
+    const addresses = new Set();
+    for (const { frame } of await childFrames()) {
+      const doc = documents.get(frame.id);
+      if (!/^https?:\/\//.test(frame.url) || (doc && doc.loader === frame.loaderId && doc.href === frame.url)) continue;
+      if (!await owner({ id: frame.id, parent: frame.parentId }).catch(() => null)) continue;
+      const url = new URL(frame.url);
+      addresses.add(url.origin + url.pathname);
+    }
+    return [...addresses];
+  }
+  let discovering;
+  function collect() {
+    return discovering ??= discover().finally(() => { discovering = null; });
+  }
+  async function discover() {
+    const top = contents.mainFrame;
+    const candidates = top.framesInSubtree.filter(child => embeddedIn(top, child));
+    if (candidates.length === 0) { documents.clear(); return []; }
     const live = [];
-    for (const { frame, session } of children) {
-      if (live.length === 4 || !applicationEmbed(frame.url)) continue;
+    for (const { frame, session } of await childFrames()) {
+      if (live.length === 4 || !applicationEmbed(frame.url, top.origin)) continue;
       const peer = candidates.find(child => !child.detached && child.url.split('#')[0] === frame.url && !live.some(d => d.peer === child));
       if (!peer) continue;
       // Hidden and detached frames must not use up the finite ref space.
@@ -290,6 +321,7 @@ function applicationFrames(contents, beforeAction = () => {}) {
 
   let menu;
   async function invoke(method, args, base) {
+    if (method === 'skippedFrames') return skippedFrames();
     const key = route(args.ref);
     if (method === 'menuBefore') menu = null;
     if (menu && !args.ref && ['menuAfter', 'menuState', 'menuField'].includes(method)) {

@@ -12,6 +12,30 @@ import { memoryRepo } from './helpers.mjs';
 
 const { autofillScript, keyFor, optionFor, planFill } = autofill;
 
+test('an upload needs a stable receipt within the original six-second wait', async () => {
+  async function run(shown, pendingUntil = 0) {
+    let time = 0, finalReads = 0;
+    const accepted = await autofill.waitForUpload({
+      now: () => time,
+      delay: ms => { time += ms; },
+      active: () => true,
+      net: { heard: true, open: () => time < pendingUntil, last: () => Math.min(time, pendingUntil) },
+      receipt: probe => {
+        if (!probe) finalReads++;
+        return shown(time, probe);
+      },
+    });
+    assert.equal(finalReads, 1);
+    return { accepted, time };
+  }
+  assert.deepEqual(await run(at => at >= 2500), { accepted: true, time: 3000 });
+  assert.deepEqual(await run(at => at < 1200, 2500), { accepted: false, time: 6000 });
+  assert.deepEqual(await run(at => at >= 2500 && at < 2700), { accepted: false, time: 6000 });
+  assert.deepEqual(await run(at => at < 400 || at >= 700), { accepted: true, time: 1200 });
+  assert.deepEqual(await run(at => at >= 5800), { accepted: false, time: 6000 });
+  assert.equal((await run((at, probe) => probe)).accepted, false, 'the final read can still reject an upload');
+});
+
 const PROFILE = { ...DEFAULT_APPLICANT, firstName: 'Yuan', lastName: 'Li', email: 'yuan@example.com', phone: '+1 510 555 0100',
   city: 'Berkeley', state: 'CA', country: 'United States', linkedin: 'https://www.linkedin.com/in/yuan', website: 'https://yuan.dev',
   education: [{ school: 'University of California, Berkeley', degree: 'Master of Engineering', major: 'Industrial Engineering', start: '2025-08', end: '2026-05', gpa: '3.9/4.0' },

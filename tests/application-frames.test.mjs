@@ -36,6 +36,57 @@ test('only HTTPS job and application pages can be addressed as embedded forms', 
     assert.equal(applicationEmbed(url), false, url);
 });
 
+test('supported application hosts require a posting or application path', () => {
+  for (const [host, paths] of [
+    ['example.bamboohr.com', ['/careers/123', '/careers/123/apply']],
+    ['apply.workable.com', ['/j/ABC1234567/apply/', '/example/j/ABC1234567/']],
+    ['example.breezy.hr', ['/p/1234abcd5678', '/p/1234abcd5678-example/apply']],
+    ['example.applytojob.com', ['/apply/Abc1234567', '/apply/Abc1234567/Example']],
+    ['example.recruitee.com', ['/o/example', '/o/example/c/new']],
+    ['example.teamtailor.com', ['/jobs/123-example', '/jobs/123-example/applications/new?iframe=true']],
+    ['recruiting.paylocity.com', ['/Recruiting/Jobs/Details/123', '/recruiting/jobs/apply/123/Example', '/Recruiting/Jobs/Details/123/Example/Role']],
+  ]) {
+    for (const path of paths) {
+      assert.ok(applicationEmbed('https://' + host + path), host + path);
+      assert.equal(applicationEmbed('https://' + host + '.example.invalid' + path), false);
+      assert.equal(applicationEmbed('http://' + host + path), false);
+      assert.equal(applicationEmbed('https://' + host + path.split('?')[0] + '/login'), false);
+    }
+    assert.equal(applicationEmbed('https://' + host + '/settings'), false);
+  }
+  for (const url of [
+    'https://example.bamboohr.com/careers/list',
+    'https://apply.workable.com/example/j/',
+    'https://example.breezy.hr/p/',
+    'https://example.applytojob.com/apply/jobs/',
+    'https://example.recruitee.com/o/example/settings',
+    'https://example.teamtailor.com/jobs/other',
+    'https://recruiting.paylocity.com/Recruiting/Jobs/All/123',
+  ]) assert.equal(applicationEmbed(url), false, url);
+});
+
+test('sibling frames share a registrable domain, never just a public or private suffix', () => {
+  const allowed = (origin, url) => {
+    const main = { origin };
+    return embeddedIn(main, { parent: main, origin: new URL(url).origin, url });
+  };
+  assert.ok(allowed('https://a.example.com', 'https://b.example.com/application'));
+  assert.ok(allowed('https://example.co.uk', 'https://forms.example.co.uk/role'));
+  assert.equal(allowed('https://example.co.uk', 'https://other.co.uk/role'), false);
+  assert.equal(allowed('https://example.uk.com', 'https://other.uk.com/role'), false);
+  assert.equal(allowed('https://127.0.0.1', 'https://127.0.0.2/role'), false);
+  for (const url of [
+    'http://b.example.com/role',
+    'https://b.example.com:444/role',
+    'https://example@b.example.com/role',
+    'https://b.example.com.other.invalid/role',
+    'https://b.example.com/sign-in',
+    'https://b.example.com/role/payment',
+    'https://b.example.com/role/%6cogin',
+    'https://b.example.com/oauth/callback',
+  ]) assert.equal(allowed('https://a.example.com', url), false, url);
+});
+
 test('same-origin wrappers are allowed but an unrelated or detached parent is not', () => {
   const main = { origin: 'https://company.example' };
   const parent = { parent: main, origin: main.origin };

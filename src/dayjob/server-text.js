@@ -18,6 +18,8 @@ const EXACT = {
   'That letter belongs to another application.': '这封求职信属于另一份申请。',
   'The embedded application changed. Read the form again.': '嵌入的申请页已变化，请重新读取表单。',
   'The embedded target moved or changed. Read the form again.': '嵌入表单中的控件已移动或变化，请重新读取。',
+  'Dayjob cannot send a key to an embedded form. Type without Enter or click the control directly.': 'Dayjob 无法向嵌入表单发送按键。请在输入时省略回车，或直接点击相应控件。',
+  'Dayjob could not read the form fields. The scheduled application was not sent.': 'Dayjob 无法读取表单字段，本次定时投递未提交申请。',
   // 技能需求 (the skills page's word list)
   'Skill name is required.': '请填写技能名称。',
   'Skill name must be 40 characters or fewer.': '技能名称最多 40 个字符。',
@@ -243,6 +245,7 @@ const RULE_TEXT = {
 };
 
 const PATTERNS = [
+  [/^Autofill skipped embedded content at (.+)$/, (all, addresses) => `自动填写跳过了来自 ${addresses} 的嵌入内容。`],
   [/^(Added|Merged|Hidden) skills must be a list of at most (\d+)\.$/, (all, kind, count) => `${{ Added: '自己加的', Merged: '合并的', Hidden: '隐藏的' }[kind]}技能最多 ${count} 个。`],
   [/^(.+) is in the list twice\.$/s, (all, name) => `“${name}”在词表里出现了两次。`],
   [/^(?:Merged skill|Skill to merge into|Hidden skill) is not a skill of the list\.$/, () => '词表里没有这个技能。'],

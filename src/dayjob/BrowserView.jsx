@@ -466,6 +466,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
     }
     catch (failure) {
       const message = bridgeMessage(failure);
+      if (message.startsWith('Autofill skipped ')) return setError(serverText(message));
       setError(/no form/i.test(message) ? t('这个页面上没有可以填写的表单。先打开申请表（通常要先点“Apply”）。', 'There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).')
         : /profile/i.test(message) ? t('申请资料还是空的，先去填一下。', 'Your application profile is empty; fill it in first.')
           : t('没能填写这个页面，等它加载完再试一次。', 'Could not fill in this page. Try again once it has loaded.'));

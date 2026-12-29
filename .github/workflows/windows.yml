@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
@@ -47,7 +47,7 @@ jobs:
           npm ci
           if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
       - name: Run tests
-        # About 4 minutes; a test that hangs costs 15, not the job's hour.
+        # About 4 minutes. Stop a hung test run after 15.
         timeout-minutes: 15
         run: |
           npm test
