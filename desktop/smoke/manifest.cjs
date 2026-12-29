@@ -54,7 +54,7 @@ const SMOKE_REQUIRED = {
     'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runLive404NotGone', 'runResume', 'runResumeAll',
     'runStatesShown', 'runStatesStill',
   ],
-  schedules: ['jobPaneScroll', 'settingsJumps', 'signInBatchStops', 'signInShows', 'signInOneNotice', 'signInStatusLine', 'signInLaterKept', 'signInLaunched', 'signInBackScores', 'schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
+  schedules: ['jobPaneScroll', 'settingsScreens', 'signInBatchStops', 'signInShows', 'signInOneNotice', 'signInStatusLine', 'signInLaterKept', 'signInLaunched', 'signInBackScores', 'schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',
     'batchConfirmed', 'batchSentOne', 'batchHumanUntouched', 'batchFactUnanswered', 'batchClosedFree', 'batchOneNotice', 'batchListTrue', 'batchSwitchKept',
     'batchFactsHeld', 'batchMarkedRefused', 'batchCardStops', 'batchAddressFenced', 'batchFullFactsHeld', 'batchFullResets', 'batchFullOpens', 'batchAccessShown',
     'batchResetOnce', 'batchLimitedNoReset', 'batchFullHumanHeld', 'batchFullMailOff', 'batchLimitedMailOff',

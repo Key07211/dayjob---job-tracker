@@ -139,7 +139,7 @@ test('a Python without JobSpy, and a site that turns JobSpy away, are told apart
   assert.deepEqual(await detectJobspy('python', answering(1, '')), { available: false, version: null });
 
   const search = (stderr, options = {}) => createJobspyBridge({ command: 'python', spawn: answering(1, stderr), ...options }).search('zip_recruiter', { keywords: 'a' });
-  await assert.rejects(search(noModule), /: The Python that Dayjob runs has no JobSpy in it \(C:\\Tools\\python\.exe: No module named jobspy\)\. Run: python -m pip install python-jobspy, or name the Python that has JobSpy under Settings, JobSpy\.$/);
+  await assert.rejects(search(noModule), /: The Python that Dayjob runs has no JobSpy in it \(C:\\Tools\\python\.exe: No module named jobspy\)\. Run: python -m pip install python-jobspy, or name the Python that has JobSpy under Settings → Search & alerts → Daily search → JobSpy\.$/);
   await assert.rejects(search('INFO: jobspy.ziprecruiter: page 1\nERROR: jobspy.ziprecruiter: no jobKeysMap in the page\n'),
     /: JobSpy got no jobs from ZipRecruiter \(no jobKeysMap in the page\)\. The site turned the request away or changed its pages; the other sources are not affected\.$/);
   await assert.rejects(search('Traceback (most recent call last):\nValueError: boom\n'), /: JobSpy zip_recruiter failed: ValueError: boom$/);

@@ -1,3 +1,4 @@
+import { useDirty } from '../settings-draft.js';
 import { useState } from 'react';
 import { Check, NotebookPen, Pencil, Plus, Speaker as SpeakerIcon, Trash2, X } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
@@ -21,6 +22,7 @@ function Memory({ notes, pointed }) {
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useDirty(Boolean(text) || Boolean(editing && editing.text !== notes.find(note => note.id === editing.id)?.text));
   const run = async (work, after) => {
     setBusy(true);
     setError('');

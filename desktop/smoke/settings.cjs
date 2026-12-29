@@ -1,0 +1,182 @@
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Runs in the app window. Keep reports to step names and geometry only.
+async function checkScreens(narrow) {
+  const ids = ['models', 'scoring', 'accounts', 'mcp', 'daily', 'tracking', 'notify', 'assistant', 'vault', 'browser', 'look', 'sound', 'background'];
+  const one = selector => document.querySelector(selector);
+  const all = selector => [...document.querySelectorAll(selector)];
+  const visible = node => Boolean(node?.getClientRects().length);
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function wait(test) {
+    const end = Date.now() + 3000;
+    while (!test() && Date.now() < end) await pause(40);
+    return Boolean(test());
+  }
+  const pane = one('.settings-pane');
+  const outer = one('.main-view');
+  const picker = one('.settings-picker');
+  const menu = one('.settings-menu');
+  const current = () => one('.settings-screen:not([hidden])');
+  const missed = [];
+  const button = id => one('.settings-menu [aria-controls="screen-' + id + '"]');
+  if (!pane || visible(menu) === narrow || visible(picker) !== narrow || all('.settings-menu button').length !== ids.length) return ['layout'];
+  if (narrow && Math.abs(one('.settings-layout').clientWidth - 380) > 1) return ['width'];
+  async function choose(id) {
+    pane.scrollTop = pane.scrollHeight;
+    if (narrow) {
+      picker.click();
+      const options = () => all('.picker-list:not(.closing) [role=option]');
+      if (!await wait(() => options().length === ids.length && all('.picker-list:not(.closing) .picker-group').length === 4)) return false;
+      const item = options()[ids.indexOf(id)];
+      item.scrollIntoView({ block: 'nearest' });
+      item.click();
+    } else button(id).click();
+    return wait(() => current()?.dataset.screen === id && document.activeElement === current().querySelector('h2'));
+  }
+  if (!narrow) {
+    button('models').focus();
+    for (const [key, id] of [['ArrowDown', 'scoring'], ['ArrowUp', 'models']]) {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      if (document.activeElement !== button(id)) missed.push(key);
+    }
+  }
+  for (const id of ids) {
+    if (!await choose(id)) { missed.push(id + '-focus'); continue; }
+    await pause(70);
+    const screen = current();
+    const heading = screen.querySelector('h2').getBoundingClientRect();
+    const bounds = pane.getBoundingClientRect();
+    const overflow = [screen, pane, outer, menu, one('.settings-hub'), one('.settings-layout'), ...screen.querySelectorAll('.card-section')]
+      .filter(node => node.scrollWidth > node.clientWidth + 1).map(node => [node.classList[0], node.scrollWidth - node.clientWidth]);
+    if (all('.settings-screen').filter(visible).length !== 1 || button(id).getAttribute('aria-current') !== 'page'
+      || pane.scrollTop || heading.top < bounds.top - 1 || heading.top > bounds.top + 24 || heading.bottom > bounds.bottom
+      || outer.scrollTop || outer.scrollHeight > outer.clientHeight + 1 || window.scrollY || overflow.length) {
+      missed.push({ id, overflow, top: Math.round(heading.top - bounds.top), outer: outer.scrollHeight - outer.clientHeight });
+    }
+    if (id === 'tracking' && !await wait(() => all('#screen-tracking .status-check-options input').length === 3)) missed.push('status');
+    if (id === 'browser') {
+      const submit = all('.browser-switches input')[1];
+      submit?.click();
+      if (!await wait(() => one('.browser-switches [role=alertdialog]') && !submit.checked)) missed.push('confirmation');
+      one('.browser-switches .assist-confirm button')?.click();
+    }
+  }
+  // The number and the accessible indicator survive a neighbouring save.
+  // The fixture is restored before leaving the screen.
+  await choose('daily');
+  const number = one('#screen-daily input[type=number]');
+  const before = number.value;
+  const edit = (value, input = number) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const changed = before === '63' ? '64' : '63';
+  edit(changed);
+  const dot = () => button('daily').querySelector('.settings-dot')?.textContent;
+  if (!await choose('notify') || !dot()) missed.push('daily-dot');
+  const other = one('#screen-notify input[type=number]');
+  const saved = other.value;
+  for (const value of [saved === '82' ? '83' : '82', saved]) {
+    edit(value, other);
+    if (!await wait(() => button('notify').querySelector('.settings-dot'))) { missed.push('notify-dot'); break; }
+    one('#screen-notify [type=submit]').click();
+    if (!await wait(() => !button('notify').querySelector('.settings-dot') && !one('#screen-notify [type=submit]').disabled)) missed.push('save');
+  }
+  if (!await choose('daily') || number.value !== changed || !dot()) missed.push('draft');
+  edit(before);
+  if (!await wait(() => !dot())) missed.push('revert');
+  // Follow a real subsection link twice, including the second pointing
+  // after the short spending placeholder has filled in.
+  for (let i = 0; i < 2; i++) {
+    if (!await choose('scoring') || !await wait(() => visible(one('.usage-spend')))) { missed.push('usage'); break; }
+    one('.usage-spend').click();
+    if (!await wait(() => {
+      const head = one('#api-spend h2');
+      const rect = head?.getBoundingClientRect();
+      const bounds = pane.getBoundingClientRect();
+      return current()?.dataset.screen === 'accounts' && document.activeElement === head &&
+        rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+    })) missed.push('api-spend');
+  }
+  if (!narrow) {
+    const parts = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'jobspy', 'tracking', 'notify',
+      'assistant', 'memory', 'vault', 'browser', 'look', 'sound', 'close', 'updates'];
+    one('.settings-hub .header-actions button').click();
+    for (const part of parts) {
+      if (!await wait(() => {
+        const target = current()?.querySelector('[data-guide=' + part + ']');
+        if (!visible(target) || !visible(one('.guide-card.placed'))) return false;
+        const bounds = pane.getBoundingClientRect();
+        const rect = target.getBoundingClientRect();
+        return rect.top >= bounds.top - 1 && rect.top < bounds.bottom;
+      })) missed.push('guide-' + part);
+      one('.guide-foot .primary')?.click();
+      await pause(220);
+    }
+    if (!await wait(() => !one('.guide'))) missed.push('guide-finish');
+  } else {
+    await choose('daily');
+    one('[data-guide=jobspy] .guide-help').click();
+    const explained = id => visible(one('.guide-card.placed')) && visible(one('.settings-screen:not([hidden]) [data-guide=' + id + ']')) &&
+      one('.guide-title small')?.textContent.includes(id === 'jobspy' ? '9 of 19' : '10 of 19');
+    if (!await wait(() => explained('jobspy'))) missed.push('help');
+    one('.guide-foot .primary')?.click();
+    if (!await wait(() => explained('tracking'))) missed.push('guide-next');
+    one('.guide-head .icon-button')?.click();
+    await wait(() => !one('.guide'));
+  }
+  const last = narrow ? 'tracking' : 'models';
+  if (!await choose(last)) missed.push('return');
+  one('.pkey[data-view=home]').click();
+  if (!await wait(() => !current())) missed.push('leave');
+  one('.pkey[data-view=settings]').click();
+  if (!await wait(() => current()?.dataset.screen === last)) missed.push('remember');
+  return missed;
+}
+
+exports.settingsScreens = async function settingsScreens({ window, ui, until, output }) {
+  const before = window.getContentSize();
+  const minimum = window.getMinimumSize();
+  const misses = [];
+  const settle = () => new Promise(resolve => setTimeout(resolve, 400));
+  try {
+    await ui("document.querySelector('.pkey[data-view=resume]').click(); true");
+    if (!await until(() => ui("Boolean(document.querySelector('.resume-scoring button')) && !document.querySelector('#scoring')"), 5000)) return 'summary';
+    await ui("document.querySelector('.resume-scoring button').click(); true");
+    if (!await until(() => ui("Boolean(document.querySelector('#screen-models:not([hidden]) #models [role=combobox]'))"), 5000)) return 'ai';
+    window.setMinimumSize(480, 400);
+    for (const narrow of [false, true]) {
+      window.setContentSize(narrow ? 640 : 1440, Math.min(920, Math.max(760, before[1])));
+      await settle();
+      if (narrow) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const adjustment = 380 - await ui("document.querySelector('.settings-layout').clientWidth");
+          if (!adjustment) break;
+          const [width, height] = window.getContentSize();
+          window.setContentSize(width + adjustment, height);
+          await settle();
+        }
+      }
+      const missed = await ui(`(${checkScreens.toString()})(${narrow})`);
+      if (missed.length) misses.push({ narrow, missed });
+      await settle();
+      const rect = await ui(`(() => {
+        const { x, y, width, height } = document.querySelector('.main-view').getBoundingClientRect();
+        return { x: Math.round(x), y: Math.round(y), width: Math.floor(width), height: Math.floor(height) };
+      })()`);
+      const image = await window.webContents.capturePage(rect);
+      fs.writeFileSync(path.join(path.dirname(output), narrow ? 'settings-narrow.png' : 'settings-wide.png'), image.toPNG());
+      if (narrow) {
+        await ui("document.querySelector('.settings-picker').click(); true");
+        await settle();
+        fs.writeFileSync(path.join(path.dirname(output), 'settings-picker.png'), (await window.webContents.capturePage(rect)).toPNG());
+        await ui("document.querySelector('.settings-picker').click(); true");
+      }
+    }
+    return misses.length ? JSON.stringify(misses) : true;
+  } finally {
+    window.setMinimumSize(...minimum);
+    window.setContentSize(...before);
+  }
+};

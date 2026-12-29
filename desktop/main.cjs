@@ -4874,36 +4874,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     await skillsSteps();
     await jobPaneSteps();
     await signInSteps();
-    await settingsJumpSteps();
-
-    async function settingsJumpSteps() {
-      await ui("document.querySelector('.pkey[data-view=resume]').click(); true");
-      const summary = await until(() => ui("Boolean(document.querySelector('.resume-scoring button')) && !document.querySelector('#scoring')"), 5000);
-      if (summary) await ui("document.querySelector('.resume-scoring button').click(); true");
-      const ready = await until(() => ui("document.querySelectorAll('.settings-jumps button').length === 4 && Boolean(document.querySelector('#models [role=combobox]'))"), 5000);
-      const reached = [], missed = [];
-      for (const id of ['search', 'applying', 'app', 'ai']) {
-        if (!ready) break;
-        await ui(`document.querySelector('.settings-jumps button[aria-controls="${id}"]')?.click(); true`);
-        let last = null;
-        if (await until(async () => {
-          last = await ui(`(() => {
-          const head = document.querySelector('.settings-group#${id} > .group-heading');
-          const page = head?.closest('.main-view');
-          if (!page) return null;
-          const rect = head.getBoundingClientRect();
-          const bounds = page.getBoundingClientRect();
-          const group = head.parentElement;
-          return { top: rect.top - bounds.top, bottom: bounds.bottom - rect.bottom,
-            atEnd: page.scrollTop + page.clientHeight >= page.scrollHeight - 1,
-            overflow: group.scrollWidth - group.clientWidth, focus: document.activeElement === head };
-        })()`);
-          return last && last.top >= 0 && last.bottom >= 0 && (last.top <= 24 || last.atEnd) && last.overflow <= 1;
-        }, 4000)) reached.push(id);
-        else missed.push({ id, last });
-      }
-      steps.settingsJumps = summary && ready && reached.length === 4 || JSON.stringify({ summary, ready, reached, missed });
-    }
+    steps.settingsScreens = await require('./smoke/settings.cjs').settingsScreens({ window, ui, until, output: smokeOutput });
 
     // Two long details rule out a reset caused only by the next card being short.
     async function jobPaneSteps() {
@@ -4999,6 +4970,13 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       try {
         service.repo.updateSettings({ ai: { ...before, provider: 'claude-cli', claudeCommand: command, scoreMode: 'auto', maxPerRun: 20 } });
         await ui("document.querySelector('.pkey[data-view=settings]').click(); true");
+        const settingsScreen = async id => {
+          const selector = '.settings-menu [aria-controls="screen-' + id + '"]';
+          await until(() => ui(`Boolean(document.querySelector('${selector}'))`), 5000);
+          await ui(`document.querySelector('${selector}').click(); true`);
+          await until(() => ui(`Boolean(document.querySelector('#screen-${id}:not([hidden])'))`), 5000);
+        };
+        await settingsScreen('scoring');
         const scoreButton = "document.querySelector('#scoring .button[data-fx=sparkle]')";
         await until(() => ui(`Boolean(${scoreButton})`), 5000);
         // Pick up the newly planted resume before the first call. The stand-in's session expires on that call.
@@ -5010,6 +4988,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         await look();
         steps.signInShows = await until(async () => (await ui(phase)) === 'ask', 8000);
         steps.signInOneNotice = notices('claude-signed-out') === 1 && notices('error') === errorsBefore || `${notices('claude-signed-out')} / ${notices('error') - errorsBefore}`;
+        await settingsScreen('accounts');
         await ui("document.querySelector('#ai-status .scoring-status .icon-button').click(); true");
         steps.signInStatusLine = await until(() => ui("document.querySelector('#ai-status .scoring-status')?.classList.contains('off') && !document.querySelector('#ai-status .scoring-status .icon-button').disabled && Boolean(document.querySelector('#ai-status .claude-sign-in-line [data-claude-sign-in]'))"), 8000)
           || JSON.stringify(service.claudeSignIn.view());
@@ -5020,6 +4999,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         await look();
         await new Promise(resolve => setTimeout(resolve, 1500));
         const stayedAway = !(await ui(phase));
+        await settingsScreen('scoring');
         await ui(`${scoreButton}.click(); true`);
         await until(() => service.claudeSignIn.view().userTriedAt, 5000);
         await look();

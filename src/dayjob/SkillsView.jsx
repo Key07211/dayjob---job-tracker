@@ -4,6 +4,7 @@ import { ArrowLeft, ChartColumn, Check, CircleStop, EyeOff, Minus, Play, Refresh
 import { api, query } from '../api.js';
 import { useI18n } from '../i18n.jsx';
 import { Select } from './groove/Picker.jsx';
+import { useDirty } from './settings-draft.js';
 import { Fold } from './Fold.jsx';
 import { Tip } from './Tip.jsx';
 import { ScoreBadge } from './ScoreBadge.jsx';
@@ -207,11 +208,59 @@ function SkillPostings({ skill, groups, filters, version, boot, browser, setView
   );
 }
 
+export function SkillsChoices({ line, source, setLine, setSource, saving }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <Select value={String(line)} onChange={event => setLine(Number(event.target.value))} aria-label={t('少见技能的分界', 'Line for rare skills')} data-pick="line" disabled={saving}>
+        {LINES.map(value => <option key={value} value={value}>{t(`低于 ${value}% 算少见`, `Rare under ${value}%`)}</option>)}
+      </Select>
+      <Select value={source} onChange={event => setSource(event.target.value)} aria-label={t('统计来源', 'Source')} data-pick="source" disabled={saving}>
+        <option value="words">{t('来源：词表', 'Source: word list')}</option>
+        <option value="model">{t('来源：模型读取', 'Source: read by the model')}</option>
+      </Select>
+    </>
+  );
+}
+
+// Reuse the editor outside the scoring form. Its own actions save only
+// the dictionary, leaving the scoring draft untouched.
+export function SkillWordsSettings({ active, reload }) {
+  const [words, setWords] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!active || saving) return;
+    let live = true;
+    api('/api/skills').then(report => { if (live) setWords(report.words); })
+      .catch(failure => { if (live) setError(failure.message); });
+    return () => { live = false; };
+  }, [active, saving]);
+  async function save(patch) {
+    setSaving(true);
+    setError('');
+    try {
+      await api('/api/settings', { method: 'PATCH', body: { skills: patch } });
+      await reload();
+      return true;
+    } catch (failure) { setError(failure.message); return false; }
+    finally { setSaving(false); }
+  }
+  if (!words && !error) return null;
+  return (
+    <section className="card-section">
+      {words ? <Words words={words} onSave={save} saving={saving} /> : null}
+      {error ? <p className="notice error">{error}</p> : null}
+    </section>
+  );
+}
+
 // The word list as the user keeps it: their own entries, words learned from the scores (merge or hide), hidden ones.
 function Words({ words, onSave, saving }) {
   const { t } = useI18n();
   const [name, setName] = useState('');
   const [aliases, setAliases] = useState('');
+  useDirty(Boolean(name || aliases));
   const added = words.added;
   const save = patch => onSave({ added: added.map(item => ({ name: item.name, aliases: item.aliases })), merged: words.merged, hidden: words.hidden.map(item => item.id), ...patch });
   const add = event => {
@@ -460,13 +509,14 @@ export function SkillsView({ boot, dataVersion, setView, reload = null, browser 
     try {
       await api('/api/settings', { method: 'PATCH', body: { skills: patch } });
       setReloadKey(key => key + 1);
+      if (reload) await reload();
       setError('');
       return true;
     } catch (failure) { setError(failure.message); return false; } finally { setSaving(false); }
   }
   const setLine = line => saveWords({ line });
   const setSource = source => { setPicked(null); return saveWords({ source }); };
-  const setModel = on => saveWords({ model: on }).then(done => { if (done && reload) reload(); return done; });
+  const setModel = on => saveWords({ model: on });
 
   const resumes = report?.resumes || [];
   const options = id => [
@@ -538,13 +588,7 @@ export function SkillsView({ boot, dataVersion, setView, reload = null, browser 
             <Select value={String(filters.minScore)} onChange={event => setFilters(current => ({ ...current, minScore: Number(event.target.value) }))} aria-label={t('分数', 'Score')} data-pick="score">
               {Object.entries(SCORES).map(([id, words]) => <option key={id} value={id}>{t(...words)}</option>)}
             </Select>
-            <Select value={String(line)} onChange={event => setLine(Number(event.target.value))} aria-label={t('少见技能的分界', 'Line for rare skills')} data-pick="line" disabled={saving}>
-              {LINES.map(value => <option key={value} value={value}>{t(`低于 ${value}% 算少见`, `Rare under ${value}%`)}</option>)}
-            </Select>
-            <Select value={source} onChange={event => setSource(event.target.value)} aria-label={t('统计来源', 'Source')} data-pick="source" disabled={saving}>
-              <option value="words">{t('来源：词表', 'Source: word list')}</option>
-              <option value="model">{t('来源：模型读取', 'Source: read by the model')}</option>
-            </Select>
+            <SkillsChoices {...{ line, source, setLine, setSource, saving }} />
           </div>
           {!resumes.length ? <p className="hint">{t('还没有简历，下面是全部岗位。上传简历后可以按简历分开看。', 'No resume yet, so this is every posting. Upload resumes to see each one\'s postings.')}
             <button type="button" className="link-button" onClick={() => setView('resume')}>{t('去上传', 'Upload one')}</button></p> : null}

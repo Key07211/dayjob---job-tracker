@@ -12,10 +12,10 @@ import { ScoreFormula, formulaForm, formulaFrom } from './ScoreFormula.jsx';
 import { Select } from './groove/Picker.jsx';
 import { EFFORTS, PROVIDERS, modelInfo } from '../../server/jobs/scoring/models.mjs';
 import { Tip } from './Tip.jsx';
-import { SkillsModelSwitch } from './SkillsView.jsx';
+import { SkillsChoices, SkillsModelSwitch } from './SkillsView.jsx';
 import { assistant, useAssistant } from './assistant/store.js';
 import { GuideHelp } from './guide/GuideHelp.jsx';
-import { changes, modelPatch, scorePatch, useSettingsDraft } from './settings-draft.js';
+import { changes, modelPatch, scorePatch, useDirty, useSettingsDraft } from './settings-draft.js';
 
 const ENGINES = [
   ['claude-cli', 'Claude Code', ['用这台电脑上已登录的 Claude Code，不需要 API key，用的是你订阅里的额度。', 'Uses the Claude Code signed in on this computer. No API key needed; it draws on your subscription.']],
@@ -73,6 +73,7 @@ function ModelRow({ title, children }) {
 function ScoringModel({ ai, reload }) {
   const { t } = useI18n();
   const [typed, setTyped] = useState(null);
+  useDirty(typed !== null && typed.trim() !== ai.model);
   const provider = PROVIDERS[ai.provider];
   const model = modelInfo(ai.provider, ai.model);
   const efforts = model ? model.efforts : EFFORTS;
@@ -305,26 +306,28 @@ function Usage({ landed, provider, openItem }) {
   );
 }
 
-function SkillsModelSetting({ boot, on, onChange, helper }) {
+function SkillsModelSetting({ boot, on, onChange, helper, active, children }) {
   const [perPosting, setPerPosting] = useState(null);
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     api('/api/skills/model?resume=all').then(value => { if (!cancelled) setPerPosting(value.perPosting); }).catch(() => {});
     return () => { cancelled = true; };
-  }, [boot.settings.ai.provider, boot.settings.ai.model, helper]);
+  }, [active, boot.settings.ai.provider, boot.settings.ai.model, helper]);
   return (
     <div className="skills-model-setting">
+      {children}
       <SkillsModelSwitch on={on} perPosting={perPosting} onChange={onChange} />
     </div>
   );
 }
 
-export function ScoringSettings({ boot, reload, scoring, openItem }) {
+export function ScoringSettings({ boot, reload, scoring, openItem, active }) {
   const { t } = useI18n();
   const { ai, skills } = boot.settings;
   const { info } = useAssistant();
   const stored = { language: ai.language, scoreMode: ai.scoreMode, maxPerRun: ai.maxPerRun, parallel: ai.parallel,
-    ...formulaForm(ai), readSkills: skills?.model === true };
+    ...formulaForm(ai), readSkills: skills?.model === true, line: skills.line, source: skills.source };
   const { form, set, edit, saved: clearSaved } = useSettingsDraft(stored);
   const previousLimit = useRef(40);
   const noLimit = form.maxPerRun === 0;
@@ -393,12 +396,17 @@ export function ScoringSettings({ boot, reload, scoring, openItem }) {
         ))}
       </div>
       <ScoreFormula value={form} onChange={edit} />
-      <SkillsModelSetting boot={boot} helper={info?.settings.helper} on={form.readSkills} onChange={value => set('readSkills', value)} />
+      <h3 className="choice-title">{t('技能需求', 'Skills')}</h3>
+      <SkillsModelSetting active={active} boot={boot} helper={info?.settings.helper} on={form.readSkills} onChange={value => set('readSkills', value)}>
+        <div className="option-row">
+          <SkillsChoices line={form.line} source={form.source} setLine={value => set('line', value)} setSource={value => set('source', value)} saving={saving} />
+        </div>
+      </SkillsModelSetting>
       <Tip>{t('每打一个岗位调用一次 AI，会用掉 Claude Code 或 Codex 的额度（或 API 费用）。选哪份简历是在本机比较关键词，不用额度。',
         'Each scored job is one AI call and uses your Claude Code or Codex allowance (or API credit). Choosing the resume is a keyword comparison on this computer and uses none.')}</Tip>
-      <Usage landed={scoring.landed?.at(-1)?.seq ?? 0} provider={ai.provider} openItem={openItem} />
-      <Tip>{t('也可以在 Claude Code / Claude Desktop 里通过 Dayjob MCP 让 Claude 读取岗位和简历、直接写回分析（设置 → AI → 连接 Claude）。',
-        'You can also ask Claude in Claude Code or Claude Desktop to read jobs and your resume through the Dayjob MCP and write its analysis back (Settings → AI → Connect Claude).')}</Tip>
+      {active ? <Usage landed={scoring.landed?.at(-1)?.seq ?? 0} provider={ai.provider} openItem={openItem} /> : null}
+      <Tip>{t('也可以在 Claude Code / Claude Desktop 里通过 Dayjob MCP 让 Claude 读取岗位和简历、直接写回分析（设置 → AI → 连接 Claude（MCP））。',
+        'You can also ask Claude in Claude Code or Claude Desktop to read jobs and your resume through the Dayjob MCP and write its analysis back (Settings → AI → Connect Claude (MCP)).')}</Tip>
       {error ? <p className="notice error">{error}</p> : null}
       {message ? <p className="notice">{message}</p> : null}
       <div className="form-actions">

@@ -90,6 +90,7 @@ const textOf = node => (node == null || typeof node === 'boolean' ? '' : Array.i
 const optionsOf = children => Children.toArray(children).flatMap(child => {
   if (!isValidElement(child)) return [];
   if (child.type === Fragment) return optionsOf(child.props.children);
+  if (child.type === 'optgroup') return optionsOf(child.props.children).map(option => ({ ...option, group: child.props.label }));
   if (child.type !== 'option') return [];
   const { value, children: label, disabled } = child.props;
   return [{ value: String(value ?? textOf(label)), label, text: textOf(label).toLowerCase(), disabled: Boolean(disabled) }];
@@ -121,7 +122,7 @@ export function Select({ value, onChange, children, disabled = false, name, clas
     const option = options[index];
     if (!option || option.disabled) return;
     pop.hide();
-    if (option.value === current) return;
+    if (option.value === current && !option.group) return;
     cue('pick');
     press(pop.box.current);
     onChange?.({ target: { value: option.value, name }, currentTarget: { value: option.value, name } });
@@ -164,10 +165,13 @@ export function Select({ value, onChange, children, disabled = false, name, clas
         <ChevronDown size={15} className="picker-chev" />
       </button>
       {pop.card('picker-list', { role: 'listbox', id: `${id}-list`, 'aria-label': rest['aria-label'] }, options.map((option, index) => (
-        <div key={index} id={optionId(index)} role="option" aria-selected={index === selected} aria-disabled={option.disabled || undefined} style={{ '--i': Math.min(index, 10) }}
-          className={`picker-option${index === selected ? ' on' : ''}${index === active ? ' active' : ''}`} onPointerEnter={() => setActive(index)} onClick={() => choose(index)}>
-          <span>{option.label}</span>{index === selected ? <Check size={14} /> : null}
-        </div>
+        <Fragment key={index}>
+          {option.group && option.group !== options[index - 1]?.group ? <div className="picker-group" aria-hidden="true">{option.group}</div> : null}
+          <div aria-label={option.group ? option.group + ' · ' + textOf(option.label) : undefined} id={optionId(index)} role="option" aria-selected={index === selected} aria-disabled={option.disabled || undefined} style={{ '--i': Math.min(index, 10) }}
+            className={`picker-option${index === selected ? ' on' : ''}${index === active ? ' active' : ''}`} onPointerEnter={() => setActive(index)} onClick={() => choose(index)}>
+            <span>{option.label}</span>{index === selected ? <Check size={14} /> : null}
+          </div>
+        </Fragment>
       )))}
     </>
   );

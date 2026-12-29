@@ -31,6 +31,12 @@
   .guide-card.docked { width: 344px; }
   .main.with-guide .main-view { padding-inline: 20px; }
 }
+@media (max-width: 900px) {
+  .main.with-guide .guide-dock { display: none; }
+  .main.with-guide .main-view { padding-bottom: 48vh; }
+  .guide-card.docked { width: calc(100vw - 24px); max-height: 45vh; top: auto !important; bottom: 10px; }
+  .guide-card.docked::before { display: none; }
+}
 /* The question mark beside a group's title on the Settings page (GuideHelp.jsx). */
 .guide-help { flex: none; margin-left: auto; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); transition: color 156ms, background 156ms; }
 .guide-help:hover { color: var(--text); background: var(--soft); }

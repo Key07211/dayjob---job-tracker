@@ -380,18 +380,50 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 /* These pages take the width the window gives them: one column of cards, then two once there is room. */
 .settings-page { display: flex; flex-direction: column; gap: 16px; }
 .settings-page > .view-header { margin-bottom: 0; }
-.settings-jumps { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
-.settings-jumps .button { color: var(--green); overflow-wrap: anywhere; white-space: normal; }
-.settings-jumps .button:hover { background: var(--green-soft); }
-.settings-group { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.settings-group + .settings-group { margin-top: 12px; }
-.settings-group, .settings-group [id] { scroll-margin-top: 14px; }
-.group-heading { display: flex; align-items: center; gap: 14px; font-size: 20px; font-weight: 800; }
-.group-heading:focus { outline: none; }
-.group-heading:focus-visible { color: var(--green); }
-.group-heading::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.settings-group .status-line { overflow-wrap: anywhere; flex-wrap: wrap; }
-.settings-group .scoring-status { flex-wrap: nowrap; }
+/* Keep the header band within the view, even beside another pane. */
+.main-view:has(> .settings-hub) { overflow: clip; scrollbar-gutter: auto; padding-inline: 0; }
+.settings-hub { height: 100%; --settings-inset: 28px; }
+.settings-hub > .view-header { padding-inline: var(--settings-inset); }
+.settings-hub > .view-header::before { left: 0; right: 0; }
+.settings-hub > .settings-layout { margin-inline: var(--settings-inset); }
+.settings-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 20px; flex: 1; min-height: 0; }
+.settings-menu, .settings-pane { overflow-y: auto; min-width: 0; overscroll-behavior: contain; scrollbar-width: thin; }
+.settings-menu { padding: 0 10px 8px 0; border-right: 1px solid var(--line); }
+.settings-menu section + section { margin-top: 14px; }
+.settings-menu h2, .picker-group { padding: 4px 10px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.settings-menu button, .settings-picker .picker-value, .picker-list:has(.picker-group) .picker-option > span { display: flex; align-items: center; gap: 9px; }
+.settings-menu button { width: 100%; min-height: 34px; border-radius: 9px; padding: 6px 10px; text-align: left; font-size: 14px; }
+.settings-menu button:hover { background: var(--soft); }
+.settings-menu button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.settings-menu button[aria-current] { background: var(--green-soft); color: var(--green); font-weight: 700; }
+.settings-menu svg { flex: none; }
+.settings-dot { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--green); }
+.settings-dot > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.settings-layout .settings-picker { display: none; }
+.settings-pane { container: view / inline-size; overflow-wrap: anywhere; scrollbar-gutter: stable; padding-right: 4px; }
+.settings-screen:not([hidden]) { display: flex; flex-direction: column; gap: 14px; }
+.settings-screen h2:focus { outline: none; }
+.settings-screen h2:focus-visible { color: var(--green); }
+.settings-screen .background-heading { font-size: 16px; }
+.settings-screen .segmented { flex-wrap: wrap; }
+.settings-screen .status-check-options, .browser-switches { display: flex; flex-direction: column; gap: 10px; }
+.settings-screen .status-check-options { margin-top: 10px; }
+.settings-screen .skills-model-setting { display: grid; gap: 10px; margin: 0; }
+@container view (max-width: 896px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
+  .settings-menu { display: none; }
+  .settings-layout .settings-picker { display: flex; }
+}
+@container view (max-width: 488px) {
+  .settings-hub, .settings-hub .view-header { gap: 10px; }
+  .settings-hub { --settings-inset: 14px; }
+  .settings-hub .header-actions .button { font-size: 13px; padding-inline: 9px; }
+  .settings-pane { scrollbar-gutter: auto; padding: 0; }
+  .settings-screen .check-line { align-items: flex-start; }
+  .settings-screen .segmented button { padding-inline: 9px; }
+}
+.settings-screen .status-line { overflow-wrap: anywhere; flex-wrap: wrap; }
+.settings-screen .scoring-status { flex-wrap: nowrap; }
 .scoring-status .icon-button { flex: none; }
 .account-section { display: flex; flex-direction: column; gap: 12px; min-width: 0; border-top: 1px solid var(--line); padding-top: 16px; }
 .account-section + .account-section { margin-top: 4px; }
@@ -404,7 +436,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .model-saved .fx-roll { display: inline-flex; align-items: center; gap: 4px; }
 .model-row .notice { grid-column: 1 / -1; }
 .model-row .form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.settings-group .form-grid > *, .settings-group .form-grid input { min-width: 0; }
+.settings-screen .form-grid > *, .settings-screen .form-grid input { min-width: 0; }
 .model-row .picker-value { white-space: normal; overflow-wrap: anywhere; }
 .model-id input { margin-top: 6px; width: 100%; }
 .resume-scoring { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
@@ -502,20 +534,18 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
   .model-row .choice-title { display: flex; align-items: center; gap: 12px; }
 }
 @container view (max-width: 650px) {
-  .settings-jumps .button { padding-inline: 12px; }
   .model-row .form-grid, .scoring-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .model-row .form-grid:has(.model-id) > :first-child, .score-limit { grid-column: 1 / -1; }
-  .settings-group .choice-row.three { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .settings-group .choice-row label { padding: 9px 12px; }
+  .settings-screen .choice-row.three { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .settings-screen .choice-row label { padding: 9px 12px; }
 }
 @container view (max-width: 488px) {
-  .settings-jumps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .settings-group .card-section { padding: 16px 14px; }
+  .settings-screen .card-section { padding: 16px 14px; }
   .model-row .form-grid, .scoring-settings { grid-template-columns: minmax(0, 1fr); }
-  .settings-group .button { white-space: normal; }
+  .settings-screen .button { white-space: normal; }
   .resume-scoring > span { flex: 1 1 75%; }
-  .settings-group .formula-row { grid-template-columns: minmax(0, 1fr) 68px minmax(22px, .6fr) 42px; gap: 6px; }
-  .settings-group .formula-row input { width: 100%; }
+  .settings-screen .formula-row { grid-template-columns: minmax(0, 1fr) 68px minmax(22px, .6fr) 42px; gap: 6px; }
+  .settings-screen .formula-row input { width: 100%; }
 }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; padding: 2px; align-self: flex-start; }
 .segmented button { padding: 5px 14px; border-radius: 7px; font-size: 13.5px; color: var(--muted); }

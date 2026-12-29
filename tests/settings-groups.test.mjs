@@ -10,7 +10,8 @@ import { parse } from 'node-html-parser';
 import { DEFAULT_SETTINGS } from '../server/jobs/repository.mjs';
 import { settingsPatch } from '../server/validation.mjs';
 import { memoryRepo } from './helpers.mjs';
-import { changes, modelPatch, scorePatch, useSettingsDraft } from '../src/dayjob/settings-draft.js';
+import { changes, modelPatch, scorePatch, searchForm, searchPatch, useSettingsDraft } from '../src/dayjob/settings-draft.js';
+import { guideScreen, screenFor } from '../src/dayjob/settings-screens.js';
 import { settingsSteps } from '../src/dayjob/guide/steps.js';
 
 // Render the actual settings tree, including the desktop-only controls, without
@@ -35,7 +36,7 @@ globalThis.fetch = async (url, { method }) => {
 };
 const { I18nProvider } = await import('../src/i18n.jsx');
 const { assistant } = await import('../src/dayjob/assistant/store.js');
-const { SettingsView } = await import('../src/dayjob/SettingsView.jsx');
+const { SettingsMenu, SettingsView } = await import('../src/dayjob/SettingsView.jsx');
 const { ResumeView } = await import('../src/dayjob/ResumeView.jsx');
 const { formulaForm, formulaFrom } = await import('../src/dayjob/ScoreFormula.jsx');
 await assistant.refresh();
@@ -48,16 +49,27 @@ function render(View, ai = {}, focus = null) {
   return parse(renderToStaticMarkup(createElement(I18nProvider, null, createElement(View, props))));
 }
 
-test('the four jumps lead to the four headings, with the settings guide in actual page order', () => {
+test('the four groups lead to all thirteen screens, with the settings guide in actual page order', () => {
   const page = render(SettingsView);
-  const jumps = page.querySelectorAll('.settings-jumps button');
-  const groups = page.querySelectorAll('.settings-group');
-  assert.deepEqual(jumps.map(button => button.getAttribute('aria-controls')), ['ai', 'search', 'applying', 'app']);
-  assert.deepEqual(groups.map(group => group.id), jumps.map(button => button.getAttribute('aria-controls')));
-  assert.deepEqual(groups.map(group => group.querySelector('.group-heading').text), jumps.map(button => button.text));
+  const groups = page.querySelectorAll('.settings-menu section');
+  const ids = [['models', 'scoring', 'accounts', 'mcp'], ['daily', 'tracking', 'notify'], ['assistant', 'vault', 'browser'], ['look', 'sound', 'background']];
+  assert.deepEqual(groups.map(group => group.querySelector('h2').id), ['group-ai', 'group-search', 'group-applying', 'group-app']);
+  assert.deepEqual(groups.map(group => group.querySelector('h2').text), ['AI', 'Search & alerts', 'Assistant & applications', 'App']);
+  assert.deepEqual(groups.map(group => group.querySelectorAll('button').map(button => button.getAttribute('aria-controls'))), ids.map(row => row.map(id => 'screen-' + id)));
+  assert.deepEqual(page.querySelectorAll('.settings-screen').map(node => node.getAttribute('data-screen')), ids.flat());
+  for (const row of page.querySelectorAll('.settings-menu button')) {
+    const screen = page.querySelector('#' + row.getAttribute('aria-controls'));
+    assert.equal(screen.querySelector('h2').text, row.text);
+    assert.ok(row.querySelector('svg'));
+  }
+  assert.equal(page.querySelector('.settings-menu [aria-current=page]').getAttribute('aria-controls'), 'screen-models');
+  assert.equal(page.querySelectorAll('.settings-screen:not([hidden])').length, 1);
   const order = [['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp'], ['daily', 'sources', 'jobspy', 'tracking', 'notify'],
     ['assistant', 'memory', 'vault', 'browser'], ['look', 'sound', 'close', 'updates']];
-  assert.deepEqual(groups.map(group => [...new Set(group.querySelectorAll('[data-guide]').map(node => node.getAttribute('data-guide')))]), order);
+  assert.deepEqual(ids.map(row => row.flatMap(id => [...new Set(page.querySelector('#screen-' + id).querySelectorAll('[data-guide]').map(node => node.getAttribute('data-guide')))])), order);
+  for (const step of settingsSteps()) {
+    assert.equal(page.querySelector(step.target[0]).closest('.settings-screen').getAttribute('data-screen'), guideScreen(step.id));
+  }
   assert.deepEqual(settingsSteps().map(step => step.id), order.flat());
   for (const id of order.flat()) {
     const hosts = page.querySelectorAll(`[data-guide="${id}"]`).map(node => node.closest('.card-section'));
@@ -112,7 +124,9 @@ test('existing settings links have unique destinations and the memory link opens
     assert.equal(targets[0].closest('.card-section').id, owner, id);
     assert.equal(page.querySelectorAll('.memory-add').length, id === 'assistant-memory' ? 1 : 0, id);
   }
-  assert.match(fs.readFileSync('src/dayjob/SettingsView.jsx', 'utf8'), /getElementById\(focus\)\?\.scrollIntoView[\s\S]*?\[focus, focusAt, ready\]/);
+  const source = fs.readFileSync('src/dayjob/SettingsView.jsx', 'utf8');
+  assert.match(source, /selection.focusAt !== focusAt/);
+  assert.match(source, /part.scrollIntoView[\s\S]*?followHeading[\s\S]*?\[selection, waiting\]/);
 });
 
 // Start both edits from the same old bootstrap and run the real validation
@@ -180,4 +194,91 @@ test('neither language points back to the old resume page for scoring or models'
     }
   }
   for (const file of ['src', 'server', 'integrations', 'desktop', 'sim', 'docs', 'README.md', 'README.en.md', '.github/workflows']) check(file);
+});
+
+test('every group, screen and deep link opens exactly one screen and selects its own menu row', () => {
+  const links = {
+    models: ['ai'], scoring: [], accounts: ['api-keys', 'ai-status', 'api-spend'], mcp: [],
+    daily: ['search', 'source-quota', 'jobspy'], tracking: [], notify: [],
+    assistant: ['applying', 'assistant-memory'], vault: [], browser: ['form-records'],
+    look: ['app'], sound: [], background: ['close', 'updates'],
+  };
+  for (const [id, aliases] of Object.entries(links)) {
+    for (const link of [id, ...aliases]) {
+      assert.equal(screenFor(link), id);
+      const page = render(SettingsView, {}, link);
+      assert.deepEqual(page.querySelectorAll('.settings-screen:not([hidden])').map(node => node.id), ['screen-' + id], link);
+      assert.deepEqual(page.querySelectorAll('.settings-menu [aria-current=page]').map(node => node.getAttribute('aria-controls')), ['screen-' + id], link);
+    }
+  }
+  assert.equal(screenFor('unknown'), undefined);
+});
+
+test('each search screen sends only its fields, even when handed all three drafts', () => {
+  const boot = { settings: DEFAULT_SETTINGS, sites: [{ id: 'example' }] };
+  const stored = Object.assign({}, ...['daily', 'tracking', 'notify'].map(id => searchForm(id, boot)));
+  const form = { ...stored, time: '12:45', retentionDays: '63', pythonCommand: 'example', followUpDays: '24', minScore: '86',
+    sources: { ...stored.sources, mode: 'count' } };
+  assert.deepEqual(searchPatch('daily', stored, form, boot.sites), {
+    schedule: { time: '12:45' }, retentionDays: 63, jobspy: { pythonCommand: 'example' }, sources: { mode: 'count' },
+  });
+  assert.deepEqual(searchPatch('tracking', stored, form), { tracking: { followUpDays: 24 } });
+  assert.deepEqual(searchPatch('notify', stored, form), { notifications: { minScore: 86 } });
+  assert.deepEqual(searchPatch('notify', stored, { ...stored, minScore: String(stored.minScore) }), {});
+});
+
+test('independent drafts and their accessible dots survive a screen change and retire separately', () => {
+  const boot = { settings: DEFAULT_SETTINGS, sites: [] };
+  function Drafts() {
+    const [step, advance] = useState(0);
+    const daily = useSettingsDraft(searchForm('daily', boot));
+    const notify = useSettingsDraft(searchForm('notify', boot));
+    const dirty = { daily: daily.dirty, notify: notify.dirty };
+    if (!step) {
+      daily.set('retentionDays', '62');
+      notify.set('minScore', '81');
+    } else if (step === 1) {
+      assert.deepEqual(dirty, { daily: true, notify: true });
+      notify.saved();
+    } else {
+      assert.equal(daily.form.retentionDays, '62');
+      assert.deepEqual(dirty, { daily: true, notify: false });
+      return createElement(SettingsMenu, { current: 'notify', dirty });
+    }
+    advance(step + 1);
+    return null;
+  }
+  const menu = parse(renderToStaticMarkup(createElement(I18nProvider, null, createElement(Drafts))));
+  assert.equal(menu.querySelectorAll('.settings-menu .settings-dot').length, 1);
+  assert.equal(menu.querySelector('[aria-controls=screen-daily] .settings-dot').text, 'Unsaved changes');
+  assert.equal(menu.querySelector('[aria-controls=screen-notify] .settings-dot'), null);
+});
+
+test('reverting a nested numeric field removes the dot and follows the next external value', () => {
+  function Draft() {
+    const [step, advance] = useState(0);
+    const draft = useSettingsDraft({ counts: { example: step === 3 ? 12 : 7 } });
+    assert.equal(draft.dirty, step === 1);
+    if (step === 3) {
+      assert.equal(draft.form.counts.example, 12);
+      return null;
+    }
+    if (step < 2) draft.set('counts', { example: step === 0 ? '16' : '7' });
+    advance(step + 1);
+    return null;
+  }
+  renderToStaticMarkup(createElement(Draft));
+});
+
+test('the shared skills controls write only changed preferences and leave the dictionary intact', t => {
+  const { db, repo } = memoryRepo();
+  t.after(() => db.close());
+  const page = render(SettingsView, {}, 'scoring');
+  for (const key of ['line', 'source']) assert.equal(page.querySelectorAll('#scoring [data-pick=' + key + ']').length, 1);
+  const settings = repo.getSettings();
+  const stored = { ...settings.ai, ...formulaForm(settings.ai), readSkills: settings.skills.model, line: settings.skills.line, source: settings.skills.source };
+  const patch = scorePatch(stored, { ...stored, line: 10, source: 'model' }, formulaFrom(stored));
+  assert.deepEqual(patch, { skills: { line: 10, source: 'model' } });
+  const before = repo.updateSettings({ skills: { hidden: ['example'] } }).skills;
+  assert.deepEqual(repo.updateSettings(settingsPatch(patch)).skills, { ...before, ...patch.skills });
 });

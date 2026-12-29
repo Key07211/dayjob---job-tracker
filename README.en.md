@@ -42,7 +42,9 @@ The companies, jobs, applications and resume in the demo are made up. How the de
 
 In **Today** and **Saved**, the list and details scroll independently when the window has room. Pick another job to read it from the top.
 
-Upload resumes under **Resume & profile**. The scoring model and limit appear at the top. Follow **Settings → AI** and choose the scoring, assistant and helper models under **Models**. Choices save immediately. For a typed model ID, press Enter or leave the box.
+Desktop Settings has 13 screens in four groups. Choose one on the left or use the picker at the top in a narrow window. A dot marks unsaved edits. Daily search (including JobSpy), Application tracking and Notifications save separately.
+
+Upload resumes under **Resume & profile**. The scoring model and limit appear at the top. Choose the scoring, assistant and helper models under **Settings → AI → Models**. Choices save immediately. For a typed model ID, press Enter or leave the box.
 
 Under **Settings → AI → Scoring**, the defaults are 40 jobs per run and 4 at a time. Choose 1–1,000 jobs or **No limit**, and 1–8 at a time. Every job you tick by hand is scored. Each job uses one AI call against your allowance. Click **Save** after changing the scoring rules. Find API keys, sign-in status and spending under **Settings → AI → Accounts & spending**.
 

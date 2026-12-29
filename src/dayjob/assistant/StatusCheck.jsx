@@ -32,6 +32,42 @@ const MAIL_HELP = {
 };
 const STATE = { done: ['查完了', 'done'], stopped: ['被停下了', 'stopped'], failed: ['没有查成', 'did not finish'], nothing: ['没有在进行中的申请，没有查', 'no open applications, nothing to check'] };
 
+function CheckOptions({ check, toggle, login }) {
+  const { t } = useI18n();
+  const { settings } = check;
+  return (
+    <>
+      <Tip>{t('助手用这台电脑上的 Claude Code 去查：通过你在 claude.ai 连好的 Gmail 连接器搜索并读和申请有关的邮件（只能搜索和读，不能发、删或改），再到投递用的网站上看申请状态（只看，不提交任何东西）。查到的进展记到对应申请的时间线上。每次都会用 Claude Code 的额度；读到的邮件内容会交给 Claude。',
+        'The assistant checks with the Claude Code on this computer: through the Gmail connector you set up on claude.ai it searches and reads mail about your applications (it can only search and read, never send, delete or change), then looks at the sites you applied through (it only looks and submits nothing). What it finds goes on the application\'s timeline. Each check draws on your Claude Code allowance, and the mail it reads is given to Claude.')}</Tip>
+      <div className="status-check-options">
+        <label className="check-line"><input type="checkbox" checked={settings.enabled} onChange={toggle('enabled')} />{t('每天第一次打开 Dayjob 时自动查一次', 'Check by itself the first time Dayjob starts each day')}</label>
+        {login}
+        <label className="check-line"><input type="checkbox" checked={settings.mail} onChange={toggle('mail')} />{t('读邮件', 'Read mail')}</label>
+        <label className="check-line"><input type="checkbox" checked={settings.pages} disabled={!check.browser} onChange={toggle('pages')} />{t('查看申请页面（每次最多 3 个）', 'Look at application pages (3 at most each time)')}</label>
+      </div>
+    </>
+  );
+}
+
+export function StatusCheckSettings() {
+  const { t } = useI18n();
+  const { check } = useAssistant();
+  const [error, setError] = useState('');
+  useEffect(() => { void assistant.refreshCheck(); }, []);
+  const toggle = key => async () => {
+    setError('');
+    try { await assistant.saveCheck({ [key]: !check.settings[key] }); }
+    catch (failure) { setError(serverText(failure.message)); }
+  };
+  return (
+    <div data-guide="tracking">
+      <h3 className="choice-title">{t('申请状态检查（自动保存）', 'Status check (saved automatically)')}</h3>
+      {check ? <CheckOptions check={check} toggle={toggle} /> : null}
+      {error ? <p className="notice error">{error}</p> : null}
+    </div>
+  );
+}
+
 // 申请状态检查: the card above the list of applications. One line says how the last check went; opened, it has
 // the switches, what the check changed (each change can be taken back while Dayjob stays open) and its summary.
 export function StatusCheck({ boot, reload }) {
@@ -74,14 +110,9 @@ export function StatusCheck({ boot, reload }) {
       {error ? <p className="notice error">{error}</p> : null}
       {open ? (
         <div className="status-check-body">
-          <Tip>{t('助手用这台电脑上的 Claude Code 去查：通过你在 claude.ai 连好的 Gmail 连接器搜索并读和申请有关的邮件（只能搜索和读，不能发、删或改），再到投递用的网站上看申请状态（只看，不提交任何东西）。查到的进展记到对应申请的时间线上。每次都会用 Claude Code 的额度；读到的邮件内容会交给 Claude。',
-            'The assistant checks with the Claude Code on this computer: through the Gmail connector you set up on claude.ai it searches and reads mail about your applications (it can only search and read, never send, delete or change), then looks at the sites you applied through (it only looks and submits nothing). What it finds goes on the application\'s timeline. Each check draws on your Claude Code allowance, and the mail it reads is given to Claude.')}</Tip>
-          <div className="status-check-options">
-            <label className="check-line"><input type="checkbox" checked={settings.enabled} onChange={toggle('enabled')} />{t('每天第一次打开 Dayjob 时自动查一次', 'Check by itself the first time Dayjob starts each day')}</label>
-            {loginItem ? <label className="check-line"><input type="checkbox" checked={Boolean(boot.settings.desktop.openAtLogin)} onChange={startWithComputer} />{t('开机时启动 Dayjob（留在托盘里）', 'Start Dayjob with the computer (in the tray)')}</label> : null}
-            <label className="check-line"><input type="checkbox" checked={settings.mail} onChange={toggle('mail')} />{t('读邮件', 'Read mail')}</label>
-            <label className="check-line"><input type="checkbox" checked={settings.pages} disabled={!check.browser} onChange={toggle('pages')} />{t('查看申请页面（每次最多 3 个）', 'Look at application pages (3 at most each time)')}</label>
-          </div>
+          <CheckOptions check={check} toggle={toggle} login={loginItem ? (
+            <label className="check-line"><input type="checkbox" checked={Boolean(boot.settings.desktop.openAtLogin)} onChange={startWithComputer} />{t('开机时启动 Dayjob（留在托盘里）', 'Start Dayjob with the computer (in the tray)')}</label>
+          ) : null} />
           {last && MAIL_HELP[last.mail] ? <p className="notice">{t(...MAIL[last.mail])}{t('。', '. ')}{t(...MAIL_HELP[last.mail])}</p> : null}
           {last?.error && !MAIL_HELP[last.mail] ? <p className="notice error">{serverText(last.error)}</p> : null}
           {last?.changes?.length ? (
