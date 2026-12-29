@@ -73,6 +73,15 @@ test('all GPT-6 rates apply to the whole request at the long boundary and only r
   }
 });
 
+test('Helium follows Gemini 4 cache-write pricing from January 12, while Gemini 3 Flash models remain exempt', () => {
+  const usage = { cacheWriteTokens: 1_000_000 };
+  assert.equal(costOf('gemini-helium', usage, 1, '2027-01-11'), 0);
+  assert.equal(costOf('gemini-helium', usage, 1, '2027-01-12'), 1.875);
+  for (const model of ['gemini-3.8-flash', 'gemini-3.5-flash-lite']) {
+    assert.equal(costOf(model, usage, 1, '2027-01-12'), 0);
+  }
+});
+
 test('Gemini paid rates follow the call date, including the January changes', () => {
   for (const [model, input, read, output] of [['gemini-4-carbon', 4, 0.2, 20], ['gemini-4-neon', 3, 0.15, 15], ['gemini-4-hydrogen', 1.5, 0.075, 7.5],
     ['gemini-helium', 1.5, 0.075, 7.5], ['gemini-3.5-flash-lite', 0.3, 0.03, 2.5], ['gemini-3.8-flash', 0.75, 0.075, 3.75]]) {

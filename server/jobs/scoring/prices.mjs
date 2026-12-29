@@ -71,7 +71,8 @@ export function priceOf(model, at = new Date(), provider) {
   const day = (at instanceof Date ? at.toISOString() : String(at)).slice(0, 10);
   if (id === 'gemini-3.8-flash' && day >= '2027-01-01') return gemini(1.5, 0.15, 7.5);
   const price = PRICES[id];
-  if (id.startsWith('gemini-4-') && day >= '2027-01-12') return { ...price, write: price.input * 1.25 };
+  const gemini4 = id.startsWith('gemini-4-') || id === 'gemini-helium';
+  if (gemini4 && day >= '2027-01-12') return { ...price, write: price.input * 1.25 };
   return price;
 }
 
