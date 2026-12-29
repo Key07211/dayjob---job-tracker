@@ -30,7 +30,8 @@ function playArrival(pane) {
     all('.asst-title, .asst-head .icon-button'),
     [...all('.asst-main > :not(.asst-head):not(.asst-scroll):not(.asst-mode):not(.asst-compose)'), ...(empty ? all('.asst-empty > :not(.asst-starters)') : all('.asst-scroll > *').slice(-12))],
     all('.asst-starters'),
-    all('.asst-mode, .asst-compose'),
+    // A reply in progress must expose Stop immediately, without the delayed rise.
+    all('.asst-mode, .asst-compose:not(:has(.asst-send.stop))'),
   ];
   groups.forEach((group, index) => group.forEach(node => node.animate?.(RISE, { duration: RISE_MS, delay: RISE_FROM + index * RISE_GAP, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'backwards' })));
 }

@@ -141,6 +141,7 @@ test('closed on its way out, the window goes back to where it started; opened ag
   pass(CLOSE_WAIT + 100);
   const again = room.set(true);
   assert.deepEqual([again.extra, again.delta, again.ms], [ROOM, 1440 + ROOM - window.bounds.width, OPEN_MS]);
+  assert.equal(again.base, 1440, 'reversing a close reports the original edge, even when the renderer is a frame behind');
   pass(OPEN_MS + 20);
   assert.deepEqual([window.bounds.width, room.state().state], [1440 + ROOM, 'open']);
 });
@@ -279,6 +280,18 @@ test('the chat\'s place says how it is being made', () => {
   assert.equal(roomClass({ phase: 'in', extra: ROOM }), ' in grow');
   assert.equal(roomClass({ phase: 'on', extra: ROOM }), ' on grow');
   assert.equal(roomClass({ phase: 'out', extra: 0 }), ' out inside');
+});
+
+test('reopening a running reply reserves Stop on the stationary edge throughout growth', () => {
+  const options = { width: 1000, grows: true, still: false, busy: true };
+  const opening = roomPage.roomFrom(null, true, options);
+  assert.equal(roomClass(opening), ' in pending pin-stop');
+  for (const phase of ['in', 'on']) {
+    const room = { ...opening, phase, extra: ROOM };
+    assert.equal(roomClass(room), ' ' + phase + ' grow pin-stop');
+  }
+  assert.equal(roomClass({ ...opening, extra: 0 }), ' in inside');
+  assert.equal(roomClass(roomPage.roomFrom(null, true, { ...options, busy: false })), ' in pending');
 });
 
 // 助手开关时网页不变形: the first commit that sees the chat open or close lays the page out as the change starts from,

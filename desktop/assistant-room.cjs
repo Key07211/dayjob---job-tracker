@@ -81,6 +81,7 @@ function placeRoom(window, rect) {
 //     extra  how much wider the window is with the chat open (0: the window does not move, make room inside it)
 //     delta  how much of that is still to come (opening) or to go (closing)
 //     ms     how long the move takes from now
+//     base   when reversing a close, the original width before the room opened
 function createAssistantRoom({ win, areaOf, tint = () => {}, moved = () => {}, timers = { setInterval, clearInterval, setTimeout, clearTimeout }, now = () => Date.now() }) {
   let room = null;      // { extra, shift, x, open: { x, width }, closed: { x, width }, state: 'opening' | 'open' | 'closing' }
   let owed = 0;         // closed while the window was maximized: it gives the room back when it is a normal window again
@@ -144,7 +145,7 @@ function createAssistantRoom({ win, areaOf, tint = () => {}, moved = () => {}, t
       room.state = 'opening';
       const delta = Math.max(0, room.open.width - bounds.width);
       out(window, ms, color);
-      return { extra: room.extra, delta, ms };
+      return { extra: room.extra, delta, ms, base: room.open.width - room.extra };
     }
     const plan = planOpen({ bounds, area: areaOf(bounds), blocked: blocked(window) });
     if (!plan) return { extra: 0, delta: 0, ms: 0 };

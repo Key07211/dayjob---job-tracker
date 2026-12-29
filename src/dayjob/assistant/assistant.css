@@ -19,6 +19,14 @@
              right with the window and jumped back. (In a window that does not grow this is no width, as it should be.) */
 .assistant-slot { --room-w: calc(360px + var(--bezel, 8px)); flex: none; width: var(--room-w); min-width: 0; margin-left: calc(-1 * var(--bezel, 8px)); overflow: hidden; display: flex; justify-content: flex-end; }
 .assistant-slot.pending, .assistant-slot.grow.in, .assistant-slot.grow.out { width: clamp(0px, calc(100vw - var(--room-base, 100vw)), var(--room-w)); }
+/* When reopening mid-reply the right edge can travel several button widths
+   between aiming and pressing. Reveal the card from the fixed page edge,
+   keeping Stop there even after the window reaches its final size. */
+/* clip prevents textarea focus from scrolling the narrow slot sideways. */
+.assistant-slot.pin-stop { justify-content: flex-start; overflow: clip; }
+.assistant-slot.pin-stop .assistant-pane { margin-left: var(--bezel, 8px); }
+.assistant-slot.pin-stop .asst-compose:has(.stop) { padding-left: 5px; }
+.assistant-slot.pin-stop .asst-send.stop { order: -1; }
 .assistant-slot.inside.in { animation: asst-slot-in 312ms cubic-bezier(.2, .8, .2, 1) both; }
 .assistant-slot.inside.out { animation: asst-slot-out 234ms cubic-bezier(.4, 0, .2, 1) 78ms both; }
 /* Going away, what is on the card goes first, then the card. */
