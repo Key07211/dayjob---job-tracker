@@ -585,7 +585,7 @@ Some answers are the same every time and have no field in the application profil
 - Gender and ethnicity questions: decline to answer
 - How did you hear about us: LinkedIn
 
-The assistant follows them when it fills in a form and stops asking each time; it asks only when no option on the form fits a note. Where Autofill already chose something else (the default "decline to answer", say) and a note gives the more exact answer, it changes the answer to the note's.
+Notes can help organize a profile. Eligibility and sponsorship require current facts you confirmed on the desktop. Missing or conflicting answers pause automatic changes. Review declarations, signatures and voluntary disclosures yourself.
 
 - Say "remember: …" in the chat, or answer a question that will come up again, and it adds a note itself. That line in the chat has **Undo**, and **All notes** opens the list in Settings.
 - Every note in the list can be reworded or removed; the ones the assistant added are marked. Up to 60 notes of 400 characters each.
@@ -755,6 +755,27 @@ When an application is sent in the Dayjob browser, whether you clicked Submit yo
 - To turn this off, untick **Record applications by itself** under This page in the browser assistant panel. What a scheduled applying sends is recorded whatever this says (the schedule is your consent, and its numbers must be true).
 
 It goes by the words on the page, so some sites will not be recognized (no confirmation after sending, or an unusual one): click **Mark applied** there as before.
+
+### Profile sync and independent review
+
+- Confirm your job country, current authorization, present and future sponsorship separately under **Resume & profile** or **Settings → Assistant & applications → Assistant → Profile sync and conflicts**. Dates are optional. A combined answer from an earlier version needs a scope.
+- Choose sync on save, grouped review or manual sync. Review the original note and its English interpretation. Changes or deletions invalidate affected confirmations. Verify important changes from other entry points. Ordinary chats can still use notes, so keep passwords and codes out of memory.
+- Under **Settings → AI → Models → Independent cloud review**, opt into application review and memory organization separately. Both start off. Configure an Anthropic or OpenAI API key in Accounts & spending. These requests can cost extra. Review does not inherit the assistant's subscription, tools or login privileges.
+- Pre-checks send the original questions, options and relevant facts. Readback checks use actual choices and local comparisons. Review requests omit original files, contact values, passwords and codes. Take over manually when a page changes, a receipt is missing, or a review is unavailable. You can still browse and apply by hand.
+- Submission approvals still apply after review. Check the employer's site and your inbox before resolving an uncertain send under **Accounts & spending → Application checks**. Clearing a block never sends the form.
+- Upgrades keep a snapshot beside the local database. Treat the snapshot as private. Never lower the SQLite schema version or overwrite unresolved sends.
+
+### Performance and local models
+
+Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Selecting a tier does not download weights or change review requirements.
+
+| Tier | Capability | Installation and removal |
+|---|---|---|
+| Low | Rules and keywords | Built in, no downloads |
+| Ultra | Multilingual experience retrieval | Download about 135 MB for multilingual E5 Small. A CPU worker runs the verified model. Removal also clears the rebuildable index |
+| Persistent | Ultra plus local drafting | Install Ultra first. Connect a trusted local Ollama running the supported Qwen3 4B or use an existing Windows Ollama installation for a separate model download of about 2.5 GB. Shared models are only disconnected |
+
+Pause, resume or cancel a download. Check the running tier after a failed self-test or memory pressure. Try experience search locally to find relevant work history and draft ideas. Neither suggestions nor local models can approve an application or decide your eligibility. Quitting or downgrading leaves external Ollama services running.
 
 ### Embedded forms and verification
 

@@ -152,7 +152,14 @@ function desktopNotification(item) {
   toast.show();
 }
 
+function applicationChanged() {
+  if (window && !window.isDestroyed()) window.webContents.send('dayjob:application-state',true);
+}
 function setupIpc() {
+  ipcMain.handle('dayjob:application-settings', async (event,input) => {
+    verifiedSender(event);
+    return backend.manage(input);
+  });
   ipcMain.handle('dayjob:get-info', event => {
     verifiedSender(event);
     return { version: app.getVersion(), backend: backend.mode(), dataPath: dataDir, isPackaged: app.isPackaged, portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR) };
@@ -393,6 +400,9 @@ async function createWindow() {
   browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke,
     getProfile: backend.profile, vault, onView: backend.publish, fileVersion: backend.fileVersion,
     resumes: backend.resumes, transcripts: backend.transcripts, track: backend.track,
+    // Only the isolated fixture process uses seeded decisions. Production
+    // has no user setting to remove the reviewer or bypass a refusal.
+    review: smoke ? undefined : (input,signal) => backend.review(input,signal).finally(applicationChanged),
     // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
     recordsDir,
     // 申请页面记录: what application pages are made of (form-records/<date>_<site>_<id>/record.json), with the names
@@ -6919,7 +6929,8 @@ async function boot() {
   const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
   const desktop = { notify: desktopNotification, letterPdf,
-    onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
+    onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },
+    onProfile: applicationChanged,
     browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
       nameGroup: (key, options) => browser?.nameGroup(key, options),
@@ -6947,7 +6958,13 @@ async function boot() {
       const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
       service = await createApp({ ...config, ...desktop, recovery, allowedOrigins: [],
         ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk, detectCodex: async () => ({ available: false }) } : {}) });
-      return require('./backend-client.cjs').backendClient(service);
+      const client = require('./backend-client.cjs').backendClient(service);
+      if (!smoke) return client;
+      // Legacy fixture questions explicitly refer to the US.
+      return { ...client, profile: () => {
+        const p = client.profile();
+        return { ...p, eligibility: { country: 'US', authorized: p.workAuthorized, now: '', future: '' } };
+      } };
     },
     utility: ({ onExit, recovery, signal }) => require('./backend-host.cjs').startBackend({
       fork: (...args) => {

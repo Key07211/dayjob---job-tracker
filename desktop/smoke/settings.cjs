@@ -3,7 +3,7 @@ const path = require('node:path');
 
 // Runs in the app window. Keep reports to step names and geometry only.
 async function checkScreens(narrow) {
-  const ids = ['models', 'scoring', 'accounts', 'mcp', 'daily', 'tracking', 'notify', 'assistant', 'vault', 'browser', 'look', 'sound', 'background'];
+  const ids = ['models', 'scoring', 'accounts', 'mcp', 'daily', 'tracking', 'notify', 'assistant', 'vault', 'browser', 'look', 'performance', 'sound', 'background'];
   const one = selector => document.querySelector(selector);
   const all = selector => [...document.querySelectorAll(selector)];
   const visible = node => Boolean(node?.getClientRects().length);
@@ -151,7 +151,7 @@ async function checkScreens(narrow) {
   }
   if (!narrow) {
     const parts = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'jobspy', 'tracking', 'notify',
-      'assistant', 'memory', 'vault', 'browser', 'look', 'sound', 'close', 'updates'];
+      'assistant', 'memory', 'vault', 'browser', 'look', 'performance', 'sound', 'close', 'updates'];
     one('.settings-hub .header-actions button').click();
     for (const part of parts) {
       if (!await wait(() => {
@@ -169,7 +169,7 @@ async function checkScreens(narrow) {
     await choose('daily');
     one('[data-guide=jobspy] .guide-help').click();
     const explained = id => visible(one('.guide-card.placed')) && visible(one('.settings-screen:not([hidden]) [data-guide=' + id + ']')) &&
-      one('.guide-title small')?.textContent.includes(id === 'jobspy' ? '9 of 19' : '10 of 19');
+      one('.guide-title small')?.textContent.includes(id === 'jobspy' ? '9 of 20' : '10 of 20');
     if (!await wait(() => explained('jobspy'))) missed.push('help');
     one('.guide-foot .primary')?.click();
     if (!await wait(() => explained('tracking'))) missed.push('guide-next');

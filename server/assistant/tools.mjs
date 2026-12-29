@@ -542,9 +542,15 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       name: 'get_profile', tier: 'read', view: 'resume',
       description: 'Read the user\'s application profile (申请资料): the answers Dayjob fills into application forms, such as name, contact details, links, education, work history, '
         + 'work authorization, expected salary, start date, and a general cover letter. Use it to answer a form\'s questions; never invent what it does not say.',
-      shape: {},
+      shape: { focus:z.string().min(3).max(800).optional().describe('Topic of an optional work-history question. Return up to three relevant experiences. Omit for the complete profile.') },
       label: () => ['看了申请资料', 'Read the application profile'],
-      run: () => ({ result: { profile: repo.getSettings().applicant } }),
+      async run({focus}, context) {
+        const profile=repo.getSettings().applicant;
+        if (!focus || !repo.facts?.suggest) return {result:{profile}};
+        const selection=await repo.facts.suggest(focus,{signal:context.signal});
+        const experience=selection.sources.map(key=>profile.experience[Number(key.slice(5))]).filter(Boolean);
+        return {result:{experience,limited:true,note:'Only relevant experience. Never infer eligibility or a negative answer from this selection.'}};
+      },
     },
     {
       name: 'update_profile', tier: 'undoable', view: 'resume',
@@ -553,7 +559,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'Yes / no fields take "yes", "no" or "".',
       shape: profileShape,
       label: input => [`记进申请资料：${Object.keys(input).join('、')}`, `Saved to the application profile: ${Object.keys(input).join(', ')}`],
-      run(input) {
+      run(input, context) {
+        if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
+          throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
         if (!Object.keys(input).length) throw new HttpError(400, 'Give at least one field to save.');
         const before = repo.getSettings().applicant;
         const { applicant } = settingsPatch({ applicant: input });
@@ -1603,7 +1611,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'question and the answer. What the application profile has a field for goes there instead (update_profile). Never a password, a card number, a code or an ID number.',
       shape: { text: z.string().min(2).max(400) },
       label: (input, result) => [`记住了：${short(result.text, 50)}`, `Remembered: ${short(result.text, 50)}`],
-      run(input) {
+      run(input, context) {
+        if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
+          throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
         const before = memory.list().length;
         const item = memory.add(input.text, 'assistant');
         if (memory.list().length === before) return { result: { id: item.id, text: item.text, unchanged: true } };
@@ -1619,7 +1629,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'Take a note out of your memory, by the id shown in brackets before it, when the user says it no longer holds. To change a note, forget it and remember the new one.',
       shape: { id: z.string().min(1).max(40) },
       label: (input, result) => [`不再记：${short(result.text, 50)}`, `Forgot: ${short(result.text, 50)}`],
-      run(input) {
+      run(input, context) {
+        if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
+          throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
         const removed = need(memory.remove(input.id), 'Note');
         return { result: { id: removed.item.id, text: removed.item.text }, changed: true, ui: { memory: true }, undo: () => memory.restore(removed) };
       },

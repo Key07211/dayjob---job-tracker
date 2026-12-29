@@ -10,7 +10,9 @@ function backendClient(service) {
         desktop: { openAtLogin: desktop.openAtLogin, closeToTray: desktop.closeToTray },
         autoCheck: updates.autoCheck };
     },
-    profile: () => repo.getSettings().applicant,
+    profile: () => service.protection?.profile() ?? repo.getSettings().applicant,
+    manage: input => service.protection.manage(input),
+    review: (input,signal) => service.protection.review(input,signal),
     fileNames: () => [...repo.listResumes(), ...service.transcripts.list()].map(item => item.name),
     letterPath: async id => service.letters.filePath(id),
     resumes: { pick: async input => repo.pickResumeFile(input), file: async id => repo.getResumeFile(id) },

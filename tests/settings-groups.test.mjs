@@ -50,10 +50,10 @@ function render(View, ai = {}, focus = null) {
   return parse(renderToStaticMarkup(createElement(I18nProvider, null, createElement(View, props))));
 }
 
-test('the four groups lead to all thirteen screens, with the settings guide in actual page order', () => {
+test('the four groups lead to all fourteen screens, with the settings guide in actual page order', () => {
   const page = render(SettingsView);
   const groups = page.querySelectorAll('.settings-menu section');
-  const ids = [['models', 'scoring', 'accounts', 'mcp'], ['daily', 'tracking', 'notify'], ['assistant', 'vault', 'browser'], ['look', 'sound', 'background']];
+  const ids = [['models', 'scoring', 'accounts', 'mcp'], ['daily', 'tracking', 'notify'], ['assistant', 'vault', 'browser'], ['look', 'performance', 'sound', 'background']];
   assert.deepEqual(groups.map(group => group.querySelector('h2').id), ['group-ai', 'group-search', 'group-applying', 'group-app']);
   assert.deepEqual(groups.map(group => group.querySelector('h2').text), ['AI', 'Search & alerts', 'Assistant & applications', 'App']);
   assert.deepEqual(groups.map(group => group.querySelectorAll('button').map(button => button.getAttribute('aria-controls'))), ids.map(row => row.map(id => 'screen-' + id)));
@@ -66,7 +66,7 @@ test('the four groups lead to all thirteen screens, with the settings guide in a
   assert.equal(page.querySelector('.settings-menu [aria-current=page]').getAttribute('aria-controls'), 'screen-models');
   assert.equal(page.querySelectorAll('.settings-screen:not([hidden])').length, 1);
   const order = [['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp'], ['daily', 'sources', 'jobspy', 'tracking', 'notify'],
-    ['assistant', 'memory', 'vault', 'browser'], ['look', 'sound', 'close', 'updates']];
+    ['assistant', 'memory', 'vault', 'browser'], ['look', 'performance', 'sound', 'close', 'updates']];
   assert.deepEqual(ids.map(row => row.flatMap(id => [...new Set(page.querySelector('#screen-' + id).querySelectorAll('[data-guide]').map(node => node.getAttribute('data-guide')))])), order);
   for (const step of settingsSteps()) {
     assert.equal(page.querySelector(step.target[0]).closest('.settings-screen').getAttribute('data-screen'), guideScreen(step.id));
@@ -204,7 +204,7 @@ test('every group, screen and deep link opens exactly one screen and selects its
     models: ['ai'], scoring: [], accounts: ['api-keys', 'ai-status', 'api-spend'], mcp: [],
     daily: ['search', 'source-quota', 'jobspy'], tracking: [], notify: [],
     assistant: ['applying', 'assistant-memory'], vault: [], browser: ['form-records'],
-    look: ['app'], sound: [], background: ['close', 'updates'],
+    look: ['app'], performance: [], sound: [], background: ['close', 'updates'],
   };
   for (const [id, aliases] of Object.entries(links)) {
     for (const link of [id, ...aliases]) {
@@ -313,4 +313,12 @@ test('Today offers one named low-score filter even if the line coincides with a 
       assert.ok(matches[0].label.includes(String(score)));
     }
   }
+});
+
+test('three tiers start with Ultra selected while the actual runtime stays on rules until installed', () => {
+  const view=render(SettingsView,{},'performance');
+  const controls=view.querySelectorAll('#screen-performance [data-tier]');
+  assert.deepEqual(controls.map(button=>button.getAttribute('data-tier')),['low','ultra','persistent']);
+  assert.equal(view.querySelector('#screen-performance [aria-checked=true]').getAttribute('data-tier'),'ultra');
+  assert.equal(view.querySelector('#screen-performance [data-running]').getAttribute('data-running'),'low');
 });

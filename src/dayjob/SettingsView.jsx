@@ -1,3 +1,6 @@
+import { TierSettings } from './application/Tiers.jsx';
+import { ReviewSettings, ReviewStatus } from './application/ReviewSettings.jsx';
+import { Layers } from 'lucide-react';
 import { followHeading, groups, guideScreen, screenFor } from './settings-screens.js';
 import { AgentControl, AutoSubmit, AutoTrack } from './BrowserView.jsx';
 import { StatusCheckSettings } from './assistant/StatusCheck.jsx';
@@ -1037,12 +1040,13 @@ const screens = {
   vault: [KeyRound, '密码保管', 'Passwords'],
   browser: [Globe, '浏览器', 'Browser'],
   look: [Palette, '语言、外观与数据', 'Language, look and data'],
+  performance: [Layers, '性能与本地模型', 'Performance & local models'],
   sound: [Volume2, '声音', 'Sound'],
   background: [Power, '后台与更新', 'Background & updates'],
 };
 
 const available = groups.map(([group, label, ids]) => [group, label,
-  ids.filter(id => desktop || !['vault', 'browser', 'background'].includes(id))]);
+  ids.filter(id => desktop || !['vault', 'browser', 'background', 'performance'].includes(id))]);
 const screenIds = available.flatMap(([, , ids]) => ids);
 // Like the selected sidebar page, keep this only for the current window.
 function lastScreen() {
@@ -1104,7 +1108,11 @@ function SettingsScreen({ id, active, setDirty, children }) {
   }), [id, setDirty]);
   return (
     <div className="settings-screen" data-screen={id} id={`screen-${id}`} hidden={!active}>
-      <DraftScreen.Provider value={report}>{children}</DraftScreen.Provider>
+      <DraftScreen.Provider value={report}>
+        {children}
+        {id === 'models' && <ReviewSettings active={active}/>}
+        {id === 'accounts' && <ReviewStatus active={active} detail/>}
+      </DraftScreen.Provider>
     </div>
   );
 }
@@ -1169,10 +1177,11 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
       </section>
     ),
     mcp: <ClaudeConnection />,
-    assistant: <AssistantSettings focus={target} focusAt={focusAt} />,
+    assistant: <AssistantSettings focus={target} focusAt={focusAt} active={id==='assistant'} reload={reload}/>,
     vault: <PasswordVault active={id === 'vault'} />,
     browser: <BrowserData browser={browser} active={id === 'browser'} />,
     look: <Appearance boot={boot} />,
+    performance: <TierSettings active={id === 'performance'}/>,
     sound: <SoundSettings />,
     background: <>
       <h2 className="background-heading">{t('后台与更新', 'Background & updates')}</h2>
