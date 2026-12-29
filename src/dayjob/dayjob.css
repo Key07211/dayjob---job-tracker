@@ -429,6 +429,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .account-section + .account-section { margin-top: 4px; }
 .accounts .account-section h2 { font-size: 14px; font-weight: 600; }
 .form-grid.command-paths { grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); }
+#models > .link { align-self: flex-start; margin-left: 0; text-align: left; }
 .model-row { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 16px; align-items: start; }
 .model-row + .model-row { border-top: 1px solid var(--line); padding-top: 12px; }
 .model-row .choice-title { margin-top: 2px; }

@@ -77,6 +77,19 @@ async function checkScreens(narrow) {
       || outer.scrollTop || outer.scrollHeight > outer.clientHeight + 1 || window.scrollY || overflow.length) {
       missed.push({ id, overflow, top: Math.round(heading.top - bounds.top), outer: outer.scrollHeight - outer.clientHeight });
     }
+    if (id === 'models') {
+      const link = one('#models > .link');
+      const rows = all('#models > .model-row');
+      if (!visible(link) || rows.length !== 3) missed.push('models-link');
+      else {
+        // Measure the text itself: a stretched button can still center its label.
+        const label = document.createRange();
+        label.selectNodeContents(link);
+        const lines = [...label.getClientRects()];
+        const edges = [...lines, ...rows.map(row => row.getBoundingClientRect())];
+        if (!lines.length || edges.some(rect => Math.abs(rect.left - heading.left) > 1)) missed.push('models-link-left');
+      }
+    }
     if (id === 'models' || id === 'scoring') {
       const skills = id === 'scoring';
       const pickers = all(skills ? '#scoring [data-skills-model=picker]' : '#models [role=combobox]');
