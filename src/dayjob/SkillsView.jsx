@@ -330,7 +330,7 @@ function Words({ words, onSave, saving }) {
   );
 }
 
-const PROVIDERS = { 'claude-cli': 'Claude Code', 'codex-cli': 'Codex', 'anthropic-api': 'Claude API', 'openai-api': 'OpenAI API' };
+const PROVIDERS = { 'claude-cli': 'Claude Code', 'codex-cli': 'Codex', 'anthropic-api': 'Claude API', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API' };
 const STOPPED = {
   user: ['已停止', 'Stopped'],
   off: ['模型读取已关闭，停在这里', 'Reading with the model was turned off'],
@@ -346,7 +346,7 @@ function costLine(estimate, t) {
   const usd = dollars(estimate.usd);
   const tiny = estimate.usd !== null && estimate.usd !== undefined && estimate.usd < 0.01;
   const amount = tiny ? t('不到 $0.01', 'under $0.01') : t(`约 ${usd}`, `about ${usd}`);
-  const money = !usd ? '' : estimate.metered ? t(`，${amount}`, `, ${amount}`) : t(`（按 API 价${amount}，用订阅额度时只作参考）`, ` (${amount} at API prices; a reference only on a subscription)`);
+  const money = !usd ? t('，费用未知', ', cost unknown') : estimate.metered ? t(`，${amount}`, `, ${amount}`) : t(`（按 API 价${amount}，用订阅额度时只作参考）`, ` (${amount} at API prices; a reference only on a subscription)`);
   return t(`约 ${tokens(estimate.inputTokens)} 输入 + ${tokens(estimate.outputTokens)} 输出 tokens${money}`, `about ${tokens(estimate.inputTokens)} input + ${tokens(estimate.outputTokens)} output tokens${money}`);
 }
 
@@ -367,7 +367,7 @@ export function SkillsModelSwitch({ on, perPosting = null, onChange, disabled = 
 
 // The model as the source: the switch, how many of the group it has read, reading the rest (with the count and the
 // cost shown first), the run's k of n and its stop button. Asks the server only while a run goes on.
-function ModelPanel({ report, group, filters, onChanged, onSwitch, saving }) {
+function ModelPanel({ report, group, filters, onChanged, onSwitch, saving, openItem }) {
   const { t } = useI18n();
   const [info, setInfo] = useState(null);
   const [asking, setAsking] = useState(false);
@@ -427,11 +427,12 @@ function ModelPanel({ report, group, filters, onChanged, onSwitch, saving }) {
     setBusy(true);
     try { await api('/api/skills/model/stop', { method: 'POST' }); await load(); onChanged(); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
   }
-  const who = `${info.model}${PROVIDERS[info.provider] ? ` · ${PROVIDERS[info.provider]}` : ''}`;
+  const who = [info.model, PROVIDERS[info.provider] || t('其他模型', 'Other models')].filter(Boolean).join(' · ');
   return (
     <section className="home-card skill-band skills-model" data-band="model" data-run={run?.state || 'none'}>
       <header><h2><Sparkles size={16} />{t('模型读取', 'Read by the model')}
         <span>{read ? t(`模型已读 ${read.read} / ${read.total}`, `Read by the model: ${read.read} of ${read.total}`) : who}</span></h2></header>
+      <button type="button" className="link" onClick={() => openItem('settings', 'scoring')}>{t('更改技能读取模型（与打分共用）', 'Change skills model (shared with scoring)')}</button>
       {!info.on ? (
         <SkillsModelSwitch on={false} perPosting={info.perPosting} onChange={onSwitch} disabled={saving} />
       ) : (
@@ -476,7 +477,7 @@ function ModelPanel({ report, group, filters, onChanged, onSwitch, saving }) {
   );
 }
 
-export function SkillsView({ boot, dataVersion, setView, reload = null, browser = null }) {
+export function SkillsView({ boot, dataVersion, setView, openItem, reload = null, browser = null }) {
   const { t } = useI18n();
   // Which postings: one resume (the page opens on the one with the most postings), all, or two compared.
   const [pick, setPick] = useState({ mode: 'one', a: null, b: null });
@@ -605,7 +606,7 @@ export function SkillsView({ boot, dataVersion, setView, reload = null, browser 
           {groups.some(group => group.size > 0 && group.size < FEW) ? <p className="notice skills-few">{t(`岗位少于 ${FEW} 个时，占比只能粗看。`, `With fewer than ${FEW} postings, the shares say little.`)}</p> : null}
           <div className={`skills-body${picked ? ' with-postings' : ''}`}>
             <div className="skills-main">
-              {byModel && one ? <ModelPanel report={report} group={one} filters={filters} onChanged={() => setReloadKey(key => key + 1)} onSwitch={setModel} saving={saving} /> : null}
+              {byModel && one ? <ModelPanel openItem={openItem} report={report} group={one} filters={filters} onChanged={() => setReloadKey(key => key + 1)} onSwitch={setModel} saving={saving} /> : null}
               {byModel && !one ? <p className="hint">{t('选一份简历或“全部岗位”，就能让模型读还没读过的岗位。', 'Pick one resume or "All postings" to have the model read the postings it has not read.')}</p> : null}
               {groups.every(group => !group.size) ? (
                 <div className="list-empty"><p>{byModel && groups.some(group => group.modelRead?.total)

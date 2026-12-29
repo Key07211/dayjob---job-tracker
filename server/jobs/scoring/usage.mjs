@@ -20,9 +20,19 @@ export function claudeCodeUsage(envelope) {
   return { inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'), cacheReadTokens: sum('cacheReadInputTokens'), cacheWriteTokens: sum('cacheCreationInputTokens') };
 }
 
-// The Responses API counts cached tokens inside input_tokens.
+// Responses and Chat Completions report a total prompt count. Cache writes
+// are a subset of that input, and only counted when explicitly reported.
 export function openAiUsage(usage) {
-  if (!usage || !known(usage.input_tokens)) return null;
-  const cached = Math.min(count(usage.input_tokens), count(usage.input_tokens_details?.cached_tokens));
-  return { inputTokens: count(usage.input_tokens) - cached, outputTokens: count(usage.output_tokens), cacheReadTokens: cached, cacheWriteTokens: 0 };
+  const input = usage?.input_tokens ?? usage?.prompt_tokens;
+  if (!known(input)) return null;
+  const details = usage.input_tokens_details ?? usage.prompt_tokens_details ?? {};
+  const cached = Math.min(count(input), count(details.cached_tokens));
+  const writes = details.cache_write_tokens ?? usage.cache_write_tokens ?? details.cache_creation_tokens;
+  const byDuration = suffix => count(details[`cache_write_${suffix}_tokens`] ?? usage[`cache_write_${suffix}_tokens`]
+    ?? writes?.[suffix] ?? details[`cache_write_tokens_${suffix}`] ?? usage[`cache_write_tokens_${suffix}`]);
+  const long = byDuration('12h');
+  const short = byDuration('30m');
+  const written = Math.min(count(input) - cached, Math.max(short + long, count(writes ?? usage.cache_creation_input_tokens)));
+  return { inputTokens: count(input) - cached - written, outputTokens: count(usage.output_tokens ?? usage.completion_tokens),
+    cacheReadTokens: cached, cacheWriteTokens: written, ...(long ? { cacheWrite12hTokens: Math.min(long, written) } : {}) };
 }

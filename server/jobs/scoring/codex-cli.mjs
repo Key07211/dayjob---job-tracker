@@ -45,6 +45,21 @@ const SIGNED_OUT = 'Codex is not signed in. Run codex in a terminal and choose S
 const NOT_FOUND = 'Codex was not found. Install it and sign in with ChatGPT, or set its path under Settings → AI → Accounts & spending.';
 const NO_TOOLS = 'Answer from the text below alone. Do not run commands, read files or browse; reply with the JSON object only.';
 
+// stderr can quote the input. Recognize common failures without forwarding it.
+function exitMessage({ code, stderr }) {
+  if (/\b(?:hit|reached|exceeded|exhausted)\b.*usage limit|usage[ _-]limit.*(?:reached|exceeded|exhausted)/i.test(stderr)) {
+    return 'Codex usage limit reached. Try again after it resets.';
+  }
+  if (/(?:not available|unavailable|not supported|unsupported).*(?:plan|ChatGPT account)|plan.*(?:does not|doesn't) (?:include|support)/i.test(stderr)) {
+    return 'This model is not available on your ChatGPT plan. Choose another model in Settings → AI → Models.';
+  }
+  if (/\b(?:Codex|CLI)\b.*(?:too old|outdated|out of date)|(?:update|upgrade) (?:the |your )?(?:Codex|CLI)\b/i.test(stderr)
+    || /(?:requires?|needs?) .*\b(?:Codex|CLI)\b|not supported .*version of (?:the )?Codex/i.test(stderr)) {
+    return 'The Codex CLI is too old for this model. Update Codex and try again.';
+  }
+  return `Codex exited with ${code}.`;
+}
+
 // Asks through the user's signed-in Codex CLI (a ChatGPT plan), so no API key
 // is needed. The sandbox is read-only and the folder is empty.
 export function createCodexCliProvider({ getSettings, now, spawn = nodeSpawn, detect = detectCodex, run = execFile, timeoutMs = TIMEOUT_MS, stop = stopProcess }) {
@@ -93,12 +108,13 @@ export function createCodexCliProvider({ getSettings, now, spawn = nodeSpawn, de
       const reply = result.output.trim() || (result.code === 0 ? result.stdout.trim() : '');
       if (!reply) {
         if (SIGNED_OUT_REPLY.test(result.stderr)) { signedOut = Date.now(); throw new Error(SIGNED_OUT); }
-        const last = result.stderr.trim().split('\n').filter(Boolean).pop() || 'no output';
-        throw new Error(`Codex exited with ${result.code}: ${last}`.slice(0, 400));
+        throw new Error(exitMessage(result));
       }
       signedOut = 0;
       // Codex does not report what a call used.
-      return { value: parseJsonText(reply), provider: 'codex-cli', model: ai.model || null, effort: effort || null, usage: null, turns: null, chars: input.length };
+      let value;
+      try { value = parseJsonText(reply); } catch { throw new Error('The AI reply did not contain JSON.'); }
+      return { value, provider: 'codex-cli', model: ai.model || null, effort: effort || null, usage: null, turns: null, chars: input.length };
     },
     async score({ resume, posting, signal, use }) {
       const { ai } = getSettings();

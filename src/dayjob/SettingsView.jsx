@@ -84,7 +84,8 @@ function ClaudeConnection() {
 
 // API key: several can be kept, and each service uses the one marked 使用中.
 // A saved key stays hidden behind a few of its characters until the eye is clicked.
-const KEY_SERVICES = { anthropic: ['Claude API', 'sk-ant-…'], openai: ['OpenAI API', 'sk-…'] };
+const keyServices = t => ({ anthropic: ['Claude API', 'sk-ant-…'], openai: ['OpenAI API', 'sk-…'],
+  gemini: ['Gemini API', '…'], compatible: [t('其他模型', 'Other models'), '…'] });
 const MAX_API_KEYS = 12;
 const WORKSPACES_PAGE = 'https://platform.claude.com/settings/workspaces';
 // What asking the Claude API about a key came back with. A key made for one workspace just works;
@@ -100,7 +101,14 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
   const { t } = useI18n();
   const row = useRef(null);
   const [service, setService] = useState(entry?.service || 'anthropic');
-  const { form: { name, workspace }, set, saved: clearSaved } = useSettingsDraft({ name: entry?.name || '', workspace: entry?.workspace || '' });
+  const KEY_SERVICES = keyServices(t);
+  const { form: { name, workspace, baseUrl, model }, set, saved: clearSaved } = useSettingsDraft({
+    name: entry?.name || '', workspace: entry?.workspace || '', baseUrl: entry?.baseUrl || '', model: entry?.model || '',
+  });
+  const compatible = service === 'compatible';
+  const changedUrl = compatible && baseUrl.trim() !== entry?.baseUrl;
+  const changedModel = compatible && model.trim() !== entry?.model;
+  const endpoint = { ...(changedUrl ? { baseUrl } : {}), ...(changedModel ? { model } : {}) };
   // typed: null until the field is edited. shown: the saved key, held only while it is on screen.
   const [typed, setTyped] = useState(null);
   const [shown, setShown] = useState(null);
@@ -111,7 +119,7 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
   useEffect(() => { if (!entry) unfold(row.current); }, [entry]);
   const key = (typed ?? '').trim();
   const newWorkspace = entry && workspace.trim() !== (entry.workspace || '');
-  const dirty = Boolean(key) || (entry ? name.trim() !== entry.name || newWorkspace : false);
+  const dirty = Boolean(key) || (entry ? name.trim() !== entry.name || newWorkspace || changedUrl || changedModel : false);
   useDirty(Boolean(typed) || (!entry && service !== 'anthropic'));
   // A late reveal (or save) must not put a secret back after we leave.
   const visit = useRef(0);
@@ -148,8 +156,8 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
     try {
       const started = visit.current;
       let added = null;
-      if (entry) await api(`/api/keys/${entry.id}`, { method: 'PATCH', body: { ...(name.trim() !== entry.name ? { name } : {}), ...(key ? { key } : {}), ...(newWorkspace ? { workspace: workspace.trim() } : {}) } });
-      else added = await api('/api/keys', { method: 'POST', body: { service, name, key } });
+      if (entry) await api(`/api/keys/${entry.id}`, { method: 'PATCH', body: { ...endpoint, ...(name.trim() !== entry.name ? { name } : {}), ...(key ? { key } : {}), ...(newWorkspace ? { workspace: workspace.trim() } : {}) } });
+      else added = await api('/api/keys', { method: 'POST', body: { service, name, key, ...endpoint } });
       if (entry) {
         if (key && show && started === visit.current) setShown(key);
         setTyped(current => current === typed ? null : current);
@@ -179,7 +187,7 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
   return (
     <form className="key-row" ref={row} onSubmit={save} autoComplete="off">
       {entry ? <span className="key-service">{label[0]}</span> : (
-        <Select value={service} onChange={event => setService(event.target.value)} aria-label={t('服务', 'Service')}>
+        <Select value={service} onChange={event => { setService(event.target.value); setTyped(null); setShow(false); }} aria-label={t('服务', 'Service')}>
           {Object.entries(KEY_SERVICES).map(([id, [title]]) => <option key={id} value={id}>{title}</option>)}
         </Select>
       )}
@@ -199,6 +207,26 @@ function ApiKeyRow({ active, entry, check, onCheck, onDone, onCancel }) {
         {entry ? <button type="button" className="icon-button" title={t('删除这个 key', 'Delete this key')} onClick={remove}><Trash2 size={14} /></button>
           : <button type="button" className="icon-button" title={t('取消', 'Cancel')} onClick={onCancel}><X size={14} /></button>}
       </span>
+      {service === 'gemini' ? <div className="key-extra"><p className="hint">{t(
+        '免费层发送的内容（包括简历）可能用于改进 Google 产品。付费 key 的内容不会用于此目的。Carbon 和 Neon 仅限付费层。',
+        'On the free tier, Google may use what you send, including your resume, to improve its products. With a paid key it does not. Carbon and Neon require the paid tier.')}</p></div> : null}
+      {compatible ? (
+        <div className="key-extra">
+          <label>{t('基础地址', 'Base URL')}
+            <input type="url" value={baseUrl} required onChange={event => {
+              set('baseUrl', event.target.value);
+              setShown(null);
+              setShow(false);
+              if (entry) setTyped('');
+            }} placeholder="https://example.invalid/v1/" maxLength={1024} spellCheck={false} />
+          </label>
+          <label>{t('模型 ID', 'Model ID')}
+            <input value={model} required onChange={event => set('model', event.target.value)} placeholder="example/model" maxLength={100} spellCheck={false} />
+          </label>
+          <p className="hint">{t('仅使用你信任的 Chat Completions 服务。请用 HTTPS，本机回环地址可用 HTTP。更换主机后须重新输入 key。费用未知，预算无法限制。',
+            'Use a trusted Chat Completions service over HTTPS. HTTP works on loopback only. Re-enter the key after a host change. Cost is unknown and budgets cannot limit it.')}</p>
+        </div>
+      ) : null}
       {claude && (entry.workspace || wantsWorkspace || newWorkspace) ? (
         <div className="key-extra">
           {wantsWorkspace ? <p className="key-check warn">{t(...KEY_CHECKS[check.state])}</p> : null}
@@ -233,7 +261,7 @@ function ApiKeys({ boot, reload, active }) {
   const [drafts, setDrafts] = useState([]);
   const count = useRef(0);
   const { ai } = boot.settings;
-  const fromEnv = [ai.apiKeyFromEnv && 'ANTHROPIC_API_KEY', ai.openaiKeyFromEnv && 'OPENAI_API_KEY'].filter(Boolean);
+  const fromEnv = [ai.apiKeyFromEnv && 'ANTHROPIC_API_KEY', ai.openaiKeyFromEnv && 'OPENAI_API_KEY', ai.geminiKeyFromEnv && 'GEMINI_API_KEY'].filter(Boolean);
   const drop = id => setDrafts(list => list.filter(item => item !== id));
   // id -> what the Claude API said about that key the last time it was asked.
   const [checks, setChecks] = useState({});
@@ -249,8 +277,8 @@ function ApiKeys({ boot, reload, active }) {
   return (
     <section className="account-section" id="api-keys" data-guide="keys">
       <h2><KeySquare size={18} />{t('API key', 'API key')}<GuideHelp id="keys" /></h2>
-      <Tip>{t('给 Claude API 和 OpenAI API 用的 key，可以存多个，点加号添加；每种服务用标着“使用中”的那一个。key 平时不显示，点眼睛才显示。只保存在这台电脑的 Dayjob 数据库里。',
-        'Keys for the Claude API and the OpenAI API. Keep several and add one with the plus button; each service uses the one marked "In use". A key stays hidden until you click the eye. They are stored only in the Dayjob database on this computer.')}</Tip>
+      <Tip>{t('Claude、OpenAI、Gemini 和其他模型的 key，可以存多个，点加号添加；每种服务用标着“使用中”的那一个。key 平时不显示，点眼睛才显示。只保存在这台电脑的 Dayjob 数据库里。',
+        'Keys for Claude, OpenAI, Gemini and other models. Keep several and add one with the plus button; each service uses the one marked "In use". A key stays hidden until you click the eye. They are stored only in the Dayjob database on this computer.')}</Tip>
       {keys.length || drafts.length ? (
         <div className="key-list">
           {keys.map(entry => <ApiKeyRow active={active} key={entry.id} entry={entry} check={checks[entry.id]} onCheck={check} onDone={done} />)}
@@ -1057,7 +1085,7 @@ export function SettingsMenu({ current, choose, dirty }) {
           </section>
         ))}
       </nav>
-      <Select className="settings-picker" aria-label={label} value={current} onChange={event => choose(event.target.value)}>
+      <Select repick className="settings-picker" aria-label={label} value={current} onChange={event => choose(event.target.value)}>
         {available.map(([group, title, ids]) => (
           <optgroup key={group} label={t(...title)}>
             {ids.map(id => <option key={id} value={id}>{name(id)}</option>)}
@@ -1099,6 +1127,15 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   const { id, target } = selection;
   const waiting = id === 'assistant' && !info;
   useEffect(() => { void assistant.refresh(); }, [ai.hasApiKey, ai.claudeCommand]);
+  const [codex, setCodex] = useState(null);
+  useEffect(() => {
+    if (id !== 'models' && id !== 'scoring') return;
+    let cancelled = false;
+    api('/api/scoring/status?provider=codex-cli').then(state => {
+      if (!cancelled) setCodex(state);
+    }).catch(() => { if (!cancelled) setCodex(null); });
+    return () => { cancelled = true; };
+  }, [id, ai.codexCommand]);
   useLayoutEffect(() => {
     try { sessionStorage.setItem('dayjob-settings-screen', id); } catch { /* optional */ }
     if (selection.step || waiting) return;
@@ -1118,9 +1155,9 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   }, [selection, waiting]);
 
   const content = {
-    models: <ModelSettings ai={ai} reload={reload} />,
+    models: <ModelSettings ai={ai} codex={codex} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
     scoring: <>
-      <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
+      <ScoringSettings boot={boot} codex={codex} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
       <SkillWordsSettings active={id === 'scoring'} reload={reload} />
     </>,
     accounts: (

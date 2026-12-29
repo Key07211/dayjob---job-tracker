@@ -1,5 +1,5 @@
 import { costOf, KEY_SERVICE, METERED } from './scoring/prices.mjs';
-import { modelFor } from './scoring/models.mjs';
+import { CLAUDE_HELPERS, modelFor } from './scoring/models.mjs';
 
 // 技能需求, read by the model (K11): only when the user turned it on (settings skills.model), only the posting's
 // description goes out (never the resume), through the app's own provider path (scorer.ask, kind 'skills' in the usage
@@ -16,8 +16,8 @@ export const DEGREES = ['bachelor', 'master', 'phd', 'none'];
 export const YEARS = ['0-1', '2-3', '4-5', '6+', 'none'];
 export const AUTHS = ['no-sponsorship', 'citizen', 'clearance'];
 // The helper models a reading may use with a Claude provider; anything else (or the helper turned off) reads with the
-// first. With Codex or the OpenAI API, the scoring model reads.
-export const READ_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
+// first. For other providers, the scoring model reads.
+export const READ_MODELS = CLAUDE_HELPERS;
 const CLAUDE_PROVIDERS = ['claude-cli', 'anthropic-api'];
 // What an answer is taken to be for the estimate: a reading of 40 short names is about this many tokens.
 export const OUTPUT_TOKENS = 400;
@@ -72,19 +72,19 @@ export function readAnswer(value) {
 // another the scoring model.
 export function readModel(ai, helper) {
   if (CLAUDE_PROVIDERS.includes(ai.provider)) return READ_MODELS.includes(helper) ? helper : READ_MODELS[0];
-  return modelFor(ai.provider, ai.model);
+  return modelFor(ai.provider, ai.model) || (ai.provider === 'compatible-api' ? ai.compatibleModel || '' : '');
 }
 
 // What reading these descriptions would take: tokens from their lengths (about 4 characters a token), dollars at the
 // model's list price (null when it has none). metered: the provider bills a key for it (else it is a subscription
 // and the dollars are only a reference).
-export function estimate(lengths, { provider, model }) {
+export function estimate(lengths, { provider, model }, at = new Date()) {
   const overhead = SKILL_SYSTEM.length + JSON.stringify(SKILL_SCHEMA).length + skillPrompt('').length;
   // Each posting is a request of its own, priced on its own (a sum over a long-request line is no request's price).
   const each = lengths.map(chars => Math.ceil((overhead + Math.min(chars, MAX_DESCRIPTION)) / 4));
   const inputTokens = each.reduce((sum, tokens) => sum + tokens, 0);
   const outputTokens = lengths.length * OUTPUT_TOKENS;
-  const prices = each.map(tokens => costOf(model, { inputTokens: tokens, outputTokens: OUTPUT_TOKENS, cacheReadTokens: 0, cacheWriteTokens: 0 }));
+  const prices = each.map(tokens => costOf(model, { inputTokens: tokens, outputTokens: OUTPUT_TOKENS, cacheReadTokens: 0, cacheWriteTokens: 0 }, 1, at, provider));
   const usd = prices.some(price => price === null) ? null : prices.reduce((sum, price) => sum + price, 0);
   return { count: lengths.length, inputTokens, outputTokens, usd: usd === null ? null : Math.round(usd * 10000) / 10000, model, provider, metered: METERED.includes(provider) };
 }

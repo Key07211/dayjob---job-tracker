@@ -26,7 +26,7 @@ Day and night each have their own colours: pale blue and warm yellow by day, bro
 | Sources | LinkedIn and Indeed, requested directly the way JobSpy does it. Greenhouse, Lever and Ashby company boards through their official public JSON. Glassdoor, ZipRecruiter and Google Jobs through the Python JobSpy, which the Windows installer and the portable app carry inside them: they work straight away, with no Python to install. |
 | Job details | Title, company, location, remote, pay, job type and level, the full description, and the dates: **posted / opened**, first found by Dayjob, last seen in a search, last checked open. |
 | Filters | Each search has keywords (comma-separated means any of them), location, a posted-within window, job type, remote only and words to exclude. The same job on several boards is merged. |
-| AI scoring | Upload up to 3 PDF, Word or text resumes (one for data roles and one for software roles, say). Each job is scored 0–100 against the resume that shares the most keywords with it, with strengths, gaps and keywords you could add. It uses your signed-in Claude Code (`claude -p`, no API key) by default, or Codex signed in with your ChatGPT account, or your own Anthropic or OpenAI API key; you pick the model and the reasoning effort. Pause scoring at any time and resume later; remove new jobs below a score you choose in one click. |
+| AI scoring | Upload up to 3 PDF, Word or text resumes (one for data roles and one for software roles, say). Each job is scored 0–100 against the resume that shares the most keywords with it, with strengths, gaps and keywords you could add. It uses your signed-in Claude Code (`claude -p`, no API key) by default, or Codex signed in with your ChatGPT account, or your own Claude, OpenAI, Gemini or compatible API key. You pick the model and the reasoning effort. Pause scoring at any time and resume later; remove new jobs below a score you choose in one click. |
 | Suggestions | Under Searches, "Ask the AI" reads your resumes and suggests daily searches and companies worth following (each company board is checked first); add the ones you like in one click. |
 | Application tracking | "I applied" records the date and a note and moves the job to Applications. Stages: Applied → Assessment → Interviewing → Offer / Accepted / Rejected / Withdrawn / Ghosted, each change on a timeline. Applications made elsewhere can be added by hand. |
 | Automatic follow-through | A follow-up reminder N days (7 by default) after applying or a status change; a "possibly ghosted" flag after N days (21) at Applied; a check whether jobs have closed, on its [schedule](#schedules) (applied and saved jobs, daily, by default; no AI). |
@@ -92,7 +92,7 @@ npm run package:win       # Windows installer and portable build in release/
 | `npm start` | `data/dayjob.sqlite` in the project (git-ignored) |
 | Custom | set `DAYJOB_DATA_DIR`; the port is `DAYJOB_PORT` |
 
-A resume is stored as two things: its extracted text (for scoring and matching) and the file itself (to attach to application forms), both in the local database only. The cover letters the assistant writes are in the `cover-letters` folder beside the database, your transcripts (PDF) are in `transcripts`, and the applications' feedback file is in `feedback`. The file is never sent to Claude or any AI; it only goes into the application form you are filling in. Resumes uploaded before 0.28 have only their text: click **Add the file** under Resume & profile to add it, and their scores stay as they are. API keys are entered under **Settings → AI → Accounts & spending → API key**. You can keep several: add one with the plus button, and each service (Claude API, OpenAI API) uses the one marked "In use". Keys are stored in plain text in the local database. They stay hidden, and are never part of the settings data or handed to Claude through MCP; a key is shown only when you click the eye in Settings. You can also store none and use the `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` environment variable.
+A resume is stored as two things: its extracted text (for scoring and matching) and the file itself (to attach to application forms), both in the local database only. The cover letters the assistant writes are in the `cover-letters` folder beside the database, your transcripts (PDF) are in `transcripts`, and the applications' feedback file is in `feedback`. The file is never sent to Claude or any AI; it only goes into the application form you are filling in. Resumes uploaded before 0.28 have only their text: click **Add the file** under Resume & profile to add it, and their scores stay as they are. API keys are entered under **Settings → AI → Accounts & spending → API key**. You can keep several: add one with the plus button, and each service (Claude API, OpenAI API, Gemini API or Other models) uses the one marked "In use". Keys are stored in plain text in the local database. They stay hidden, and are never part of the settings data or handed to Claude through MCP; a key is shown only when you click the eye in Settings. You can also store none and use the `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` environment variable.
 
 ## First steps
 
@@ -115,22 +115,32 @@ In **Today** and **Saved**, the header and filters stay in place while the list 
 | Claude Code on this computer (default) | Runs `claude -p` on your Claude plan; no API key. If `claude` is not found, enter its full path under Settings → AI → Accounts & spending and click **Save paths**. A score runs with no tools and starts none of the MCP servers set up in Claude Code. |
 | Claude API | Your own Anthropic API key, default model `claude-opus-5-6`, billed by usage. Server-side fallback is on for models that have it, such as Opus, Fable and Sonnet 5.6 / 5.5: if the chosen model declines a request, Anthropic retries it once with a fallback model. |
 | Codex on this computer (ChatGPT) | Runs `codex exec` on the Codex allowance of your ChatGPT plan; no API key. Install Codex, run `codex` in a terminal and choose Sign in with ChatGPT. Codex runs in a read-only sandbox from an empty folder, without your Codex config or MCP servers. |
-| OpenAI API | Your own OpenAI API key (Responses API), default model `gpt-6.1-sol`, billed by usage; requests are not stored by OpenAI. |
+| OpenAI API | Uses the Responses API with your own key and defaults to `gpt-6.2-sol`. |
+| Gemini API | Uses your key and defaults to `gemini-helium`. On the free tier Google may use sent content, including your resume, to improve its products. With a paid key it does not. Carbon and Neon require the paid tier. |
+| Other models | Use your own OpenAI Chat Completions service, including DeepSeek, Qwen, OpenRouter or local Ollama. |
 | Claude through MCP | Ask Claude Code or Claude Desktop to "analyse this job against my resume"; Claude reads both and saves the result with `dayjob_save_analysis`. |
 
 Anthropic keys come in two kinds. A key made for one workspace works as soon as it is entered under **Settings → AI → Accounts & spending → API key**. A personal or service account key that works in every workspace must send a workspace ID with each request: when you save such a key, Dayjob asks the Claude API about it (at no cost), fills in the workspace when there is only one and lets you choose when there are several; if it cannot find them, enter the `wrkspc_…` ID from the ID column of the Workspaces page in the Console under the key. Every Claude key has a **Check** button that asks again whether the key can be used.
 
 ### Model and reasoning effort
 
-Once you pick a provider in the **Scoring** row of **Settings → AI → Models**, the **Model** list shows that provider's models, and **Reasoning effort** lists only the levels the chosen model accepts:
+**Settings → AI → Models** groups scoring choices under Claude, ChatGPT, Gemini and Other models. Skills share those choices. The assistant and its helper use Claude Code or the Claude API. Each model shows how it connects. Use **Accounts & spending** to resolve a missing key or sign-in. Upgrading preserves saved choices.
+
+For **Other models**, add a key with a trusted base URL such as `https://example.invalid/v1/` and an ID such as `example/model`. Dayjob appends `chat/completions`. Use HTTPS except for HTTP on localhost, 127.0.0.1 or [::1]. Leave credentials, query and fragment out of the URL. Changing the origin requires re-entering the key. Dayjob does not follow redirects. Only this provider accepts a slash in a model ID. The service receives the content you ask it to process, including resume text for scoring.
+
+If Gemini or a compatible endpoint rejects JSON Schema with HTTP 400, Dayjob retries once with the schema in the prompt, validates the answer locally and remembers that choice for this endpoint until restart.
 
 | Provider | Models |
 | --- | --- |
 | Claude Code / Claude API | Claude Opus 5.6 (recommended), Fable 5.2 (most capable), Sonnet 5.6, Haiku 5.5 (fast, cheap), and older Opus 5.5, Sonnet 5.5, Fable 5.1, Fable 5, Opus 5, Sonnet 5, Opus 4.8 / 4.7 / 4.6, Sonnet 4.6 and Haiku 4.5. Claude Code also offers "Claude Code's own setting" (the default). |
-| Codex | GPT-6.1 Sol (recommended), GPT-6 Astra (most capable), GPT-6 Sol, GPT-6 Luna (fast, cheap), or "Codex's own setting". On ChatGPT Free and Go, Codex offers GPT-6 Luna only. |
-| OpenAI API | The four GPT-6 models above, plus GPT-5.6 Sol / Terra / Luna, GPT-5.5 and GPT-5 mini. |
+| ChatGPT via Codex | GPT-6.2 Sol (recommended), 6.3 Astra (most capable), 6 Luna (fast), 6.2 Astra, 6 Astra, 6.1 Sol and 6.1 Terra. Terra requires Codex CLI 0.159.0 or later. Free and Go offer Luna only. You can keep Codex's own setting. |
+| OpenAI API | The same seven models, plus older GPT-6 Sol, GPT-5.6 Sol / Terra / Luna, GPT-5.5 and GPT-5 mini. |
+| Gemini | Helium (recommended), 4 Carbon (most capable), 3.5 Flash-Lite (fast), 4 Neon, 4 Hydrogen and 3.8 Flash. |
+| Other models | The ID on the active key. No bundled catalog or prices. |
 
-Scoring, Assistant and Helper each have a row. Each choice saves immediately and the row briefly shows “Saved”. For a scoring model outside the list, choose “Other (type a model id)”, then press Enter or leave the box to save. Reasoning effort runs Low / Medium / High / Extra high / Max and starts at "Model default". Higher looks closer at each job, but is slower and uses more; Haiku 4.5 has no such setting. Switching models resets a level the new model lacks to "Model default". Upgrading changes nothing about how jobs are scored: Claude Code stays on its own model and effort, and the Claude API keeps its model and level.
+Choices save immediately. To enter a scoring ID, choose **Type a model ID for this provider**, then press Enter or leave the field. **Model default** omits the effort. GPT-6 defaults to medium and offers low through extra high. Responses also offers max for 6.3 Astra. Codex keeps its own effort options.
+
+Gemini thinking stays on. Carbon and 3.8 Flash offer low, medium and high, defaulting to medium. Neon and Hydrogen add extra high and default to high. Helium also accepts minimal and defaults to high. Flash-Lite and Other models use only the model default. Switching models clears an incompatible effort.
 
 Each scored job is one AI call and uses your Claude Code or Codex allowance (or API credit). Pick when it happens under **When to score** under Settings → AI → Scoring:
 
@@ -147,7 +157,7 @@ Under **Settings → AI → Scoring**, set the limit and how many jobs run at on
 
 If you had turned off "Score after each search" in 0.2.0 or earlier, you get "Only when I ask" after updating.
 
-**Usage** under Settings → AI → Scoring lists how many jobs were scored today and in the last 30 days, the input and output tokens they used, and the numbers for the latest score. The counts are what the AI reports (Claude Code, the Claude API, the OpenAI API; Codex reports none, so only its calls are counted) and are recorded from 0.22.0 on. The assistant's replies are listed on a line of their own.
+**Usage** under Settings → AI → Scoring lists how many jobs were scored today and in the last 30 days, the input and output tokens they used, and the numbers for the latest score. The counts are what the AI reports (Claude Code, the Claude API, OpenAI, Gemini and compatible APIs when reported. Codex reports none, so only its calls are counted) and are recorded from 0.22.0 on. The assistant's replies are listed on a line of their own.
 
 ### Score formula
 
@@ -189,7 +199,9 @@ total = min(total, cap)                  when a hard requirement is unmet
 | Prepaid balance | Enter the balance the console shows for the key right now. It counts down from that moment; enter it again after a top-up. |
 | Monthly budget | Enter the most the key should spend in a month. It starts again on the 1st, and what the month has already cost counts. |
 
-One notification says when 15% is left and another when it is used up. Claude Code and Codex on this computer run on a subscription and cost no API money; what the same usage would cost at API prices is shown beside the sums for reference. The figures are Dayjob's own count: only calls made in Dayjob (not the same key's use elsewhere), at the standard prices of 2026-11-13 (5-minute cache writes, OpenAI's standard tier, the higher rates for a call over the long-context threshold), without volume discounts or tax. The service's bill is what counts. Calls recorded since 0.22.0 are priced too; a model that is not in the price list is left out, and the card says how many calls that was.
+Dayjob notifies you at 15% remaining and again when the allowance runs out. Subscription estimates are for reference. For models without prices, including all compatible services, Dayjob records reported tokens and shows **Cost unknown**. These calls are excluded from dollar totals and a budget cannot limit them.
+
+The price list updated on 2026-12-28 uses the call date, OpenAI standard rates and Gemini paid rates. Over 272,000 input tokens, GPT-6 long rates apply to the entire request. Only reported cache writes count, including 30-minute and 12-hour writes. Gemini 3.8 Flash goes from $0.75 / $0.075 / $3.75 to $1.50 / $0.15 / $7.50 per million input / cached input / output tokens on 2027-01-01. Gemini 4 cache writes cost 1.25 times input from 2027-01-12. Dayjob cannot see other use of your key, discounts or tax.
 
 While scoring runs, the bottom left shows "AI is scoring 3/12" and a **Pause scoring** button. Pausing stops all active scoring calls and keeps unfinished jobs in order. New jobs from searches and scores you ask for wait as well. **Resume scoring** carries on, skipping jobs you have since marked not interested or applied to. The queue and pause survive a restart.
 
@@ -306,6 +318,8 @@ Dayjob opens on **Home**, which puts applications, tracking and goals on one pag
 </picture>
 
 The **Skills in demand** card on Home opens a page that counts, for each resume (say a data analyst one and a data scientist one), which skills most of its postings' descriptions ask for, and what share of them. Postings marked not interested, applied or closed count too, each posting once. Skills come in three bands: **Shared by most** (half of the postings or more), **Common**, and **More skills**, folded, under a line you pick (3, 5 or 10%, remembered). A tick says your resume names the skill, and a note says how many postings ask for it only as a plus. Degree, years of experience and work authorization (no visa sponsorship, citizen or green card, security clearance) each have a block of their own. Compare two resumes, switch to a table, or filter by state, time and score; click a skill to list the postings that name it, and one of those to open it beside. The page counts with the word list built into Dayjob, on this computer, with no model; words the scores often list as missing join the list by themselves, and you can add, merge or hide words.
+
+The **Skills model** picker under **Settings → AI → Scoring** shares its selection with scoring. Changing it updates scoring immediately. For Claude it shows the Claude helper, which you can change in **Models**.
 
 **Reading with the model (optional, off by default)**: under **Settings → AI → Scoring**, enable **Skills in demand: let the model read the descriptions** and click **Save**. You can also switch the source to **Read by the model** on the skills page and turn it on there. Once on, each newly scored posting is read once; the earlier ones only after the page shows how many there are, about how many tokens and what they cost (on a Claude Code or Codex subscription the dollars are a reference only), and you press **Start reading**. A run shows its progress and can be stopped at any time, keeping what was read. Only the description goes out, never your resume; it uses the AI scoring service (with Claude, the helper model, Haiku by default), its use is logged like scoring (kind "skills") and counts against the key's allowance. With the model as the source, the shares count only the postings it has read (the page says "read by the model: k of n"); skills it finds that are not in the word list are listed there to merge or hide.
 
@@ -664,7 +678,7 @@ Dayjob needs to be running. Then try:
 | `dayjob_status` | State, next daily run, resume and scoring status |
 | `dayjob_list_postings` / `dayjob_get_posting` | Find jobs (by score, source, time) and read one |
 | `dayjob_list_resumes` / `dayjob_get_resume` | List the resumes; read the one a job is matched to (or a given one) |
-| `dayjob_save_analysis` / `dayjob_score_posting` | Save Claude's own analysis, run the scorer. `dayjob_score_posting` takes `provider`, `model` and `effort` for that one score, without changing the settings under Settings → AI → Models; left out, the settings are used. The score says which model and effort made it |
+| `dayjob_save_analysis` / `dayjob_score_posting` | Save Claude's own analysis, run the scorer. `dayjob_score_posting` takes `provider`, `model` and `effort` for that one score, without changing the settings under Settings → AI → Models; left out, the settings are used. The score reports the model and effort. `gemini-api` and `compatible-api` use the accounts configured in Dayjob. MCP cannot set keys or URLs. |
 | `dayjob_set_posting_status` / `dayjob_add_posting` | Save or dismiss a job, add one by hand |
 | `dayjob_mark_applied` / `dayjob_add_application` | Mark a job as applied, add an application made elsewhere |
 | `dayjob_list_applications` / `dayjob_get_application` / `dayjob_update_application` | Read and update stages, notes and follow-up dates |

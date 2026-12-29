@@ -1,7 +1,7 @@
 // The models offered under Settings → AI → Models for each provider, and the reasoning
 // efforts each one accepts. The settings screen reads this file too.
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const UP_TO_MAX = EFFORTS;
+const UP_TO_MAX = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const EFFORTS = ['minimal', ...UP_TO_MAX];
 const NO_XHIGH = ['low', 'medium', 'high', 'max'];
 const UP_TO_XHIGH = ['low', 'medium', 'high', 'xhigh'];
 const UP_TO_HIGH = ['low', 'medium', 'high'];
@@ -28,14 +28,19 @@ export const CLAUDE_MODELS = [
 
 // What Codex offers with a ChatGPT sign-in; Free and Go plans get GPT-6 Luna only.
 export const CODEX_MODELS = [
-  { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', efforts: UP_TO_MAX, tag: 'recommended' },
-  { id: 'gpt-6-astra', name: 'GPT-6 Astra', efforts: UP_TO_MAX, tag: 'top' },
-  { id: 'gpt-6-sol', name: 'GPT-6 Sol', efforts: UP_TO_MAX },
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: UP_TO_MAX, tag: 'recommended' },
+  { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', efforts: UP_TO_MAX, tag: 'top' },
   { id: 'gpt-6-luna', name: 'GPT-6 Luna', efforts: UP_TO_MAX, tag: 'fast' },
+  { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', efforts: UP_TO_MAX, tag: 'older' },
+  { id: 'gpt-6-astra', name: 'GPT-6 Astra', efforts: UP_TO_MAX, tag: 'older' },
+  { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', efforts: UP_TO_MAX, tag: 'older' },
+  { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: UP_TO_MAX, tag: 'older' },
 ];
 
+// The OpenAI integration uses Responses, which supports max on 6.3 Astra.
 export const OPENAI_MODELS = [
-  ...CODEX_MODELS,
+  ...CODEX_MODELS.map(item => item.id === 'gpt-6.3-astra' ? item : { ...item, efforts: UP_TO_XHIGH }),
+  { id: 'gpt-6-sol', name: 'GPT-6 Sol', efforts: UP_TO_XHIGH, tag: 'older' },
   { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', efforts: UP_TO_XHIGH, tag: 'older' },
   { id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra', efforts: UP_TO_XHIGH, tag: 'older' },
   { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', efforts: UP_TO_XHIGH, tag: 'older' },
@@ -43,21 +48,48 @@ export const OPENAI_MODELS = [
   { id: 'gpt-5-mini', name: 'GPT-5 mini', efforts: UP_TO_HIGH, tag: 'older' },
 ];
 
+export const GEMINI_MODELS = [
+  { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['minimal', ...UP_TO_XHIGH], defaultEffort: 'high', tag: 'recommended' },
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: UP_TO_HIGH, defaultEffort: 'medium', tag: 'top' },
+  { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite', efforts: [], tag: 'fast' },
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: UP_TO_XHIGH, defaultEffort: 'high' },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: UP_TO_XHIGH, defaultEffort: 'high' },
+  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: UP_TO_HIGH, defaultEffort: 'medium' },
+];
+
 // defaultModel '' leaves the choice to the CLI's own setting.
 export const PROVIDERS = {
   'claude-cli': { family: 'claude', models: CLAUDE_MODELS, defaultModel: '' },
   'anthropic-api': { family: 'claude', models: CLAUDE_MODELS, defaultModel: 'claude-opus-5-6' },
   'codex-cli': { family: 'openai', models: CODEX_MODELS, defaultModel: '' },
-  'openai-api': { family: 'openai', models: OPENAI_MODELS, defaultModel: 'gpt-6.1-sol' },
+  'openai-api': { family: 'openai', models: OPENAI_MODELS, defaultModel: 'gpt-6.2-sol' },
+  'gemini-api': { family: 'gemini', models: GEMINI_MODELS, defaultModel: 'gemini-helium' },
+  'compatible-api': { family: 'compatible', models: [], defaultModel: '' },
 };
 export const PROVIDER_IDS = Object.keys(PROVIDERS);
+export const FAMILIES = [...new Set(PROVIDER_IDS.map(id => PROVIDERS[id].family))];
+export const CLAUDE_HELPERS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
 
 export const modelFor = (provider, model) => model || PROVIDERS[provider]?.defaultModel || '';
 
 // The catalog entry, or null for a typed-in id or the CLI's default model.
 export function modelInfo(provider, model) {
   const id = modelFor(provider, model);
-  return [...CLAUDE_MODELS, ...OPENAI_MODELS].find(item => item.id === id) || null;
+  return PROVIDERS[provider]?.models?.find(item => item.id === id) || null;
+}
+
+export function effortsFor(provider, model) {
+  return modelInfo(provider, model)?.efforts ?? (['compatible-api', 'gemini-api'].includes(provider) ? [] : UP_TO_MAX);
+}
+
+export function validModelId(provider, model) {
+  const pattern = provider === 'compatible-api' ? /^[\w.:[\]-]+(?:\/[\w.:[\]-]+)*$/ : /^[\w.:[\]-]+$/;
+  return typeof model === 'string' && model.length <= 100 && pattern.test(model);
+}
+
+export function belongsTo(provider, model) {
+  return provider === 'compatible-api' || Boolean(modelInfo(provider, model)) ||
+    !PROVIDER_IDS.some(id => modelInfo(id, model));
 }
 
 // One score asked for with its own provider, model or effort (the MCP tool can), without touching Settings: what
@@ -70,16 +102,16 @@ export function scoringChoice(ai, { provider, model, effort } = {}) {
   const refuse = message => { throw Object.assign(new Error(message), { status: 400 }); };
   if (asked(provider) && !PROVIDER_IDS.includes(provider)) refuse(`provider must be one of: ${PROVIDER_IDS.join(', ')}.`);
   const chosen = asked(provider) ? provider : PROVIDER_IDS.includes(ai.provider) ? ai.provider : 'claude-cli';
-  if (asked(model) && (typeof model !== 'string' || model.length > 100 || !/^[\w.:[\]-]+$/.test(model))) refuse('model must be a model id such as claude-opus-5-6.');
+  if (asked(model) && !validModelId(chosen, model)) refuse('model must be a model id such as claude-opus-5-6.');
   const { family, models } = PROVIDERS[chosen];
   // A model of the other family can only fail; one that is in no list (a newer one) is let through.
-  const other = asked(model) && [...CLAUDE_MODELS, ...OPENAI_MODELS].some(item => item.id === model) && !models.some(item => item.id === model);
-  if (other) refuse(`${model} is not a model of ${chosen} (${family === 'claude' ? 'Claude' : 'OpenAI'} models: ${models.map(item => item.id).join(', ')}).`);
-  const useModel = asked(model) ? model : chosen === ai.provider ? ai.model || '' : '';
+  if (asked(model) && !belongsTo(chosen, model)) refuse(`${model} is not a model of ${chosen} (${family} models: ${models.map(item => item.id).join(', ')}).`);
+  const useModel = asked(model) ? model : chosen === ai.provider ? ai.model || '' : chosen === 'compatible-api' ? ai.compatibleModel || '' : '';
   if (asked(effort) && !EFFORTS.includes(effort)) refuse(`effort must be one of: ${EFFORTS.join(', ')}.`);
-  const info = modelInfo(chosen, useModel);
-  if (asked(effort) && info && !info.efforts.includes(effort)) {
-    refuse(info.efforts.length ? `${info.id} takes these efforts: ${info.efforts.join(', ')}.` : `${info.id} takes no effort setting; leave effort out.`);
+  const levels = effortsFor(chosen, useModel);
+  if (asked(effort) && !levels.includes(effort)) {
+    const id = modelFor(chosen, useModel) || chosen;
+    refuse(levels.length ? `${id} takes these efforts: ${levels.join(', ')}.` : `${id} takes no effort setting; leave effort out.`);
   }
   return { provider: chosen, model: useModel, effort: asked(effort) ? effort : effortFor(chosen, useModel, ai.effort || '') };
 }
@@ -88,7 +120,5 @@ export function scoringChoice(ai, { provider, model, effort } = {}) {
 // does not accept falls back to the default instead of failing every score.
 export function effortFor(provider, model, effort) {
   if (!effort) return '';
-  const info = modelInfo(provider, model);
-  if (!info) return effort;
-  return info.efforts.includes(effort) ? effort : '';
+  return effortsFor(provider, model).includes(effort) ? effort : '';
 }

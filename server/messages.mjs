@@ -3,6 +3,7 @@ import { BATCH_LIMITS, BROWSER_TABS } from './jobs/schedule-rules.mjs';
 // (settings.language). API errors and MCP replies stay in English; the
 // interface translates the ones it shows.
 const cut = text => (String(text).length > 40 ? `${String(text).slice(0, 40)}…` : String(text));
+const serviceName = (service, other) => ({ openai: 'OpenAI API', anthropic: 'Claude API', gemini: 'Gemini API' })[service] || other;
 const TEXT = {
   zh: {
     postingClosed: ({ company, title }) => ({ title: `${company || ''} 岗位已关闭`.trim(), body: `${title}：招聘页面已下线，申请仍在追踪中。` }),
@@ -13,9 +14,9 @@ const TEXT = {
     scored: ({ scored, reason }) => ({ title: `AI 打分完成：${scored} 个岗位`, body: reason ? `部分未完成：${reason}` : '打开 Dayjob 查看匹配度。' }),
     scoringFailed: ({ reason }) => ({ title: 'AI 打分没有完成', body: reason }),
     claudeSignedOut: () => ({ title: 'Claude Code 登录已过期', body: '请重新登录，或稍后到“设置 → AI → 账号与花费”登录。' }),
-    allowanceLow: ({ name, service, left, percent }) => ({ title: `API 额度不多了：${name || (service === 'openai' ? 'OpenAI API' : 'Claude API')}`,
+    allowanceLow: ({ name, service, left, percent }) => ({ title: `API 额度不多了：${name || serviceName(service, '其他模型')}`,
       body: `按 Dayjob 的记录还剩约 $${left.toFixed(2)}（${percent}%）。充值后在“设置 → AI → 账号与花费 → API 消费”里更新额度。` }),
-    allowanceEmpty: ({ name, service }) => ({ title: `API 额度用完了：${name || (service === 'openai' ? 'OpenAI API' : 'Claude API')}`,
+    allowanceEmpty: ({ name, service }) => ({ title: `API 额度用完了：${name || serviceName(service, '其他模型')}`,
       body: '按 Dayjob 的记录，这把 key 的额度已经用完，打分和助手可能会失败。请到服务商的控制台看一下余额。' }),
     statusNews: ({ count, names }) => ({ title: `Dayjob：${count} 个申请有新进展`, body: names.length ? names.join('；') : '打开 Dayjob 的“投递追踪”查看。' }),
     statusCheckFailed: ({ reason }) => ({ title: '申请状态检查没有完成', body: reason }),
@@ -43,9 +44,9 @@ const TEXT = {
     scored: ({ scored, reason }) => ({ title: `AI scored ${scored} ${scored === 1 ? 'job' : 'jobs'}`, body: reason ? `Some were not scored: ${reason}` : 'Open Dayjob to see how they match.' }),
     scoringFailed: ({ reason }) => ({ title: 'AI scoring did not finish', body: reason }),
     claudeSignedOut: () => ({ title: 'Claude Code\'s sign-in has expired', body: 'Sign in again now or later under Settings → AI → Accounts & spending.' }),
-    allowanceLow: ({ name, service, left, percent }) => ({ title: `API allowance is running low: ${name || (service === 'openai' ? 'OpenAI API' : 'Claude API')}`,
+    allowanceLow: ({ name, service, left, percent }) => ({ title: `API allowance is running low: ${name || serviceName(service, 'Other models')}`,
       body: `By Dayjob's record about $${left.toFixed(2)} (${percent}%) is left. After topping up, update the allowance under Settings → AI → Accounts & spending → API spending.` }),
-    allowanceEmpty: ({ name, service }) => ({ title: `API allowance used up: ${name || (service === 'openai' ? 'OpenAI API' : 'Claude API')}`,
+    allowanceEmpty: ({ name, service }) => ({ title: `API allowance used up: ${name || serviceName(service, 'Other models')}`,
       body: 'By Dayjob\'s record this key has used all of its allowance, so scoring and the assistant may fail. Check the balance in the service\'s console.' }),
     statusNews: ({ count, names }) => ({ title: `Dayjob: news on ${count} ${count === 1 ? 'application' : 'applications'}`, body: names.length ? names.join('; ') : 'Open Applications in Dayjob to see it.' }),
     statusCheckFailed: ({ reason }) => ({ title: 'The status check did not finish', body: reason }),

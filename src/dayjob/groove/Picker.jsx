@@ -97,8 +97,8 @@ const optionsOf = children => Children.toArray(children).flatMap(child => {
 });
 
 // In place of <select>, with the same <option> children, value and onChange (event.target.value is the option's
-// value as text).
-export function Select({ value, onChange, children, disabled = false, name, className = '', ref, ...rest }) {
+// value as text). Menus can opt in to reopening their current destination with repick.
+export function Select({ value, onChange, children, disabled = false, repick = false, name, className = '', ref, ...rest }) {
   const options = optionsOf(children);
   const id = useId();
   const pop = usePopover();
@@ -122,7 +122,7 @@ export function Select({ value, onChange, children, disabled = false, name, clas
     const option = options[index];
     if (!option || option.disabled) return;
     pop.hide();
-    if (option.value === current && !option.group) return;
+    if (option.value === current && !repick) return;
     cue('pick');
     press(pop.box.current);
     onChange?.({ target: { value: option.value, name }, currentTarget: { value: option.value, name } });

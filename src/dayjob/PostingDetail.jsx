@@ -18,7 +18,7 @@ import { Tip } from './Tip.jsx';
 import { ScoreParts } from './ScoreFormula.jsx';
 import { SLOW_MS, usePageHold } from './detail-swap.js';
 
-const SCORED_BY = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API' };
+const SCORED_BY = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API' };
 
 // When the job was posted, where it came from and what Dayjob has seen of it, as one line of small facts; the exact dates are in the tooltips.
 function FactsLine({ posting }) {
@@ -73,7 +73,7 @@ function ScoreCard({ score, onScore, scoring, hasResume, setView, scoreMode, sav
         <div className={`score-number${rolled ? ' roll' : ''}`} key={score.createdAt}>{score.score}<small>/100</small></div>
         <div>
           <strong>{label('verdict', score.verdict)}</strong>
-          <span>{score.provider === 'claude-mcp' ? t('来自 Claude（MCP）', 'From Claude (MCP)') : SCORED_BY[score.provider] || 'Claude Code'}{score.model ? ` · ${score.model}` : ''}{score.effort ? ` · ${t('强度', 'effort')} ${score.effort}` : ''} · {formatTime(score.createdAt)}</span>
+          <span>{score.provider === 'claude-mcp' ? t('来自 Claude（MCP）', 'From Claude (MCP)') : SCORED_BY[score.provider] || t('其他模型', 'Other models')}{score.model ? ` · ${score.model}` : ''}{score.effort ? ` · ${t('强度', 'effort')} ${score.effort}` : ''} · {formatTime(score.createdAt)}</span>
         </div>
         <button className="icon-button" data-fx="rescore" title={t('重新打分', 'Score again')} onClick={() => { cue('rescore'); onScore(true); }} disabled={scoring}>
           {scoring ? <Eq /> : <RotateCcw size={15} />}

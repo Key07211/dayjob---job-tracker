@@ -336,7 +336,7 @@ function ApplicantProfile({ boot, reload, pointed }) {
 export function ResumeView({ boot, reload, focus, focusAt = 0, openItem }) {
   const { t } = useI18n();
   const { provider, model, maxPerRun } = boot.settings.ai;
-  const name = modelInfo(provider, model)?.name || model || (provider === 'codex-cli'
+  const name = modelInfo(provider, model)?.name || model || (provider === 'compatible-api' ? boot.settings.ai.compatibleModel || t('其他模型', 'Other models') : '') || (provider === 'codex-cli'
     ? t('Codex 默认模型', 'Codex default') : t('Claude Code 默认模型', 'Claude Code default'));
   return (
     <section className="settings-page">

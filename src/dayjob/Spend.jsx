@@ -12,7 +12,8 @@ import { Tip } from './Tip.jsx';
 // What the API keys have cost and how much each has left, by Dayjob's own count: every call's tokens at the list
 // prices of the day it was made. The services show no balance to an ordinary key, so the allowance is the amount
 // the user types in (the key's balance right now, or a budget for each month) and Dayjob counts down from it.
-const SERVICES = { anthropic: 'Claude API', openai: 'OpenAI API' };
+const SERVICES = { anthropic: 'Claude API', openai: 'OpenAI API', gemini: 'Gemini API' };
+const amountText = (value, t) => value === null ? t('费用未知', 'Cost unknown') : usd(value);
 
 // One bar a day for the last 30 days, the newest on the right. Pointing at a day puts what it cost in the corner
 // where the highest day is named.
@@ -25,7 +26,7 @@ function Days({ daily }) {
   return (
     <div className="spend-days">
       <div className="spend-days-head"><span>{t('每天', 'By day')}</span>
-        {shown ? <span className="on">{formatDay(shown.date)} · <b>{usd(shown.usd)}</b></span> : <span>{t(`最高 ${usd(max)}（${formatDay(top.date)}）`, `Peak ${usd(max)} (${formatDay(top.date)})`)}</span>}</div>
+        {shown ? <span className="on">{formatDay(shown.date)} · <b>{amountText(shown.usd, t)}</b></span> : <span>{t(`最高 ${usd(max)}（${formatDay(top.date)}）`, `Peak ${usd(max)} (${formatDay(top.date)})`)}</span>}</div>
       <div className="spend-plot" role="img" onMouseLeave={() => setAt(null)}
         aria-label={t(`近 30 天每天的 API 花费，最高的一天是 ${formatDay(top.date)}，${usd(max)}。`, `API spending for each of the last 30 days. The highest day was ${formatDay(top.date)} at ${usd(max)}.`)}>
         {daily.map((day, index) => (
@@ -43,6 +44,7 @@ function KeyRow({ item, hint, lowPercent, onDone }) {
   const { t } = useI18n();
   const form = useRef(null);
   const allowance = item.allowance;
+  const service = SERVICES[item.service] || t('其他模型', 'Other models');
   const [editing, setEditing] = useState(false);
   const [kind, setKind] = useState('balance');
   const [amount, setAmount] = useState('');
@@ -78,11 +80,11 @@ function KeyRow({ item, hint, lowPercent, onDone }) {
   return (
     <li className="spend-key">
       <div className="spend-key-name">
-        <div><strong>{item.name || hint || SERVICES[item.service]}</strong>{item.active ? <em>{t('使用中', 'In use')}</em> : null}</div>
-        <span>{SERVICES[item.service]}{item.name && hint ? ` · ${hint}` : ''}</span>
+        <div><strong>{item.name || hint || service}</strong>{item.active ? <em>{t('使用中', 'In use')}</em> : null}</div>
+        <span>{service}{item.name && hint ? ` · ${hint}` : ''}</span>
       </div>
-      <div className="spend-key-month"><span>{t('本月', 'This month')}</span><b>{usd(item.monthUsd)}</b></div>
-      {editing ? (
+      <div className="spend-key-month"><span>{t('本月', 'This month')}</span><b>{amountText(item.monthUsd, t)}{item.unpriced && item.monthUsd !== null ? ' + ?' : ''}</b></div>
+      {item.service === 'compatible' ? <p className="hint">{t('费用未知，预算无法限制此服务。', 'Cost unknown. A budget cannot limit this service.')}</p> : editing ? (
         <form className="spend-edit" ref={form} onSubmit={save}>
           <Select value={kind} onChange={event => setKind(event.target.value)} aria-label={t('额度的算法', 'How the allowance counts')}>
             <option value="balance">{t('充值余额', 'Prepaid balance')}</option>
@@ -154,11 +156,11 @@ export function Spend({ boot, reload, focused, active }) {
       {quiet && !spend.keys.length ? <p className="hint">{t('还没有用 API key 调用过。', 'No calls have been made with an API key yet.')}</p> : (
         <dl className="spend-stats">
           {[[t('今天', 'Today'), spend.today], [t('本月', 'This month'), spend.month], [t('近 30 天', 'Last 30 days'), spend.last30]].map(([label, item]) => (
-            <div key={label}><dt>{label}</dt><dd>{usd(item.usd)}</dd><small>{calls(item.calls)}</small></div>
+            <div key={label}><dt>{label}</dt><dd>{amountText(item.usd, t)}{item.unpriced && item.usd !== null ? ' + ?' : ''}</dd><small>{calls(item.calls)}</small></div>
           ))}
         </dl>
       )}
-      {quiet ? null : <Days daily={spend.daily} />}
+      {quiet || spend.last30.usd === null ? null : <Days daily={spend.daily} />}
       {spend.keys.length ? (
         <ul className="spend-keys">
           {spend.keys.map(item => <KeyRow key={item.id} item={item} hint={hints.get(item.id)} lowPercent={spend.lowPercent} onDone={async () => { await reload(); await load.current(); }} />)}
@@ -174,8 +176,10 @@ export function Spend({ boot, reload, focused, active }) {
         {spend.plan.usd > 0 ? t(`；同样的用量按 API 价大约是 ${usd(spend.plan.usd)}。`, `. The same usage at API prices would be about ${usd(spend.plan.usd)}.`) : t('。', '.')}</p> : null}
       {spend.last30.unpriced ? <p className="hint">{t(`近 30 天有 ${spend.last30.unpriced} 次调用的模型不在价格表里，没有算进去。`,
         `${spend.last30.unpriced} ${spend.last30.unpriced === 1 ? 'call' : 'calls'} in the last 30 days used a model that is not in the price list and ${spend.last30.unpriced === 1 ? 'is' : 'are'} not counted.`)}</p> : null}
-      <Tip>{t(`价格是 ${spend.pricesAsOf} 读到的 Anthropic 和 OpenAI 标准价。服务商不让普通 key 查余额，所以这是 Dayjob 自己记的数：只算 Dayjob 里的调用，同一把 key 在别处的用量、批量折扣和税不在内，实际以服务商的账单为准。`,
-        `Prices are Anthropic's and OpenAI's standard list prices as read on ${spend.pricesAsOf}. The services show no balance to an ordinary key, so this is Dayjob's own count: only calls made in Dayjob, without the same key's use elsewhere, volume discounts or tax. The service's bill is what counts.`)}</Tip>
+      <p className="hint">{t('没有公开价格的模型只记 token，费用未知，预算无法限制这些调用。',
+        'For models without a listed price, Dayjob records tokens. Cost is unknown and a budget cannot limit these calls.')}</p>
+      <Tip>{t(`价格是 ${spend.pricesAsOf} 更新的价目表，包括 OpenAI 标准价和 Gemini 付费价。服务商不让普通 key 查余额，所以这是 Dayjob 自己记的数：只算 Dayjob 里的调用，同一把 key 在别处的用量、批量折扣和税不在内，实际以服务商的账单为准。`,
+        `The list includes OpenAI standard and Gemini paid rates, updated on ${spend.pricesAsOf}. The services show no balance to an ordinary key, so this is Dayjob's own count: only calls made in Dayjob, without the same key's use elsewhere, volume discounts or tax. The service's bill is what counts.`)}</Tip>
     </section>
   );
 }

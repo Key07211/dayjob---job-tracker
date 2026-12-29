@@ -6946,7 +6946,7 @@ async function boot() {
     local: async ({ recovery }) => {
       const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
       service = await createApp({ ...config, ...desktop, recovery, allowedOrigins: [],
-        ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk } : {}) });
+        ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk, detectCodex: async () => ({ available: false }) } : {}) });
       return require('./backend-client.cjs').backendClient(service);
     },
     utility: ({ onExit, recovery, signal }) => require('./backend-host.cjs').startBackend({

@@ -11,6 +11,7 @@ import { buildUserPrompt, normalizeScore, parseScoreText, SCORE_SCHEMA, SYSTEM_P
 import { anthropicUsage, claudeCodeUsage, openAiUsage } from '../server/jobs/scoring/usage.mjs';
 import { claudeCandidates, cliArgs, createClaudeCliProvider, detectClaude, parseCliOutput, stopProcess } from '../server/jobs/scoring/claude-cli.mjs';
 import { apiRequest, createApiProvider } from '../server/jobs/scoring/anthropic-api.mjs';
+import { createChatProvider } from '../server/jobs/scoring/chat-api.mjs';
 import { codexArgs, codexCandidates, createCodexCliProvider } from '../server/jobs/scoring/codex-cli.mjs';
 import { createOpenAiProvider, openAiRequest } from '../server/jobs/scoring/openai-api.mjs';
 import { PROVIDERS, effortFor, modelInfo, scoringChoice } from '../server/jobs/scoring/models.mjs';
@@ -282,6 +283,56 @@ test('Codex falls back for older releases and reports a missing sign-in', async 
   await assert.rejects(missing.score({ resume: 'r', posting: { title: 'x' } }), /Codex was not found/);
 });
 
+function failingCodex(stderr) {
+  const { spawn } = fakeSpawn([{ code: 2, stderr }]);
+  return createCodexCliProvider({ getSettings: settings({ provider: 'codex-cli' }), spawn,
+    detect: async () => ({ available: true, command: 'codex', version: 'Example' }),
+    run: (_command, _args, _options, done) => done(null, 'Example', '') });
+}
+
+test('Codex diagnoses plan, usage and version errors without echoing stderr', async () => {
+  const plan = 'This model is not available on your ChatGPT plan. Choose another model in Settings → AI → Models.';
+  const limit = 'Codex usage limit reached. Try again after it resets.';
+  const version = 'The Codex CLI is too old for this model. Update Codex and try again.';
+  for (const [detail, expected] of [
+    ['THIS MODEL IS NOT AVAILABLE ON YOUR PLAN', plan],
+    ['The model is not supported when using Codex with a ChatGPT account.', plan],
+    ['USAGE LIMIT REACHED', limit], ["You've hit your usage limit.", limit],
+    ['CLI too old for this model', version], ['This model requires Codex CLI 0.159.0 or later.', version],
+    ['This model is not supported by this version of Codex.', version],
+    ['Warning: approaching your usage limit. Example failure.', 'Codex exited with 2.'],
+    ['Example requires a client certificate.', 'Codex exited with 2.'],
+    ['Example failure', 'Codex exited with 2.'],
+  ]) {
+    const codex = failingCodex(`Example diagnostics\n${detail}\nExample detail`);
+    await assert.rejects(codex.ask({ system: 'Example', prompt: 'Example', schema: SCORE_SCHEMA }), { message: expected });
+  }
+});
+
+test('a Codex usage limit or exhausted API credit stops a batch at the first call', async t => {
+  const { db, repo } = memoryRepo();
+  t.after(() => db.close());
+  repo.addResume({ name: 'Example', mime: 'text/plain', size: 7, text: 'Example' });
+  const ids = [1, 2, 3].map(n => repo.upsertPosting(posting({ site: 'manual', externalId: String(n), title: 'Example',
+    company: 'Example', jobUrl: 'https://example.invalid/' + n })).id);
+  const key = crypto.randomUUID();
+  const quota = async () => Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 });
+  for (const client of [
+    failingCodex('usage_limit_reached'),
+    createOpenAiProvider({ getSettings: settings({ openaiApiKey: key }), fetch: quota }),
+    createChatProvider({ id: 'gemini-api', getSettings: settings({ geminiApiKey: key }), fetch: quota }),
+    createChatProvider({ id: 'compatible-api', getSettings: settings({ compatibleApiKey: key, compatibleBaseUrl: 'https://example.invalid/v1', compatibleModel: 'example/model' }),
+      fetch: async () => new Response(null, { status: 402 }) }),
+  ]) {
+    repo.updateSettings({ ai: { provider: client.id } });
+    const scorer = createScorer({ repo, providers: { [client.id]: client }, log: () => {} });
+    const result = await scorer.scoreBatch(ids);
+    assert.deepEqual([result.failed, result.skipped], [1, 2], client.id);
+    assert.match(result.reason, client.id === 'codex-cli' ? /usage limit/ : /out of credit/);
+    await scorer.close();
+  }
+});
+
 test('OpenAI API provider uses strict structured output on the Responses API', async () => {
   let sent;
   const reply = (status, body) => ({ ok: status < 400, status, statusText: '', json: async () => body });
@@ -295,14 +346,14 @@ test('OpenAI API provider uses strict structured output on the Responses API', a
   assert.deepEqual([result.score, result.provider, result.model], [78, 'openai-api', 'gpt-6.1-sol-2026-09-29']);
   assert.equal(sent.url, 'https://api.openai.com/v1/responses');
   assert.equal(sent.options.headers.authorization, 'Bearer sk-test');
-  assert.deepEqual([sent.body.model, sent.body.reasoning, sent.body.store], ['gpt-6.1-sol', { effort: 'high' }, false]);
+  assert.deepEqual([sent.body.model, sent.body.reasoning, sent.body.store], ['gpt-6.2-sol', { effort: 'high' }, false]);
   assert.match(sent.body.instructions, /career advisor/);
   assert.equal(sent.body.text.format.strict, true);
   assert.equal(openAiRequest({ ai: { model: 'gpt-5-mini', effort: 'max' }, system: 's', prompt: 'p', schema: SCORE_SCHEMA }).reasoning, undefined);
 
   const failing = body => createOpenAiProvider({ getSettings: settings({ openaiApiKey: 'k' }), fetch: async () => body });
   await assert.rejects(failing(reply(401, { error: { message: 'Incorrect API key' } })).score({ resume: 'r', posting: { title: 'x' } }), /OpenAI API key was rejected/);
-  await assert.rejects(failing(reply(400, { error: { message: 'Unsupported value' } })).score({ resume: 'r', posting: { title: 'x' } }), /OpenAI API error 400: Unsupported value/);
+  await assert.rejects(failing(reply(400, { error: { code: 'unsupported_value' } })).score({ resume: 'r', posting: { title: 'x' } }), { message: 'OpenAI API error 400.' });
   await assert.rejects(failing(reply(200, { status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'no' }] }] })).score({ resume: 'r', posting: { title: 'x' } }), /declined/);
   await assert.rejects(failing(reply(200, { status: 'incomplete', output: [] })).score({ resume: 'r', posting: { title: 'x' } }), /cut off/);
   const previous = process.env.OPENAI_API_KEY;

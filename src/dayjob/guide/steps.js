@@ -221,7 +221,7 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['打分和助手可以各用一个模型。选好就保存，手填模型 ID 时按回车或点到框外。', 'Scoring and the assistant can use different models. Each choice saves straight away. For a typed model ID, press Enter or leave the box.'] },
       ],
       terms: [
-        { name: ['用哪个 AI', 'Provider'], means: ['本机 Claude Code 和 Codex 用订阅额度，Claude API 和 OpenAI API 按用量计费。', 'Claude Code and Codex use your subscription. The Claude and OpenAI APIs bill by usage.'] },
+        { name: ['用哪个 AI', 'Provider'], means: ['Claude Code 和 Codex 使用订阅额度。Claude、OpenAI 和 Gemini 的 API 按用量计费。其他模型使用你自己的服务。', 'Claude Code and Codex use your subscription. Claude, OpenAI and Gemini APIs bill by usage. Other models use your own service.'] },
         { name: ['推理强度', 'Reasoning effort'], means: ['只列出所选模型支持的档位。越高越细致，也越慢。', 'Only choices the model supports appear. Higher levels take a closer look and take longer.'] },
         { name: ['助手引擎', 'Assistant engine'], means: ['选择 Claude Code 或 Claude API，再选聊天模型。换了还能接着聊。', 'Pick Claude Code or the Claude API, then your chat model. You can continue the same conversation after switching.'] },
         { name: ['跑腿模型', 'Helper model'], means: browser
@@ -248,7 +248,7 @@ export function settingsSteps({ browser = true } = {}) {
       id: 'keys', target: group('keys'),
       title: ['API key（密钥）', 'API key'],
       say: [
-        { text: ['API key 是向 Claude 或 OpenAI 按用量付费的凭证。只有想用 API 来打分或让助手回答时才需要；用这台电脑上已登录的 Claude Code，就不用填。', 'An API key is what lets Dayjob use Claude or OpenAI and pay by use. You need one only to run scoring or the assistant on the API. With the Claude Code signed in on this computer, none is needed.'] },
+        { text: ['API key 用于 Claude、OpenAI、Gemini 和其他模型。已登录的本机 Claude Code 和 Codex 使用订阅额度。', 'Keys connect Claude, OpenAI, Gemini and other models. Signed-in Claude Code and Codex use your subscription.'] },
       ],
       terms: [
         { name: ['使用中', 'In use'], means: ['存了好几把时，每种服务只用标着“使用中”的那一把；点“用这个”换一把。', 'With several keys saved, each service uses the one marked “In use”. Click “Use this” to switch.'] },
