@@ -153,10 +153,11 @@ function desktopNotification(item) {
 }
 
 function applicationChanged() {
-  if (window && !window.isDestroyed()) window.webContents.send('dayjob:application-state',true);
+  if (!shutdownStarted && window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('dayjob:application-state', true);
 }
 function setupIpc() {
-  ipcMain.handle('dayjob:application-settings', async (event,input) => {
+  ipcMain.handle('dayjob:application-settings', async (event, input) => {
+    if (shutdownStarted || !window || window.isDestroyed() || event.sender.isDestroyed()) return null;
     verifiedSender(event);
     return backend.manage(input);
   });
@@ -2201,6 +2202,16 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
   // The application profile the families fill forms from.
   const smokeApplicant = { firstName: 'Smoke', lastName: 'Tester', email: 'smoke@example.com', phone: '+1 510 555 0100',
     linkedin: 'https://www.linkedin.com/in/smoke', workAuthorized: 'yes' };
+  async function confirmSmokeApplicant() {
+    // Use the real desktop confirmation route for this synthetic US applicant.
+    const { workAuthorized, ...applicant } = smokeApplicant;
+    const manage = async input => {
+      const { nonce, profile } = await service.protection.manage({ type: 'view' });
+      return service.protection.manage({ ...input, nonce, baseRevision: profile.revision, changeId: require('node:crypto').randomUUID() });
+    };
+    await manage({ type: 'save-profile', applicant });
+    await manage({ type: 'decision', choice: 'save', value: { country: 'US', authorized: workAuthorized, now: '', future: '', indefinite: '' } });
+  }
 
   // ── family: forms ── tabs, reading and typing, choices, lists and the pointer, autofill and records, uploads
   // (resume, letter, transcript, chooser, drop) and web-component forms.
@@ -2247,7 +2258,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // 自动填写 fills the page and the embedded form from the application profile;
     // with auto-submit on it sends the form, and Claude's submit click goes ahead
     // without asking.
-    service.repo.updateSettings({ applicant: smokeApplicant });
+    await confirmSmokeApplicant();
     await call('open', { url: `${base}/apply` });
     const filled = await browser.autofill({ submit: true });
     steps.autofillKeys = filled.filled.map(item => item.key).sort().join(',');
@@ -3614,7 +3625,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
   // ── family: lists ── dropdowns, Workday's lists, boxed lists and what lies over a page (covers).
   async function listsSteps() {
     // What this family needs: the application profile, for Autofill on the boxed lists.
-    service.repo.updateSettings({ applicant: smokeApplicant });
+    await confirmSmokeApplicant();
     // 下拉框: a reading says which fields are dropdowns, also a box that looks like one to type in. Dayjob reads
     // the options of all of them in one go and closes each list again, with nothing chosen; the next reading shows
     // them. Text typed into a dropdown is taken as the option meant, and a box that suggests says what it suggests.
@@ -3699,7 +3710,9 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // 可输入的下拉框: a form whose every choice is a box to type in that keeps a row of its list (see BOXED_PAGE).
     // The reading leaves its "Toggle flyout" buttons out and shows what each box holds; a choice is made by
     // opening the list and taking the row, and typing is kept for the lists that are searched.
-    service.repo.updateSettings({ applicant: { ...service.repo.getSettings().applicant, city: 'San Jose', state: 'CA', country: 'China', declineEeo: true,
+    const { nonce, profile } = await service.protection.manage({ type: 'view' });
+    await service.protection.manage({ type: 'save-profile', nonce, baseRevision: profile.revision, changeId: require('node:crypto').randomUUID(),
+      applicant: { city: 'San Jose', state: 'CA', country: 'China', declineEeo: true,
       education: [{ school: 'University of California, Berkeley', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }] } });
     await call('open', { url: `${base}/boxed` });
     const boxed = await call('read');
@@ -6958,13 +6971,7 @@ async function boot() {
       const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
       service = await createApp({ ...config, ...desktop, recovery, allowedOrigins: [],
         ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk, detectCodex: async () => ({ available: false }) } : {}) });
-      const client = require('./backend-client.cjs').backendClient(service);
-      if (!smoke) return client;
-      // Legacy fixture questions explicitly refer to the US.
-      return { ...client, profile: () => {
-        const p = client.profile();
-        return { ...p, eligibility: { country: 'US', authorized: p.workAuthorized, now: '', future: '' } };
-      } };
+      return require('./backend-client.cjs').backendClient(service);
     },
     utility: ({ onExit, recovery, signal }) => require('./backend-host.cjs').startBackend({
       fork: (...args) => {

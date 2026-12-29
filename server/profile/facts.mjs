@@ -94,17 +94,27 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     const other = rows().find(x => x.scope === current.scope && x.status === 'support' && equal(x.proposal, current.proposal));
     if (other) q("UPDATE profile_facts SET status='confirmed' WHERE id=?").run(other.id);
   }
-  const projection = () => {
+  function flatAnswers(status) {
+    const facts = !status.blocked && status.scopes.length === 1 ? status.eligibility : null;
+    return {
+      workAuthorized: ['yes', 'no'].includes(facts?.authorized) ? facts.authorized : '',
+      needsSponsorship: facts && facts.future === facts.now && ['yes', 'no'].includes(facts.now) ? facts.now : '',
+    };
+  }
+  const projection = () => repo.updateSettings({ applicant: flatAnswers(current()) });
+  // A compatibility projection saved yesterday can already have expired.
+  // Compute what the assistant may rely on from the live snapshot.
+  function forAssistant() {
     const status = current();
-    const blocked = status.blocked || status.scopes.length !== 1;
-    const facts = status.eligibility;
-    repo.updateSettings({
-      applicant: {
-        workAuthorized: !blocked && ['yes', 'no'].includes(facts?.authorized) ? facts.authorized : '',
-        needsSponsorship: !blocked && facts && facts.future === facts.now && ['yes', 'no'].includes(facts.now) ? facts.now : '',
-      },
-    });
-  };
+    const profile = { ...repo.getSettings().applicant, ...flatAnswers(status) };
+    for (const key of status.unverified) delete profile[key];
+    return {
+      profile,
+      profileRevision: status.revision,
+      eligibility: status.blocked ? [] : status.scopes,
+      confirmationRequired: status.blocked,
+    };
+  }
   function broadcast() {
     const sent = revision();
     try {
@@ -267,7 +277,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
   }
   q("UPDATE profile_facts SET status='check' WHERE status='organizing'").run();
   acknowledged = revision();
-  repo.facts = { memory, current };
+  repo.facts = { memory, current, forAssistant };
   return {
     view,
     current,

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../server/jobs/db.mjs';
 import { createRepository } from '../server/jobs/repository.mjs';
+import { createTools } from '../server/assistant/tools.mjs';
 import { createMemory } from '../server/assistant/memory.mjs';
 import { createFacts } from '../server/profile/facts.mjs';
 
@@ -183,4 +184,32 @@ test('a revocation in either language pauses stale authorization even without a 
     notes.remove(entry.id);
     assert.equal(facts.current().blocked, false);
   }
+});
+
+test('get_profile and the desktop read exactly the same scoped facts and withhold an expired or disputed answer', async t => {
+  let time = new Date('2026-01-01T12:00:00Z');
+  const { repo, notes, facts } = setup(t, { now: () => time });
+  const tools = createTools({ repo, memory: notes });
+  const read = async () => (await tools.run('get_profile', {}, { run: { own: true } })).result;
+  facts.confirm({
+    baseRevision: 0,
+    changeId: 'scoped-answer-1',
+    choice: 'save',
+    value: { ...expected, validThrough: '2026-01-01' },
+  });
+  const initial = await read();
+  assert.deepEqual(initial.eligibility, facts.current().scopes);
+  assert.equal(initial.profile.workAuthorized, 'yes');
+  assert.equal(initial.profileRevision, facts.revision());
+  const item = notes.add('现在美国的工作许可需要核实', 'user');
+  const blocked = await read();
+  assert.ok(blocked.confirmationRequired);
+  assert.deepEqual(blocked.eligibility, []);
+  assert.equal(blocked.profile.workAuthorized, '');
+  notes.remove(item.id);
+  time = new Date('2026-01-02T12:00:00Z');
+  const expired = await read();
+  assert.equal(expired.profile.workAuthorized, '');
+  assert.deepEqual(expired.eligibility, []);
+  assert.equal(repo.getSettings().applicant.workAuthorized, 'yes', 'the saved source stays intact for manual review');
 });

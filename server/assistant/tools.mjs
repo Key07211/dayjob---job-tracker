@@ -550,11 +550,14 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: { focus:z.string().min(3).max(800).optional().describe('Topic of an optional work-history question. Return up to three relevant experiences. Omit for the complete profile.') },
       label: () => ['看了申请资料', 'Read the application profile'],
       async run({focus}, context) {
-        const profile=repo.getSettings().applicant;
-        if (!focus || !repo.facts?.suggest) return {result:{profile}};
-        const selection=await repo.facts.suggest(focus,{signal:context.signal});
-        const experience=selection.sources.map(key=>profile.experience[Number(key.slice(5))]).filter(Boolean);
-        return {result:{experience,limited:true,note:'Only relevant experience. Never infer eligibility or a negative answer from this selection.'}};
+        const snapshot = repo.facts?.forAssistant?.() || { profile: repo.getSettings().applicant };
+        if (!focus) return { result: snapshot };
+        if (!repo.facts?.suggest || !snapshot.profile.experience) throw new HttpError(409, 'FACT_MISSING');
+        const selection = await repo.facts.suggest(focus, { signal: context.signal });
+        if (snapshot.profileRevision !== repo.facts.current().revision) throw new HttpError(409, 'PROFILE_STALE');
+        const experience = selection.sources.map(key => snapshot.profile.experience[Number(key.slice(5))]).filter(Boolean);
+        return { result: { experience, limited: true, profileRevision: snapshot.profileRevision,
+          note: 'Only relevant experience. Never infer eligibility or a negative answer from this selection.' } };
       },
     },
     {

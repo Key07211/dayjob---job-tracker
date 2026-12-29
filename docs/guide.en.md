@@ -844,7 +844,8 @@ npm run live-check -- --past                # plus a second LinkedIn and Indeed 
 - Removing low matches covers every eligible new job, including jobs outside the visible list. Undo skips groups with later edits, deletions or changes in duplicate relationships. Receipts last for the current session and cover the eight most recent batches.
 - Within a month, each application counts once for an online assessment and once for an interview, in the week it first reached each stage. Undoing a manual entry this week only subtracts from this week's count.
 - On Windows with fractional scaling, opening and closing the assistant uses the window's content dimensions. A batch may reuse a complete job reading only for an identical link in the same unchanged session. Sign-in and verification pages are read again.
-- This version upgrades the local database to schema 21 and adds an index for duplicate jobs. To back up before upgrading, fully exit Dayjob and copy the entire data directory. Older versions cannot open the upgraded database.
+- Schema 21 indexed duplicate postings. Schema 22 adds profile confirmations, review and submission records. Before upgrading to 22, Dayjob creates and checks a `dayjob.sqlite.before-22-v…` snapshot beside the local database. Older copies remain in place. Low disk space stops the upgrade.
+- The snapshot contains private data. Protect it like the database itself. Older apps cannot open a newer database. To recover, exit completely, back up the entire directory, check recent submissions and restore to a separate folder. Earlier snapshots lack later submissions.
 
 ## Backend recovery
 

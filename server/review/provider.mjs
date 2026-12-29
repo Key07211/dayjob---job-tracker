@@ -98,7 +98,7 @@ export function createReviewer({ db, repo, settings, signal, transport, timeout 
     const stop = AbortSignal.any([signal, context.signal, controller.signal].filter(Boolean));
     if (stop.aborted) bad('REVIEW_CANCELLED');
     const started = Date.now();
-    transaction(db, () => {
+    const chargedKeyId = transaction(db, () => {
       const daily = spend();
       const used = q(totals('task=?')).get(task);
       if (used.unknown) bad('REVIEW_UNKNOWN');
@@ -117,6 +117,7 @@ export function createReviewer({ db, repo, settings, signal, transport, timeout 
         account.key,
         now().toISOString()
       );
+      return account.key;
     });
     requests.add(controller);
     const timer = setTimeout(() => controller.abort('timeout'), timeout);
@@ -138,13 +139,23 @@ export function createReviewer({ db, repo, settings, signal, transport, timeout 
       if (!parts.every(v => Number.isSafeInteger(v) && v >= 0) || !parts[0] || !parts[1]) bad('REVIEW_USAGE_UNKNOWN');
       const cost = costOf(model, usage, 1, now(), provider);
       const status = cost > reserved ? 'over' : 'done';
-      q('UPDATE review_usage SET status=?,cost=?,tokens=? WHERE id=?').run(
-        status,
-        cost,
-        parts.reduce((a, b) => a + b, 0),
-        id
-      );
-      repo.logUsage({ kind: 'review-' + phase, model, provider, usage, turns: 1, durationMs: Date.now() - started });
+      transaction(db, () => {
+        q('UPDATE review_usage SET status=?,cost=?,tokens=? WHERE id=?').run(
+          status,
+          cost,
+          parts.reduce((a, b) => a + b, 0),
+          id
+        );
+        repo.logUsage({
+          kind: 'review-' + phase,
+          model,
+          provider,
+          usage,
+          chargedKeyId,
+          turns: 1,
+          durationMs: Date.now() - started,
+        });
+      });
       meter?.(context.task, { kind: 'review-' + phase, model, usage, provider });
       if (cost > reserved) bad('REVIEW_BUDGET');
       if (!result.text || typeof result.text !== 'string' || result.text.length > 120000) bad('REVIEW_REFUSED');

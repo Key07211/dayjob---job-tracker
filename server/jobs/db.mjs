@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -461,11 +462,21 @@ export function openDatabase(directory) {
     if (current > 0 && current < 22 && filename !== ':memory:') {
       // SQLite snapshots include committed WAL pages. Fail before migration
       // if the disk cannot hold a consistent copy of the existing database.
-      const backup = filename + '.before-22-v' + current;
-      if (!fs.existsSync(backup)) {
-        const staging = backup + '.' + process.pid + '.tmp';
+      const base = filename + '.before-22-v' + current;
+      // A leftover file might be stale, damaged or from an earlier restore.
+      const backup = fs.existsSync(base) ? base + '.' + randomUUID().slice(0, 8) : base;
+      const staging = path.join(directory, '.dj-' + randomUUID().slice(0, 12) + '.tmp');
+      try {
         db.prepare('VACUUM INTO ?').run(staging);
+        const snapshot = new DatabaseSync(staging, { readOnly: true });
+        try {
+          if (snapshot.prepare('PRAGMA quick_check(1)').get().quick_check !== 'ok'
+            || snapshot.prepare('PRAGMA user_version').get().user_version !== current) throw new Error('Database backup failed verification.');
+        } finally { snapshot.close(); }
         fs.renameSync(staging, backup);
+      } catch (error) {
+        fs.rmSync(staging, { force: true });
+        throw error;
       }
     }
     for (let version = current; version < migrations.length; version += 1) {

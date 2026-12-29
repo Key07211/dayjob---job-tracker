@@ -15,7 +15,7 @@ function setup(t, transport, patch = {}) {
     reviewer.close();
     db.close();
   });
-  return { reviewer, settings, repo };
+  return { db, reviewer, settings, repo };
 }
 test('organizing memory and reviewing an application require separate consent and a known premium model', async t => {
   let calls = 0;
@@ -94,4 +94,37 @@ test('account and scheduled limits include in-flight reservations before a paid 
   repo.updateSettings({ apiKeys: [] });
   await assert.rejects(reviewer.ask('after', {}, { ...task, remaining: 0.001 }), /REVIEW_BUDGET/);
   assert.equal(sent, 0);
+});
+
+test('a key change while a review is in flight never bills the newly selected account', async t => {
+  const gate = Promise.withResolvers();
+  const { reviewer, repo, db } = setup(t, async () => {
+    await gate.promise;
+    return { text: '{}', usage };
+  });
+  const choose = id =>
+    repo.updateSettings({
+      apiKeys: ['a', 'b'].map(key => ({ id: key, key: 'fake-' + key, service: 'anthropic', name: key, active: key === id })),
+    });
+  choose('a');
+  const pending = reviewer.ask('before', {}, task);
+  choose('b');
+  gate.resolve();
+  await pending;
+  assert.equal(db.prepare('SELECT key_id FROM review_usage').get().key_id, 'a');
+  assert.equal(db.prepare('SELECT key_id FROM ai_usage').get().key_id, 'a');
+});
+test('an interrupted usage write holds the reservation and cannot start a second provider call', async t => {
+  let hits = 0;
+  const { reviewer, repo } = setup(t, async () => {
+    hits++;
+    return { text: '{}', usage };
+  });
+  repo.logUsage = () => {
+    throw new Error('simulated storage failure');
+  };
+  await assert.rejects(reviewer.ask('after', {}, task), /REVIEW_UNAVAILABLE/);
+  assert.ok(reviewer.spend().held > 0);
+  await assert.rejects(reviewer.ask('after', {}, task), /REVIEW_UNKNOWN/);
+  assert.equal(hits, 1);
 });
