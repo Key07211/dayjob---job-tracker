@@ -37,6 +37,7 @@ import { COVER_LETTER_FOLDER, createCoverLetters, MAX_SAMPLES, SAMPLE_MAX } from
 import { createTranscripts, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPTS, TRANSCRIPT_FOLDER } from './jobs/transcripts.mjs';
 import { message } from './messages.mjs';
 import { createProtection } from './protection.mjs';
+import { listenLoopback } from './loopback.mjs';
 import { createAssistant } from './assistant/index.mjs';
 import { normalizeScore } from './jobs/scoring/prompt.mjs';
 import { formulaOf } from './jobs/scoring/formula.mjs';
@@ -1072,7 +1073,7 @@ export async function createApp(options = {}) {
     // Claude Code 登录过期, for the desktop app's 去终端登录: what to run (plan), then waiting for the sign-in (watch).
     claudeSignIn: { plan: () => claudeAuth.loginPlan(), watch: () => signIn.watch(), view: () => signIn.view(), state: signIn },
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {
-      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+      await listenLoopback(server, port);
       listening = true;
       if (options.browser) protection.start();
       // 定时: the schedules that are due run from now on; the status check owed today a little after the start.

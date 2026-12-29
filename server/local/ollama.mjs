@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
 import { z } from 'zod';
+import { listenLoopback } from '../loopback.mjs';
 
 export const MODEL = 'qwen3:4b';
 export const DIGEST = '359d7dd4bcdab3d86b87d73ac27966f4dbb9f5efdfcc75d34a8764a09474fae7';
@@ -17,9 +18,7 @@ const chatOutput = z.object({ draft: z.string().min(1).max(4000) }).strict();
 
 async function availablePort() {
   const server = createServer();
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const { port } = server.address();
+  const port = await listenLoopback(server);
   await new Promise(done => server.close(done));
   return port;
 }
