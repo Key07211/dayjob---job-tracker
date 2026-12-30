@@ -10,15 +10,13 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
     transcript: /transcript|成绩单/i,
     coverLetter: /cover.?letter|求职信/i,
   };
-  async function inspect(tab, inventory) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  async function inspect(tab, inventory, replacing) {
     const row = registry.get(tab);
     if (!row) return;
     for (const proof of row.values()) {
-      if (proof.document !== formVersion(tab)) {
-        if (proof.stage !== 'kept' || proof.version !== fileVersion()) stop();
-        continue;
-      }
-      if (proof.version !== fileVersion() || proof.stage === 'uncertain') stop();
+      if (proof === replacing || proof.document !== formVersion(tab)) continue;
+      if (proof.version !== fileVersion() || !['ready', 'kept'].includes(proof.stage)) stop();
       let input = inventory.fields.find(item => item.ref === proof.ref);
       if (!input && (proof.virtual || proof.stage === 'kept')) {
         input = { ...proof.input };
@@ -29,6 +27,12 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
       input.fileKind = proof.kind;
       input.proof = proof.token;
       input.planned = proof.stage === 'ready';
+      if (input.planned && proof.replace) {
+        if (!same(input.files, proof.replace)) stop();
+        // The new file is still only planned. The old selection remains
+        // bound to the snapshot and is compared again at the DOM write.
+        input.value = false;
+      }
       if (proof.stage === 'kept') {
         const keys = input.files || [];
         if (keys.length) {
@@ -51,13 +55,22 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
   async function send(tab, kind, ref, label, names, write, virtual = false) {
     const ctx = context();
     const row = registry.get(tab) || new Map();
+    registry.set(tab, row);
     const doc = formVersion(tab);
     const key = doc + ':' + kind;
-    if (row.has(key) || !ref || !names.length) stop();
-    const data = await guard.read(tab, ctx);
+    const previous = row.get(key);
+    if (!ref || !names.length || (previous && !['failed', 'kept'].includes(previous.stage))) stop();
+    // Inspect the actual picker without projecting the previous receipt.
+    // All other attachments remain subject to their normal checks.
+    const data = await guard.read(tab, ctx, previous);
     const field = data.fields.find(item => item.ref === ref);
     const input = virtual ? { ref, kind: 'file', label, identity: ref, value: false } : field;
-    if (!input || input.value || input.kind !== 'file' || !labelFor[kind].test(input.label)) stop();
+    if (!input || input.kind !== 'file' || !labelFor[kind].test(input.label)) stop();
+    const samePicker = previous?.ref === ref && previous.input.identity === input.identity;
+    if (samePicker && previous.stage === 'kept' && previous.version === fileVersion() &&
+        same(previous.names, names) && !input.invalid) stop();
+    if (input.value && (!samePicker || !previous.files?.length || !same(previous.files, input.files))) stop();
+    if (virtual && previous && await fileShown(tab, previous.names)) stop();
     const proof = {
       document: doc,
       version: fileVersion(),
@@ -65,23 +78,31 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
       ref,
       input: { ...input },
       virtual,
+      replace: input.value ? previous.files : undefined,
       names,
       token: randomUUID(),
       stage: 'ready',
     };
-    if (row.has(key)) stop();
+    if (formVersion(tab) !== doc || row.get(key) !== previous) stop();
     row.set(key, proof);
-    registry.set(tab, row);
     let before;
     try {
       before = await guard.begin(tab, ctx, [{ ref, value: true }]);
+      await guard.live(tab, ctx, before);
     } catch (error) {
-      row.delete(key);
+      if (previous) row.set(key, previous);
+      else row.delete(key);
       throw error;
     }
-    await guard.live(tab, ctx, before);
     proof.stage = 'uncertain';
-    const result = await write();
+    let result;
+    try {
+      result = await write(proof.replace);
+    } catch (error) {
+      proof.stage = 'failed';
+      throw error;
+    }
+    if (!result?.attached && !result?.leftOpen) proof.stage = 'failed';
     if (
       !result?.attached ||
       result.leftOpen ||

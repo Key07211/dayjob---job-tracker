@@ -3,7 +3,7 @@ import { currentLanguage } from '../i18n.jsx';
 // The local API, the scrapers and the MCP server speak English, since Claude
 // reads the same messages. The interface shows the ones a user meets in Chinese.
 const reasons={
-  REVIEW_UNAVAILABLE:['请先授权并配置独立云端审核，或手动完成。','Enable and configure independent review, or finish manually.'],
+  REVIEW_UNAVAILABLE:['已开启的独立复核暂时不可用。请检查复核设置，或关闭复核后继续。','The optional review you enabled is unavailable. Check its settings or turn it off to continue.'],
   REVIEW_UNKNOWN:['上一次调用结果未知，已暂停以避免重复扣费。','The previous request is unresolved. Paused to avoid another charge.'],
   REVIEW_RATE:['审核服务限流，未重试。','Review rate limited. No retry.'],
   REVIEW_AUTH:['审核密钥已失效。','Check the review API key.'],

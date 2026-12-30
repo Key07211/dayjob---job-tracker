@@ -6,12 +6,15 @@ const refuse = code => {
   throw new HttpError(409, code);
 };
 const digest = value => createHash('sha256').update(value).digest('hex');
+const ordinaryIncidentLimit = 3;
+const severeRules = new Set(['sponsorship', 'salary', 'attachment']);
 
 // Stable IDs bind aliases. Never use a company/title similarity or the
 // current task ID as an application identity.
 function aliases({ postingId, url, postingUrl, applyUrl }) {
   const keys = new Set();
-  if (postingId) keys.add('posting:' + postingId);
+  if (String(postingId ?? '').trim()) keys.add('posting:' + String(postingId).trim());
+  let fallback;
   for (const address of [postingUrl, applyUrl, url]) {
     if (!address) continue;
     let link;
@@ -27,7 +30,11 @@ function aliases({ postingId, url, postingUrl, applyUrl }) {
     if (link.pathname === '/embed/job_app' && link.hostname.endsWith('.greenhouse.io')) {
       for (const k of ['for', 'token']) if (link.searchParams.has(k)) query.push([k, link.searchParams.get(k)]);
     }
-    const parts = link.pathname.replace(/\/(?:apply|application|submit|review|step[-_]?\d+)\/?$/i, '').replace(/\/+$/, '');
+    const path = link.pathname.replace(/\/+$/, '');
+    const parts = path.replace(/\/(?:apply|application|submit|review|step[-_]?\d+)$/i, '');
+    // A tab may have only a named path. Ignore fragments and transient
+    // query parameters. A shared /apply endpoint cannot link two postings.
+    if (address === url && path) fallback = 'path:' + link.origin + (parts || path);
     if (
       !query.length &&
       !/\/(?:jobs?|positions?|view|posting|requisition|careers?|roles?)\/[^/]+/i.test(parts) &&
@@ -36,6 +43,7 @@ function aliases({ postingId, url, postingUrl, applyUrl }) {
       continue;
     keys.add('link:' + link.origin + parts + '?' + new URLSearchParams(query.sort()));
   }
+  if (!keys.size && fallback) keys.add(fallback);
   if (!keys.size) refuse('TARGET_UNKNOWN');
   return [...keys].map(digest);
 }
@@ -48,11 +56,11 @@ export function createLedger(db, now = () => new Date()) {
       if (q('SELECT blocked FROM rule_incidents WHERE rule=?').get(rule)?.blocked) refuse('RULE_QUARANTINED');
     }
   }
-  function incident(rule, reason, severe = true) {
+  function incident(rule, reason, severe = severeRules.has(rule)) {
     if (!/^[a-z][a-zA-Z0-9_.:-]{0,100}$/.test(rule) || !/^[A-Z_]{2,40}$/.test(reason)) refuse('BAD_RULE');
     q(`INSERT INTO rule_incidents VALUES(?,?,1,?,?)
       ON CONFLICT(rule) DO UPDATE SET hits=hits+1,reason=excluded.reason,updated_at=excluded.updated_at,
-      blocked=(blocked OR excluded.blocked OR hits>=1)`).run(rule, reason, +severe, stamp());
+      blocked=(blocked OR excluded.blocked OR hits+1>=?)`).run(rule, reason, +severe, stamp(), ordinaryIncidentLimit);
     // Outstanding permits check the affected rules again at dispatch.
   }
   function reserve(target, rules = []) {

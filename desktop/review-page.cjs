@@ -76,11 +76,12 @@ function makeInventory({
       }
       for (const picker of root.querySelectorAll('input[type="file"]'))
         if (!picker.disabled && !picker.closest('[inert]')) nodes.add(picker);
-      for (const node of root.querySelectorAll('[role=alert],[aria-live=assertive],.field-error,.validation-error')) {
+      for (const node of root.querySelectorAll('[role=alert],[aria-live=assertive],.field-error,.validation-error,.invalid-feedback,form .error')) {
         if (!shown(node)) continue;
         const message = compact(node.innerText);
         if (!message) continue;
-        if (/\b(?:required field|field is required|invalid (?:input|value|format|answer)|validation (?:failed|error)|please (?:fill|enter|select|correct|complete)|fix the errors)\b|必填|请填写|请更正|格式错误/i.test(message))
+        if (node.matches('.field-error,.validation-error,.invalid-feedback') ||
+            /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message))
           validation = true;
         else alerts.push(message.slice(0, 500));
       }
@@ -191,7 +192,9 @@ function makeInventory({
       field.invalid = !!field.value && (element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false);
       fields.push(field);
     }
-    return { fields, actions, alerts, frames, browse, validation, incomplete: incomplete || fields.length > 100 };
+    const received = /\bapplication (?:has been |was )?(?:successfully )?(?:submitted|received|sent)\b|\breceived your application\b|申请已(?:提交|收到)|投递成功/i
+      .test((document.body?.innerText || '').slice(0, 30000));
+    return { fields, actions, alerts, frames, browse, validation, received, incomplete: incomplete || fields.length > 100 };
   }
   return inventory;
 }

@@ -9,6 +9,15 @@ function applicationForm(page) {
   return !page.password && (page.fields.length > 0 || page.incomplete);
 }
 
+// A server validation response can replace every node. Match the returned
+// form by its questions as well as the address, never by URL alone.
+function rejectedForm(before, now) {
+  if (!now?.validation || before.validation || now.received || now.incomplete || now.password ||
+      now.alerts.length || now.frames.length || !now.fields.length) return false;
+  const questions = fields => fields.map(f => [f.label, f.kind, f.options]);
+  return same(questions(before.fields), questions(now.fields));
+}
+
 function reviewAction(page, target) {
   const { ref, name = '' } = target;
   if (page.password || page.browse.includes(ref)) return;
@@ -25,7 +34,7 @@ function reviewAction(page, target) {
 }
 
 function createGuard({ review, profile, current, inventory, confirm = () => false }) {
-  const enabled = (p = profile()) => !!review && (p?.reviewEnabled ?? !!p?.epoch);
+  const enabled = (p = profile()) => !!review && p?.reviewEnabled === true;
   const saved = new WeakMap(),
     history = new WeakMap(),
     sending = new WeakMap();
@@ -33,12 +42,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   function active(tab, ctx) {
     if (ctx?.signal?.aborted || ctx?.late?.aborted || ctx?.unread?.() || !current(tab, ctx)) block('REVIEW_CANCELLED');
   }
-  async function read(tab, ctx = {}) {
+  async function read(tab, ctx = {}, replacing) {
     const p = profile();
     if (!enabled(p)) return;
     active(tab, ctx);
     if (!p?.epoch || p.blocked) block(p?.blocked ? 'FACT_CONFLICT' : 'PROFILE_STALE');
-    const at = await inventory(tab, ctx);
+    const at = await inventory(tab, ctx, replacing);
     active(tab, ctx);
     const owner = String(ctx.run?.key || tab.conversation || tab.id);
     const data = {
@@ -125,17 +134,24 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     ticket.consumed = true;
     await unchanged(tab, ctx, ticket.data);
     const result = await review({ op, receipt: ticket.receipt, data: ticket.data }, ctx.signal);
-    await unchanged(tab, ctx, ticket.data);
-    if (op === 'advance' && result?.advanced) history.set(tab, [...ticket.data.history, result.advanced]);
-    else if (op === 'send' && result?.intent) sending.set(ticket, result.intent);
-    else block('REVIEW_UNAVAILABLE');
+    if (op === 'send' && result?.intent) sending.set(ticket, result.intent);
+    else if (op !== 'advance' || !result?.advanced) block('REVIEW_UNAVAILABLE');
+    try {
+      await unchanged(tab, ctx, ticket.data);
+    } catch (error) {
+      // The caller cannot dispatch until commit returns.
+      await outcome(ticket, { notDispatched: true });
+      throw error;
+    }
+    if (op === 'advance') history.set(tab, [...ticket.data.history, result.advanced]);
     saved.delete(tab);
   }
-  async function outcome(ticket, { confirmed, validation }) {
+  async function outcome(ticket, { confirmed, validation, notDispatched }) {
     const intent = sending.get(ticket);
     sending.delete(ticket);
-    if (!intent || (!confirmed && !validation)) return;
-    await review({ op: confirmed ? 'confirmed' : 'validation', intent }).catch(() => {});
+    if (!intent || (!confirmed && !validation && !notDispatched)) return;
+    const op = confirmed ? 'confirmed' : validation ? 'validation' : 'not-dispatched';
+    await review({ op, intent }).catch(() => {});
   }
   function mapEdits(snapshot, changes) {
     return changes.map(change => {
@@ -161,4 +177,4 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   }
   return { enabled, begin, finish, live, ready, commit, read, unchanged, write, mapEdits, outcome };
 }
-module.exports = { createGuard, applicationForm, reviewAction };
+module.exports = { createGuard, applicationForm, reviewAction, rejectedForm };

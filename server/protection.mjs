@@ -47,6 +47,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     db,
     repo,
     now,
+    reviewEnabled,
     publish: revision => {
       policy?.invalidate();
       reviewer.cancel();
@@ -56,7 +57,6 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   });
   const local = createLocalModels({ db, repo, directory: options.dataDir });
   repo.facts.suggest = local.suggest;
-  repo.facts.reviewEnabled = reviewEnabled;
   const profile = () => {
     const { revision, eligibility, blocked, scopes } = facts.current();
     return { ...repo.getSettings().applicant, reviewEnabled: reviewEnabled(),
@@ -148,7 +148,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   }
   async function review(input, stop) {
     if (input.op === 'confirmed') return ledger.confirmed(input.intent);
-    if (input.op === 'validation') return ledger.reconcile(input.intent, 'not-sent');
+    if (input.op === 'validation' || input.op === 'not-dispatched') return ledger.reconcile(input.intent, 'not-sent');
     if (!reviewEnabled()) return { disabled: true };
     if (input.op === 'live' && !input.data) {
       if (profile().revision !== input.revision || input.epoch !== epoch) fail('PROFILE_STALE');
@@ -158,9 +158,13 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     const data = { ...input.data };
     input = { ...input, data };
     const posting = data.postingId && repo.getPosting(data.postingId);
-    if (data.postingId && !posting) fail('TARGET_UNKNOWN');
     if (posting) {
-      if (repo.applicationForPosting(posting.id)) fail('ALREADY_SENT');
+      // Manual tracker entries also start at "applied". Only an observed
+      // submission or the ledger's atomic reservation establishes a send.
+      const application = repo.applicationForPosting(posting.id);
+      if (application && !application.toCheckAt && application.events?.some(event =>
+        event.source === 'auto' && event.type === 'status' && event.toStatus === 'applied' && !event.fromStatus))
+        fail('ALREADY_SENT');
       data.postingUrl = posting.jobUrl;
       data.applyUrl = posting.applyUrl;
       const region = String(posting.country || '')

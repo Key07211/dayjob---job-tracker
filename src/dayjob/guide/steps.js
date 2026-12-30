@@ -421,7 +421,7 @@ export function settingsSteps({ browser = true } = {}) {
       say: [{text:['默认选中 Ultra。点击下载后才会启用本地语义模型，唱针显示当前可用档位。','Ultra is selected initially. Download to enable semantic search. The needle shows the active tier.']}],
       terms: [
         {name:['卸载并降级','Uninstall & downgrade'],means:['移除专用模型时保留资料和共享模型。','Removing managed models preserves your profile and shared models.']},
-        {name:['独立云端审核','Independent cloud review'],means:['所有档位的审核与审批要求相同。','Every tier has the same review and approval rules.']},
+        {name:['独立云端审核','Independent cloud review'],means:['审核可选，默认关闭。切换档位只改变本地处理方式，不会开启审核或提交申请。','Review is optional and off by default. Switching tiers only changes local processing. It never enables review or submits an application.']},
       ],
     }] : []),
     {

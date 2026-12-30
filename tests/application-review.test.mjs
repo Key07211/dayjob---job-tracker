@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase } from '../server/jobs/db.mjs';
 import { createRepository } from '../server/jobs/repository.mjs';
 import { createProtection } from '../server/protection.mjs';
-import { createGuard, reviewAction } from '../desktop/application-guard.cjs';
+import { createGuard, reviewAction, rejectedForm } from '../desktop/application-guard.cjs';
 import { createTools } from '../server/assistant/tools.mjs';
 import { createMemory } from '../server/assistant/memory.mjs';
 import { planFill, factVerdict } from '../desktop/autofill.cjs';
@@ -35,8 +35,149 @@ function setup(t, seed = () => {}) {
       url: 'https://example.test/jobs/123',
     }),
   });
-  return { guard, service, repo, tab: { id: 1 } };
+  return { guard, service, repo, db, tab: { id: 1 } };
 }
+
+async function switchReview(service, review) {
+  const state = await service.manage({ type: 'view' });
+  return service.manage({ type: 'policy', nonce: state.nonce, baseRevision: state.profile.revision,
+    settings: { ...state.review, review } });
+}
+
+test('migration leaves the f8daefb applicant usable before any confirmation', t => {
+  const { service, repo } = setup(t, repo => {
+    repo.updateSettings({ applicant: { workAuthorized: 'yes', needsSponsorship: 'no' } });
+    createMemory(repo).add('Confirm compensation.');
+  });
+  assert.equal(service.facts.current().blocked, false);
+  const { profile } = repo.facts.forAssistant();
+  assert.ok(profile.workAuthorized === 'yes' && profile.needsSponsorship === 'no');
+  assert.ok(profile.needsSponsorship === repo.getSettings().applicant.needsSponsorship);
+});
+
+test('three ordinary incidents or one severe incident pause a rule until cleared in Accounts', async t => {
+  const { service, db } = setup(t);
+  const ledger = createLedger(db);
+  for (const rule of ['city', 'salary']) {
+    if (rule === 'city') {
+      for (let i = 0; i < 2; i++) {
+        ledger.incident(rule, 'REVIEW_MISMATCH', false);
+        ledger.check([rule]);
+      }
+    }
+    ledger.incident(rule, 'REVIEW_MISMATCH');
+    assert.throws(() => ledger.check([rule]), /RULE_QUARANTINED/);
+    const view = await service.manage({ type: 'view' });
+    assert.ok(view.issues.blocked.some(item => item.rule === rule));
+    await service.manage({ type: 'clear', rule, nonce: view.nonce, baseRevision: view.profile.revision });
+    ledger.check([rule]);
+  }
+});
+
+test('a stable application path or posting identifies a send without a recognized job id', async t => {
+  const { service, db, guard, tab } = setup(t);
+  const ledger = createLedger(db);
+  const intent = ledger.reserve({ url: 'https://example.test/join/design/apply?utm_source=one#form' });
+  assert.throws(() => ledger.reserve({ url: 'https://example.test/join/design/apply/?utm_source=two' }), /SEND_UNKNOWN/);
+  ledger.confirmed(intent);
+  assert.throws(() => ledger.reserve({ url: 'https://example.test/join/design/apply' }), /ALREADY_SENT/);
+  assert.throws(() => ledger.reserve({ url: 'about:blank' }), /TARGET_UNKNOWN/);
+  assert.ok(ledger.reserve({ url: 'https://example.test/apply' }));
+  await switchReview(service, true);
+  const ctx = { run: { postingId: 'detached' } };
+  await guard.commit(tab, ctx, await guard.ready(tab, ctx), 'send');
+});
+
+test('a hand-entered tracker record allows review and the ledger still prevents repeat sends', async t => {
+  const { service, repo, db, guard, tab } = setup(t);
+  db.prepare(`INSERT INTO postings(id,site,external_id,title,company,job_url,first_seen_at,last_seen_at)
+    VALUES ('draft','example','draft','Role','','https://example.test/join/design','1','1')`).run();
+  repo.createApplication({ postingId: 'draft', company: '', title: 'Role', source: 'user' });
+  await switchReview(service, true);
+  const ctx = { run: { postingId: 'draft' } };
+  const ticket = await guard.ready(tab, ctx);
+  await guard.commit(tab, ctx, ticket, 'send');
+  await guard.outcome(ticket, { confirmed: true });
+  await assert.rejects(async () => guard.commit(tab, ctx, await guard.ready(tab, ctx), 'send'), /ALREADY_SENT/);
+});
+
+test('an automatically recorded receipt still protects an application sent before review was enabled', async t => {
+  const { service, repo, db, guard, tab } = setup(t);
+  db.prepare(`INSERT INTO postings(id,site,external_id,title,company,job_url,first_seen_at,last_seen_at)
+    VALUES ('recorded','example','recorded','Role','','https://example.test/opening','1','1')`).run();
+  repo.createApplication({ postingId: 'recorded', company: '', title: 'Role', source: 'auto' });
+  await switchReview(service, true);
+  await assert.rejects(guard.ready(tab, { run: { postingId: 'recorded' } }), /ALREADY_SENT/);
+});
+
+test('only a new validation error on the same questions allows an automatic retry', () => {
+  const before = { fields: [{ label: 'City', kind: 'text', ref: 'e1' }] };
+  const returned = { fields: [{ ...before.fields[0], ref: 'e9' }], validation: true, frames: [], alerts: [] };
+  assert.equal(rejectedForm(before, returned), true);
+  for (const change of [{ received: true }, { validation: false }, { alerts: ['Timed out'] },
+    { fields: [{ label: 'Password', kind: 'text' }] }, { incomplete: true }]) {
+    assert.equal(rejectedForm(before, { ...returned, ...change }), false);
+  }
+  assert.equal(rejectedForm({ ...before, validation: true }, returned), false);
+});
+
+test('settings and MCP patches, including imported profile fields, are available immediately with review off', async t => {
+  const { createApp } = await import('../server/app.mjs');
+  const app = await createApp({ dataDir: ':memory:', startScheduler: false, log() {}, notify() {},
+    detectJobspy: async () => ({ available: false }) });
+  t.after(() => app.close());
+  const origin = await app.listen(0);
+  const boot = await (await fetch(origin + '/api/bootstrap')).json();
+  for (const client of ['user', 'mcp']) {
+    const applicant = client === 'user'
+      ? { education: [{ degree: 'BA' }], experience: [{ title: 'Analyst' }], coverLetter: 'test' }
+      : { startDate: 'soon', salary: '1', willingToRelocate: 'no', yearsExperience: '1' };
+    const response = await fetch(origin + '/api/settings', {
+      method: 'PATCH', body: JSON.stringify({ applicant }),
+      headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': boot.csrfToken, 'X-Dayjob-Client': client },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(app.protection.profile().blocked, false);
+    const { profile } = app.repo.facts.forAssistant();
+    assert.ok(Object.keys(applicant).every(key => JSON.stringify(profile[key]) === JSON.stringify(app.repo.getSettings().applicant[key])));
+  }
+});
+
+test('untrusted profile edits are available immediately as in f8daefb and checked when review is enabled', async t => {
+  const { service, repo } = setup(t);
+  const applicant = { salary: '1', startDate: 'soon', yearsExperience: '1', willingToRelocate: 'yes',
+    experience: [{ title: 'Analyst' }], education: [{ degree: 'BA' }], coverLetter: 'test' };
+  service.facts.saveSettings({ applicant });
+  const tools = createTools({ repo: { ...repo, updateSettings: service.facts.saveSettings }, memory: createMemory(repo) });
+  await tools.run('update_profile', { salary: '2' }, {});
+  const off = () => {
+    const state = service.facts.current();
+    assert.equal(state.blocked, false);
+    assert.equal(state.unverified.length, 0);
+    const { profile } = repo.facts.forAssistant();
+    assert.ok(JSON.stringify(profile) === JSON.stringify(repo.getSettings().applicant));
+    assert.ok(profile.salary === '2');
+  };
+  off();
+  await switchReview(service, true);
+  assert.ok(service.facts.current().blocked);
+  assert.ok(!repo.facts.forAssistant().profile.salary);
+  await switchReview(service, false);
+  off();
+});
+
+test('standing notes survive applying in both modes and never block a review-off profile', async t => {
+  const { service, repo } = setup(t);
+  const memory = createMemory(repo);
+  for (const topic of ['salary', 'compensation', 'citizen', 'sponsorship', 'availability']) memory.add('Ask about ' + topic);
+  assert.equal(service.facts.current().blocked, false);
+  const original = memory.note();
+  for (const enabled of [false, true, false]) {
+    await switchReview(service, enabled);
+    assert.ok(memory.note({ applying: true }).includes(original));
+    assert.equal(service.facts.current().blocked, enabled);
+  }
+});
 
 test('default settings allow an ordinary automatic fill as in f8daefb', async t => {
   const { guard, tab } = setup(t);
@@ -47,7 +188,7 @@ test('a desktop upgrade without a switch leaves fields, navigation and file writ
   const guard = createGuard({
     review: () => assert.fail('review called while off'),
     inventory: () => assert.fail('form read while off'),
-    profile: () => ({}),
+    profile: () => ({ epoch: 'previous', revision: 1 }),
     current: () => true,
   });
   const tab = {};
@@ -55,6 +196,26 @@ test('a desktop upgrade without a switch leaves fields, navigation and file writ
   for (const ctx of [{}, { batch: {} }, { takeover: true }, { scheduled: true }]) {
     assert.ok(await guard.write(tab, ctx, [{ ref: 'e1', value: true }], async () => true));
     assert.ok(!await guard.ready(tab, ctx));
+  }
+});
+
+test('the live switch restores f8daefb answers and the batch gate for ambiguous eligibility questions', async t => {
+  const { service, guard } = setup(t, repo => {
+    repo.updateSettings({ applicant: { workAuthorized: 'yes', needsSponsorship: 'no' } });
+  });
+  const fields = ['Will you require sponsorship in Japan?', 'Do you need sponsorship from us?',
+    'Are you authorized to work in the US or Canada?', 'Can you work without visa sponsorship for 3 years?']
+    .map((label, index) => ({ label, index, frame: 0, kind: 'radio', options: ['Yes', 'No'], required: true }));
+  for (const enabled of [false, true, false]) {
+    await switchReview(service, enabled);
+    const profile = service.profile();
+    assert.equal(guard.enabled(), enabled);
+    assert.deepEqual(planFill(fields, profile).fills.map(f => f.option), enabled ? [] : [1, 1, 0, 0]);
+    for (const [i, field] of fields.entries()) {
+      const verdict = factVerdict(field, field.options[i < 2 ? 1 : 0], profile);
+      assert.equal(verdict.ok, !enabled);
+      assert.equal(verdict.missing, enabled);
+    }
   }
 });
 
@@ -187,8 +348,11 @@ test('upgrades keep the f8daefb applicant, memory, autofill and scheduled fact g
     repo.updateSettings({ applicant: { workAuthorized: 'yes', needsSponsorship: 'no' } });
     createMemory(repo).add('Keep work authorization private.');
   });
+  await switchReview(service, true);
+  assert.ok(service.profile().blocked);
+  await switchReview(service, false);
   const profile = service.profile();
-  assert.ok(profile.blocked);
+  assert.equal(profile.blocked, false);
   const ctx = { run: { own: true }, batch: {} };
   await guard.write(tab, ctx, [{ ref: 'e1', value: 'test' }], async start => assert.ok(!start));
   assert.ok(!await guard.ready(tab, ctx));

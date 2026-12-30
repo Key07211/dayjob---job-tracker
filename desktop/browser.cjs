@@ -1669,21 +1669,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // The inventory and confirmation port are private to the two trusted
   // desktop processes. No assistant, web page or MCP call can supply them.
   const { review } = arguments[0];
-  const { createGuard, applicationForm, reviewAction } = require('./application-guard.cjs');
+  const { createGuard, applicationForm, reviewAction, rejectedForm } = require('./application-guard.cjs');
   const applicationGuard = review && createGuard({
     review, profile:getProfile,
     confirm: () => !autoSubmit,
     current: (tab, ctx) => connected && !disposed && agentControl && tabs.includes(tab)
       && !tab.asleep && !tab.view.webContents.isDestroyed() && !tab.view.webContents.isLoadingMainFrame()
       && (ctx.run?.own ? standing(ctx) === tab : active === tab),
-    async inventory(tab, ctx) {
+    async inventory(tab, ctx, replacing) {
       const contents = tab.view.webContents;
       const version = formVersion(tab);
       const read = await page(tab,'inventory');
-      await attachmentCheck.inspect(tab,read);
+      await attachmentCheck.inspect(tab, read, replacing);
       const at = contents.getURL();
       if (formVersion(tab)!==version || !read || read.frames.length || read.alerts.length) fail(409,'FRAME_CHANGED');
-      return { fields:read.fields, actions:read.actions, incomplete:read.incomplete, validation:read.validation, url:at,
+      return { fields:read.fields, actions:read.actions, incomplete:read.incomplete, validation:read.validation, received:read.received, url:at,
         document:version, generation:tab.generation, owner:tab.conversation, touched:tab.touchedAt || 0, fileVersion:fileVersion(),
         postingId:tab.applying?.postingId || tab.job?.postingId || '', group:tab.group || '', reader:readerEpoch };
     },
@@ -1695,12 +1695,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     confirmed ||= !!tracked.recorded;
     let validation = false;
     const before = ticket.data;
-    if (!confirmed && !before.validation && !tracked.sending?.still && tabs.includes(tab) &&
-        formVersion(tab) === before.document && tab.view.webContents.getURL() === before.url) {
+    if (!confirmed && !tracked.sending?.still && tabs.includes(tab) && !tab.asleep) {
+      const document = formVersion(tab);
       const now = await page(tab, 'inventory').catch(() => null);
-      validation = !!now?.validation && !now.incomplete && !now.alerts.length && !now.frames.length &&
-        now.fields.some(field => before.fields.some(old => old.identity === field.identity && old.ref === field.ref)) &&
-        formVersion(tab) === before.document;
+      if (now && tabs.includes(tab) && !tab.asleep && formVersion(tab) === document) {
+        confirmed = !!now.received && !before.received && !now.validation;
+        validation = pageSpot(tab.view.webContents.getURL()) === pageSpot(before.url) && rejectedForm(before, now);
+      }
     }
     await applicationGuard.outcome(ticket, { confirmed, validation });
     return validation;
@@ -2959,7 +2960,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const inputs=await inFrame(tab,root,name,'references');
       const ref=inputs?.uploads?.[args.index];
       const names=[args,...(args.more||[])].map(f=>({name:f.name,size:Buffer.byteLength(f.data,'base64')}));
-      return attachmentCheck.send(tab,kind,ref,null,names,()=>attachField(upload,tab,root,name,args));
+      return attachmentCheck.send(tab, kind, ref, null, names,
+        replace => attachField(upload, tab, root, name, { ...args, replace }));
     }
     const done = await upload(() => inFrame(tab, root, name, 'attach', args), {
       session: root.doc?.session,
@@ -2993,7 +2995,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       return { attached: true, field, via: done.via, shown: done.shown, ...(done.leftOpen ? { leftOpen: done.leftOpen } : {}), transcripts: picked.transcripts, by: picked.reason, others: picked.others || [] };
     }
     const field = fieldName(target) || 'Transcript';
-    if (target.filled) return { attached: false, reason: 'already', field };
+    if (target.filled && !(reviewing() && ids?.length)) return { attached: false, reason: 'already', field };
     const picked = transcripts ? await transcripts.pick({ label: field, section: target.section || '', ids }) : { transcripts: [], reason: 'none' };
     if (!picked.transcripts.length) return { attached: false, reason: picked.reason === 'unknown' ? 'unknown' : 'no-transcript', field, others: picked.others || [] };
     if (picked.transcripts.length > 1 && !target.multiple) return { attached: false, reason: 'one-only', field };
@@ -3033,7 +3035,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       return { attached: true, via: done.via, shown: done.shown, ...(done.leftOpen ? { leftOpen: done.leftOpen } : {}), by: picked.reason, ...(picked.posting ? { posting: picked.posting } : {}), ...told };
     }
     const field = fieldName(target) || 'Resume';
-    if (target.filled) return { attached: false, reason: 'already', field };
+    if (target.filled && !(reviewing() && choice && choice !== 'auto')) return { attached: false, reason: 'already', field };
     const picked = await resumeFor(tab, choice);
     if (!picked.resume) return resumeMissing(picked, field);
     const file = await resumes.file(picked.resume.id);
@@ -3292,6 +3294,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const dispatched = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
       if (!dispatched?.clicked) {
         sending = null;
+        if (['changed', 'no-button'].includes(dispatched?.error)) {
+          await applicationGuard.outcome(ticket, { notDispatched: true });
+          fail(409, 'FRAME_CHANGED');
+        }
         fail(409, 'SEND_UNKNOWN');
       }
       button = dispatched.clicked;
@@ -4408,36 +4414,48 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         }
       }
       if (context.batch && (key === 'Enter' || key === 'Space')) await factCheck(tab, context, { goesOn: true });
-      const risk = await page(tab, 'keyRisk', { key });
-      let ticket;
-      if (reviewing() && key !== 'Escape') {
+      const review = (key === 'Enter' || key === 'Space') && reviewing();
+      const risk = await page(tab, 'keyRisk', { key, review });
+      let ticket, choice;
+      if (review) {
         const state = await page(tab, 'inventory');
-        const button = state.actions.find(item => item.ref === risk.ref);
+        const target = risk.submit || risk;
+        const button = state.actions.find(item => item.ref === target.ref);
         if (applicationForm(state) && !state.browse.includes(risk.ref)) {
-          if (button && ['Enter', 'Space'].includes(key) && reviewAction(state, risk) === 'send') {
+          if (risk.choice === null) fail(409, 'REVIEW_SEPARATE');
+          if (risk.choice) {
+            const data = await applicationGuard.read(tab, context);
+            const edits = applicationGuard.mapEdits(data, [{ ref: risk.ref, ...risk.choice }]);
+            choice = await applicationGuard.begin(tab, context, edits, data);
+          } else if (risk.implicit || (button && reviewAction(state, target) === 'send')) {
             ticket = await applicationGuard.ready(tab, context);
-            if (!ticket.data.actions.some(item => item.ref === risk.ref && item.label === risk.name && !item.disabled))
+            if (button && !ticket.data.actions.some(item => item.ref === target.ref && item.label === target.name && !item.disabled))
               fail(409, 'FRAME_CHANGED');
-          } else if (!button && state.fields.some(f => f.ref === risk.ref || f.refs?.includes(risk.ref))) {
-            fail(409, 'REVIEW_SEPARATE');
           }
         }
       }
-      const sends = Boolean(risk.risky || ticket);
+      const sends = !choice && Boolean(risk.risky || ticket);
       const auto = sends && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context, '', ticket?.warnings);
       if (sends) await beforeSend(tab, sender(context), context);
-      if (ticket) {
+      if (ticket || choice) {
         const verify = async () => {
-          const now = await page(tab, 'keyRisk', { key });
-          if (now.ref !== risk.ref || risk.name !== now.name) fail(409, 'FRAME_CHANGED');
+          const now = await page(tab, 'keyRisk', { key, review });
+          if (JSON.stringify(now) !== JSON.stringify(risk)) fail(409, 'FRAME_CHANGED');
         };
         await verify();
-        await applicationGuard.commit(tab, context, ticket, 'send');
-        await verify();
-      }
-      checkKeyTarget(tab.view.webContents);
+        if (ticket) await applicationGuard.commit(tab, context, ticket, 'send');
+        else await applicationGuard.unchanged(tab, context, choice.data);
+        try {
+          await verify();
+          checkKeyTarget(tab.view.webContents);
+        } catch (error) {
+          if (ticket) await applicationGuard.outcome(ticket, { notDispatched: true });
+          throw error;
+        }
+      } else checkKeyTarget(tab.view.webContents);
       press(tab.view.webContents, key);
       await settle(tab, 200);
+      if (choice) await applicationGuard.finish(tab, context, choice);
       const tracked = sends ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
       if (ticket) await finishSend(tab, ticket, tracked);
       return result(tab, before, { pressed: key, ...(sends ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked, ...(auto ? { note: autoNote(context) } : {}) }, context);

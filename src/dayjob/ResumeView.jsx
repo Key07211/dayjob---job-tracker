@@ -241,6 +241,7 @@ function ProfileEntries({ kind, items, setItems, inputs, blank, max, legend, add
 function ApplicantProfile({ boot, reload, pointed }) {
   const { t } = useI18n();
   const control = useControl();
+  const reviewing = control.data?.review.review === true;
   const card = useRef(null);
   const stored = useMemo(() => withKeys(boot.settings.applicant), [boot.settings.applicant]);
   const { form, edit, set: setField, saved: clearSaved } = useSettingsDraft(stored);
@@ -290,12 +291,12 @@ function ApplicantProfile({ boot, reload, pointed }) {
     setError('');
     setMessage('');
     try {
-      const data={ applicant: changes(stored,form), baseRevision:boot.profileRevision, changeId:crypto.randomUUID() };
-      const manage=desktopReview();
-      if (manage) {
-        const {nonce}=await manage({type:'view'});
-        await manage({type:'save-profile',nonce,...data});
-      } else await api('/api/settings', { method:'PATCH', body:data });
+      const applicant = changes(stored, form);
+      if (reviewing) {
+        const manage = desktopReview();
+        const { nonce } = await manage({ type: 'view' });
+        await manage({ type: 'save-profile', nonce, applicant, baseRevision: boot.profileRevision, changeId: crypto.randomUUID() });
+      } else await api('/api/settings', { method: 'PATCH', body: { applicant } });
       await reload();
       clearSaved();
       flashSaved();
@@ -322,8 +323,8 @@ function ApplicantProfile({ boot, reload, pointed }) {
         legend={t('教育经历', 'Education')} addText={t('添加教育经历', 'Add a school')} />
       <ProfileEntries kind="experience" items={form.experience} setItems={setList('experience')} inputs={EXPERIENCE_INPUTS} blank={EMPTY_EXPERIENCE} max={MAX_EXPERIENCE}
         legend={t('工作经历', 'Work experience')} addText={t('添加工作经历', 'Add a job')} />
-      {group(control.data?.review.review ? { ...QUESTIONS, fields: QUESTIONS.fields.filter(([name]) => !['workAuthorized','needsSponsorship'].includes(name)) } : QUESTIONS)}
-      <ProfileFields state={control} after={reload} />
+      {group(reviewing ? { ...QUESTIONS, fields: QUESTIONS.fields.filter(([name]) => !['workAuthorized','needsSponsorship'].includes(name)) } : QUESTIONS)}
+      {reviewing && <ProfileFields state={control} after={reload} />}
       <label className="profile-letter">{t('求职信（只填进求职信文本框）', 'Cover letter (only goes into cover-letter boxes)')}
         <textarea rows={4} maxLength={5000} value={form.coverLetter} onChange={event => set('coverLetter', event.target.value)} />
       </label>

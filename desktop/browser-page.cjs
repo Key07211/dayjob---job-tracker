@@ -2247,13 +2247,31 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
     },
 
     // Whether a key press on the focused element could submit something.
-    keyRisk({ key }) {
+    keyRisk({ key, review = false }) {
       const element = focused();
       if (!element) return { risky: false, name: '' };
       const buttonLike = ['button', 'link', 'menuitem'].includes(role(element));
       const field = element.tagName === 'INPUT' && editable(element);
       const risk = (key === 'Enter' || key === 'Space') && buttonLike ? risky(element) : key === 'Enter' && field ? heavyForm(element.form) : false;
-      return { risky: risk, name: name(element), ref: refFor(element) };
+      const result = { risky: risk, name: name(element) };
+      if (!review) return result;
+      result.ref = refFor(element);
+      const kind = role(element);
+      const native = element.tagName === 'INPUT';
+      if (['checkbox', 'radio', 'switch'].includes(kind) && (key === 'Space' || !native)) {
+        const checked = element.checked || element.getAttribute('aria-checked') === 'true';
+        if (kind !== 'radio' || !checked) result.choice = { checked: !checked };
+      } else if (element.getAttribute('aria-expanded') === 'true' && element.hasAttribute('aria-activedescendant')) {
+        const row = element.getRootNode().getElementById(element.getAttribute('aria-activedescendant'));
+        if (row && role(row) === 'option') result.choice = { value: name(row) || textOf(row) };
+      } else if (kind === 'option' || (element.tagName === 'SELECT' && element.matches(':open'))) {
+        result.choice = null; // The highlighted native row cannot be read reliably.
+      } else if (field && key === 'Enter' && element.form) {
+        const submit = [...element.form.elements].find(e => ['submit', 'image'].includes(e.type));
+        if (submit && !disabled(submit)) result.submit = { ref: refFor(submit), name: name(submit) };
+        else if (!submit) result.implicit = true;
+      }
+      return result;
     },
 
     // 上传按钮: the places of the page a file is given to without a file field (see uploadButton and dropZones).

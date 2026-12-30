@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http.mjs';
-import { topic } from '../profile/extract.mjs';
 
 // What the user wants the assistant to keep in mind from one conversation to the next: standing answers for
 // application forms ("Protected veteran: I am not one"), and how they like things done. The notes are kept in the
@@ -64,17 +63,15 @@ export function createMemory(repo, now = () => new Date()) {
     },
     // The list as the model reads it, at the head of a message; nothing when there are no notes.
     note({ applying = false } = {}) {
-      if (applying && repo.facts && repo.facts.reviewEnabled?.() !== false) {
-        const state = repo.facts.current();
-        const notes = read().filter(item => !topic(item.text));
-        return ['Use only confirmed, country-specific facts for eligibility and sponsorship. Profile revision ' + state.revision
-          + (state.blocked ? '. Confirmation required before automated actions.' : '. Review unknowns with the user.'),
-          ...notes.map(item => `- [${item.id}] ${item.text}`)].join('\n');
-      }
       const items = read();
-      if (!items.length) return '';
-      return ['Your memory: what the user asked you to keep in mind (standing answers for application forms, preferences). Use these without asking again; the id in brackets is for forget.',
-        ...items.map(item => `- [${item.id}] ${item.text}`)].join('\n');
+      const notes = items.length ? ['Your memory: what the user asked you to keep in mind (standing answers for application forms, preferences). Use these without asking again; the id in brackets is for forget.',
+        ...items.map(item => `- [${item.id}] ${item.text}`)] : [];
+      if (applying && repo.facts?.reviewEnabled?.()) {
+        const state = repo.facts.current();
+        notes.push('Use confirmed eligibility and sponsorship facts for the applicable country. Profile revision ' + state.revision
+          + (state.blocked ? '. Confirm pending changes before reviewed actions.' : '.'));
+      }
+      return notes.join('\n');
     },
   };
 }

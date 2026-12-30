@@ -14,7 +14,7 @@ function fixture(review) {
     away: 0,
   };
   const tab = { id: 1 };
-  const profile = { revision: 1, epoch: 'a' };
+  const profile = { revision: 1, epoch: 'a', reviewEnabled: true };
   const guard = createGuard({
     review,
     profile: () => profile,
@@ -23,6 +23,18 @@ function fixture(review) {
   });
   return { guard, profile, tab, context, field };
 }
+
+test('a form change after reservation but before dispatch releases just that attempt', async () => {
+  const calls = [];
+  const { guard, profile, tab, context } = fixture(async request => {
+    calls.push(request.op);
+    if (request.op === 'send') profile.revision++;
+    return { receipt: request.op, ready: true, intent: 'attempt', until: Date.now() + 10000 };
+  });
+  const ticket = await guard.ready(tab, context);
+  await assert.rejects(guard.commit(tab, context, ticket, 'send'), /PROFILE_STALE/);
+  assert.deepEqual(calls, ['before', 'after', 'send', 'not-dispatched']);
+});
 test('a paused review cannot continue on another version or overwrite a manual edit', async () => {
   for (const change of ['profile', 'input', 'stopped']) {
     const gate = Promise.withResolvers(),

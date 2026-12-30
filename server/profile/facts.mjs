@@ -14,7 +14,8 @@ const safeId = id => typeof id === 'string' && /^[a-z0-9_-]{5,96}$/i.test(id);
 const applicable = (x, day) => (!x.validFrom || x.validFrom <= day) && (!x.validThrough || x.validThrough >= day);
 const date = now => now().toISOString();
 
-export function createFacts({ db, repo, now = () => new Date(), publish = () => {}, propose }) {
+export function createFacts({ db, repo, now = () => new Date(), publish = () => {}, propose,
+  reviewEnabled = () => repo.getMeta('applicationReview')?.review === true }) {
   let stopped = false,
     notifying = Promise.resolve(),
     acknowledged = -1;
@@ -31,11 +32,14 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     const entries = rows();
     const day = date(now).slice(0, 10);
     const selected = entries.filter(x => x.status === 'confirmed' && applicable(x.proposal, day));
-    const unverified = repo.getMeta('pendingProfileFields') || [];
+    // Keep proposals for a later opt-in without changing the working
+    // profile or restricting any of the ordinary save paths.
+    const reviewing = reviewEnabled();
+    const unverified = reviewing ? repo.getMeta('pendingProfileFields') || [] : [];
     return {
       revision: revision(),
       unverified,
-      blocked: entries.some(pending) || unverified.length > 0,
+      blocked: reviewing && (entries.some(pending) || unverified.length > 0),
       eligibility: selected[0]?.proposal || null,
       scopes: selected.map(x => x.proposal),
     };
@@ -105,6 +109,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
   // A compatibility projection saved yesterday can already have expired.
   // Compute what the assistant may rely on from the live snapshot.
   function forAssistant() {
+    if (!reviewEnabled()) return { profile: repo.getSettings().applicant };
     const status = current();
     const profile = { ...repo.getSettings().applicant, ...flatAnswers(status) };
     for (const key of status.unverified) delete profile[key];
@@ -191,7 +196,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
         const waiting = mode() === 'manual' ? 'manual' : mode() === 'batch' ? 'deferred' : 'pending';
         put('memory:' + item.id, waiting === 'manual' ? blankFacts() : suggest(item.text), waiting, rev);
       }
-      if (invalidated) projection();
+      if (invalidated && reviewEnabled()) projection();
     });
     if (mode() === 'immediate') void organize();
   }
@@ -238,7 +243,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
       if (choice === 'reject' || choice === 'remove') {
         if ((choice === 'remove') !== (row.status === 'confirmed')) return conflict();
         q('DELETE FROM profile_facts WHERE id=?').run(id);
-        projection();
+        if (reviewEnabled()) projection();
         return;
       }
       if (choice === 'accept' && row.status === 'confirmed') return conflict();
@@ -277,7 +282,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
   }
   q("UPDATE profile_facts SET status='check' WHERE status='organizing'").run();
   acknowledged = revision();
-  repo.facts = { memory, current, forAssistant };
+  repo.facts = { memory, current, forAssistant, reviewEnabled };
   return {
     view,
     current,

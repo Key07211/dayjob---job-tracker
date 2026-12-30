@@ -9,7 +9,8 @@ import { createFacts } from '../server/profile/facts.mjs';
 function setup(t, extra = {}) {
   const { db } = openDatabase(':memory:');
   const repo = createRepository(db);
-  const facts = createFacts({ db, repo, ...extra });
+  // These tests exercise the opt-in rules for scoped, confirmed facts.
+  const facts = createFacts({ db, repo, reviewEnabled: () => true, ...extra });
   const notes = createMemory(repo);
   t.after(() => {
     facts.close();

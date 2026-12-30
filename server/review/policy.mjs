@@ -73,8 +73,7 @@ export function createReviewPolicy({
     return r;
   }
   function mismatch(item, step) {
-    const severe = item.rule === 'sponsorship' || item.rule === 'salary' || item.rule === 'attachment';
-    if (item.rule !== 'unknown') ledger.incident(item.rule, 'REVIEW_MISMATCH', severe);
+    if (item.rule !== 'unknown') ledger.incident(item.rule, 'REVIEW_MISMATCH');
     onResult({ code: 'REVIEW_MISMATCH', phase: step, label: item.q.label, meaning: item.meaning });
     refuse('REVIEW_MISMATCH');
   }

@@ -193,7 +193,7 @@ export function ProfileFields({ state, after }) {
         <h3>{t('资料同步与冲突', 'Profile sync and conflicts')}</h3>
         <span className="chip">
           {profile.blocked
-            ? t('待确认', 'Review needed')
+            ? t('复核前待确认', 'Confirm before review')
             : profile.acknowledged
               ? t('已同步', 'Synced')
               : t('桌面待刷新', 'Refresh pending')}{' '}
@@ -202,8 +202,8 @@ export function ProfileFields({ state, after }) {
       </div>
       <p className="hint">
         {t(
-          '按国家分别记录工作许可和担保。记忆只提供建议，同意或签署由你本人决定。',
-          'Keep separate answers by country. Notes only suggest facts. You decide on any consent or signature.'
+          '启用复核时，按国家分别核对工作许可和担保。申请时仍会使用你的记忆。同意或签署由你本人决定。',
+          'When review is on, authorization and sponsorship are checked by country. Your notes remain available during applications. You decide on consent and signatures.'
         )}
       </p>
       <div className="dj-controls">
@@ -308,8 +308,8 @@ export function ReviewSettings({ active = false }) {
       </h2>
       <p>
         {t(
-          '三个档位使用同一安全标准。启用后可能产生 API 费用，审核通过后仍需遵守投递审批。',
-          'All tiers use the same safeguards. API charges apply. Submission permissions still apply after a review.'
+          '申请复核可选，默认关闭，与本地模型档位无关。关闭时自动填写照常运行，不收取复核费用。投递审批设置始终有效。',
+          'Application review is optional and off by default, independent of the local model tier. With review off, autofill works as usual at no review cost. Your submission permissions still apply.'
         )}
       </p>
       {[
@@ -341,14 +341,15 @@ export function ReviewSettings({ active = false }) {
             </select>
           </div>
           <p className="hint">{note}</p>
-          {!data.keys[provider(fields[key])] && (
+          {fields[flag] && <p className="hint">{t('开启此功能后，使用时可能产生 API 费用。', 'Using this feature while enabled may incur API charges.')}</p>}
+          {fields[flag] && !data.keys[provider(fields[key])] && (
             <p className="warn">
               {t('请先在“账号与花费”配置对应的 API 密钥。', 'Add the matching API key in Accounts & spending.')}
             </p>
           )}
         </div>
       ))}
-      <div className="dj-fact-grid">
+      {(fields.review || fields.organize) && <div className="dj-fact-grid">
         {['limit', 'daily'].map((key, i) => (
           <label key={key}>
             {i ? t('每日审核上限（美元）', 'Daily review limit (USD)') : t('单次申请上限（美元）', 'Per application (USD)')}
@@ -362,7 +363,7 @@ export function ReviewSettings({ active = false }) {
             />
           </label>
         ))}
-      </div>
+      </div>}
       <div className="dj-controls">
         <button
           type="button"
@@ -414,8 +415,8 @@ export function ReviewStatus({ active = true, detail = false }) {
       {!review.review && (
         <p className="hint">
           {t(
-            '独立复核已关闭。自动填写和投递仍按原有设置运行。',
-            'Independent review is off. Your usual autofill and submission settings apply.'
+            '独立复核已关闭。自动填写照常运行，不收取复核费用。投递仍按原有设置进行。',
+            'Independent review is off. Autofill works as usual at no review cost. Your submission settings still apply.'
           )}
         </p>
       )}
@@ -430,6 +431,7 @@ export function ReviewStatus({ active = true, detail = false }) {
           <p>{last.code === 'PASS' ? t('独立复核通过', 'Independent check passed') : reasonText(last.code, t)}</p>
         </div>
       )}
+      {(review.review || review.organize) && <>
       <p>
         {t('今日审核可用', 'Available today')} · ${left.toFixed(3)} / ${review.daily}
       </p>
@@ -448,7 +450,8 @@ export function ReviewStatus({ active = true, detail = false }) {
             {p.calls} {t('次', 'calls')} · {p.tokens ?? '—'} tokens · {p.cost === null ? '—' : '$' + p.cost.toFixed(5)}
           </p>
         ))}
-      {issues.blocked.map(x => (
+      </>}
+      {review.review && issues.blocked.map(x => (
         <div key={x.rule} className="dj-review-card">
           <strong>
             {t('已暂停的规则', 'Paused rule')} · {x.rule} × {x.hits}

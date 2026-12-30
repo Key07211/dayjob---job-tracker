@@ -767,16 +767,17 @@ It goes by the words on the page, so some sites will not be recognized (no confi
 
 ### Profile sync and independent review
 
-- Confirm your job country, current authorization, present and future sponsorship separately under **Resume & profile** or **Settings → Assistant & applications → Assistant → Profile sync and conflicts**. Dates are optional. A combined answer from an earlier version needs a scope.
-- Choose sync on save, grouped review or manual sync. Review the original note and its English interpretation. Changes or deletions invalidate affected confirmations. Verify important changes from other entry points. Ordinary chats can still use notes, so keep passwords and codes out of memory.
-- Under **Settings → AI → Models → Independent cloud review**, opt into application review and memory organization separately. Both start off. Configure an Anthropic or OpenAI API key in Accounts & spending. These requests can cost extra. Review does not inherit the assistant's subscription, tools or login privileges.
-- With review off, autofill, scheduled applications and approval cards work as usual. When enabled, review checks application fields and the final send. It shares questions, options and relevant facts, plus drafts of open answers to check for contradictions. Readback checks use actual choices and local comparisons. Review requests omit original files, contact values, passwords and codes. Take over manually when a page changes, a receipt is missing, or a review is unavailable. You can still browse and apply by hand.
-- Submission approvals still apply after review. Check the employer's site and your inbox before resolving an uncertain send under **Accounts & spending → Application checks**. Clearing a block never sends the form.
+Application review is optional and off by default. With review off, autofill works as usual with no review fee. Your saved work authorization and sponsorship answers, notes, scheduled applications and approval settings continue to work after an upgrade.
+
+- Turn on review in **Settings → AI → Models → Independent cloud review**. Only enabled checks use the review API and may incur charges. Your assistant subscription does not cover these requests. Organizing saved notes is a separate opt-in, also off by default.
+- With review on, confirm eligibility by country in **Resume & profile** or **Settings → Assistant & applications → Assistant → Profile sync and conflicts**. Confirm present and future sponsorship separately. Dates are optional. You can organize notes on save, in groups or manually. Your notes remain available during applications. Keep passwords and codes out of them.
+- Review checks application fields and the final send. The reviewer receives questions, options, relevant facts and drafts of open answers to check for contradictions. Readback uses actual choices and local comparisons. Review requests omit original files, contact fields, passwords and codes.
+- Your approval settings still apply. Check flagged answers on the confirmation card. An unattended application stops for missing facts. If a page rejects an answer, correct it and try again. If the outcome is uncertain, check the site and your inbox before resolving it under **Accounts & spending → Application checks**. Clearing a block never sends the form.
 - Upgrades keep a snapshot beside the local database. Treat the snapshot as private. Never lower the SQLite schema version or overwrite unresolved sends.
 
 ### Performance and local models
 
-Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Selecting a tier does not download weights or change review requirements.
+Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Tiers only change local processing. Switching tiers never downloads weights, turns on review or submits an application.
 
 The briefcase turntable starts still. Click a tier, or move focus with the arrow keys and press Space or Enter, to play the transition. Select it again to replay. Low closes the case and shows an acoustic guitar. Ultra reveals two sheets and an electric guitar. Persistent expands the back to the right, showing more files and a drum kit. Your system’s reduced motion setting switches between still views.
 

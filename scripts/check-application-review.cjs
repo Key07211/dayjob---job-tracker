@@ -99,8 +99,8 @@ async function main() {
     settingsFile: path.join(dir, 'browser.json'),
     copy: () => ({}),
     resumes: {
-      pick: () => ({ resume: { id: 'r1', name: 'candidate.txt' } }),
-      file: () => ({ id: 'r1', name: 'candidate.txt', mime: 'text/plain', data: Buffer.from('Test file') }),
+      pick: ({ resumeId }) => resumeId === 'replacement' ? { resume: { id: resumeId } } : ({ resume: { id: 'r1', name: 'candidate.txt' } }),
+      file: id => id === 'replacement' ? { id, name: 'replacement.txt', mime: 'text/plain', data: Buffer.alloc(4) } : ({ id: 'r1', name: 'candidate.txt', mime: 'text/plain', data: Buffer.from('Test file') }),
     },
     getProfile: protection.profile,
     review: async (input, signal) => {
@@ -189,6 +189,11 @@ async function main() {
   await files.executeJavaScript('document.querySelector("input").value="";true');
   await assert.rejects(agent('upload', { resumeId: 'r1' }), /ATTACHMENT_UNCONFIRMED/);
   console.log('A missing or lost attachment cannot silently upload twice');
+  const previousChecks = requests.length;
+  await agent('upload', { resumeId: 'replacement' });
+  await agent('upload', { resumeId: 'r1' });
+  assert.equal(requests.length, previousChecks + 4);
+  assert.equal(await files.executeJavaScript('document.querySelector("input").files.length'), 1);
   // Cross-site application behind a same-origin wrapper and an open
   // shadow tree. A manual edit while the model is pending survives.
   const inner = 'https://job-boards.greenhouse.io/embed/job_app?for=synthetic';
@@ -397,6 +402,50 @@ async function main() {
   await assert.rejects(submitForm(), /SEND_UNKNOWN/);
   assert.equal(sent, prior + 2);
   console.log('A key and an automatic submit each send once. No button leaves no pending send.');
+  const navigation = await visit(6203, '<form><input aria-label="First name"><label><input type="checkbox">I consent</label>' +
+    '<button type="button" onclick="window.clicked=true">Add another</button></form>');
+  await agent('read');
+  const calls = requests.length;
+  for (const enabled of [true, false, true]) {
+    await manage({ type: 'policy', settings: { ...prefs, review: enabled } });
+    await navigation.executeJavaScript('document.querySelector("input").focus();true');
+    for (const key of ['Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageDown', 'PageUp']) {
+      assert.equal((await agent('key', { key })).pressed, key);
+    }
+    assert.equal(requests.length, calls);
+    if (!enabled) {
+      const shot = await agent('screenshot');
+      const point = await navigation.executeJavaScript(`(() => {
+        const r = document.querySelector('button').getBoundingClientRect();
+        return { x: (r.x + r.width / 2) / innerWidth, y: (r.y + r.height / 2) / innerHeight };
+      })()`);
+      await agent('click', { x: Math.round(point.x * shot.width), y: Math.round(point.y * shot.height) });
+      assert.ok(await navigation.executeJavaScript('window.clicked === true'));
+    }
+  }
+  await navigation.executeJavaScript('document.querySelector("input[type=checkbox]").focus();true');
+  await agent('key', { key: 'Space' });
+  assert.ok(await navigation.executeJavaScript('document.querySelector("input[type=checkbox]").checked'));
+  const rejected = await visit(6204, primary.replace(submitJS,
+    "event.preventDefault(); if (window.ready) fetch('/submitted',{method:'POST'}); else " +
+    "this.innerHTML=this.innerHTML+'<p class=field-error>This answer is required.</p>'") +
+    '<button>Submit application</button></form>');
+  const dispatch = async () => {
+    const button = (await agent('read')).elements.find(e => e.name === 'Submit application');
+    return agent('click', { ref: button.ref });
+  };
+  const oldPending = await pending();
+  await dispatch();
+  assert.equal(await pending(), oldPending);
+  await rejected.executeJavaScript("document.querySelector('.field-error').remove();window.ready=true");
+  await dispatch();
+  assert.equal(sent, prior + 3);
+  await assert.rejects(dispatch(), /SEND_UNKNOWN/);
+  await visit(6205, primary.replace(submitJS, "event.preventDefault();this.textContent='Application received'") +
+    '<button>Submit application</button></form>');
+  const outstanding = await pending();
+  await dispatch();
+  assert.equal(await pending(), outstanding);
   browser.dispose();
   win.destroy();
   await service.close();

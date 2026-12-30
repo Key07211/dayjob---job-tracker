@@ -289,8 +289,8 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
         <ShieldCheck size={18} />
         <span>
           {t(
-            '三档都需要独立云端审核，可能产生 API 费用。切换档位不会替你提交。',
-            'Independent cloud review applies to every tier and may incur API charges. Switching tiers never submits an application.'
+            '审核是单独的可选功能，默认关闭，与档位无关。切换档位不会替你提交。',
+            'Review is a separate, optional feature, off by default and independent of the tier. Switching tiers never submits an application.'
           )}
         </span>
       </div>

@@ -58,7 +58,7 @@ A degree due within 12 months counts as complete for education. The default 39-p
 
 ## Forms and attachments
 
-Optional application review checks questions and verifies answers before sending. It starts off. Confirm eligibility by country and check unresolved sends before retrying. Ultra is selected initially, with Low running before download. Choose a tier to animate the briefcase turntable. The needle shows which tier is running. See [review and local models](docs/guide.en.md#profile-sync-and-independent-review).
+Application review is optional and off by default. Autofill works as usual with no review fee while it is off. If you enable review, checks may incur API charges. Your submission permissions still apply. Tiers only change local processing. Switching tiers never enables review or submits an application. See [review and local models](docs/guide.en.md#profile-sync-and-independent-review).
 
 Dayjob can read supported Greenhouse and iCIMS applications inside company sites. It asks you to choose a resume when matches tie. With the helper enabled, Dayjob can execute and verify simple plans locally. The assistant can select contact fields by reference and let Dayjob supply the values from your profile. Autofill can also return the updated form in the same call. See [embedded forms and verification](docs/guide.en.md#embedded-forms-and-verification).
 
