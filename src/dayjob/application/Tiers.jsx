@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronRight,
@@ -16,6 +16,7 @@ import {
 import { useI18n } from '../../i18n.jsx';
 import { GuideHelp } from '../guide/GuideHelp.jsx';
 import { useControl, reasonText } from './control.js';
+import { VinylMotion, isTierInstalled } from './VinylMotion.jsx';
 
 const tiers = [
   {
@@ -23,182 +24,39 @@ const tiers = [
     name: 'Low',
     title: ['规则执行', 'Rules'],
     text: ['匹配已确认的资料，核对网页实际填写值。', 'Match confirmed facts and check what the page retains.'],
-    r: 89,
-    angle: 97,
   },
   {
     key: 'ultra',
     name: 'Ultra',
     title: ['语义辅助', 'Semantic search'],
     text: ['从工作经历中查找与岗位相关的中英文片段。', 'Find relevant work samples across languages.'],
-    r: 65,
-    angle: 107.3,
   },
   {
     key: 'persistent',
     name: 'Persistent',
     title: ['本地大模型', 'Local drafting'],
     text: ['用本机大模型整理经历，起草开放题回答。', 'Turn matching experience into a local draft.'],
-    r: 40,
-    angle: 118.3,
   },
 ];
 const initial = { selected: 'ultra', active: 'low', semantic: false, large: false, bytes: 135390915 };
-const installed = (s, key) => key === 'low' || (key === 'ultra' ? s.semantic : s.large);
 const mb = n => Math.round(n / 1e6) + ' MB';
 const tier = key => tiers.find(t => t.key === key) || tiers[0];
 
-function Turntable({ state, preview, progress }) {
-  const uid = useId().replace(/:/g, '');
-  const active = tier(state.active);
-  const status = state.stage === 'embedding' ? 'ultra' : state.stage === 'model' ? 'persistent' : '';
-  const detail = preview || state.selected;
-  const depth = tiers.findIndex(t => t.key === detail);
-  return (
-    <svg
-      viewBox="0 0 304 302"
-      aria-hidden="true"
-      className="dj-turn"
-      data-level={detail}
-      data-motion={state.busy ? 'loading' : 'idle'}
-    >
-      <defs>
-        <linearGradient id={uid + 'sky'} x2="0" y2="1">
-          <stop stopColor="var(--deck-top)" />
-          <stop offset="1" stopColor="var(--deck-bottom)" />
-        </linearGradient>
-        <linearGradient id={uid + 'shine'} x2=".7" y2="1">
-          <stop stopColor="var(--dj-spark)" stopOpacity=".35" />
-          <stop offset=".42" stopColor="var(--dj-spark)" stopOpacity="0" />
-          <stop offset=".88" stopColor="var(--dj-spark)" stopOpacity=".3" />
-        </linearGradient>
-        <radialGradient id={uid + 'vinyl'}>
-          <stop stopColor="var(--vinyl-mid)" />
-          <stop offset=".76" stopColor="var(--vinyl-rim)" />
-          <stop offset="1" stopColor="var(--vinyl-mid)" />
-        </radialGradient>
-      </defs>
-      <g className="dj-beams" stroke="var(--green)" strokeLinecap="round">
-        {Array.from({ length: 13 }, (_, i) => (
-          <path key={i} d={`M${18 + i * 22} 68v-${((i % 4) + 1) * (2 + depth * 2)}`} strokeWidth="2.2" style={{ '--n': i }} />
-        ))}
-      </g>
-      <rect x="104" y="12" width="96" height="45" rx="16" fill="none" stroke="var(--green)" strokeWidth="8" />
-      <path d="M25 96v-24q0-36 34-36h186q34 0 34 36v24" fill="var(--deck-bottom)" stroke="var(--green)" strokeWidth="3" />
-      <rect x="15" y="45" width="274" height="238" rx="28" fill="var(--green)" opacity=".88" />
-      <rect x="15" y="40" width="274" height="233" rx="28" fill={`url(#${uid}sky)`} stroke="var(--green)" strokeWidth="2.2" />
-      {[41, 236].map(x => (
-        <g key={x} fill="var(--good)" stroke="var(--vinyl-rim)" strokeWidth="1.4">
-          <rect x={x} y="262" width="27" height="18" rx="4" />
-          <path d={`M${x + 7} 271h13`} />
-        </g>
-      ))}
-      <circle cx="142" cy="150" r="106" fill="var(--green)" opacity=".45" />
-      <g transform="translate(142 145)">
-        <circle r="105" fill={`url(#${uid}vinyl)`} stroke="var(--vinyl-rim)" strokeWidth="2" />
-        <g key={state.active} className="dj-record">
-          {Array.from({ length: 26 }, (_, i) => (
-            <circle
-              key={i}
-              r={26 + 3 * i}
-              fill="none"
-              stroke="var(--dj-spark)"
-              strokeOpacity={i % 3 === 0 ? 0.19 : 0.09}
-              strokeWidth=".7"
-            />
-          ))}
-          <path fill={`url(#${uid}shine)`} d="M0 0L-96-37a103 103 0 0 1 48-54ZM0 0L96 37a103 103 0 0 1-48 54Z" />
-          {tiers.map(({ key, r }, i) => (
-            <g key={key} className="dj-groove" style={{ opacity: installed(state, key) || key === detail ? 1 : 0.4 }}>
-              <circle
-                r={r}
-                stroke={i === 2 ? 'var(--good)' : 'var(--dj-spark)'}
-                strokeWidth={installed(state, key) ? 3 : 1.2}
-                strokeDasharray={i === 0 ? 'none' : i === 1 ? '1.5 5' : '8 3 1 3'}
-                strokeLinecap="round"
-                fill="none"
-              />
-              {i > 0 &&
-                Array.from({ length: 24 }, (_, n) => (
-                  <path
-                    key={n}
-                    transform={`rotate(${n * 15})`}
-                    d={`M0 -${r - 4}v${2 + ((n * 7) % 6)}`}
-                    stroke="var(--dj-spark)"
-                    opacity={depth >= i ? 0.8 : 0.18}
-                    strokeWidth={i === 1 ? 1.25 : 2.2}
-                    strokeLinecap="round"
-                  />
-                ))}
-            </g>
-          ))}
-          <circle r="23" fill="var(--good)" className="dj-label" />
-          <circle r="19" fill="none" stroke="var(--on-good)" opacity=".35" />
-          <path d="M-11-8q11-8 22 0M-10 9q10 7 20 0" fill="none" stroke="var(--on-good)" strokeWidth="2.2" />
-          <circle r="4" fill="var(--vinyl-rim)" />
-        </g>
-        <circle className="dj-selection" r={tier(state.selected).r + 5} stroke="var(--good)" strokeWidth="2.5" fill="none" />
-        {preview && preview !== state.selected && (
-          <circle r={tier(preview).r + 5} stroke="var(--dj-spark)" fill="none" strokeDasharray="4 6" strokeWidth="2.2" />
-        )}
-        {status && progress != null && (
-          <circle
-            transform="rotate(-90)"
-            r={tier(status).r}
-            pathLength="100"
-            stroke="var(--good)"
-            strokeWidth="5"
-            strokeLinecap="round"
-            fill="none"
-            strokeDasharray="100"
-            strokeDashoffset={100 - progress}
-            className="dj-engrave"
-          />
-        )}
-      </g>
-      <g transform="translate(252 44)">
-        <g className="dj-arm" style={{ '--angle': active.angle + 'deg' }}>
-          <path d="M0 0H95L131 10" stroke="var(--vinyl-rim)" strokeWidth="10" strokeLinecap="round" fill="none" />
-          <path d="M0 0H95L131 10" stroke="var(--dj-spark)" strokeWidth="6" strokeLinecap="round" fill="none" />
-          <g transform="translate(125 8) rotate(16)">
-            <rect x="-9" y="-7" width="24" height="14" rx="4" fill="var(--good)" stroke="var(--vinyl-rim)" strokeWidth="2" />
-            <circle cx="7" r="2" fill="var(--vinyl-rim)" />
-          </g>
-        </g>
-        <circle r="16" fill="var(--vinyl-rim)" />
-        <circle r="10" stroke="var(--dj-spark)" strokeWidth="1.5" fill="none" />
-        <circle r="5" fill="var(--good)" />
-      </g>
-      <g transform="translate(257,212)">
-        <circle r="15" fill="var(--vinyl-mid)" />
-        <path
-          className="dj-dial"
-          style={{ transform: `rotate(${(depth - 1) * 40}deg)` }}
-          d="M0-5v-7"
-          stroke="var(--good)"
-          strokeWidth="3"
-          strokeLinecap="round"
-        />
-        {[0, 1, 2].map(n => (
-          <circle
-            key={n}
-            cx={(n - 1) * 10}
-            cy="27"
-            r="3"
-            fill={n <= depth ? 'var(--good)' : 'var(--green)'}
-            stroke="var(--vinyl-rim)"
-            strokeWidth="1"
-          />
-        ))}
-      </g>
-      <path d="M117 259h70" stroke="var(--green)" strokeWidth="3" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-export function TierDeck({ state = initial, command, locked = false }) {
+export function TierDeck({ state = initial, command, locked = false, active = true, demoTier = null }) {
   const { t } = useI18n();
-  const [hover, setHover] = useState('');
+  // Each confirmed tier click owns one isolated burst. No pointer, hover
+  // or backend update can create a new one. The standalone demo can pass
+  // its own explicit preset event using the same rendering path.
+  const [clicked, setClicked] = useState(null);
+  const activation = useRef(0);
+  const event = clicked?.preset === demoTier ? clicked : demoTier;
+  const cue = active && event?.tier === state.selected ? event : null;
+  // Settings screens stay mounted while hidden. Invalidate pending clicks
+  // on exit, and never replay an old choice after an external downgrade.
+  useLayoutEffect(() => {
+    if (!active) activation.current++;
+    if (clicked && (!active || clicked.tier !== state.selected)) setClicked(null);
+  }, [active, clicked, state.selected]);
   const [ask, setAsk] = useState(null);
   const chosen = tier(state.selected);
   const busy = state.busy || locked;
@@ -215,7 +73,7 @@ export function TierDeck({ state = initial, command, locked = false }) {
     return command({ operation, tier: key });
   };
   const high = chosen.key === 'persistent';
-  const missing = !installed(state, chosen.key) || (high && !state.semantic);
+  const missing = !isTierInstalled(state, chosen.key) || (high && !state.semantic);
   const ready = chosen.key === state.active;
   const release = state.large ? 'persistent' : 'ultra';
   const primary = high && !state.semantic ? 'ultra' : chosen.key;
@@ -231,18 +89,11 @@ export function TierDeck({ state = initial, command, locked = false }) {
         </span>
       </div>
       <div className="dj-stage">
-        <div className="dj-art">
-          <Turntable state={state} progress={percent} preview={hover} />
-          <div className="dj-signal" aria-hidden="true">
-            {Array.from({ length: 23 }, (_, i) => (
-              <i key={i} style={{ '--n': i, '--gain': 1 + ((i * 7) % 9) }} />
-            ))}
-          </div>
-        </div>
+        <VinylMotion state={state} progress={percent} preview={cue?.tier || ''} cue={cue} />
         <div className="dj-levels" role="radiogroup" aria-label={t('本地处理档位', 'Local processing tier')}>
           {tiers.map(({ key, name, title, text }, i) => {
             const selected = state.selected === key;
-            const has = installed(state, key);
+            const has = isTierInstalled(state, key);
             return (
               <button
                 type="button"
@@ -251,10 +102,6 @@ export function TierDeck({ state = initial, command, locked = false }) {
                 key={key}
                 data-tier={key}
                 disabled={busy || state.paused}
-                onMouseEnter={() => setHover(key)}
-                onMouseLeave={() => setHover('')}
-                onFocus={() => setHover(key)}
-                onBlur={() => setHover('')}
                 onKeyDown={event => {
                   const shift = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
                   if (shift) {
@@ -262,8 +109,11 @@ export function TierDeck({ state = initial, command, locked = false }) {
                     event.currentTarget.parentElement.children[(i + shift + 3) % 3].focus();
                   }
                 }}
-                onClick={() => {
-                  if (!selected) action('select', key);
+                onClick={async () => {
+                  const id = ++activation.current;
+                  const previous = cue?.tier || state.active;
+                  if (!selected && (await action('select', key)) === null) return;
+                  if (activation.current === id) setClicked({ id, preset: demoTier, previous, tier: key });
                 }}
               >
                 <span className="dj-level-head">
@@ -467,6 +317,7 @@ export function TierSettings({ active }) {
       </h2>
       <TierDeck
         state={local}
+        active={active}
         command={change => {
           setSample(null);
           return act({ type: 'models', ...change });

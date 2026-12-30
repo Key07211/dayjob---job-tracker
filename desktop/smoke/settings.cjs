@@ -111,6 +111,24 @@ async function checkScreens(narrow) {
       if (!await wait(() => one('.browser-switches [role=alertdialog]') && !submit.checked)) missed.push('confirmation');
       one('.browser-switches .assist-confirm button')?.click();
     }
+    if (id === 'performance') {
+      // Re-select the default in the fresh smoke profile. No download or
+      // model change is needed to exercise the packaged turntable.
+      const selected = () => one('#screen-performance [data-tier=ultra][aria-checked=true]:enabled');
+      const pulse = () => one('#screen-performance [data-case-pulse]');
+      if (!await wait(selected)) { missed.push('tier-default'); continue; }
+      selected().focus({ preventScroll: true });
+      if (pulse() || !one('#screen-performance [data-case=low][data-engaged=false]')) missed.push('tier-idle');
+      selected().click();
+      if (!await wait(pulse) || !one('#screen-performance [data-running=low] [data-case=ultra] [data-instrument=electric]')) {
+        missed.push('tier-preview');
+      } else {
+        const first = pulse();
+        selected().click();
+        if (!await wait(() => pulse() && pulse() !== first)) missed.push('tier-replay');
+      }
+    }
+    if (id === 'sound' && one('#screen-performance [data-case-pulse]')) missed.push('tier-leave');
   }
   // The number and the accessible indicator survive a neighbouring save.
   // The fixture is restored before leaving the screen.

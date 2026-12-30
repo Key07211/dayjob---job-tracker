@@ -769,6 +769,8 @@ It goes by the words on the page, so some sites will not be recognized (no confi
 
 Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Selecting a tier does not download weights or change review requirements.
 
+The briefcase turntable starts still. Click a tier, or move focus with the arrow keys and press Space or Enter, to play the transition. Select it again to replay. Low closes the case and shows an acoustic guitar. Ultra reveals two sheets and an electric guitar. Persistent expands the back to the right, showing more files and a drum kit. Your system’s reduced motion setting switches between still views.
+
 | Tier | Capability | Installation and removal |
 |---|---|---|
 | Low | Rules and keywords | Built in, no downloads |
