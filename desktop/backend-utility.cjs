@@ -28,7 +28,7 @@ function changed(files = false) {
   // The renderer can ask to fill a form as soon as a save returns. Let
   // the main process install this revision first. A disconnected window
   // must not make an already committed file look like a failed upload.
-  return link.call('state', next).then(() => true, () => false);
+  return link.call('state', next).catch(() => {});
 }
 
 const browser = {
@@ -79,7 +79,7 @@ const link = channel(epoch, message => parent.postMessage(message), {
     const service = await createApp({
       dataDir, distDir, jobspyDir, startScheduler, recovery, allowedOrigins: [], browser,
       notify: ({ kind, title, body }) => push('notify', { kind, title, body }),
-      onSettings: () => changed(), onFiles: () => changed(true), onProfile: () => changed(),
+      onSettings: () => changed(), onFiles: () => changed(true),
       letterPdf: async (text, title) => Buffer.from(await link.call('pdf', { text, title })),
       keepAwake() {
         const key = randomUUID();
@@ -92,8 +92,6 @@ const link = channel(epoch, message => parent.postMessage(message), {
     previous = snapshot();
     return previous;
   },
-  manage: input => client.manage(input),
-  review: (input,signal) => client.review(input,signal),
   listen: port => client.listen(port),
   async shutdown() { closing = true; await client?.close(); },
   resumePick: input => client.resumes.pick(input),

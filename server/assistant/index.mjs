@@ -222,31 +222,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const counter = tokenCounter !== undefined ? tokenCounter : engines ? null : createTokenCounter({ getSettings });
   try { bills.backfill({ db, repo }); } catch (error) { log(`[dayjob] assistant: could not add the earlier applications to the token bills: ${failureInfo(error)}`); }
   const conversations = new Map();
-  if (repo.facts) {
-    repo.facts.meter = (id, review) => {
-      const conversation = conversations.get(id);
-      if (!conversation?.live) return;
-      const { live, run } = conversation;
-      const { model, usage, kind, provider } = review;
-      // The review service has already logged its single paid request.
-      // Keep the visible running bill in sync without another inference.
-      const step = { n: live.turn.steps.length + 1, at: iso(), kind, provider, model, tools: [], ...usage, cost: costOf(model, usage, 1, now(), provider) };
-      live.turn.steps.push(step);
-      if (run) {
-        run.used.steps++;
-        for (const key of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens']) run.used[key] += step[key] || 0;
-        run.used.cost = (run.used.cost || 0) + step.cost;
-        saveRun(conversation);
-      }
-      live.emit({ type: 'step', step });
-    };
-    repo.facts.spent = id => {
-      const current = conversations.get(id);
-      if (!current?.live) return null;
-      const steps = current.turns.flatMap(turn => turn.steps || []).filter(step => !step.kind?.startsWith('review-'));
-      return { other: steps.reduce((sum, step) => sum + (step.cost || 0), 0), unknown: steps.some(step => step.cost == null) };
-    };
-  }
   const iso = () => now().toISOString();
   // 邮箱验证码 (mail-code.mjs): the small conversations that read a code from the user's mail, while they run.
   // They are known to the tool endpoint and are offered none of Dayjob's tools (null). 跑腿 (helper.mjs): the
@@ -1107,7 +1082,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // With the Dayjob browser at hand, each message says how the user wants applications sent just now.
     // The memory comes with the first message an engine session gets, and again whenever it has changed since.
     // An empty memory is only said once it has been emptied: the model has no notes to unlearn before that.
-    const remembered = memory.note({ applying: Boolean(run || conversation.check) });
+    const remembered = memory.note();
     const cold = !engine.live(conversation.id);
     const told = conversation.remembered ?? '';
     const mode = browser && !conversation.check ? [run?.batch ? BATCH_NOTE(run.batch) : MODE_NOTES[apply], ...(settings().helper !== 'off' ? [HELPER_NOTE] : [])] : [];
@@ -1474,7 +1449,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     return { settings: selected, engines: Object.fromEntries(engines),
       models: PROVIDERS[selected.engine].models.map(model => ({ id: model.id, name: model.name, tag: model.tag || null })),
       defaultModels: Object.fromEntries(ENGINES.map(id => [id, PROVIDERS[id].defaultModel])), kept: store.list(), browser: Boolean(browser), memory: memory.list(),
-      profileRevision:repo.facts?.current().revision,
       runs: runList().map(runView), parallel: PARALLEL, feedback: { file: feedback.file, folder: feedback.folder }, usage: { folder: bills.folder }, check: checkView(),
       tools: tools.list.map(tool => ({ name: tool.name, tier: tool.tier })) };
   }
@@ -1602,10 +1576,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // 助手设定时: the user's Save or Cancel on a card about a schedule.
     if (match && method === 'POST' && match[2] === '/answer') return respond(response, 200, answer(match[1], input));
     // 助手的记忆: the user's own notes for the assistant, read and edited under Settings.
-    if (pathname === '/api/assistant/memory' && method === 'POST') { memory.add(input.text, 'user', { baseRevision: input.baseRevision, changeId: input.changeId }); return respond(response, 201, { memory: memory.list(), profileRevision:repo.facts?.current().revision }); }
+    if (pathname === '/api/assistant/memory' && method === 'POST') { memory.add(input.text, 'user'); return respond(response, 201, { memory: memory.list() }); }
     const note = pathname.match(/^\/api\/assistant\/memory\/([^/]+)$/);
-    if (note && method === 'PATCH') { memory.update(note[1], input.text, { baseRevision: input.baseRevision, changeId: input.changeId }); return respond(response, 200, { memory: memory.list(), profileRevision:repo.facts?.current().revision }); }
-    if (note && method === 'DELETE') { need(memory.remove(note[1], { baseRevision: input.baseRevision, changeId: input.changeId }), 'Note'); return respond(response, 200, { memory: memory.list(), profileRevision:repo.facts?.current().revision }); }
+    if (note && method === 'PATCH') { memory.update(note[1], input.text); return respond(response, 200, { memory: memory.list() }); }
+    if (note && method === 'DELETE') { need(memory.remove(note[1]), 'Note'); return respond(response, 200, { memory: memory.list() }); }
     if (match && method === 'POST' && match[2] === '/undo') {
       if (typeof input.actionId !== 'string') throw new HttpError(400, 'actionId is required.');
       return respond(response, 200, await undo(match[1], input.actionId));

@@ -1,4 +1,3 @@
-import { ReviewStatus } from './application/ReviewSettings.jsx';
 import { RemoteImage } from './RemoteImage.jsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Bot, BriefcaseBusiness, ChevronsLeft, ChevronsRight, CircleCheck, ExternalLink, FileUp, Globe, Hourglass, KeyRound, Layers, Moon, LoaderCircle, Lock, LockOpen, Maximize2,
@@ -650,7 +649,6 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
           if (application) setFill(current => current && { ...current, marked: application });
         }} /> : null}
         <AutoTrack state={state} />
-        <ReviewStatus/>
       </section>
 
       <section className="assist-section">

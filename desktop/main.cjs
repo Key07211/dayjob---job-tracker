@@ -152,15 +152,7 @@ function desktopNotification(item) {
   toast.show();
 }
 
-function applicationChanged() {
-  if (!shutdownStarted && window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('dayjob:application-state', true);
-}
 function setupIpc() {
-  ipcMain.handle('dayjob:application-settings', async (event, input) => {
-    if (shutdownStarted || !window || window.isDestroyed() || event.sender.isDestroyed()) return null;
-    verifiedSender(event);
-    return backend.manage(input);
-  });
   ipcMain.handle('dayjob:get-info', event => {
     verifiedSender(event);
     return { version: app.getVersion(), backend: backend.mode(), dataPath: dataDir, isPackaged: app.isPackaged, portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR) };
@@ -401,9 +393,6 @@ async function createWindow() {
   browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke, hidePopups: smoke,
     getProfile: backend.profile, vault, onView: backend.publish, fileVersion: backend.fileVersion,
     resumes: backend.resumes, transcripts: backend.transcripts, track: backend.track,
-    // Only the isolated fixture process uses seeded decisions. Production
-    // has no user setting to remove the reviewer or bypass a refusal.
-    review: smoke ? undefined : (input,signal) => backend.review(input,signal).finally(applicationChanged),
     // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
     recordsDir,
     // 申请页面记录: what application pages are made of (form-records/<date>_<site>_<id>/record.json), with the names
@@ -2202,16 +2191,6 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
   // The application profile the families fill forms from.
   const smokeApplicant = { firstName: 'Smoke', lastName: 'Tester', email: 'smoke@example.com', phone: '+1 510 555 0100',
     linkedin: 'https://www.linkedin.com/in/smoke', workAuthorized: 'yes' };
-  async function confirmSmokeApplicant() {
-    // Use the real desktop confirmation route for this synthetic US applicant.
-    const { workAuthorized, ...applicant } = smokeApplicant;
-    const manage = async input => {
-      const { nonce, profile } = await service.protection.manage({ type: 'view' });
-      return service.protection.manage({ ...input, nonce, baseRevision: profile.revision, changeId: require('node:crypto').randomUUID() });
-    };
-    await manage({ type: 'save-profile', applicant });
-    await manage({ type: 'decision', choice: 'save', value: { country: 'US', authorized: workAuthorized, now: '', future: '', indefinite: '' } });
-  }
 
   // ── family: forms ── tabs, reading and typing, choices, lists and the pointer, autofill and records, uploads
   // (resume, letter, transcript, chooser, drop) and web-component forms.
@@ -2258,7 +2237,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // 自动填写 fills the page and the embedded form from the application profile;
     // with auto-submit on it sends the form, and Claude's submit click goes ahead
     // without asking.
-    await confirmSmokeApplicant();
+    service.repo.updateSettings({ applicant: smokeApplicant });
     await call('open', { url: `${base}/apply` });
     const filled = await browser.autofill({ submit: true });
     steps.autofillKeys = filled.filled.map(item => item.key).sort().join(',');
@@ -3625,7 +3604,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
   // ── family: lists ── dropdowns, Workday's lists, boxed lists and what lies over a page (covers).
   async function listsSteps() {
     // What this family needs: the application profile, for Autofill on the boxed lists.
-    await confirmSmokeApplicant();
+    service.repo.updateSettings({ applicant: smokeApplicant });
     // 下拉框: a reading says which fields are dropdowns, also a box that looks like one to type in. Dayjob reads
     // the options of all of them in one go and closes each list again, with nothing chosen; the next reading shows
     // them. Text typed into a dropdown is taken as the option meant, and a box that suggests says what it suggests.
@@ -3710,9 +3689,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // 可输入的下拉框: a form whose every choice is a box to type in that keeps a row of its list (see BOXED_PAGE).
     // The reading leaves its "Toggle flyout" buttons out and shows what each box holds; a choice is made by
     // opening the list and taking the row, and typing is kept for the lists that are searched.
-    const { nonce, profile } = await service.protection.manage({ type: 'view' });
-    await service.protection.manage({ type: 'save-profile', nonce, baseRevision: profile.revision, changeId: require('node:crypto').randomUUID(),
-      applicant: { city: 'San Jose', state: 'CA', country: 'China', declineEeo: true,
+    service.repo.updateSettings({ applicant: { ...service.repo.getSettings().applicant, city: 'San Jose', state: 'CA', country: 'China', declineEeo: true,
       education: [{ school: 'University of California, Berkeley', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }] } });
     await call('open', { url: `${base}/boxed` });
     const boxed = await call('read');
@@ -6942,8 +6919,7 @@ async function boot() {
   const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
   const desktop = { notify: desktopNotification, letterPdf,
-    onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },
-    onProfile: applicationChanged,
+    onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); },
     browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
       nameGroup: (key, options) => browser?.nameGroup(key, options),
