@@ -277,3 +277,35 @@ test('losing a backend keeps the unsent draft and transcript but cannot write to
   streams[1].end();
   await next;
 });
+
+test('selecting a local agent checks that route and a late result cannot undo subsequent settings', async () => {
+  const requests = [];
+  let settings = { engine: 'claude-cli', helper: 'off', parallel: 3 };
+  const unchecked = { available: false, unchecked: true };
+  fakeApi({
+    '/api/assistant': () => {
+      if (settings.engine === 'claude-cli')
+        return { settings, runs: [], engines: { 'codex-cli': unchecked, 'gemini-cli': unchecked } };
+      const read = Promise.withResolvers();
+      requests.push(read);
+      return read.promise;
+    },
+    '/api/assistant/settings': ({ body }) => (settings = { ...settings, ...body }),
+  });
+  await assistant.refresh();
+  await assistant.saveSettings({ engine: 'codex-cli' });
+  await assistant.saveSettings({ engine: 'gemini-cli' });
+  await assistant.saveSettings({ parallel: 4 });
+  assert.equal(requests.length, 2);
+  requests[1].resolve({
+    settings: { ...settings, parallel: 3 },
+    engines: { 'gemini-cli': { available: true, authenticated: null } },
+  });
+  await tick();
+  requests[0].resolve({ settings: { engine: 'codex-cli' }, engines: { 'gemini-cli': unchecked } });
+  await tick();
+  const info = assistant.get().info;
+  assert.equal(info.settings.engine, 'gemini-cli');
+  assert.equal(info.settings.parallel, 4);
+  assert.equal(info.engines['gemini-cli'].available, true);
+});

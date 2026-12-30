@@ -168,7 +168,7 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 // engine: the Claude Code engine (engine-cli.mjs). hold(id) / release(id): the helper's conversation is named to
 // whoever answers Claude Code's tool requests while it runs, so that it is known and is offered no tools.
 // logUsage: what the helper used goes to the AI usage log with the assistant's.
-export function createMailCodes({ engine, hold = () => {}, release = () => {}, logUsage = () => {}, now = () => new Date(), wait = sleep, againMs = LOOK_AGAIN_MS, totalMs = TOTAL_MS, log = console.warn }) {
+export function createMailCodes({ engine, mailbox = null, hold = () => {}, release = () => {}, logUsage = () => {}, now = () => new Date(), wait = sleep, againMs = LOOK_AGAIN_MS, totalMs = TOTAL_MS, log = console.warn }) {
   // Reads the code for one page.
   //   found        { code, from, looks }
   //   not-found    the mailbox was searched and has no such mail (yet)
@@ -242,5 +242,44 @@ export function createMailCodes({ engine, hold = () => {}, release = () => {}, l
       if (asked) { try { logUsage({ kind: 'assistant', provider: 'claude-cli', model, usage: used, turns: rounds, durationMs: Date.now() - started }); } catch { /* optional */ } }
     }
   }
-  return { fetch, fetchLink, fetchVerify };
+  if (!mailbox) return { fetch, fetchLink, fetchVerify };
+  // The desktop decides which account is active. Only the explicit legacy
+  // route can start Claude Code. Failure and disconnect never change routes.
+  function route(type, legacy) {
+    return async input => {
+      const { signal, site, length = null, exact = false, since } = input;
+      const query = type === 'code' ? { type, site, length, exact } : { type, site, since };
+      const unavailable = { status: 'direct-unavailable' };
+      let source;
+      try {
+        for (let i = 0; i < LOOKS; i++) {
+          if (i) await wait(againMs, signal);
+          signal?.throwIfAborted();
+          const result = await mailbox(query, { signal });
+          signal?.throwIfAborted();
+          if (!i && result?.source === 'claude') return legacy(input);
+          if (!['gmail', 'outlook'].includes(result?.source) || (source && source !== result.source)) return unavailable;
+          source = result.source;
+          if (result.status === 'not-found') {
+            if (!result.connection || (query.connection && result.connection !== query.connection)) return unavailable;
+            query.connection = result.connection;
+            continue;
+          }
+          if (result.status === 'elsewhere') return { status: 'elsewhere' };
+          if (result.status !== 'found' || !sameSite(site, result.from)) return unavailable;
+          if (type === 'code' && (typeof result.code !== 'string' || !/^[a-z0-9]{4,14}$/i.test(result.code))) return unavailable;
+          const checked = type === 'code'
+            ? readCode('CODE ' + result.code + '\nFROM ' + result.from, { site, length, exact })
+            : readLink('LINK ' + result.link + '\nFROM ' + result.from, { site });
+          if (!checked || checked.elsewhere) return unavailable;
+          return { status: 'found', ...checked, ...(type === 'verify' ? { onSite: true } : {}), looks: i + 1 };
+        }
+        return { status: 'not-found', looks: LOOKS };
+      } catch {
+        signal?.throwIfAborted();
+        return unavailable;
+      }
+    };
+  }
+  return { fetch: route('code', fetch), fetchLink: route('reset', fetchLink), fetchVerify: route('verify', fetchVerify) };
 }

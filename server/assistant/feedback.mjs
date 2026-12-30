@@ -85,7 +85,7 @@ export function entryText(entry, english = false) {
     `- ${t('用时', 'Time')}: ${took}${t(`，共 ${total.steps} 步`, `, ${total.steps} ${total.steps === 1 ? 'step' : 'steps'}`)}`,
     `- Token: ${t(`输入 ${grouped(input)}（其中读缓存 ${grouped(total.cacheReadTokens)}，写缓存 ${grouped(total.cacheWriteTokens)}），输出 ${grouped(total.outputTokens)}`,
       `input ${grouped(input)} (${grouped(total.cacheReadTokens)} read from the cache, ${grouped(total.cacheWriteTokens)} written to it), output ${grouped(total.outputTokens)}`)}`
-      + (cost ? t(`；约 ${cost}${entry.engine === 'claude-cli' ? '（Claude Code 走订阅，这是按 API 价格折算的参考数）' : ''}`, `; about ${cost}${entry.engine === 'claude-cli' ? ' (Claude Code runs on a subscription; this is what it would cost at API prices)' : ''}`) : total.steps ? t('，费用未知', ', cost unknown') : ''),
+      + (cost ? t(`；约 ${cost}${entry.engine === 'claude-cli' ? '（Claude Code 走订阅，这是按 API 价格折算的参考数）' : entry.engine?.endsWith('-cli') ? '（本机客户端按 API 价格估算）' : ''}`, `; about ${cost}${entry.engine === 'claude-cli' ? ' (Claude Code runs on a subscription; this is what it would cost at API prices)' : entry.engine?.endsWith('-cli') ? ' (CLI usage estimated at API rates)' : ''}`) : total.steps ? t('，费用未知', ', cost unknown') : ''),
   ];
   // The three steps that used the most, so the costly part of an application can be told at a glance.
   const weight = step => (typeof step.cost === 'number' ? step.cost : ((step.inputTokens || 0) + (step.cacheWriteTokens || 0) * 1.25 + (step.cacheReadTokens || 0) * 0.05 + (step.outputTokens || 0) * 5) / 1e6);

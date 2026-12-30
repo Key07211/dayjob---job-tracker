@@ -22,8 +22,11 @@ function executable(command) {
 // Through cmd.exe, killing the shell would leave the CLI running, so on
 // Windows the whole process tree goes.
 export function stopProcess(child, { platform = process.platform, run = execFile } = {}) {
-  if (platform === 'win32' && child.pid) run('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
-  else child.kill();
+  if (platform !== 'win32' || !child.pid) return child.kill();
+  // A blocked taskkill must not hold a cancelled request open indefinitely.
+  run('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 1800 }, error => {
+    if (error && child.exitCode === null && !child.killed) child.kill();
+  });
 }
 
 export function runOnce(command, args, run = execFile, timeout = 10000) {
@@ -48,7 +51,7 @@ export async function detectCommand(candidates, { run = execFile, exists = fs.ex
 
 // files are written into the folder first, and read names the file whose
 // contents come back as `output` once the process exits.
-export function runInTempFolder({ spawn, stop, timeoutMs }, { command, args, input, signal, files = {}, read = null }) {
+export function runInTempFolder({ spawn, stop, timeoutMs }, { command, args, input, signal, files = {}, read = null, afterExit }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-score-'));
@@ -75,12 +78,23 @@ export function runInTempFolder({ spawn, stop, timeoutMs }, { command, args, inp
     };
     // A paused score ends now: a child process of the CLI can keep the
     // output open for a while after it is stopped.
-    const abort = () => { stop(child); finish(reject, signal.reason); };
+    let exited = false;
+    const abort = () => { if (!exited) stop(child); finish(reject, signal.reason); };
     signal?.addEventListener('abort', abort, { once: true });
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
     child.on('error', error => { cleanup(); finish(reject, error); });
-    child.on('close', code => { const output = collect(); cleanup(); finish(resolve, { code, stdout, stderr, output }); });
+    child.on('close', async code => {
+      exited = true;
+      clearTimeout(timer);
+      const output = collect();
+      // The CLI may keep its own history outside cwd. Finish private-session
+      // cleanup in the exact same workspace, including after a user stop.
+      try { if (afterExit) await afterExit(cwd, code); }
+      catch (error) { finish(reject, error); }
+      finally { cleanup(); }
+      finish(resolve, { code, stdout, stderr, output });
+    });
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
