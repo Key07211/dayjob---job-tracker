@@ -7,6 +7,8 @@ const listen = (channel, callback) => {
 };
 
 contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
+  onApplicationState: callback => listen('dayjob:application-state', callback),
+  applicationSettings: input => ipcRenderer.invoke('dayjob:application-settings',input),
   getInfo: () => ipcRenderer.invoke('dayjob:get-info'),
   onBackendState: callback => listen('dayjob:backend-state', callback),
   // 窗口边框: how tall a strip the page keeps at its top for the window's three buttons (0 where the system's own

@@ -1,0 +1,265 @@
+// Coordinates the private desktop / backend checks. A returned model answer
+// is not a click permit. The form is read again after yielding the turn.
+const block = code => {
+  throw Object.assign(new Error(code), { status: 409, ends: 'needs-user', why: code });
+};
+const { randomUUID } = require('node:crypto');
+const { explanation } = require('./review-errors.cjs');
+const { category } = require('./review-fields.cjs');
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function applicationForm(page) {
+  return !page.password && !page.code && (page.fields.length > 0 || page.incomplete);
+}
+
+// A validation response can replace every node. Match by question, but a
+// page that just kept the form after a fetch is still an unconfirmed send.
+function rejectedForm(before, now) {
+  if (!now || now.received || now.incomplete || now.password || now.frames?.length || !now.fields.length) return false;
+  const questions = fields => fields.map(f => [f.label, f.kind, f.options]);
+  const original = questions(before.fields);
+  const rejected = fields => same(original, questions(fields)) &&
+    (now.validation === true || fields.some(field => field.invalid));
+  if (!before.actions?.[0]?.form) return rejected(now.fields);
+  // A replaced form may have a new owner token. Compare one form at a
+  // time so a separate search box or mailing list cannot mask a retry.
+  return [...new Set(now.fields.map(f => f.owner))].some(owner =>
+    rejected(now.fields.filter(f => f.owner === owner)));
+}
+
+function reviewAction(page, target) {
+  const { ref, name = '' } = target;
+  if (page.password || page.code || page.browse.includes(ref)) return;
+  const button = page.actions.find(action => action.ref === ref);
+  if (!applicationForm(page)) {
+    // An explicit send link with no readable form cannot be verified.
+    if (target.role === 'link' && /\b(?:submit|send) (?:my |your )?application\b|提交申请/i.test(name)) block('REVIEW_INCOMPLETE');
+    return;
+  }
+  if (target.choice || ['checkbox', 'radio', 'switch', 'option'].includes(target.role)) return 'choice';
+  if (/^(?:(?:save and |confirm and )?continue|next(?: step| page)?|下一步|下一页|保存并继续|确认并继续)\s*[›»→>]?$/i.test(name.trim())) return 'advance';
+  if (/^(?:add another\b.*|menu|(?:accept|reject|manage)(?: all)? cookies|再添加.*|菜单)\s*[›»→>]?$/i.test(name.trim())) return;
+  if (/\b(?:submit|send|finish|apply(?: now| for this job)?|confirm|complete)\b|提交|发送|投递|确认|完成/i.test(name) ||
+      button?.submits) return 'send';
+}
+
+function createGuard({ review, profile, current, inventory, confirm = () => false }) {
+  const enabled = (p = profile(), page) => !!review && (p?.reviewMode === 'basic'
+    ? !!page?.fields.length : p?.reviewEnabled === true);
+  const available = () => !!review && (enabled() || profile()?.reviewMode === 'basic');
+  function deferred(start, ref) {
+    const field = start?.data.fields.find(f => f.ref === ref || f.refs?.includes(ref));
+    return field && start.before.issues?.find(issue => issue.defer && issue.ref === field.ref);
+  }
+  const saved = new WeakMap(),
+    sending = new WeakMap();
+  const pending = new WeakMap();
+  function active(tab, ctx) {
+    if (ctx?.signal?.aborted || ctx?.late?.aborted || ctx?.unread?.() || !current(tab, ctx)) block('REVIEW_CANCELLED');
+  }
+  async function read(tab, ctx = {}, replacing, target) {
+    const p = profile();
+    if (!available()) return;
+    active(tab, ctx);
+    if (!p?.epoch || (p.blocked && !p.reviewMode)) block(p?.blocked ? 'FACT_CONFLICT' : 'PROFILE_STALE');
+    const at = await inventory(tab, ctx, replacing);
+    if (!enabled(p, at)) return;
+    active(tab, ctx);
+    const owner = String(ctx.run?.key || tab.conversation || tab.id);
+    const data = {
+      fields: at.fields,
+      document: at.document,
+      url: at.url,
+      validation: at.validation,
+      received: at.received,
+      actions: target ? (at.actions || []).filter(button => button.ref === target.ref) : [],
+      epoch: p.epoch,
+      revision: p.revision,
+      task: owner,
+      tab: tab.id,
+      postingId: ctx.run?.postingId || at.postingId || '',
+      batch: !!ctx.batch,
+      scheduled: !!ctx.scheduled,
+      confirm: !ctx.batch && !ctx.scheduled && !ctx.unattended && !ctx.takeover && confirm(ctx),
+    };
+    if (at.incomplete) block('FRAME_CHANGED');
+    if (target) {
+      const [button] = data.actions;
+      if (!button || button.disabled || button.label !== (target.name ?? target.label)) block('FRAME_CHANGED');
+      if (button.form) data.fields = data.fields.filter(field => field.owner === button.owner);
+    }
+    return data;
+  }
+  function forWrite(data, edits) {
+    const refs = new Set(edits.map(x => x.ref));
+    const fields = data.fields.filter(f => refs.has(f.ref));
+    if (fields.length !== refs.size) block('FRAME_CHANGED');
+    const { epoch, revision, task, tab, postingId, document, url, batch, scheduled } = data;
+    return { epoch, revision, task, tab, postingId, document, url, batch, scheduled, fields, localWrite: true };
+  }
+  async function reread(tab, ctx, before) {
+    const now = await read(tab, ctx, undefined, before.actions?.[0]);
+    if (!now) block('REVIEW_CANCELLED');
+    if (now.epoch !== before.epoch || now.revision !== before.revision) block('PROFILE_STALE');
+    if (before.operation) now.operation = before.operation;
+    if (before.recheck) now.recheck = before.recheck;
+    if (before.localWrite) return forWrite(now, before.fields);
+    return now;
+  }
+  async function unchanged(tab, ctx, before) {
+    const now = await reread(tab, ctx, before);
+    if (!same(now, before)) block('FRAME_CHANGED');
+    await ctx.current?.();
+    active(tab, ctx);
+    if (profile()?.revision !== now.revision) block('PROFILE_STALE');
+  }
+  async function ask(tab, ctx, request) {
+    const signal = AbortSignal.any([ctx.signal, ctx.late].filter(Boolean));
+    const work = review(request, signal).catch(error => {
+      if ((ctx.batch || ctx.scheduled || ctx.unattended) && /^FACT_(MISSING|SCOPE)$/.test(error.message))
+        block(error.question ? explanation(error.message, error.question) : error.message);
+      throw error;
+    });
+    const result = await (ctx.hold ? ctx.hold.away(work) : work);
+    const snapshot = result?.local ? forWrite(request.data, request.edits || []) : request.data;
+    await unchanged(tab, ctx, snapshot);
+    if (!result?.local && !result?.receipt) block('REVIEW_UNAVAILABLE');
+    return result;
+  }
+  async function begin(tab, ctx, edits, snapshot) {
+    const page = snapshot || (await read(tab, ctx));
+    if (!page) return;
+    const data = enabled() ? page : forWrite(page, edits);
+    if (pending.has(tab)) block('REVIEW_PENDING');
+    const handle = {};
+    pending.set(tab, handle);
+    saved.delete(tab);
+    try {
+      const before = await ask(tab, ctx, { op: 'before', data, edits });
+      return { data: before.local ? forWrite(data, edits) : data, before, edits };
+    } finally {
+      if (pending.get(tab) === handle) pending.delete(tab);
+    }
+  }
+  async function live(tab, ctx, start) {
+    if (!start && !enabled()) return;
+    active(tab, ctx);
+    if (!start || start.data.revision !== profile()?.revision) block('PROFILE_STALE');
+    if (start.before.local) return;
+    const valid = await review({ op: 'live', data: start.data, receipt: start.before.receipt }, ctx.signal);
+    active(tab, ctx);
+    if (!valid) block('FRAME_CHANGED');
+  }
+  async function finish(tab, ctx, start, selected = []) {
+    if (!start && !enabled()) return;
+    const data = await reread(tab, ctx, start.data);
+    const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, local: start.before.local,
+      edits: start.edits.filter(edit => !start.before.deferred?.includes(edit.ref)), data, selected });
+    const result = { data, ...value };
+    if (!value.local) saved.set(tab, result);
+    return result;
+  }
+  async function ready(tab, ctx, op = 'send', target, recheck) {
+    if (!enabled()) return;
+    const data = await read(tab, ctx, undefined, target);
+    if (!data) return;
+    data.operation = op;
+    if (recheck) data.recheck = recheck;
+    if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
+    let entry = saved.get(tab);
+    if (!entry || entry.consumed || !same(data, entry.data) || Date.now() >= entry.until) {
+      const start = await begin(tab, ctx, [], data);
+      if (start.before.local) return;
+      entry = await finish(tab, ctx, start);
+      if (entry.local) return;
+    }
+    if (!entry.ready || data.validation) block('REVIEW_INCOMPLETE');
+    if (entry.earlier && (ctx.batch || ctx.scheduled || ctx.unattended))
+      block('Previous submission #' + entry.earlier.id.slice(0, 8) + ' is unconfirmed. Ask the user whether to send again. [SEND_UNKNOWN]');
+    return entry;
+  }
+  async function refresh(tab, ctx, ticket) {
+    const before = ticket.data;
+    const now = await reread(tab, ctx, before);
+    const { fields, ...rest } = now;
+    const { fields: old, ...previous } = before;
+    if (!same(rest, previous)) block('FRAME_CHANGED');
+    if (!same(fields, old)) {
+      const changed = [...fields, ...old].filter(f => !old.some(x => same(x, f)) || !fields.some(x => same(x, f)));
+      const next = await ready(tab, ctx, before.operation, before.actions[0], randomUUID());
+      return { ticket: next, changed: [...new Set(changed.map(f => f.label || f.ref))] };
+    }
+    // Renew even near the expiry boundary. The old receipt is consumed
+    // and the reservation is looked up again without a reviewer call.
+    const renewed = await ask(tab, ctx, { op: 'renew', receipt: ticket.receipt, data: now });
+    const again = !!renewed.earlier && ticket.earlier?.id !== renewed.earlier.id;
+    Object.assign(ticket, renewed);
+    return { ticket, again };
+  }
+  async function commit(tab, ctx, ticket, op) {
+    if (!ticket && !enabled()) return;
+    if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
+    if (ticket.consumed || saved.get(tab) !== ticket) block('FRAME_CHANGED');
+    ticket.consumed = true;
+    await unchanged(tab, ctx, ticket.data);
+    const result = await review({ op, receipt: ticket.receipt, data: ticket.data, retry: ticket.retry }, ctx.signal);
+    if (op === 'send' && result?.intent) sending.set(ticket, result.intent);
+    else if (op !== 'advance' || !result?.advanced) block('REVIEW_UNAVAILABLE');
+    try {
+      await unchanged(tab, ctx, ticket.data);
+    } catch (error) {
+      // The caller cannot dispatch until commit returns.
+      await outcome(ticket, { notDispatched: true });
+      throw error;
+    }
+    saved.delete(tab);
+  }
+  async function outcome(ticket, { confirmed, validation, notDispatched }) {
+    const intent = sending.get(ticket);
+    sending.delete(ticket);
+    if (!intent || (!confirmed && !validation && !notDispatched)) return;
+    const op = confirmed ? 'confirmed' : validation ? 'validation' : 'not-dispatched';
+    await review({ op, intent }).catch(() => {});
+  }
+  function mapEdits(snapshot, changes) {
+    return changes.map(change => {
+      const { ref } = change;
+      const row = snapshot.fields.find(x => x.ref === ref || x.refs?.includes(ref));
+      if (!row) block('FRAME_CHANGED');
+      if (row.kind === 'radio') {
+        if (change.checked === false) block('FACT_MANUAL');
+        const value = row.options[row.refs.indexOf(ref)];
+        if (!value || (change.value != null && change.value !== value)) block('REVIEW_MISMATCH');
+        return { ref: row.ref, value };
+      }
+      if (row.optionState && typeof change.value === 'string') {
+        // Resolve native option values and partial labels before a click can
+        // put a contradictory answer on the page. Use the chooser's order.
+        const wanted = change.value.trim().toLowerCase();
+        const labels = row.options.map(s => s.toLowerCase());
+        let index = labels.findIndex((s, i) => s === wanted || row.optionState[i][2].toLowerCase() === wanted);
+        if (index < 0 && wanted) index = labels.findIndex(s => s.includes(wanted));
+        if (index >= 0) return { ref: row.ref, value: row.options[index] };
+      }
+      return { ref: row.ref, value: change.value ?? change.checked };
+    });
+  }
+  async function write(tab, ctx, changes, perform) {
+    if (!changes.length) return perform();
+    const snapshot = await read(tab, ctx);
+    if (!snapshot) return perform();
+    const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
+    // A failed consultation leaves an ordinary batch write to the original
+    // browser action, including its own handling of append and Enter.
+    const localBatch = ctx.batch && start.before.local && !start.data.fields.some(field => category(field) === 'sponsorship');
+    const result = await perform(start, localBatch);
+    const checked = localBatch ? start.before : await finish(tab, ctx, start, start.selected);
+    if (result && typeof result === 'object') {
+      if (checked.issues?.length) result.reviewIssues = checked.issues;
+      if (checked.failure) result.reviewNote = checked.failure;
+    }
+    return result;
+  }
+  return { enabled, available, deferred, begin, finish, live, ready, refresh, commit, read, unchanged, write, mapEdits, outcome };
+}
+module.exports = { createGuard, applicationForm, reviewAction, rejectedForm };

@@ -41,6 +41,8 @@ import { startThemeClock } from './dayjob/theme.js';
 import '@fontsource-variable/nunito/wght.css';
 import './dayjob/fonts/fonts.css';
 import './dayjob/dayjob.css';
+import './dayjob/application/review.css';
+import './dayjob/application/tiers.css';
 import './dayjob/groove/groove.css';
 import './dayjob/groove/keys.css';
 import './dayjob/groove/fx.css';

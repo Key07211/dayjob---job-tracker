@@ -43,11 +43,12 @@ export function createOpenAiProvider({ getSettings, now, fetch = globalThis.fetc
       return { available: Boolean(key), detail: key ? `OpenAI API · ${modelFor('openai-api', ai.model)}` : 'Add an OpenAI API key under Settings → AI → Accounts & spending.' };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
-    async ask({ system, prompt, schema, signal, use }) {
+    async ask({ system, prompt, schema, signal, use, kind, limit }) {
       const ai = { ...getSettings().ai, ...use };
       const apiKey = keyOf(ai);
       if (!apiKey) throw new Error('No OpenAI API key is set.');
       const request = openAiRequest({ ai, system, prompt, schema });
+      if (kind === 'review') request.max_output_tokens = limit;
       const response = await fetch(ENDPOINT, {
         redirect: 'error',
         method: 'POST',

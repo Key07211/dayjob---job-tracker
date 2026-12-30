@@ -148,6 +148,8 @@ async function startBackend({ fork, desktop, config, onExit, env, signal: lifeti
     profile: () => snapshot.profile,
     fileNames: () => snapshot.names,
     fileVersion: () => snapshot.version,
+    manage: input => call('manage',input,{timeout:60000}),
+    review: (input,signal) => call('review',input,{timeout:42000,signal}),
     letterPath: id => call('letterPath', id),
     resumes: attachment('resume'), transcripts: attachment('transcript'),
     track: { applied: input => call('applied', input), posting: url => call('posting', url) },

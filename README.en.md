@@ -58,6 +58,8 @@ A degree due within 12 months counts as complete for education. The default 39-p
 
 ## Forms and attachments
 
+Basic review is the default. It checks profile facts and reads back filled answers locally, with no model call or API cost. Smart review uses the current assistant channel for one check of important questions. Independent advanced review uses a separate model before and after filling. Any review mode works with any performance tier. See [application review and local models](docs/guide.en.md#profile-sync-and-review-modes).
+
 Dayjob can read supported Greenhouse and iCIMS applications inside company sites. It asks you to choose a resume when matches tie. With the helper enabled, Dayjob can execute and verify simple plans locally. The assistant can select contact fields by reference and let Dayjob supply the values from your profile. Autofill can also return the updated form in the same call. See [embedded forms and verification](docs/guide.en.md#embedded-forms-and-verification).
 
 ## Browser conversation groups

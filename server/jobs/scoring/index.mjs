@@ -262,6 +262,11 @@ export function createScorer({ repo, providers, detectCodex, log = console.warn,
 
   return {
     status,
+    async reviewAsk(id, request) {
+      const channel = available[id];
+      if (!channel?.ask || id === 'codex-cli' || id === 'gemini-cli') throw new Error('REVIEW_UNAVAILABLE');
+      return channel.ask({ ...request, kind: 'review' });
+    },
     // Pickers can check a scoring provider without changing the selected one.
     async providerStatus(id, refresh = false) {
       const state = await available[id]?.status(refresh);

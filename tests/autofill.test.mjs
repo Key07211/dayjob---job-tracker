@@ -42,6 +42,7 @@ const PROFILE = { ...DEFAULT_APPLICANT, firstName: 'Yuan', lastName: 'Li', email
     { school: 'Tsinghua University', degree: 'Bachelor of Science', major: 'Mathematics', start: '2021-09', end: '2025-06', gpa: '' }],
   experience: [{ company: 'Acme', title: 'Data Science Intern', location: 'San Francisco, CA', start: '2025-06', end: '', current: true, summary: 'Built churn models\nShipped a dashboard' },
     { company: 'Beta Labs', title: 'Analyst', location: 'Beijing', start: '2023-01', end: '2024-12', current: false, summary: '' }],
+  eligibility: { country: 'US', authorized: 'yes', now: 'no', future: 'no' },
   yearsExperience: '3', workAuthorized: 'yes', needsSponsorship: 'no', willingToRelocate: 'yes', startDate: 'June 2026', heardFrom: 'LinkedIn' };
 
 let next = 0;
@@ -358,4 +359,25 @@ test('a neighbouring phone selector never receives an international number with 
   assert.deepEqual(planFill([prefix, phone], { phone: '+1 416 555 0111' }).fills, []);
   assert.equal(planFill([prefix, phone], { phone: '+86 138 0013 8000' }).fills[0].value, '138 0013 8000');
   assert.equal(planFill([prefix, { ...phone, frame: 1 }], { phone: '+1 416 555 0111' }).fills[0].value, '+1 416 555 0111');
+});
+
+test('work eligibility cannot be reversed by the employer modifier or the position of Yes', () => {
+  const profile = { workAuthorized: 'yes', needsSponsorship: 'no',
+    eligibility: { country: 'US', authorized: 'yes', now: 'no', future: 'no' } };
+  const cases = [
+    ['Do you require visa sponsorship?', 'No'],
+    ['Are you authorized to work in the US without visa sponsorship?', 'Yes'],
+    ['Are you authorized to work in the US without employer sponsorship?', 'Yes'],
+    ['Can you work in the US without requiring employer sponsorship?', 'Yes'],
+    ['Will you now or in the future require sponsorship?', 'No'],
+  ];
+  for (const kind of ['select', 'radio']) for (const options of [['Yes','No'], ['No','Yes']]) {
+    const answers = cases.map(([label, expected]) => {
+      const question = choice(label, options, { kind, required: true });
+      const answer = autofill.planFill([question], profile).fills[0];
+      return [options[answer?.option], autofill.factVerdict(question, expected, profile)?.ok,
+        autofill.factVerdict(question, expected === 'Yes' ? 'No' : 'Yes', profile)?.ok];
+    });
+    assert.deepEqual(answers, cases.map(([, answer]) => [answer, true, false]));
+  }
 });

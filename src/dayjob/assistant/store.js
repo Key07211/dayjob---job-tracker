@@ -52,7 +52,7 @@ export function onAssistantWords(listener) { hearers.add(listener); return () =>
 // A conversation whose reply goes on in the background, whatever the pane shows: an application's, the status check's,
 // or a task a schedule started while it runs.
 const background = conversation => Boolean(conversation?.run || conversation?.check || (conversation?.task && conversation.task.state === 'running'));
-const keepMemory = result => { if (state.info) set({ info: { ...state.info, memory: result.memory } }); };
+const keepMemory = result => { globalThis.window?.dispatchEvent?.(new Event('dayjob-review-refresh')); if (state.info) set({ info: { ...state.info, memory: result.memory, profileRevision:result.profileRevision } }); };
 const lastTurn = conversation => conversation.turns[conversation.turns.length - 1];
 // The reply being written is the last turn; every change makes a new conversation object for React.
 function writing(change) {
@@ -436,9 +436,9 @@ export const assistant = {
   fail(failure) { set({ failure }); },
   // 助手的记忆, as edited under Settings. Each call gives back the whole list.
   memory: {
-    async add(text) { keepMemory(await api('/api/assistant/memory', { method: 'POST', body: { text } })); },
-    async update(id, text) { keepMemory(await api(`/api/assistant/memory/${id}`, { method: 'PATCH', body: { text } })); },
-    async remove(id) { keepMemory(await api(`/api/assistant/memory/${id}`, { method: 'DELETE' })); },
+    async add(text) { keepMemory(await api('/api/assistant/memory', { method: 'POST', body: { text, baseRevision:state.info?.profileRevision, changeId:crypto.randomUUID() } })); },
+    async update(id, text) { keepMemory(await api(`/api/assistant/memory/${id}`, { method: 'PATCH', body: { text, baseRevision:state.info?.profileRevision, changeId:crypto.randomUUID() } })); },
+    async remove(id) { keepMemory(await api(`/api/assistant/memory/${id}`, { method: 'DELETE', body:{baseRevision:state.info?.profileRevision, changeId:crypto.randomUUID()} })); },
   },
   // A new conversation: the one left behind is forgotten unless it was kept.
   async reset() {

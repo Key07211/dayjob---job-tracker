@@ -18,6 +18,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Keep both test suites, including the reference scenarios, off the
+  # critical path for the three packaged smoke runs.
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+      - name: Run tests
+        timeout-minutes: 15
+        run: |
+          npm test
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+      - name: Check offline forms against the reference browser
+        timeout-minutes: 15
+        run: npm run test:forms
+
   build:
     runs-on: windows-latest
     timeout-minutes: 75
@@ -46,12 +73,6 @@ jobs:
         run: |
           npm ci
           if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
-      - name: Run tests
-        # About 4 minutes. Stop a hung test run after 15.
-        timeout-minutes: 15
-        run: |
-          npm test
-          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
       - name: Build the installer and the portable app
         run: |
           npm run package:win -- --publish never
@@ -80,7 +101,7 @@ jobs:
           retention-days: 14
 
   release:
-    needs: build
+    needs: [build, checks]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'Key07211/dayjob---job-tracker'
     runs-on: ubuntu-latest
     timeout-minutes: 15

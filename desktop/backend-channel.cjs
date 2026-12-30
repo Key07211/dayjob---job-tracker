@@ -77,8 +77,8 @@ function channel(epoch, send, handlers) {
         if (inbound.has(id)) post('result', id, { value });
       } catch (error) {
         if (!closed && inbound.has(id)) {
-          const { message, status, code, silent, choices, ends, always, why } = error || {};
-          try { post('result', id, { error: { message: message || 'Operation failed.', status, code, silent, choices, ends, always, why } }); }
+          const { message, status, code, silent, choices, ends, always, why, question } = error || {};
+          try { post('result', id, { error: { message: message || 'Operation failed.', status, code, silent, choices, ends, always, why, question } }); }
           catch { dispose(); }
         }
       } finally { clear(); }

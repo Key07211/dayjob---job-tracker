@@ -415,6 +415,15 @@ export function settingsSteps({ browser = true } = {}) {
         { name: ['数据库', 'Database'], means: ['你的岗位、投递和设置都存在这台电脑上的这个文件里。', 'Your jobs, applications and settings are kept in this file, on this computer.'] },
       ],
     },
+    ...(browser ? [{
+      id: 'performance', target: group('performance'),
+      title: ['性能与本地模型','Performance & local models'],
+      say: [{text:['默认选中 Ultra。点击下载后才会启用本地语义模型，唱针显示当前可用档位。','Ultra is selected initially. Download to enable semantic search. The needle shows the active tier.']}],
+      terms: [
+        {name:['卸载并降级','Uninstall & downgrade'],means:['移除专用模型时保留资料和共享模型。','Removing managed models preserves your profile and shared models.']},
+        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。智能审核使用当前助手模型复核重要问题，独立高级审核使用另选的模型在填写前后复核。切换档位不会改变审核模式或提交申请。','Basic review runs locally by default. Smart review rechecks important questions with the current assistant model. Independent advanced review uses a separately selected model before and after filling. Switching tiers never changes the review mode or submits an application.']},
+      ],
+    }] : []),
     {
       id: 'sound', target: group('sound'),
       title: ['声音', 'Sound'],

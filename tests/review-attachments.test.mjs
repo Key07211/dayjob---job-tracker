@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { reviewAttachments } from '../desktop/review-attachments.cjs';
+import { createGuard } from '../desktop/application-guard.cjs';
+
+function fixture() {
+  const tab = {};
+  const calls = [];
+  const field = { label: 'Resume', kind: 'file', identity: 1, ref: 'e1', files: [], value: false };
+  const guard = createGuard({
+    profile: () => ({ reviewEnabled: true, epoch: 'test', revision: 1 }),
+    current: () => true,
+    inventory: async (tab, ctx, replacing) => {
+      const page = { fields: [structuredClone(field)], document: 1 };
+      await attachments.inspect(tab, page, replacing);
+      return page;
+    },
+    review: async ({ op }) => {
+      calls.push(op);
+      return op === 'live' || { receipt: op, ready: true };
+    },
+  });
+  const attachments = reviewAttachments({
+    guard, context: () => ({}), formVersion: () => 1, fileVersion: () => 1, fileShown: () => false,
+    fail: (_, code) => { throw new Error(code); },
+  });
+  const send = (size, write) => attachments.send(tab, 'resume', field.ref, null, [{ name: 'test.txt', size }], write);
+  function keep(size) {
+    field.files = [['test.txt', size, 1]];
+    field.value = true;
+    return { attached: true };
+  }
+  return { send, keep, field, calls };
+}
+
+test('a failed upload may be tried again after a fresh independent check', async () => {
+  const { send, keep, calls } = fixture();
+  await assert.rejects(send(1, async () => ({ attached: false, reason: 'failed' })), /ATTACHMENT_UNCONFIRMED/);
+  await send(1, async () => keep(1));
+  assert.deepEqual(calls, ['before', 'live', 'before', 'live', 'after']);
+});
+
+test('a replacement picker can receive a new verified file but never silently overwrites a manual choice', async () => {
+  const { send, keep, field, calls } = fixture();
+  await send(1, async () => keep(1));
+  field.identity++;
+  field.ref = 'e2';
+  field.value = false;
+  field.files = [];
+  await send(2, async () => keep(2));
+  assert.deepEqual(calls, ['before', 'live', 'after', 'before', 'live', 'after']);
+  keep(3);
+  await assert.rejects(send(4, async () => assert.fail('overwrote manual file')), /ATTACHMENT_UNCONFIRMED/);
+});

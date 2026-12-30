@@ -603,7 +603,7 @@ Some answers are the same every time and have no field in the application profil
 - Gender and ethnicity questions: decline to answer
 - How did you hear about us: LinkedIn
 
-The assistant follows them when it fills in a form and stops asking each time; it asks only when no option on the form fits a note. Where Autofill already chose something else (the default "decline to answer", say) and a note gives the more exact answer, it changes the answer to the note's.
+Notes can help organize a profile. Review uses your applicable authorization and sponsorship facts. In confirm mode, check any answers flagged on the approval card. An unattended application stops if a fact is missing. Review declarations, signatures and voluntary disclosures yourself.
 
 - Say "remember: …" in the chat, or answer a question that will come up again, and it adds a note itself. That line in the chat has **Undo**, and **All notes** opens the list in Settings.
 - Every note in the list can be reworded or removed; the ones the assistant added are marked. Up to 60 notes of 400 characters each.
@@ -781,6 +781,31 @@ When an application is sent in the Dayjob browser, whether you clicked Submit yo
 
 It goes by the words on the page, so some sites will not be recognized (no confirmation after sending, or an unusual one): click **Mark applied** there as before.
 
+### Profile sync and review modes
+
+Choose **Settings → App → Performance & local models**. Performance tier and review mode are independent. **Current combination** shows which channel will review answers and how it is billed. Changing either setting never submits an application.
+
+- **Basic review** is the default for new installations and upgrades. A previously enabled cloud reviewer becomes **Independent advanced review** with the saved model and limits. Basic review runs locally without a model or API charge. It checks the question against your profile, reads back what the form kept and stops a definite contradiction. Unclear answers stay with you. A scheduled application that cannot verify a required fact needs your input.
+- **Smart review (recommended)** uses the current assistant service and model to recheck important questions once per page. The verdict is reused for the same page and profile revision. A subscription can cover this check. An API channel charges the assistant’s account.
+- **Independent advanced review** uses the service and model you select for separate checks before and after filling. Budget limits apply to metered services only. For a command-line service the charge can depend on how you signed in. Update an unsupported command-line tool to enable tool-free review.
+- Model checks cover work authorization, sponsorship, relocation, pay, start dates, legal statements, consent and unclear facts. They omit contact values, codes, passwords, files and voluntary self-identification answers. Each check starts fresh without assistant tools or conversation history. On failure, local checks continue on their own. You decide uncertain or disputed answers. The reviewer never switches to another paid service or grants approval to send.
+- Use **Resume & profile** to edit details. Keep authorization and sponsorship separate by country. Application notes stay available in all modes. **Organize saved notes** is a separate opt-in that can incur API charges. Check the site and your inbox before resolving an uncertain submission in **Accounts & spending → Application checks**. Clearing an issue never resends a form.
+- Upgrades keep a snapshot beside the local database. Treat the snapshot as private. Never lower the SQLite schema version or overwrite unresolved sends.
+
+### Performance and local models
+
+Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Tiers only change local processing. Switching tiers never downloads weights, changes the review mode or submits an application.
+
+The briefcase turntable starts still. Click a tier, or move focus with the arrow keys and press Space or Enter, to play the transition. Select it again to replay. Low closes the case and shows an acoustic guitar. Ultra reveals two sheets and an electric guitar. Persistent expands the back to the right, showing more files and a drum kit. Your system’s reduced motion setting switches between still views.
+
+| Tier | Capability | Installation and removal |
+|---|---|---|
+| Low | Rules and keywords | Built in, no downloads |
+| Ultra | Multilingual experience retrieval | Download about 135 MB for multilingual E5 Small. A CPU worker runs the verified model. Removal also clears the rebuildable index |
+| Persistent | Ultra plus local drafting | Install Ultra first. Connect a trusted local Ollama running the supported Qwen3 4B or use an existing Windows Ollama installation for a separate model download of about 2.5 GB. Shared models are only disconnected |
+
+Pause, resume or cancel a download. Check the running tier after a failed self-test or memory pressure. Try experience search locally to find relevant work history and draft ideas. Neither suggestions nor local models can approve an application or decide your eligibility. Quitting or downgrading leaves external Ollama services running.
+
 ### Embedded forms and verification
 
 - Supported Greenhouse and iCIMS applications can be read and operated inside a company page, including same-origin wrappers and open shadow roots. Hidden, detached or unidentified cross-site frames receive no profile data. Read again after navigation. Submission approvals still apply.
@@ -848,7 +873,8 @@ npm run live-check -- --past                # plus a second LinkedIn and Indeed 
 - Removing low matches covers every eligible new job, including jobs outside the visible list. Undo skips groups with later edits, deletions or changes in duplicate relationships. Receipts last for the current session and cover the eight most recent batches.
 - Within a month, each application counts once for an online assessment and once for an interview, in the week it first reached each stage. Undoing a manual entry this week only subtracts from this week's count.
 - On Windows with fractional scaling, opening and closing the assistant uses the window's content dimensions. A batch may reuse a complete job reading only for an identical link in the same unchanged session. Sign-in and verification pages are read again.
-- This version upgrades the local database to schema 21 and adds an index for duplicate jobs. To back up before upgrading, fully exit Dayjob and copy the entire data directory. Older versions cannot open the upgraded database.
+- Schema 21 indexed duplicate postings. Schema 22 adds profile confirmations, review and submission records. Before upgrading to 22, Dayjob creates and checks a `dayjob.sqlite.before-22-v…` snapshot beside the local database. Older copies remain in place. Low disk space stops the upgrade.
+- The snapshot contains private data. Protect it like the database itself. Older apps cannot open a newer database. To recover, exit completely, back up the entire directory, check recent submissions and restore to a separate folder. Earlier snapshots lack later submissions.
 
 ## Backend recovery
 

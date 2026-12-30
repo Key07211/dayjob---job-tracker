@@ -98,7 +98,7 @@ async function restrictedCodex(command, probe) {
   return features.ok && disabled.every(name => off.has(name));
 }
 
-function codexRequest(model) {
+function codexRequest(model, outputSchema) {
   const args = [
     'exec',
     '--skip-git-repo-check',
@@ -119,7 +119,7 @@ function codexRequest(model) {
   args.push(...disableFlags);
   if (model) args.push('--model', model);
   args.push('-');
-  return { args, files: { 'schema.json': JSON.stringify(schema) }, env: environment() };
+  return { args, files: { 'schema.json': JSON.stringify(outputSchema) }, env: environment() };
 }
 
 function codexReply(stdout) {
@@ -181,7 +181,7 @@ async function findGemini(configured, probe) {
       '--allowed-mcp-server-names',
     ].every(s => help.stdout.includes(s))
   ) {
-    return { available: false, detail: 'Update Gemini CLI before using the assistant.' };
+    return { available: false, update: true, detail: 'Update Gemini CLI before using the assistant.' };
   }
   return {
     available: true,
@@ -289,7 +289,7 @@ function history(messages) {
   });
 }
 
-export function createAgentEngine({
+export function createAgentPrompt({
   id,
   getSettings,
   spawn = nodeSpawn,
@@ -312,27 +312,110 @@ export function createAgentEngine({
       if (gemini) return findGemini(configured, probe);
       const found = await detectCodex(configured, { run: probe });
       if (!found.available) return { available: false, detail: 'Codex CLI was not found.' };
-      if (!(await restrictedCodex(found.command, probe))) return { available: false, detail: oldCodex };
+      if (!(await restrictedCodex(found.command, probe))) return { available: false, update: true, detail: oldCodex };
       const login = await runOnce(found.command, ['login', 'status'], probe);
       if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
         return { available: false, signedOut: true, detail: codexLogin };
-      return { available: true, command: found.command, detail: 'Codex' };
+      return { available: true, command: found.command, detail: 'Codex', billing: 'subscription' };
     })();
     const value = await untilStopped(discovery, signal, null);
     signal?.throwIfAborted();
     cached = { configured, value, until: Date.now() + (value.available ? 30000 : 3000) };
     return value;
   }
-  return createToolEngine({
-    id,
-    async status() {
-      const { command, ...state } = await find();
+  async function prepare(model, signal) {
+    if (model && (!validModelId(id, model) || model.startsWith('-'))) throw invalid();
+    const ready = await find(signal);
+    if (!ready.available) throw new AssistantError('agent-cli', ready.detail);
+    return ready;
+  }
+
+  async function prompt({ input, outputSchema, signal, model, ready }) {
+    ready ||= await prepare(model, signal);
+    const { args, env, files, settings, forget } = gemini ? geminiRequest(model) : codexRequest(model, outputSchema);
+    const limit = AbortSignal.timeout(timeoutMs);
+    const abort = signal ? AbortSignal.any([signal, limit]) : limit;
+    const afterExit =
+      forget &&
+      (async (cwd, code) => {
+        const clean = await runOnce(
+          ready.command,
+          forget,
+          (cmd, argv, options, done) => run(cmd, argv, { ...options, cwd, env }, done),
+          20000
+        );
+        if (!clean.ok && code === 0)
+          throw new AssistantError(
+            'agent-history',
+            'Gemini CLI could not remove its temporary session. Check its local history.'
+          );
+      });
+    const result = await runInTempFolder(
+      {
+        spawn: (cmd, argv, options) => {
+          if (gemini) {
+            const folder = path.join(options.cwd, '.gemini');
+            fs.mkdirSync(folder, { mode: 0o700 });
+            fs.writeFileSync(path.join(folder, 'settings.json'), JSON.stringify(settings), {
+              flag: 'wx',
+              mode: 0o600,
+            });
+          }
+          return spawn(cmd, argv, { ...options, env });
+        },
+        stop,
+        timeoutMs,
+      },
+      { command: ready.command, args, files, input, signal: abort, afterExit }
+    );
+    abort.throwIfAborted();
+    if (result.code !== 0) {
+      cached = null;
+      if (!gemini && /unknown feature|unexpected argument|unknown option|unrecognized option/i.test(result.stderr))
+        throw new AssistantError('old-cli', oldCodex);
+      if (/context window|context length|input too long/i.test(result.stderr)) throw tooLong();
+      throw notReady();
+    }
+    let response;
+    try {
+      response = gemini ? geminiReply(result.stdout) : codexReply(result.stdout);
+    } catch (error) {
+      if (error.code === 'agent-tool') {
+        ready.available = false;
+        ready.update = true;
+        ready.detail = nativeTool().message;
+      }
+      throw error;
+    }
+    if (gemini && ready.authenticated === null) {
+      ready.authenticated = true;
+      ready.detail = 'Gemini CLI';
+    }
+    return response;
+  }
+
+  return {
+    prepare, prompt,
+    async status(signal) {
+      const { command, ...state } = await find(signal);
       return state;
     },
+    async ask({ system, prompt: question, schema, signal, use }) {
+      const model = use.model || '';
+      const input = system + '\n' + JSON.stringify({ question, schema });
+      const result = await prompt({ input, outputSchema: schema, model, signal });
+      return { value: JSON.parse(result.text), model: result.served || model, usage: result.usage, provider: id, turns: 1 };
+    },
+  };
+}
+
+export function createAgentEngine(options) {
+  const agent = createAgentPrompt(options);
+  return createToolEngine({
+    id: options.id,
+    status: () => agent.status(),
     async prepare({ system, model = '', tools = [], signal, compacting }) {
-      if (model && (!validModelId(id, model) || model.startsWith('-'))) throw invalid();
-      const ready = await find(signal);
-      if (!ready.available) throw new AssistantError('agent-cli', ready.detail);
+      const ready = await agent.prepare(model, signal);
       const functions = functionTools(tools, false);
       return {
         model,
@@ -345,56 +428,8 @@ export function createAgentEngine({
             instructions +
             '\n' +
             JSON.stringify({ system, tools: summary ? [] : functions.declarations, messages: history(messages) });
-          const { args, env, files, settings, forget } = gemini ? geminiRequest(model) : codexRequest(model);
-          const limit = AbortSignal.timeout(timeoutMs);
-          const abort = signal ? AbortSignal.any([signal, limit]) : limit;
-          const afterExit =
-            forget &&
-            (async (cwd, code) => {
-              const clean = await runOnce(
-                ready.command,
-                forget,
-                (cmd, argv, options, done) => run(cmd, argv, { ...options, cwd, env }, done),
-                20000
-              );
-              if (!clean.ok && code === 0)
-                throw new AssistantError(
-                  'agent-history',
-                  'Gemini CLI could not remove its temporary session. Check its local history.'
-                );
-            });
-          const result = await runInTempFolder(
-            {
-              spawn: (cmd, argv, options) => {
-                if (gemini) {
-                  const folder = path.join(options.cwd, '.gemini');
-                  fs.mkdirSync(folder, { mode: 0o700 });
-                  fs.writeFileSync(path.join(folder, 'settings.json'), JSON.stringify(settings), {
-                    flag: 'wx',
-                    mode: 0o600,
-                  });
-                }
-                return spawn(cmd, argv, { ...options, env });
-              },
-              stop,
-              timeoutMs,
-            },
-            { command: ready.command, args, files, input, signal: abort, afterExit }
-          );
-          abort.throwIfAborted();
-          if (result.code !== 0) {
-            cached = null;
-            if (!gemini && /unknown feature|unexpected argument|unknown option|unrecognized option/i.test(result.stderr))
-              throw new AssistantError('old-cli', oldCodex);
-            if (/context window|context length|input too long/i.test(result.stderr)) throw tooLong();
-            throw notReady();
-          }
-          const response = gemini ? geminiReply(result.stdout) : codexReply(result.stdout);
+          const response = await agent.prompt({ input, outputSchema: schema, model, signal, ready });
           const { text, calls } = plan(response.text, functions, summary);
-          if (gemini && ready.authenticated === null) {
-            ready.authenticated = true;
-            ready.detail = 'Gemini CLI';
-          }
           if (text) onText?.(text);
           return {
             model: response.served || model,

@@ -59,7 +59,7 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
       const available = Boolean(keyOf(ai) && baseOf(ai));
       return { available, detail: available ? label : `Add a key for ${label} under Settings → AI → Accounts & spending.` };
     },
-    async ask({ system, prompt, schema, signal, use }) {
+    async ask({ system, prompt, schema, signal, use, kind, limit }) {
       const { ai } = getSettings();
       const key = keyOf(ai);
       const base = baseOf(ai);
@@ -72,7 +72,7 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
       let strict = !promptOnly.has(base);
       for (;;) {
         const content = strict ? prompt : withSchema(prompt, schema);
-        const body = { model, messages: [{ role: 'system', content: system }, { role: 'user', content }],
+        const body = { model, ...(kind === 'review' ? { max_tokens: limit } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content }],
           ...(effort ? { reasoning_effort: effort } : {}),
           ...(strict ? { response_format: { type: 'json_schema', json_schema: { name: 'reply', strict: true, schema } } } : {}) };
         let response;
@@ -88,7 +88,7 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
         if (!response.ok) {
           const detail = await errorDetail(response);
           checkModelAndCredit(response.status, detail?.code, label, model);
-          if (strict && (response.status === 400 || response.status === 422) && refusesSchema(detail)) {
+          if (kind !== 'review' && strict && (response.status === 400 || response.status === 422) && refusesSchema(detail)) {
             strict = false;
             promptOnly.add(base);
             continue;

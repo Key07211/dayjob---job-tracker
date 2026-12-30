@@ -36,6 +36,8 @@ import { extractResumeText, MAX_RESUME_BYTES, resumeFileType, sameResume } from 
 import { COVER_LETTER_FOLDER, createCoverLetters, MAX_SAMPLES, SAMPLE_MAX } from './jobs/cover-letters.mjs';
 import { createTranscripts, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPTS, TRANSCRIPT_FOLDER } from './jobs/transcripts.mjs';
 import { message } from './messages.mjs';
+import { createProtection } from './protection.mjs';
+import { listenLoopback } from './loopback.mjs';
 import { createAssistant } from './assistant/index.mjs';
 import { normalizeScore } from './jobs/scoring/prompt.mjs';
 import { formulaOf } from './jobs/scoring/formula.mjs';
@@ -70,8 +72,10 @@ export async function createApp(options = {}) {
   const now = options.now || (() => new Date());
   const dataDir = options.dataDir || process.env.DAYJOB_DATA_DIR || path.join(root, 'data');
   const { db, filename } = openDatabase(dataDir);
-  const repo = createRepository(db, { now });
+  const store = createRepository(db, { now });
   const shutdown = new AbortController();
+  const protection = createProtection({ db, repo: store, now, publish: options.onProfile, signal: shutdown.signal, options: { ...options, dataDir, reviewAsk: (id, input) => scorer.reviewAsk(id, input), reviewAuth: () => claudeAuth.status() } });
+  const repo = { ...store, updateSettings: protection.facts.saveSettings };
   const rematches = new Set();
   function changeResume(change) {
     const work = repo.changeResume({ ...change, signal: shutdown.signal }).finally(() => rematches.delete(work));
@@ -305,12 +309,13 @@ export async function createApp(options = {}) {
   async function get(pathname, url, signal = shutdown.signal) {
     const params = url.searchParams;
     if (pathname === '/api/bootstrap') {
-      return { csrfToken, version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
+      return { csrfToken, profileRevision:protection.facts.revision(), version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
         stats: repo.stats(), searches: repo.listSearches(), companies: repo.listCompanies(), sites: await sites(), resumes: repo.listResumes(),
         transcripts: transcripts.list().map(item => ({ id: item.id, name: item.name, note: item.note, isDefault: item.isDefault })),
         scoring: await scorer.status(), claude: signIn.view(), scheduler: schedulerState(), runs: repo.listRuns(10), applicationStatuses: APPLICATION_STATUSES,
         countries: Object.keys(COUNTRIES) };
     }
+    if (pathname === '/api/profile/sync') return protection.summary();
     if (pathname === '/api/status') return status();
     if (pathname === '/api/claude') return signIn.view();
     if (pathname === '/api/sites') return sites(flag(params.get('refresh')));
@@ -429,10 +434,11 @@ export async function createApp(options = {}) {
     if (pathname === '/api/settings' && method === 'PATCH') {
       if (source === 'mcp' && input.ai) throw new HttpError(403, 'AI accounts are managed in Dayjob settings only.');
       const current = repo.getSettings().ai;
-      const patch = settingsPatch(input, current);
+      const { changeId, baseRevision, ...fields } = input;
+      const patch = settingsPatch(fields, current);
       if (patch.ai?.provider && patch.ai.provider !== current.provider && patch.ai.model === undefined &&
         (PROVIDERS[patch.ai.provider].family !== PROVIDERS[current.provider]?.family || !validModelId(patch.ai.provider, current.model) || !belongsTo(patch.ai.provider, current.model))) patch.ai.model = '';
-      let settings = repo.updateSettings(patch);
+      let settings = repo.updateSettings(patch, { changeId, baseRevision });
       // The daily search's switch and time, and "check whether postings closed", are their schedules' now.
       if (input.schedule || input.tracking?.checkClosed !== undefined) { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); settings = repo.getSettings(); }
       await options.onSettings?.(settings);
@@ -1016,7 +1022,10 @@ export async function createApp(options = {}) {
       if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'Method not allowed.');
       requireToken(request);
       const result = await mutate(request, pathname, method, request.headers['x-dayjob-client'] === 'mcp' ? 'mcp' : 'user');
-      if (/^\/api\/(resumes|transcripts)(\/|$)/.test(pathname)) await options.onFiles?.();
+      if (/^\/api\/(resumes|transcripts)(\/|$)/.test(pathname)) {
+        protection.facts.changed('attachments');
+        await options.onFiles?.();
+      }
       const [code, value] = Array.isArray(result) ? result : [200, result];
       return respond(response, code, value);
     } catch (error) {
@@ -1031,6 +1040,7 @@ export async function createApp(options = {}) {
   let listening = false, closing;
   async function close() {
     shutdown.abort();
+    const localModels = protection.close();
     signIn.stopWatch();
     schedules.close();
     const reading = skillReader.close();
@@ -1054,17 +1064,19 @@ export async function createApp(options = {}) {
     // the overall deadline, including an unresponsive external process.
     await Promise.allSettled([requests.drain(), conversations, scheduler.wait(), schedules.waitForIdle(), reading, scoring, scoringBatch,
       recommending, readingProfile, ...rematches]);
+    await localModels;
     db.close();
   }
   return {
-    server, db, repo, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts, skillReader,
+    server, db, repo, protection, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts, skillReader,
     // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
     jobspy: (refresh = false) => jobspyStatus(refresh),
     // Claude Code 登录过期, for the desktop app's 去终端登录: what to run (plan), then waiting for the sign-in (watch).
     claudeSignIn: { plan: () => claudeAuth.loginPlan(), watch: () => signIn.watch(), view: () => signIn.view(), state: signIn },
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {
-      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
+      await listenLoopback(server, port);
       listening = true;
+      if (options.browser) protection.start();
       // 定时: the schedules that are due run from now on; the status check owed today a little after the start.
       if (options.startScheduler !== false) schedules.start({ ...options.scheduleTimes, recovery: options.recovery });
       return `http://127.0.0.1:${server.address().port}`;
