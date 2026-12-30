@@ -113,6 +113,8 @@ class BrowserError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 const fail = (status, message) => { throw new BrowserError(status, message); };
+const { explanation } = require('./review-errors.cjs');
+const refuseAnswer = issue => { throw Object.assign(new BrowserError(409, explanation(issue.code, issue)), { code: issue.code }); };
 // 页面不应答 (page-answers): a page that does not answer Dayjob in time, or an action that held the browser past
 // its time. silent marks it as Dayjob's own word (the assistant's runs count these, never the model's words).
 const SILENT = 'The page does not answer';
@@ -1682,9 +1684,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const read = await page(tab,'inventory');
       if (reviewing()) await attachmentCheck.inspect(tab, read, replacing);
       const at = contents.getURL();
-      if (formVersion(tab) !== version || !read || (reviewing() && (read.frames.length || read.alerts.length))) fail(409,'FRAME_CHANGED');
+      if (formVersion(tab) !== version || !read || (reviewing() && read.frames.length)) fail(409,'FRAME_CHANGED');
       return { fields:read.fields, actions:read.actions, incomplete:reviewing() && read.incomplete, validation:read.validation, received:read.received, url:at,
-        document:version, generation:tab.generation, owner:tab.conversation, touched:tab.touchedAt || 0, fileVersion:fileVersion(),
+        document:version, generation:tab.generation, owner:tab.conversation, fileVersion:fileVersion(),
         postingId:tab.applying?.postingId || tab.job?.postingId || '', group:tab.group || '', reader:readerEpoch };
     },
   });
@@ -1692,8 +1694,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   const { category } = require('./review-fields.cjs');
   function fieldForReview(state, ref) {
     const field = state.fields.find(f => f.ref === ref || f.refs?.includes(ref));
-    if (reviewing()) return field;
-    return field && category(field) && category(field) !== 'local' ? field : null;
+    return field;
   }
   const reviewedPage = state => applicationForm(state) && applicationGuard?.enabled(getProfile(), state);
   async function checkForm(tab) {
@@ -1759,7 +1760,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       return applicationGuard.write(tab,ctx,edits,async start=>{
         if (!start) return run();
         const issue = action !== 'answers' && applicationGuard.deferred(start, input.ref);
-        if (issue) fail(409, issue.code);
+        if (issue) refuseAnswer(issue);
         await applicationGuard.live(tab,ctx,start);
         ctx.writing = start;
         try { return await run(); } finally { ctx.writing=false; }
@@ -3307,7 +3308,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const order = roots.map((root, frame) => ({ root, count: fields.filter(field => field.frame === frame).length }))
       .filter(item => item.count).sort((a, b) => b.count - a.count);
     let button = null;
-    const ticket = await checkForm(tab) && await applicationGuard.ready(tab, contextOf());
+    const ticket = reviewing() && await checkForm(tab) && await applicationGuard.ready(tab, contextOf());
     if (ticket?.deferred?.length) return { ...outcome, reviewIssues: ticket.issues, page: info(tab) };
     let destination;
     if (ticket) {
@@ -3825,7 +3826,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
       let ticket, choiceCheck;
-      if (applicationGuard?.available() && !context.writing) {
+      if (applicationGuard?.available() && !context.writing && (reviewing() || target.choice || CHOICE_ROLES.includes(target.role))) {
         const state = await page(tab, 'inventory');
         if (input.x != null && reviewedPage(state) && !ref) fail(409, 'REVIEW_SEPARATE');
         const operation = (reviewing() || reviewedPage(state)) && reviewAction(state, target);
@@ -3834,10 +3835,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           const edits = applicationGuard.mapEdits(data, [{ ref, checked: true }]);
           choiceCheck = await applicationGuard.begin(tab, context, edits, data);
           const issue = applicationGuard.deferred(choiceCheck, ref);
-          if (issue) fail(409, issue.code);
-        } else if (operation === 'send') {
+          if (issue) refuseAnswer(issue);
+        } else if (reviewing() && operation === 'send') {
           ticket = await applicationGuard.ready(tab, context);
-          if (!ticket.data.actions.some(button => button.ref === ref && button.label === target.name && !button.disabled))
+          if (ticket && !ticket.data.actions.some(button => button.ref === ref && button.label === target.name && !button.disabled))
             fail(409, 'FRAME_CHANGED');
         }
       }
@@ -4116,7 +4117,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         const entry = { ref };
         done.push(entry);
         const issue = context.writing && applicationGuard.deferred(context.writing, ref);
-        if (issue) { entry.error = issue.code; continue; }
+        if (issue) { entry.error = explanation(issue.code, issue); entry.code = issue.code; continue; }
         try {
           const kind = await page(tab, 'kind', { ref });
           if (kind.error) {
@@ -4471,10 +4472,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             const edits = applicationGuard.mapEdits(data, [{ ref: risk.ref, ...risk.choice }]);
             choice = await applicationGuard.begin(tab, context, edits, data);
             const issue = applicationGuard.deferred(choice, risk.ref);
-            if (issue) fail(409, issue.code);
-          } else if (risk.implicit || (button && reviewAction(state, target) === 'send')) {
+            if (issue) refuseAnswer(issue);
+          } else if (reviewing() && (risk.implicit || (button && reviewAction(state, target) === 'send'))) {
             ticket = await applicationGuard.ready(tab, context);
-            if (button && !ticket.data.actions.some(item => item.ref === target.ref && item.label === target.name && !item.disabled))
+            if (button && ticket && !ticket.data.actions.some(item => item.ref === target.ref && item.label === target.name && !item.disabled))
               fail(409, 'FRAME_CHANGED');
           }
         }
@@ -5432,6 +5433,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         }
       }
       return withoutGoogle(withoutLink(result));
+    } catch (error) {
+      if (/^(?:REVIEW_\w+|FACT_\w+|FRAME_CHANGED|PROFILE_STALE|ALREADY_SENT|SEND_UNKNOWN|FIELD_EDITED|ATTACHMENT_UNCONFIRMED|TARGET_UNKNOWN)$/.test(error.message)) {
+        error.code = error.message;
+        error.message = explanation(error.code, error.question);
+      }
+      throw error;
     } finally {
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.

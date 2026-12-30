@@ -3,7 +3,7 @@
 const block = code => {
   throw Object.assign(new Error(code), { status: 409, ends: 'needs-user', why: code });
 };
-const { category } = require('./review-fields.cjs');
+const { randomUUID } = require('node:crypto');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function applicationForm(page) {
@@ -36,7 +36,7 @@ function reviewAction(page, target) {
 
 function createGuard({ review, profile, current, inventory, confirm = () => false }) {
   const enabled = (p = profile(), page) => !!review && (p?.reviewMode === 'basic'
-    ? !!page?.fields.some(category) : p?.reviewEnabled === true);
+    ? !!page?.fields.length : p?.reviewEnabled === true);
   const available = () => !!review && (enabled() || profile()?.reviewMode === 'basic');
   function deferred(start, ref) {
     const field = start?.data.fields.find(f => f.ref === ref || f.refs?.includes(ref));
@@ -73,10 +73,23 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (data.incomplete) block('FRAME_CHANGED');
     return data;
   }
-  async function unchanged(tab, ctx, before) {
+  function forWrite(data, edits) {
+    const refs = new Set(edits.map(x => x.ref));
+    const fields = data.fields.filter(f => refs.has(f.ref));
+    if (fields.length !== refs.size) block('FRAME_CHANGED');
+    const { epoch, revision, task, tab, postingId, document, url, batch, scheduled } = data;
+    return { epoch, revision, task, tab, postingId, document, url, batch, scheduled, fields, localWrite: true };
+  }
+  async function reread(tab, ctx, before) {
     const now = await read(tab, ctx);
     if (!now) block('REVIEW_CANCELLED');
     if (now.epoch !== before.epoch || now.revision !== before.revision) block('PROFILE_STALE');
+    if (before.operation) now.operation = before.operation;
+    if (before.localWrite) return forWrite(now, before.fields);
+    return now;
+  }
+  async function unchanged(tab, ctx, before) {
+    const now = await reread(tab, ctx, before);
     if (!same(now, before)) block('FRAME_CHANGED');
     await ctx.current?.();
     active(tab, ctx);
@@ -89,20 +102,22 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       throw error;
     });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
-    await unchanged(tab, ctx, request.data);
-    if (!result?.receipt) block('REVIEW_UNAVAILABLE');
+    const snapshot = result?.local ? forWrite(request.data, request.edits || []) : request.data;
+    await unchanged(tab, ctx, snapshot);
+    if (!result?.local && !result?.receipt) block('REVIEW_UNAVAILABLE');
     return result;
   }
   async function begin(tab, ctx, edits, snapshot) {
-    const data = snapshot || (await read(tab, ctx));
-    if (!data) return;
+    const page = snapshot || (await read(tab, ctx));
+    if (!page) return;
+    const data = enabled() ? page : forWrite(page, edits);
     if (pending.has(tab)) block('REVIEW_PENDING');
     const handle = {};
     pending.set(tab, handle);
     saved.delete(tab);
     try {
       const before = await ask(tab, ctx, { op: 'before', data, edits });
-      return { data, before, edits };
+      return { data: before.local ? forWrite(data, edits) : data, before, edits };
     } finally {
       if (pending.get(tab) === handle) pending.delete(tab);
     }
@@ -111,26 +126,32 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (!start && !enabled()) return;
     active(tab, ctx);
     if (!start || start.data.revision !== profile()?.revision) block('PROFILE_STALE');
+    if (start.before.local) return;
     const valid = await review({ op: 'live', data: start.data, receipt: start.before.receipt }, ctx.signal);
     active(tab, ctx);
     if (!valid) block('FRAME_CHANGED');
   }
   async function finish(tab, ctx, start, selected = []) {
     if (!start && !enabled()) return;
-    const data = await read(tab, ctx);
-    const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, data, selected });
+    const data = await reread(tab, ctx, start.data);
+    const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, local: start.before.local,
+      edits: start.edits.filter(edit => !start.before.deferred?.includes(edit.ref)), data, selected });
     const result = { data, ...value };
-    saved.set(tab, result);
+    if (!value.local) saved.set(tab, result);
     return result;
   }
   async function ready(tab, ctx, op = 'send') {
+    if (!enabled()) return;
     const data = await read(tab, ctx);
     if (!data) return;
+    data.operation = op;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     let entry = saved.get(tab);
     if (!entry || entry.consumed || !same(data, entry.data) || Date.now() >= entry.until) {
       const start = await begin(tab, ctx, [], data);
+      if (start.before.local) return;
       entry = await finish(tab, ctx, start);
+      if (entry.local) return;
     }
     if (!entry.ready || data.validation) block('REVIEW_INCOMPLETE');
     return entry;
@@ -182,7 +203,10 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
     const result = await perform(start);
     const checked = await finish(tab, ctx, start);
-    if (checked.issues?.length && result && typeof result === 'object') result.reviewIssues = checked.issues;
+    if (result && typeof result === 'object') {
+      if (checked.issues?.length) result.reviewIssues = checked.issues;
+      if (checked.failure) result.reviewNote = checked.failure;
+    }
     return result;
   }
   return { enabled, available, deferred, begin, finish, live, ready, commit, read, unchanged, write, mapEdits, outcome };

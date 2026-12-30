@@ -8,6 +8,7 @@ import { readPolicy } from '../server/review/settings.mjs';
 import { reviewerModels } from '../server/review/provider.mjs';
 import { authBilling } from '../server/jobs/scoring/claude-cli.mjs';
 import fill from '../desktop/autofill.cjs';
+import { createGuard } from '../desktop/application-guard.cjs';
 
 test('upgrades preserve the independent payer, model and budgets, and corrupt settings cannot enable review', () => {
   for (const value of [undefined, false, {}, { review: false }, { mode: 'other' }, { review: 'yes' },
@@ -74,7 +75,7 @@ function setup(t, options = {}) {
   const write = async (data, value = 'Yes') => {
     const before = await service.review({ op: 'before', data, edits: [{ ref: 'a', value }] });
     const fields = data.fields.map(f => f.ref === 'a' && !before.deferred.includes(f.ref) ? { ...f, value } : f);
-    return service.review({ op: 'after', expected: before.receipt, data: { ...data, fields } });
+    return service.review({ op: 'after', expected: before.receipt, local: before.local, edits: [{ ref: 'a', value }], data: { ...data, fields } });
   };
   return { service, repo, calls, manage, permit, page, write, db };
 }
@@ -100,10 +101,12 @@ test('basic detects definite contradictions and changed readback, leaving unread
   await h.write(h.page());
   const data = h.page();
   const before = await h.service.review({ op: 'before', data, edits: [{ ref: 'a', value: 'Yes' }] });
-  await assert.rejects(h.service.review({ op: 'after', expected: before.receipt,
+  await assert.rejects(h.service.review({ op: 'after', edits: [{ ref: 'a', value: 'Yes' }],
     data: { ...data, fields: [{ ...field, value: 'No' }] } }), /REVIEW_NOT_KEPT/);
+  assert.ok(before.local && !before.receipt);
+  assert.equal(h.db.prepare('SELECT count(*) n FROM review_receipts').get().n, 0);
   const odd = h.page([{ ...field, label: 'Do you not require sponsorship?' }]);
-  assert.ok((await h.service.review({ op: 'before', data: odd })).receipt);
+  assert.ok((await h.service.review({ op: 'before', data: odd })).local);
   await assert.rejects(h.service.review({ op: 'before', data: { ...odd, batch: true } }), /FACT_MISSING/);
   await assert.rejects(h.write(h.page(), 'No'), /REVIEW_MISMATCH/);
   assert.equal(h.calls.length, 0);
@@ -147,8 +150,10 @@ for (const mode of ['smart', 'independent']) test(mode + ' falls back on timeout
     await h.manage('policy', { mode, service: mode === 'smart' ? 'openai-api' : 'claude-cli' });
     const data = h.page([field, { ref: 'extra', label: 'Desired salary', kind: 'text', required: true }]);
     const checked = await h.write(data);
-    assert.deepEqual(checked.deferred, ['extra']);
-    assert.ok(checked.issues.every(issue => /^REVIEW_/.test(issue.code)));
+    assert.deepEqual(checked.deferred, []);
+    assert.deepEqual(checked.issues, []);
+    assert.ok(checked.local && !checked.receipt);
+    assert.match(checked.failure, /^REVIEW_/);
     assert.deepEqual(seen, ['claude-cli']);
   }
 });
@@ -160,6 +165,55 @@ test('disagreement defers only its own question and never overrides a local cont
   await h.manage('policy', { mode: 'smart' });
   assert.deepEqual((await h.write(h.page())).deferred, ['a']);
   await assert.rejects(h.write(h.page(), 'No'), /REVIEW_MISMATCH/);
+});
+
+test('a failing smart reviewer and basic make identical write and send decisions', async t => {
+  const basic = setup(t);
+  let calls = 0;
+  const smart = setup(t, { reviewTransport: async () => {
+    calls++;
+    throw Object.assign(new Error('unavailable'), { status: 429 });
+  } });
+  await basic.permit();
+  await smart.permit();
+  await smart.manage('policy', { mode: 'smart', daily: 500 });
+  async function decisions(h, document, question, answer, kept, ctx) {
+    const tab = { id: 1 };
+    const page = { document, url: 'https://example.test/jobs/1', fields: [
+      { ...question, ref: 'a', value: '' }, { ...field, ref: 'other', value: 'No' },
+    ] };
+    const guard = createGuard({ profile: h.service.profile, review: h.service.review, current: () => true,
+      inventory: async () => structuredClone(page) });
+    let wrote = false;
+    const write = await guard.write(tab, ctx, [{ ref: 'a', value: answer }], async start => {
+      assert.ok(!guard.deferred(start, 'a'));
+      wrote = true;
+      page.fields[0].value = kept ? answer : '';
+      page.fields[1].value = 'Yes';
+      page.fields.push({ ref: 'new', kind: 'text', label: 'City' });
+      return {};
+    }).then(() => 'allowed', e => e.message);
+    const send = await guard.ready(tab, ctx).then(ticket => ticket ? 'guarded' : 'allowed', e => e.message);
+    return { write, wrote, send };
+  }
+  let document = 0;
+  for (const question of [field, { ...field, label: 'Do you not require sponsorship?' },
+    { kind: 'check', label: 'I consent to the privacy terms' }, { kind: 'text', label: 'Desired salary' },
+    { ...field, label: 'Have you previously worked here?' }]) {
+    for (const answer of question.kind === 'check' ? [true, false] : ['Yes', 'No']) {
+      for (const kept of [true, false]) for (const ctx of [{}, { takeover: true }]) {
+        const args = [++document, question, answer, kept, ctx];
+        const expected = await decisions(basic, ...args);
+        assert.equal(expected.send, 'allowed');
+        assert.equal(expected.wrote, question !== field || answer !== 'No');
+        assert.equal(expected.write, !expected.wrote ? 'REVIEW_MISMATCH' : kept ? 'allowed' : 'REVIEW_NOT_KEPT');
+        assert.deepEqual(await decisions(smart, ...args), expected);
+      }
+    }
+  }
+  assert.equal(calls, document);
+  for (const h of [basic, smart]) for (const table of ['review_receipts', 'submission_attempts'])
+    assert.equal(h.db.prepare('SELECT count(*) n FROM ' + table).get().n, 0);
 });
 
 test('smart always uses the current service and selected model, with no service fallback', async t => {

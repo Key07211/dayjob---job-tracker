@@ -65,10 +65,10 @@ test('a reviewed form is re-read after approval and never gets a second send or 
   field.value = 'Test';
   await guard.finish(tab, context, before);
   const approved = await guard.ready(tab, context);
-  assert.deepEqual(calls, ['before', 'after']);
+  assert.deepEqual(calls, ['before', 'after', 'before', 'after']);
   field.value = 'Changed';
   await assert.rejects(guard.commit(tab, context, approved, 'send'), /FRAME_CHANGED/);
-  assert.deepEqual(calls, ['before', 'after']);
+  assert.deepEqual(calls, ['before', 'after', 'before', 'after']);
   field.value = 'Test';
   const another = await guard.ready(tab, context);
   await guard.commit(tab, context, another, 'send');

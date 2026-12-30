@@ -31,12 +31,6 @@ const lifetime = 5 * 60_000;
 const scopeOf = p => digest(p.scopes ?? p.eligibility ?? null);
 function signature(data) {
   const { fields, validation, ...page } = data;
-  if (data.basic) {
-    // List widgets populate their options and add controls while filling.
-    // Bind the readback to the document and actor, and compare each edited
-    // field separately. The final send still binds the entire readback.
-    return digest([data.task, data.tab, data.document, data.url, data.revision, data.epoch, data.postingId, data.confirm]);
-  }
   return digest([page, fields.map(({ value, invalid, verified, planned, files, ...rest }) => rest)]);
 }
 
@@ -86,9 +80,9 @@ export function createReviewPolicy({
     refuse('REVIEW_MISMATCH');
   }
   async function run(request, signal) {
-    clean();
     const { op, data, edits = [], receipt, expected } = request;
     const p = current(data, signal);
+    if (!data.basic) clean();
     const scope = scopeOf(p);
     if (op === 'send' || op === 'advance') {
       const r = prior(receipt, 'after', data, scope);
@@ -109,11 +103,11 @@ export function createReviewPolicy({
     }
     if (!['before', 'after'].includes(op)) refuse('REVIEW_INVALID');
     const after = op === 'after';
-    const pre = after && prior(expected, 'before', data, scope);
+    const pre = after && !data.basic && !request.local && prior(expected, 'before', data, scope);
     // Consume before any asynchronous work. An uncertain readback must
     // start from a fresh check, even when two replies arrive together.
     if (after) active.delete(expected);
-    const targets = new Map((after ? pre.edits : edits).map(x => [x.ref, x.value]));
+    const targets = new Map((pre ? pre.edits : edits).map(x => [x.ref, x.value]));
     if ((!after && targets.size !== edits.length) || [...targets.keys()].some(ref => !data.fields.some(x => x.ref === ref)))
       refuse('FRAME_CHANGED');
     if (p.reviewMode) {
@@ -125,6 +119,10 @@ export function createReviewPolicy({
       }
       const checked = await checks.check({ data, profile: p, targets, after, pre, signal });
       if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
+      if (checked.local) {
+        onResult({ phase: op, code: checked.failure || 'PASS' });
+        return checked;
+      }
       return issue({ data, op, edits, scope, ...checked });
     }
     const { all: fields, facts } = questions(data, p);

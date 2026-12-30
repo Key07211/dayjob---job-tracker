@@ -1200,7 +1200,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
   const inventory=makeInventory({roots, controls, refFor, factOf, ownerOfField, name, role, shown, secret, editable, value, answerOf, disabled, around});
   function stillApproved(proof) {
     const live=inventory();
-    if (live.incomplete || live.alerts.length) return false;
+    if (live.incomplete) return false;
     const observed=live.fields.find(f=>f.ref===proof.ref);
     // CDP serializes object keys in a different order. Arrays, particularly
     // select options, must still be identical in their original order.

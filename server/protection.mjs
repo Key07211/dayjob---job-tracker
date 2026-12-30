@@ -143,7 +143,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   async function review(input, stop) {
     if (input.op === 'confirmed') return ledger.confirmed(input.intent);
     if (input.op === 'validation' || input.op === 'not-dispatched') return ledger.reconcile(input.intent, 'not-sent');
-    if (!reviewEnabled() && !input.data) return { disabled: true };
+    if (!reviewEnabled() && (!input.data || !['before', 'after'].includes(input.op))) return { disabled: true };
     if (input.op === 'live' && !input.data) {
       if (profile().revision !== input.revision || input.epoch !== epoch) fail('PROFILE_STALE');
       return true;
@@ -155,7 +155,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       // Manual tracker entries also start at "applied". Only an observed
       // submission or the ledger's atomic reservation establishes a send.
       const application = repo.applicationForPosting(posting.id);
-      if (application && !application.toCheckAt && application.events?.some(event =>
+      if (!data.basic && data.operation === 'send' && application && !application.toCheckAt && application.events?.some(event =>
         event.source === 'auto' && event.type === 'status' && event.toStatus === 'applied' && !event.fromStatus))
         fail('ALREADY_SENT');
       data.postingUrl = posting.jobUrl;
@@ -184,8 +184,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       return await policy.run(input, stop);
     } catch (error) {
       const code = /^([A-Z_]+)$/.test(error.message) ? error.message : 'REVIEW_UNAVAILABLE';
-      if (last?.code !== code) last = { code, phase: input.op };
-      fail(code);
+      last = { code, phase: input.op, label: error.extra?.label };
+      throw Object.assign(new HttpError(409, code), { code, question: error.extra });
     }
   }
   return {

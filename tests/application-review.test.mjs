@@ -353,7 +353,7 @@ test('upgrades keep the f8daefb applicant, memory, autofill and scheduled fact g
   const profile = service.profile();
   assert.equal(profile.blocked, false);
   const ctx = { run: { own: true }, batch: {} };
-  await guard.write(tab, ctx, [{ ref: 'e1', value: 'test' }], async start => assert.ok(!start));
+  await guard.write(tab, ctx, [{ ref: 'e1', value: '' }], async start => assert.ok(start.before.local && !start.before.receipt));
   assert.ok(!await guard.ready(tab, ctx));
   const fields = ['Will you need sponsorship in the future?', 'Are you authorized to work without visa sponsorship?']
     .map((label, index) => ({ label, index, frame: 0, kind: 'select', options: ['Yes', 'No'], required: true }));
