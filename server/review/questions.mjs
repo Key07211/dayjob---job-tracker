@@ -147,12 +147,13 @@ export function questions(data, profile) {
       if (!region) info.missingScope = true;
       const scope = scopes.find(x => x.country === region);
       if (scope && data.country && data.country !== scope.country) refuse('FACT_CONFLICT');
-      const answer = eligibility.resolve(subject, scope, region);
+      const answer = eligibility.resolve(subject, scope, region, profile.reviewMode);
       info.known = !!answer;
       info.meaning = subject.meaning;
       if (scope) {
         const keys = {
           without: ['authorized', 'now'],
+          withoutFuture: ['authorized', 'now', 'future'],
           either: ['now', 'future'],
           indefinite: ['authorized', 'indefinite', 'now', 'future'],
         }[subject.meaning] || [subject.meaning];

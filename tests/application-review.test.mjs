@@ -106,12 +106,15 @@ test('an automatically recorded receipt still protects an application sent befor
   await assert.rejects(guard.ready(tab, { run: { postingId: 'recorded' } }), /ALREADY_SENT/);
 });
 
-test('the same form allows a retry regardless of validation wording or unrelated alerts', () => {
+test('only validation or an invalid field on the returned form allows a retry', () => {
   const before = { fields: [{ label: 'City', kind: 'text', ref: 'e1' }] };
   const returned = { fields: [{ ...before.fields[0], ref: 'e9' }], validation: true, frames: [], alerts: [] };
   assert.equal(rejectedForm(before, returned), true);
-  for (const change of [{ validation: false }, { alerts: ['Timed out'] }])
-    assert.equal(rejectedForm(before, { ...returned, ...change }), true);
+  assert.equal(rejectedForm(before, { ...returned, alerts: ['Timed out'] }), true);
+  const unchanged = { ...returned, validation: false };
+  assert.equal(rejectedForm(before, unchanged), false);
+  assert.equal(rejectedForm(before, { ...unchanged, alerts: ['Timed out'] }), false);
+  assert.equal(rejectedForm(before, { ...unchanged, fields: [{ ...returned.fields[0], invalid: true }] }), true);
   for (const change of [{ received: true }, { password: true }, { frames: [{}] },
     { fields: [{ label: 'Password', kind: 'text' }] }, { incomplete: true }]) {
     assert.equal(rejectedForm(before, { ...returned, ...change }), false);

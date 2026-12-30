@@ -79,11 +79,15 @@ function makeInventory({
         if (!picker.disabled && !picker.closest('[inert]')) nodes.add(picker);
       for (const node of root.querySelectorAll('[role=alert],[aria-live=assertive],.field-error,.validation-error,.invalid-feedback,form .error')) {
         if (!shown(node)) continue;
-        // Chat and navigation announcements outside a form are not field errors.
-        if (!around(node, 'form,[role=form]') && !node.matches('.field-error,.validation-error,.invalid-feedback')) continue;
         const message = compact(node.innerText);
         if (!message) continue;
-        if (node.matches('.field-error,.validation-error,.invalid-feedback') ||
+        // An external validation summary can state a field constraint.
+        // Ignore generic chat and navigation prompts outside the form.
+        const inForm = around(node, 'form,[role=form]');
+        const error = node.matches('.field-error,.validation-error,.invalid-feedback');
+        const constraint = /\b(?:must|should) (?:have|contain|be)\b.{0,60}\b(?:digits?|characters?|letters?|numbers?)\b/i.test(message);
+        if (!inForm && !error && !(constraint && /\b(?:phone|mobile|postal|zip)\b/i.test(message))) continue;
+        if (error || constraint ||
             /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message))
           validation = true;
         else alerts.push(message.slice(0, 500));

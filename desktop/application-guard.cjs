@@ -5,23 +5,26 @@ const block = code => {
 };
 const { randomUUID } = require('node:crypto');
 const { explanation } = require('./review-errors.cjs');
+const { category } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function applicationForm(page) {
   return !page.password && !page.code && (page.fields.length > 0 || page.incomplete);
 }
 
-// A server validation response can replace every node. Match the returned
-// form by its questions, even if the site does not label its errors.
+// A validation response can replace every node. Match by question, but a
+// page that just kept the form after a fetch is still an unconfirmed send.
 function rejectedForm(before, now) {
   if (!now || now.received || now.incomplete || now.password || now.frames?.length || !now.fields.length) return false;
   const questions = fields => fields.map(f => [f.label, f.kind, f.options]);
   const original = questions(before.fields);
-  if (!before.actions?.[0]?.form) return same(original, questions(now.fields));
+  const rejected = fields => same(original, questions(fields)) &&
+    (now.validation === true || fields.some(field => field.invalid));
+  if (!before.actions?.[0]?.form) return rejected(now.fields);
   // A replaced form may have a new owner token. Compare one form at a
   // time so a separate search box or mailing list cannot mask a retry.
   return [...new Set(now.fields.map(f => f.owner))].some(owner =>
-    same(original, questions(now.fields.filter(f => f.owner === owner))));
+    rejected(now.fields.filter(f => f.owner === owner)));
 }
 
 function reviewAction(page, target) {
@@ -246,8 +249,11 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const snapshot = await read(tab, ctx);
     if (!snapshot) return perform();
     const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
-    const result = await perform(start);
-    const checked = await finish(tab, ctx, start, start.selected);
+    // A failed consultation leaves an ordinary batch write to the original
+    // browser action, including its own handling of append and Enter.
+    const localBatch = ctx.batch && start.before.local && !start.data.fields.some(field => category(field) === 'sponsorship');
+    const result = await perform(start, localBatch);
+    const checked = localBatch ? start.before : await finish(tab, ctx, start, start.selected);
     if (result && typeof result === 'object') {
       if (checked.issues?.length) result.reviewIssues = checked.issues;
       if (checked.failure) result.reviewNote = checked.failure;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fill from '../desktop/autofill.cjs';
+import eligibility from '../desktop/eligibility.cjs';
 
 const base = { country: 'US', authorized: 'yes', now: 'no', future: 'yes' };
 const plan = (label, scope = {}, options = ['No', 'Yes']) => {
@@ -27,6 +28,87 @@ test('current and future sponsorship stay independent, with three-valued OR', ()
     plan('Do you require sponsorship?', {}, ['I require sponsorship', "I don't require sponsorship"]),
     "I don't require sponsorship"
   );
+});
+
+const withoutFuture = [
+  'Are you able to work in the United States without visa sponsorship now or in the future?',
+  'Can you work in the US without sponsorship now or in the future?',
+  'Are you authorized to work in the US without sponsorship in the future?',
+];
+
+function checkAnswer(label, profile, expected) {
+  const options = ['No', 'Yes'];
+  const field = { label, required: true, kind: 'select', type: 'select', options, frame: 0, index: 0 };
+  const { fills } = fill.planFill([field], profile);
+  const index = expected === 'yes' ? 1 : expected === 'no' ? 0 : -1;
+  assert.equal(eligibility.answer(field, profile), expected);
+  assert.deepEqual(fills.map(f => f.option), index < 0 ? [] : [index]);
+  for (const [i, option] of options.entries()) {
+    const verdict = fill.factVerdict(field, option, profile);
+    assert.equal(verdict.key, 'authorizedWithoutSponsorship');
+    assert.equal(verdict.missing, index < 0);
+    assert.equal(verdict.ok, i === index);
+    assert.equal(verdict.expected, options[index]);
+  }
+}
+
+test('working without sponsorship through the future requires both periods to be clear', () => {
+  for (const label of withoutFuture) {
+    const q = eligibility.question(label);
+    assert.deepEqual(q, { key: 'authorizedWithoutSponsorship', meaning: 'withoutFuture', country: 'US' });
+    for (const authorized of ['yes', 'no']) for (const now of ['yes', 'no', '']) for (const future of ['yes', 'no', '']) {
+      const scope = { country: 'US', authorized, now, future };
+      const expected = authorized === 'no' || now === 'yes' || future === 'yes' ? 'no'
+        : now === 'no' && future === 'no' ? 'yes' : '';
+      assert.equal(eligibility.resolve(q, scope, 'US'), expected);
+      for (const reviewMode of ['smart', 'independent']) {
+        checkAnswer(label, { reviewMode, scopes: [scope], workAuthorized: 'yes', needsSponsorship: 'no' },
+          future ? expected : '');
+      }
+    }
+  }
+});
+
+test('basic and unreviewed autofill use the same flat facts for work without future sponsorship', () => {
+  for (const label of withoutFuture) for (const workAuthorized of ['yes', 'no', '']) {
+    for (const needsSponsorship of ['yes', 'no', '']) {
+      const flat = { reviewEnabled: false, workAuthorized, needsSponsorship };
+      const expected = workAuthorized === 'no' || needsSponsorship === 'yes' ? 'no'
+        : workAuthorized === 'yes' && needsSponsorship === 'no' ? 'yes' : '';
+      checkAnswer(label, { ...flat, reviewMode: 'basic', scopes: [] }, expected);
+      checkAnswer(label, flat, expected);
+    }
+  }
+});
+
+test('only explicit alternative periods or future sponsorship qualify for the combined rule', () => {
+  for (const time of ['now or in future', 'currently or in the future']) {
+    const label = 'Can you work in the US without employer sponsorship ' + time + '?';
+    assert.equal(eligibility.question(label).meaning, 'withoutFuture');
+    checkAnswer(label, { reviewEnabled: false, workAuthorized: 'yes', needsSponsorship: 'no' }, 'yes');
+  }
+  for (const label of [
+    'Can you work in the US without sponsorship now and in the future?',
+    'Can you work without sponsorship or will you need it in the future?',
+    'Can you work in the US without sponsorship now or in the future unless your visa changes?',
+    'Can you work in the US without sponsorship in the future until graduation?',
+    'Are you not authorized to work in the US without sponsorship in the future?',
+    'Are you unable to work in the US without sponsorship now or in the future?',
+    'Can you work in the US without sponsorship later?',
+  ]) {
+    assert.equal(eligibility.question(label).key, 'eligibilityReview');
+    assert.equal(plan(label), undefined);
+  }
+});
+
+test('scheduled review needs a matching scope and a confirmed future even when flat facts are present', () => {
+  for (const reviewMode of ['smart', 'independent']) {
+    const profile = { reviewMode, reviewEnabled: false, workAuthorized: 'yes', needsSponsorship: 'no' };
+    for (const scopes of [[], [{ ...base, country: 'CA' }], [{ ...base, now: 'yes', future: 'unknown' }]]) {
+      checkAnswer(withoutFuture[0], { ...profile, scopes }, '');
+    }
+    checkAnswer(withoutFuture[0], { ...profile, scopes: [base] }, 'no');
+  }
 });
 
 test('a condition, ambiguous polarity, unconfirmed scope or missing evidence never becomes a flat yes/no', () => {

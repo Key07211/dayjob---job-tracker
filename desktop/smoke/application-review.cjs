@@ -83,6 +83,12 @@ async function check({ browser, protection, mode, until }) {
     result.validation = received === 0 && !(await protection.manage({ type: 'view' })).issues.pending.length;
     await click('Correct');
     result.retry = await send() && (await run('read')).elements.some(item => item.name === 'Dry run complete');
+    // The dry run leaves the form visible without a receipt. Check the
+    // pending attempt before simulating the user's confirmation.
+    const pending = (await protection.manage({ type: 'view' })).issues.pending;
+    result.unconfirmed = pending.length === (mode === 'basic' ? 0 : 1);
+    if (mode !== 'basic' && result.unconfirmed)
+      await manage({ type: 'reconcile', intent: pending[0].id, decision: 'sent' });
     result.singleSend = (await protection.manage({ type: 'view' })).issues.pending.length === 0 && await run('read').then(view =>
       view.elements.filter(e => e.name === 'Dry run complete').length === 1);
     result.noSubmission = received === 0;

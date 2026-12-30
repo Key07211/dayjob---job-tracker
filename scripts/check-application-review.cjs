@@ -172,10 +172,17 @@ async function main() {
   browser.answer(cards[0].id, true);
   await attempt;
   assert.equal(sent, 1);
-  assert.equal((await protection.manage({ type: 'view' })).issues.pending.length, 0);
+  const outstandingSend = (await protection.manage({ type: 'view' })).issues.pending;
+  assert.equal(outstandingSend.length, 1);
   // An explicit success is final even if the site leaves its controls visible.
   await page.executeJavaScript("document.querySelector('form').onsubmit=e=>{e.preventDefault();document.body.append('Application received')};true");
-  await agent('click', { ref: button.ref }, { ...ctx, takeover: true });
+  const retry = agent('click', { ref: button.ref }, { ...ctx, takeover: true });
+  for (let i = 0; i < 80 && cards.length < 2; i++) await wait(50);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[1].retryId, outstandingSend[0].id.slice(0, 8));
+  browser.answer(cards[1].id, true);
+  await retry;
+  assert.equal((await protection.manage({ type: 'view' })).issues.pending.length, 0);
   await assert.rejects(agent('click', { ref: button.ref }, { ...ctx, takeover: true }), /ALREADY_SENT/);
   assert.equal(sent, 1);
   console.log('A confirmed send cannot cause a second POST');
@@ -254,7 +261,7 @@ async function main() {
   assert.equal(sent, 1);
   assert.equal(await inactive.executeJavaScript('document.querySelector("input").value'), '');
   assert.equal(await inactive.executeJavaScript('document.querySelector("select").value'), '');
-  assert.equal(cards.length, 1);
+  assert.equal(cards.length, 2);
   console.log('Takeover, batch, helper, MCP, pointer, keyboard and automatic submit stay closed during a reviewer outage');
   await availability(false);
   const edited = await visit(
