@@ -1,8 +1,10 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { readBridgeConfig } = require('./bridge-config.cjs');
 
-// Starts the bridge the way Claude would and calls dayjob_status through it.
+// Start the registered stdio bridge and call dayjob_status through it.
 async function probeDayjob({ command, args, env, timeoutMs = 12000, signal }) {
   const [{ Client }, { StdioClientTransport }] = await Promise.all([
     import('@modelcontextprotocol/sdk/client/index.js'),
@@ -104,24 +106,34 @@ function plainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * Registers the Dayjob stdio bridge with Claude Code and Claude Desktop.
- * check() never writes. ensure() adds a missing entry, or repoints an entry
- * that is recognizably an older Dayjob bridge; any other entry with the same
- * name is reported as a conflict and left untouched. Unrelated settings in
- * either configuration file are preserved.
- */
-function createClaudeConnection({ command, args = [], env = {}, serverName = 'dayjob', targets = () => claudeTargets(),
-  probe = probeDayjob, fsImpl = fs, timeoutMs = 12000, now = () => new Date() } = {}) {
+const agentNames = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini CLI']]);
+
+function agentTargets(agent, env = process.env, options = {}) {
+  if (agent === 'claude') return claudeTargets(env, options);
+  if (!agentNames.has(agent)) throw new Error('Unsupported agent.');
+  const home = env.USERPROFILE || env.HOME || options.homedir || os.homedir();
+  // GEMINI_CLI_HOME replaces the home directory. CODEX_HOME names the settings folder itself.
+  const directory = agent === 'codex' ? env.CODEX_HOME || path.join(home, '.codex')
+    : path.join(env.GEMINI_CLI_HOME || home, '.gemini');
+  return [{ id: agent, label: agentNames.get(agent), installed: isDirectory(options.fsImpl || fs, directory),
+    configPath: path.join(directory, agent === 'codex' ? 'config.toml' : 'settings.json') }];
+}
+
+// check() never writes. ensure() may only add a missing entry or repoint
+// a recognisable older bridge, leaving every other setting untouched.
+function createAgentConnection({ agent, command, args = [], env = {}, serverName = 'dayjob',
+  probe = probeDayjob, fsImpl = fs, timeoutMs = 12000, now = () => new Date(), processEnv = process.env,
+  targets = () => agentTargets(agent, processEnv, { fsImpl }) } = {}) {
+  const name = agentNames.get(agent);
+  if (!name) throw new Error('Unsupported agent.');
   if (!command || typeof command !== 'string' || !Array.isArray(args) || args.some(arg => typeof arg !== 'string')
       || !/^[a-zA-Z0-9_-]+$/.test(serverName) || !env || Object.values(env).some(value => typeof value !== 'string')) {
-    throw new Error('Invalid Dayjob Claude connection configuration.');
+    throw new Error(`Invalid Dayjob ${name} connection configuration.`);
   }
   const desired = { command, args: [...args], env: { ...env } };
   const serviceUrl = localOrigin(desired.env.DAYJOB_URL);
   let last = { state: 'missing', registered: false, toolCount: 0, serviceUrl, checkedAt: null, clients: [], message: 'Connection has not been checked.' };
   let flight = null;
-  let ensureRequested = false;
 
   const snapshot = () => ({ ...last, clients: last.clients.map(client => ({ ...client })) });
   function publish(state, clients, message, toolCount = 0) {
@@ -131,19 +143,22 @@ function createClaudeConnection({ command, args = [], env = {}, serverName = 'da
     return snapshot();
   }
 
+  function readText(file) {
+    // Retain the BOM and refuse to replace invalid bytes during decoding.
+    try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fsImpl.readFileSync(file)); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  }
+  function parse(text) {
+    return readBridgeConfig(text ?? '', serverName, agent === 'codex');
+  }
   function readConfig(target) {
-    let text = null;
-    try { text = fsImpl.readFileSync(target.configPath, 'utf8'); }
-    catch (error) { if (error.code !== 'ENOENT') return { failure: true }; }
-    if (text === null || !text.trim()) return { config: {}, text };
     try {
-      const config = JSON.parse(text.replace(/^﻿/, ''));
-      if (!plainObject(config) || (config.mcpServers !== undefined && !plainObject(config.mcpServers))) return { failure: true };
-      return { config, text };
+      const text = readText(target.configPath);
+      return { text, ...parse(text) };
     } catch { return { failure: true }; }
   }
   function matches(entry) {
-    return plainObject(entry) && (entry.type === undefined || entry.type === 'stdio')
+    return plainObject(entry) && (entry.type === undefined || (agent !== 'gemini' && entry.type === 'stdio'))
       && samePath(entry.command, desired.command) && Array.isArray(entry.args)
       && entry.args.length === desired.args.length && entry.args.every((arg, index) => samePath(arg, desired.args[index]))
       && Object.entries(desired.env).every(([key, value]) => entry.env?.[key] === value);
@@ -155,21 +170,21 @@ function createClaudeConnection({ command, args = [], env = {}, serverName = 'da
         || !/[\\/]integrations[\\/]mcp-server\.mjs$/i.test(entry.args[0]) || !plainObject(entry.env)) return false;
     try { return localOrigin(entry.env.DAYJOB_URL) === serviceUrl; } catch { return false; }
   }
-  function entryFor(target, previous) {
-    const merged = { ...(plainObject(previous?.env) ? previous.env : {}), ...desired.env };
-    return { ...(target.entryType ? { type: target.entryType } : {}), command: desired.command, args: [...desired.args], env: merged };
-  }
-  function write(target, original, config) {
+  function write(target, original, updated) {
     const directory = path.dirname(target.configPath);
-    const temporary = `${target.configPath}.${process.pid}.${Date.now()}.dayjob-tmp`;
+    const temporary = `${target.configPath}.${randomUUID()}.dayjob-tmp`;
     fsImpl.mkdirSync(directory, { recursive: true });
+    function unchanged() {
+      if (readText(target.configPath) !== original) throw new Error('Configuration changed while connecting.');
+    }
     try {
-      // Claude rewrites its own files; refuse to overwrite a concurrent change.
-      let current = null;
-      try { current = fsImpl.readFileSync(target.configPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (current !== original) throw new Error('Configuration changed while connecting.');
-      if (original) fsImpl.writeFileSync(`${target.configPath}.dayjob-backup`, original, { mode: 0o600 });
-      fsImpl.writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+      unchanged();
+      if (original !== null) {
+        fsImpl.writeFileSync(temporary, original, { flag: 'wx', mode: 0o600 });
+        fsImpl.renameSync(temporary, `${target.configPath}.dayjob-backup`);
+      }
+      fsImpl.writeFileSync(temporary, updated, { flag: 'wx', mode: 0o600 });
+      unchanged();
       fsImpl.renameSync(temporary, target.configPath);
     } finally { if (fsImpl.existsSync(temporary)) fsImpl.unlinkSync(temporary); }
   }
@@ -178,16 +193,21 @@ function createClaudeConnection({ command, args = [], env = {}, serverName = 'da
     if (!target.installed) return { ...client, state: 'unavailable' };
     const read = readConfig(target);
     if (read.failure) return { ...client, state: 'error', message: 'unreadable' };
-    const entry = read.config.mcpServers?.[serverName];
+    const { entry } = read;
     if (entry !== undefined && matches(entry)) return { ...client, state: 'configured', registered: true };
     if (entry !== undefined && !formerDayjob(entry)) return { ...client, state: 'conflict', registered: true };
     if (!ensure) return { ...client, state: entry === undefined ? 'missing' : 'conflict', registered: entry !== undefined };
-    const config = { ...read.config, mcpServers: { ...(read.config.mcpServers || {}), [serverName]: entryFor(target, entry) } };
-    try { write(target, read.text, config); }
+    let updated;
+    try {
+      const registration = target.entryType ? { type: target.entryType, ...desired } : desired;
+      updated = read.update(registration, { removeType: agent === 'gemini' });
+      if (!matches(parse(updated).entry)) throw new Error('Invalid bridge configuration.');
+    } catch { return { ...client, state: 'error', message: 'unreadable' }; }
+    try { write(target, read.text, updated); }
     catch { return { ...client, state: 'error', message: 'write-failed' }; }
     const verified = readConfig(target);
-    if (verified.failure || !matches(verified.config.mcpServers?.[serverName])) return { ...client, state: 'error', message: 'not-retained' };
-    return { ...client, state: 'configured', registered: true, changed: true };
+    if (verified.failure || !matches(verified.entry)) return { ...client, state: 'error', message: 'not-retained' };
+    return { ...client, state: 'configured', registered: true };
   }
   async function health() {
     const controller = new AbortController();
@@ -203,39 +223,58 @@ function createClaudeConnection({ command, args = [], env = {}, serverName = 'da
     finally { clearTimeout(timer); controller.abort(); }
   }
   async function run(ensure) {
-    let list;
-    try { list = targets(); } catch { list = []; }
-    const clients = list.map(target => inspect(target, ensure));
+    const clients = targets().map(target => inspect(target, ensure));
     if (!clients.some(client => client.state !== 'unavailable')) {
-      return publish('unavailable', clients, 'Neither Claude Code nor Claude Desktop was found.');
+      return publish('unavailable', clients, agent === 'claude' ? 'Neither Claude Code nor Claude Desktop was found.' : `${name} was not found.`);
     }
     const configured = clients.filter(client => client.state === 'configured');
     if (configured.length) {
       const toolCount = await health();
       if (!toolCount) {
         for (const client of configured) client.state = 'error';
-        return publish('error', clients, 'Registered in Claude, but the Dayjob MCP health check failed. Keep Dayjob running and retry.');
+        return publish('error', clients, `Registered in ${name}, but the Dayjob MCP health check failed. Keep Dayjob running and retry.`);
       }
       for (const client of configured) client.state = 'ready';
       return publish('ready', clients, undefined, toolCount);
     }
     if (clients.some(client => client.state === 'conflict')) {
-      return publish('conflict', clients, 'A different Dayjob connection already exists in Claude. It was not changed.');
+      return publish('conflict', clients, `A different Dayjob connection already exists in ${name}. It was not changed.`);
     }
     if (clients.some(client => client.state === 'error')) {
-      return publish('error', clients, 'Unable to update the Claude configuration. Existing settings were not changed.');
+      return publish('error', clients, `Unable to update the ${name} configuration. Existing settings were not changed.`);
     }
-    return publish('missing', clients, 'Dayjob has not been registered in Claude.');
+    return publish('missing', clients, `Dayjob has not been registered in ${name}.`);
   }
   function start(ensure) {
-    if (ensure) ensureRequested = true;
-    if (flight) return flight.then(result => ensure && result.state === 'missing' ? start(true) : result);
-    flight = Promise.resolve().then(() => run(ensureRequested))
-      .catch(() => publish('error', [], 'Unable to check the Claude connection.'))
-      .finally(() => { flight = null; ensureRequested = false; });
-    return flight;
+    // A connect arriving during a read-only check must still get a chance
+    // to repoint an old bridge, even when that check reports a conflict.
+    if (flight) return ensure && !flight.ensure ? flight.promise.then(() => start(true)) : flight.promise;
+    const promise = Promise.resolve().then(() => run(ensure))
+      .catch(() => publish('error', [], `Unable to check the ${name} connection.`))
+      .finally(() => { flight = null; });
+    flight = { promise, ensure };
+    return promise;
   }
   return { check: () => start(false), ensure: () => start(true), getStatus: snapshot };
 }
 
-module.exports = { createClaudeConnection, claudeTargets, probeDayjob };
+function registerAgentIpc({ ipcMain, verifiedSender, portableMessage, processEnv = process.env, ...options }) {
+  const connections = new Map();
+  for (const agent of agentNames.keys()) connections.set(agent, createAgentConnection({ ...options, agent, processEnv }));
+  function handle(channel, method) {
+    ipcMain.handle(channel, (event, agent) => {
+      verifiedSender(event);
+      const connection = connections.get(agent);
+      if (!connection) throw new Error('Unsupported agent.');
+      if (method === 'ensure' && processEnv.PORTABLE_EXECUTABLE_DIR) throw new Error(portableMessage(agentNames.get(agent)));
+      return connection[method]();
+    });
+  }
+  handle('dayjob:agent-status', 'getStatus');
+  handle('dayjob:check-agent', 'check');
+  handle('dayjob:connect-agent', 'ensure');
+  return () => connections.get('claude').check();
+}
+
+const createClaudeConnection = options => createAgentConnection({ ...options, agent: 'claude' });
+module.exports = { createAgentConnection, registerAgentIpc, agentTargets, createClaudeConnection, claudeTargets, probeDayjob };

@@ -4,7 +4,7 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { createClaudeConnection } = require('./claude-connection.cjs');
+const { registerAgentIpc } = require('./claude-connection.cjs');
 const { createBrowser, letterPdf } = require('./browser.cjs');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { createGoogleMail } = require('./google-mail.cjs');
@@ -82,7 +82,6 @@ let roomScreen = null;
 const assistantRoom = createAssistantRoom({ win: () => window, areaOf: bounds => roomScreen || screen.getDisplayMatching(bounds).workArea, tint: color => tintWindow(color), moved: phase => browser?.windowMoved(phase) });
 let tray;
 let origin;
-let claude;
 let browser;
 let vault;
 // The password file last imported, kept here (never in the interface) so that it can be moved to the Recycle Bin.
@@ -192,13 +191,6 @@ function setupIpc() {
     if (!folder) throw new Error('No pages are kept for this application.');
     const error = await shell.openPath(folder);
     if (error) throw new Error(error);
-  });
-  ipcMain.handle('dayjob:claude-status', event => { verifiedSender(event); return claude.getStatus(); });
-  ipcMain.handle('dayjob:check-claude', event => { verifiedSender(event); return claude.check(); });
-  ipcMain.handle('dayjob:connect-claude', event => {
-    verifiedSender(event);
-    if (process.env.PORTABLE_EXECUTABLE_DIR) throw new Error(text().portable);
-    return claude.ensure();
   });
   const handle = (channel, work) => ipcMain.handle(channel, (event, ...args) => { verifiedSender(event); return work(...args); });
   handle('dayjob:mailbox', input => mailbox.control(input));
@@ -7034,7 +7026,10 @@ async function boot() {
   smokeLanguage = language || systemLanguage();
   origin = backend.origin;
   const bridge = path.join(app.getAppPath(), 'integrations', 'mcp-server.mjs');
-  claude = createClaudeConnection({ command: process.execPath, args: [bridge], env: { ELECTRON_RUN_AS_NODE: '1', DAYJOB_URL: origin } });
+  const checkClaudeAtStartup = registerAgentIpc({
+    ipcMain, verifiedSender, portableMessage: name => text().portable.replace('Claude', name),
+    command: process.execPath, args: [bridge], env: { ELECTRON_RUN_AS_NODE: '1', DAYJOB_URL: origin },
+  });
   // Everything is refused, except that while "follow music" is on (Settings, off by default) Dayjob's own page may
   // hear the system sound, for the listening wave; it is analysed in the page and never recorded or sent anywhere.
   const capture = (contents, permission, url, mediaTypes) => nowPlaying.soundPermission(permission, mediaTypes) && Boolean(music?.following) && Boolean(window)
@@ -7076,7 +7071,7 @@ async function boot() {
   await createWindow();
   if (smoke) await runSmoke();
   else {
-    void claude.check();
+    void checkClaudeAtStartup();
     updates.start();
   }
 }
