@@ -197,8 +197,8 @@ function staged(id, { servers = [GMAIL, ...OTHERS] } = {}) {
     status: async () => ({ available: true, detail: 'test' }),
     live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
     async servers() { engine.probes += 1; if (engine.list instanceof Error) throw engine.list; return engine.list; },
-    async send({ id: conversation, text, callTool, onStep = () => {}, onText, onRound, onOutside = () => {}, open, signal }) {
-      seen.push({ conversation, text, open });
+    async send({ id: conversation, text, tools, callTool, onStep = () => {}, onText, onRound, onOutside = () => {}, open, signal }) {
+      seen.push({ conversation, text, open, offered: tools?.map(tool => tool.name) });
       onRound();
       for (const act of engine.plan()) {
         if (signal?.aborted) throw signal.reason || new Error('Stopped.');
@@ -229,14 +229,14 @@ function fakeBrowser() {
     },
     endRun(key, options = {}) { ended.push({ key, ...options }); } };
 }
-async function start({ browser = fakeBrowser(), servers, now, checkTimes, holdMs } = {}) {
+async function start({ browser = fakeBrowser(), servers, now, checkTimes, holdMs, mailbox = null, agent } = {}) {
   const engine = staged('claude-cli', servers === undefined ? {} : { servers });
   const api = staged('anthropic-api');
   const notes = [];
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: item => notes.push(item), log: () => {}, ...(now ? { now } : {}),
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
-    assistantEngines: { 'claude-cli': engine, 'anthropic-api': api }, ...(browser ? { browser } : {}), ...(holdMs ? { statusCheckHoldMs: holdMs } : {}) });
+    mailbox, assistantEngines: { 'claude-cli': engine, 'anthropic-api': api, ...(agent ? { [agent.id]: agent } : {}) }, ...(browser ? { browser } : {}), ...(holdMs ? { statusCheckHoldMs: holdMs } : {}) });
   const url = await app.listen(0);
   // The app starts this watch itself when it starts its daily search; here only the watch is wanted.
   // Since 0.64.0 the check runs from its schedule on the 定时 page (jobs/schedules.mjs).
@@ -506,4 +506,229 @@ test('starting with the computer is a setting of the desktop app', async t => {
   assert.equal(boot.settings.desktop.openAtLogin, false);
   assert.equal((await call('/api/settings', { method: 'PATCH', body: { desktop: { openAtLogin: 'yes' } } })).status, 400);
   assert.deepEqual((await call('/api/settings', { method: 'PATCH', body: { desktop: { openAtLogin: true } } })).body.desktop, { closeToTray: true, openAtLogin: true });
+});
+
+for (const id of ['codex-cli', 'gemini-cli', 'openai-api', 'gemini-api', 'compatible-api', 'anthropic-api']) {
+  test(id + ' checks only locally matched application news, without raw mail, sends, or a Claude probe', async t => {
+    const agent = staged(id);
+    const requests = [];
+    const mailbox = async input => {
+      requests.push(input);
+      return {
+        source: 'gmail',
+        status: 'read',
+        events: [{ id: item.id, status: 'interview', date: '2026-12-30', body: 'secret-mail-body' }],
+        subject: 'not for models',
+        token: 'private-key',
+      };
+    };
+    const { app, call, apply, over, view, engine } = await start({
+      agent,
+      mailbox,
+      browser: null,
+      now: () => new Date('2026-12-30T10:00:00Z'),
+    });
+    t.after(() => app.close());
+    const item = apply('Example', 'Operations Manager', 'https://jobs.example.com/job/42');
+    const unrelated = apply('Other', 'Engineer', 'https://boards.example.org/application');
+    await call('/api/assistant/settings', { method: 'PATCH', body: { engine: id } });
+    agent.plan = () => [
+      { call: ['update_application', { id: item.id, status: 'offer', note: 'unsupported' }] },
+      { call: ['update_application', { id: unrelated.id, status: 'interview', note: 'wrong role' }] },
+      { call: ['update_application', { id: item.id, status: 'interview', statusAt: '2026-12-30', note: 'Invitation' }] },
+      { call: ['mark_applied', { id: 'xx' }] },
+      { say: 'Done.' },
+    ];
+    await call('/api/assistant/check/run', { method: 'POST' });
+    await over();
+    assert.equal(engine.probes, 0);
+    assert.equal(engine.seen.length, 0);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].type, 'updates');
+    assert.equal(agent.seen.length, 1);
+    assert.equal(agent.seen[0].open, null);
+    assert.deepEqual(agent.seen[0].offered.slice().sort(), CHECK_TOOLS.slice().sort());
+    assert.match(agent.seen[0].text, /interview/);
+    assert.doesNotMatch(JSON.stringify(agent.seen), /secret-mail-body|not for models|private-key|search_threads/);
+    assert.deepEqual(
+      agent.results.map(r => r.ok),
+      [false, false, true, false]
+    );
+    const last = (await view()).last;
+    assert.equal(last.mail, 'read');
+    assert.equal(last.changes.length, 1);
+    assert.equal(last.changes[0].applicationId, item.id);
+  });
+}
+test('turning off mail skips all mail clients and checks pages with the selected assistant', async t => {
+  const agent = staged('codex-cli');
+  let reads = 0;
+  const { app, call, apply, over, view, engine } = await start({
+    agent,
+    mailbox: async () => {
+      reads++;
+    },
+  });
+  t.after(() => app.close());
+  apply('Example', 'Analyst', 'https://jobs.example.com/job/14');
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'codex-cli' } });
+  await call('/api/assistant/check', { method: 'PATCH', body: { mail: false, pages: true } });
+  await call('/api/assistant/check/run', { method: 'POST' });
+  await over();
+  assert.equal(agent.seen.length, 1);
+  assert.equal((await view()).last.mail, 'off');
+  assert.equal(engine.probes + engine.seen.length + reads, 0);
+});
+test('a failed direct mail check exposes no provider secrets and never silently uses Claude', async t => {
+  const agent = staged('codex-cli');
+  const { app, call, apply, over, view, engine } = await start({
+    agent,
+    browser: null,
+    mailbox: async () => {
+      throw Error('mail-private-key');
+    },
+  });
+  t.after(() => app.close());
+  apply('Example', 'Analyst', 'https://jobs.example.com/job/14');
+  await call('/api/assistant/check/run', { method: 'POST' });
+  await over();
+  assert.equal(engine.probes + engine.seen.length + agent.seen.length, 0);
+  const last = (await view()).last;
+  assert.equal(last.state, 'failed');
+  assert.doesNotMatch(JSON.stringify(last), /mail-private-key|Claude/);
+});
+
+test('a candidate page is not evidence, and a later read proves only the matching job and outcome', async t => {
+  const agent = staged('gemini-cli');
+  const url = 'https://jobs.example.com/post/1';
+  const browser = {
+    ...fakeBrowser(),
+    async run(action, input) {
+      return {
+        page: {
+          id: 'tab1',
+          url: action === 'open' ? input.url : 'https://jobs.example.com/portal',
+          title: 'Candidate area',
+        },
+        ...(action === 'read' ? { text: 'Operations Manager • Interview scheduled', elements: [] } : {}),
+      };
+    },
+  };
+  const { app, call, apply, over, view } = await start({
+    agent,
+    browser,
+    mailbox: async () => ({ source: 'outlook', status: 'read', events: [] }),
+  });
+  t.after(() => app.close());
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: agent.id } });
+  const first = apply('Example', 'Operations Manager', url);
+  const other = apply('Example', 'Developer', url + '2');
+  const update = (id, status) => ({ call: ['update_application', { id, status, note: 'Portal update' }] });
+  agent.plan = () => [
+    update(first.id, 'offer'),
+    { call: ['browser_open', { url }] },
+    update(first.id, 'offer'),
+    { call: ['browser_read', {}] },
+    update(other.id, 'interview'),
+    update(first.id, 'offer'),
+    update(first.id, 'interview'),
+    { say: 'Done.' },
+  ];
+  await call('/api/assistant/check/run', { method: 'POST' });
+  await over();
+  assert.deepEqual(
+    agent.results.map(v => v.ok),
+    [false, true, false, true, false, false, true]
+  );
+  assert.equal((await view()).last.changes.length, 1);
+});
+
+test('a completed local search with no matches and no pages spends no model tokens', async t => {
+  const agent = staged('openai-api');
+  const { app, call, apply, over, view, engine } = await start({
+    agent,
+    browser: null,
+    mailbox: async () => ({ source: 'gmail', status: 'read', events: [] }),
+  });
+  t.after(() => app.close());
+  apply('Example', 'Ops Analyst', 'https://jobs.example.com/post/5');
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: agent.id } });
+  await call('/api/assistant/check/run', { method: 'POST' });
+  await over();
+  const { last } = await view();
+  assert.equal(agent.seen.length + engine.seen.length + engine.probes, 0);
+  assert.deepEqual([last.state, last.mail, last.tokens, last.cost, last.changes.length], ['done', 'read', 0, 0, 0]);
+  assert.equal(app.assistant.conversations.size, 0);
+});
+
+test('an incomplete direct mail search does not advance the search cursor or claim nothing happened', async t => {
+  const agent = staged('codex-cli');
+  const { app, call, apply, over, view } = await start({
+    agent,
+    browser: null,
+    mailbox: async () => ({ source: 'outlook', status: 'read', events: [], partial: true }),
+  });
+  t.after(() => app.close());
+  apply('Example', 'Tester', 'https://jobs.example.com/post/4');
+  const before = app.assistant.checks.mailAt();
+  await call('/api/assistant/check/run', { method: 'POST' });
+  await over();
+  assert.equal((await view()).last.mail, 'partial');
+  assert.equal(app.assistant.checks.mailAt(), before);
+  assert.equal(agent.seen.length, 0);
+});
+
+test('a direct status check cannot duplicate a timeline item or overwrite a change made after it started', async t => {
+  const agent = staged('codex-cli');
+  const mailbox = async () => ({
+    source: 'gmail',
+    status: 'read',
+    events: [first, second].map(job => ({ id: job.id, date: '2026-12-30', status: 'interview' })),
+  });
+  const { app, call, apply, over, until } = await start({
+    agent,
+    mailbox,
+    browser: null,
+    now: () => new Date('2026-12-30T12:00:00Z'),
+  });
+  t.after(() => app.close());
+  const first = apply('Example', 'First', 'https://jobs.example.com/1');
+  const second = apply('Example', 'Other', 'https://jobs.example.com/2');
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: agent.id } });
+  const news = job => ({
+    call: ['update_application', { id: job.id, status: 'interview', statusAt: '2026-12-30', note: 'invited' }],
+  });
+  agent.plan = () => [news(first), news(first), { wait: 'edit' }, news(second), { say: 'Done.' }];
+  await call('/api/assistant/check/run', { method: 'POST' });
+  await until(() => agent.waiting('edit'));
+  app.repo.updateApplication(second.id, { status: 'offer' });
+  agent.open('edit');
+  await over();
+  assert.deepEqual(
+    agent.results.map(x => x.ok),
+    [true, false, false]
+  );
+  assert.equal(app.repo.getApplication(second.id).status, 'offer');
+  assert.equal(app.repo.getApplication(first.id).events.filter(row => row.note === 'invited').length, 1);
+});
+
+test('turning off status mail during a lookup cancels the read before any model receives it', async t => {
+  const waiting = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const mailbox = async (_, { signal }) => {
+    waiting.resolve(signal);
+    await finish.promise;
+    return { source: 'outlook', status: 'read', events: [] };
+  };
+  const { app, call, apply, over, view, engine } = await start({ mailbox });
+  t.after(() => app.close());
+  apply('Demo', 'Analyst', 'https://careers.example.com/job/21');
+  await call('/api/assistant/check/run', { method: 'POST' });
+  const active = await waiting.promise;
+  await call('/api/assistant/check', { method: 'PATCH', body: { mail: false } });
+  finish.resolve();
+  await over();
+  assert.equal(active.aborted, true);
+  assert.equal((await view()).last.state, 'stopped');
+  assert.equal(engine.seen.length, 0);
 });

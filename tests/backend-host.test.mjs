@@ -22,6 +22,7 @@ async function launch(t, overrides = {}) {
   };
   const desktop = {
     onSettings() {},
+    mailbox: overrides.mailbox,
     keepAwake: () => () => release.push(1),
     browser: { space: () => ({ free: 10 }), view: () => ({ width: 800 }),
       runAddress: () => 'https://example.invalid/job?session=test#secret',
@@ -93,4 +94,25 @@ test('a user message during approval revokes it before the page can send', async
   await remote.call('wrote', 'k');
   gate.resolve(true);
   await assert.rejects(work, /changed/);
+});
+
+test('the backend may request a constrained read and cancel it, but not manage a mailbox or export credentials', async t => {
+  const received = Promise.withResolvers(),
+    cancelled = Promise.withResolvers();
+  const { remote, client } = await launch(t, {
+    mailbox(input, { signal }) {
+      assert.equal(input.type, 'code');
+      received.resolve();
+      signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+      return cancelled.promise;
+    },
+  });
+  assert.equal(client.mailbox, undefined);
+  await assert.rejects(remote.call('mailbox', { type: 'connect', source: 'gmail' }), /Invalid mailbox request/);
+  const stop = new AbortController();
+  const result = remote.call('mailbox', { type: 'code', site: 'jobs.example.com' }, { signal: stop.signal });
+  await received.promise;
+  stop.abort();
+  await assert.rejects(result);
+  await cancelled.promise;
 });

@@ -165,12 +165,12 @@ function ConfirmCard({ approval, run, onShow = null }) {
         : approval.action === 'account'
         ? t(`在 ${site} 用 ${approval.name} 注册一个新账户。密码由 Dayjob 在这台电脑上生成、填进网页并存进密码保管，助手看不到它。`,
           `Create a new account on ${site} for ${approval.name}. Dayjob makes the password up on this computer, puts it into the page and keeps it in the vault; the assistant never sees it.`)
-        : reset ? t(`${site} 拒绝了保存的登录，而账号是存在的。Dayjob 在“忘记密码”里填上账号，用 Claude Code 里的 Gmail 连接器读重置邮件、自己打开里面的链接，再生成一个新密码填进网页并存进密码保管。助手看不到邮件、链接和密码。`,
-          `${site} refused the saved sign-in of an account that is there. Dayjob fills the account into the “Forgot password” form, reads the reset mail through the Gmail connector in Claude Code, opens its link itself, then makes a new password up, types it into the page and keeps it in the vault. The assistant sees neither the mail, the link nor the password.`)
-        : mailLink ? t(`${site} 发了一封带链接的邮件，要你确认邮箱或激活账户。Dayjob 用 Claude Code 里的 Gmail 连接器读最近的那封邮件，只在链接通向 ${site} 时在新标签页打开它（跳转链接先只解析地址、不打开）；你现在的标签页保持不动。助手看不到邮件和链接。`,
-          `${site} mailed you a link to confirm your email or activate the account. Dayjob reads that recent mail through the Gmail connector in Claude Code and opens the link in a new tab only when it leads to ${site} (a tracking link is only resolved first, never opened); the tab you are on stays as it is. The assistant sees neither the mail nor the link.`)
-        : mail ? t(`${site} 把验证码发到了你的邮箱。Dayjob 用 Claude Code 里的 Gmail 连接器读最近 15 分钟内的那封邮件，把验证码填进网页；只读，助手看不到验证码。`,
-          `${site} sent a verification code to your email. Dayjob reads that mail among the last 15 minutes through the Gmail connector in Claude Code and types the code into the page. It only reads, and the assistant never sees the code.`)
+        : reset ? t(`${site} 拒绝了保存的登录，而账号是存在的。Dayjob 在“忘记密码”里填上账号，从已连接的邮箱读重置邮件、自己打开里面的链接，再生成一个新密码填进网页并存进密码保管。助手看不到邮件、链接和密码。`,
+          `${site} refused the saved sign-in of an account that is there. Dayjob fills the account into the “Forgot password” form, reads the reset mail from the connected mailbox, opens its link itself, then makes a new password up, types it into the page and keeps it in the vault. The assistant sees neither the mail, the link nor the password.`)
+        : mailLink ? t(`${site} 发了一封带链接的邮件，要你确认邮箱或激活账户。Dayjob 从已连接的邮箱读最近的那封邮件，只在链接通向 ${site} 时在新标签页打开它（跳转链接先只解析地址、不打开）；你现在的标签页保持不动。助手看不到邮件和链接。`,
+          `${site} mailed you a link to confirm your email or activate the account. Dayjob reads that recent mail from the connected mailbox and opens the link in a new tab only when it leads to ${site} (a tracking link is only resolved first, never opened); the tab you are on stays as it is. The assistant sees neither the mail nor the link.`)
+        : mail ? t(`${site} 把验证码发到了你的邮箱。Dayjob 从已连接的邮箱读最近 15 分钟内的那封邮件，把验证码填进网页；只读，助手看不到验证码。`,
+          `${site} sent a verification code to your email. Dayjob reads that mail among the last 15 minutes from the connected mailbox and types the code into the page. It only reads, and the assistant never sees the code.`)
         : approval.action === 'enter' ? t(`在 ${site} 的“${approval.name}”里按回车。`, `Press Enter in “${approval.name}” on ${site}.`) : t(`在 ${site} 上点击“${approval.name}”。`, `Click “${approval.name}” on ${site}.`)}</p>
       {approval.warnings?.length ? <p className="asst-confirm-facts"><strong>{t('以下问题没有已确认的资料，请在发送前核对。', 'Check these answers before sending. Your profile has no confirmed answers for them.')} {approval.warnings.join(' · ')}</strong></p> : null}
       {facts.length ? <p className="asst-confirm-facts">{facts.join(' · ')}</p> : null}
@@ -507,10 +507,10 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
         </div>
         {failure ? <p className="notice error asst-failure" role="alert">{failureText}<button type="button" className="icon-button" aria-label={t('关闭', 'Dismiss')} onClick={() => assistant.clearFailure()}><X size={14} /></button></p> : null}
         {failure?.code === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
-        {engineState && !engineState.available ? (
+        {engineState && !engineState.available && !engineState.unchecked ? (
           <p className="asst-engine-off"><TriangleAlert size={14} />
             {engine === 'claude-cli' ? t('没有找到 Claude Code。', 'Claude Code was not found.') : serverText(engineState.detail)}
-            <button type="button" className="asst-link" onClick={() => openItem('settings', engine === 'claude-cli' ? 'ai-status' : 'api-keys')}>{t('去设置', 'Open Settings')}</button>
+            <button type="button" className="asst-link" onClick={() => openItem('settings', engine?.endsWith('-cli') ? 'ai-status' : 'api-keys')}>{t('去设置', 'Open Settings')}</button>
           </p>
         ) : null}
         {share >= METER_FROM && !busy ? (

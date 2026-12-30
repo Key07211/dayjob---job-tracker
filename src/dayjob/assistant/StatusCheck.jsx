@@ -12,6 +12,8 @@ const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : null;
 
 // How the last check stood with the mail, in a few words.
 const MAIL = {
+  partial: ['只检查了部分邮件', 'some messages checked'],
+  unavailable: ['只读邮箱不可用', 'read-only mailbox unavailable'],
   read: ['读了邮件', 'mail read'],
   unread: ['没有去读邮件', 'mail not read'],
   refused: ['邮件没读到', 'mail could not be read'],
@@ -22,6 +24,8 @@ const MAIL = {
 };
 // What to do about a mail connector that is not there, shown under a check that could not read mail.
 const MAIL_HELP = {
+  partial: ['候选邮件超过单次范围，或发信来源无法验证。请手动核对其余邮件。', 'Some messages exceeded the search limit or could not be verified. Check the rest manually.'],
+  unavailable: ['请在助手设置中重新连接只读邮箱。', 'Reconnect your read-only mailbox in Assistant settings.'],
   missing: ['在 claude.ai 的“连接器”里连接 Gmail（claude.ai/customize/connectors），再在这台电脑的 Claude Code 里输入 /mcp，看到“claude.ai Gmail”就可以了。Claude Code 要用 claude.ai 账号登录。',
     'Connect Gmail under Connectors on claude.ai (claude.ai/customize/connectors), then type /mcp in Claude Code on this computer: “claude.ai Gmail” should be listed. Claude Code has to be signed in with your claude.ai account.'],
   'needs-auth': ['在这台电脑的 Claude Code 里输入 /mcp，选“claude.ai Gmail”重新连接；或者到 claude.ai 的“连接器”里重新登录 Gmail。',
@@ -37,8 +41,8 @@ function CheckOptions({ check, toggle, login }) {
   const { settings } = check;
   return (
     <>
-      <Tip>{t('助手用这台电脑上的 Claude Code 去查：通过你在 claude.ai 连好的 Gmail 连接器搜索并读和申请有关的邮件（只能搜索和读，不能发、删或改），再到投递用的网站上看申请状态（只看，不提交任何东西）。查到的进展记到对应申请的时间线上。每次都会用 Claude Code 的额度；读到的邮件内容会交给 Claude。',
-        'The assistant checks with the Claude Code on this computer: through the Gmail connector you set up on claude.ai it searches and reads mail about your applications (it can only search and read, never send, delete or change), then looks at the sites you applied through (it only looks and submits nothing). What it finds goes on the application\'s timeline. Each check draws on your Claude Code allowance, and the mail it reads is given to Claude.')}</Tip>
+      <Tip>{t('直连 Gmail 或 Outlook 时，Dayjob 在本机匹配邮件，只把申请编号、进展和日期交给当前助手。仅查网页也使用当前助手。使用 Claude Code 的 Gmail 连接器时由 Claude 读信。查询可能消耗额度或 API 费用。查到的变化可撤销。',
+        'For direct Gmail or Outlook connections, Dayjob matches messages locally and sends only matching application IDs, events and dates to your assistant. Page-only checks also use that assistant. The Claude Code connector lets Claude read Gmail. Checks may use your plan or API credits. You can undo changes.')}</Tip>
       <div className="status-check-options">
         <label className="check-line"><input type="checkbox" checked={settings.enabled} onChange={toggle('enabled')} />{t('每天第一次打开 Dayjob 时自动查一次', 'Check by itself the first time Dayjob starts each day')}</label>
         {login}
@@ -92,7 +96,7 @@ export function StatusCheck({ boot, reload }) {
   const when = last ? recentTime(last.at) : '';
   const line = running ? t('正在查邮件和申请页面…', 'Checking mail and application pages…')
     : !last ? t('还没有查过。', 'Not run yet.')
-      : last.state === 'done' ? `${t('上次', 'Last')} ${when} · ${last.mail && MAIL[last.mail] ? `${t(...MAIL[last.mail])} · ` : ''}${moved.length ? t(`${moved.length} 处变化`, `${moved.length} ${moved.length === 1 ? 'change' : 'changes'}`) : t('没有新进展', 'no news')}`
+      : last.state === 'done' ? `${t('上次', 'Last')} ${when} · ${last.mail && MAIL[last.mail] ? `${t(...MAIL[last.mail])} · ` : ''}${moved.length ? t(`${moved.length} 处变化`, `${moved.length} ${moved.length === 1 ? 'change' : 'changes'}`) : ['partial','unavailable'].includes(last.mail) ? t('请手动核对', 'check manually') : t('没有新进展', 'no news')}`
         : `${t('上次', 'Last')} ${when} · ${t(...(STATE[last.state] || STATE.failed))}`;
   return (
     <section className={`status-check${open ? ' open' : ''}`} aria-label={t('申请状态检查', 'Status check')}>

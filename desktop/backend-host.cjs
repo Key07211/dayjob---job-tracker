@@ -26,6 +26,10 @@ async function startBackend({ fork, desktop, config, onExit, env, signal: lifeti
     },
     notify: item => desktop.notify(item),
     pdf: ({ text, title }) => desktop.letterPdf(text, title),
+    mailbox(input, signal) {
+      if (!desktop.mailbox || !['code','verify','reset','updates'].includes(input?.type)) throw new Error('Invalid mailbox request.');
+      return desktop.mailbox(input, { signal });
+    },
     awake({ key, on }) {
       if (on && !release.has(key)) release.set(key, desktop.keepAwake());
       if (!on) { release.get(key)?.(); release.delete(key); }

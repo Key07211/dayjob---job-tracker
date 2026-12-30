@@ -1321,6 +1321,21 @@ button.skill-row:hover { background: var(--soft); }
   .button { transition: none; }
 }
 /* Settings → Assistant: the switch for codes from the mail, in a row of its own like the ones around it. */
+.mailbox-settings {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border-block: 1px solid var(--line);
+  padding-block: 16px;
+  margin-block: 14px;
+}
+.mailbox-settings .choice-title, .mailbox-settings .link { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.mailbox-settings .option-row > small { flex: 1 1 190px; }
+.mailbox-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
+.mailbox-controls > :first-child { flex: 1 1 220px; min-width: 0; max-width: 320px; }
+.mailbox-settings .form-grid label:only-child { grid-column: 1 / -1; max-width: 440px; }
+.mailbox-settings p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.mailbox-settings .notice.error { color: var(--red); }
 .option-row .check-line.mail-codes { display: flex; margin-top: 0; }
 
 /* 评分公式: the weights in the AI scoring card, and one score's parts on the job's page (ScoreFormula.jsx). */

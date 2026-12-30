@@ -48,7 +48,7 @@ Windows x64。程序还没有签名，第一次打开时点“更多信息 → �
 
 打分、技能读取、助手和跑腿都可选 **Claude、ChatGPT、Gemini、其他模型**。在 **设置 → AI → 模型** 中可以为助手和跑腿分别选择服务。跑腿默认用 Claude Haiku 5.5。切换服务商后，下一条消息会把当前对话的文字交给新服务商。
 
-助手和跑腿使用 ChatGPT 时请选 OpenAI API。Codex 登录无法关闭自带的文件和命令工具。申请状态检查、邮件验证码和链接仍由 Claude Code 的 Gmail 连接器处理。升级保留已选模型。OpenAI API 默认用 GPT-6.2 Sol，Gemini API 默认用 Helium。技能读取跟随打分服务。
+助手和跑腿可以分别选择本机 Codex、Gemini CLI、Claude Code 或各家 API。切换助手不改变打分服务。邮箱可以直连 Gmail 或 Outlook / Microsoft 365，也可以继续使用 Claude Code 的连接器。直连需要注册桌面 OAuth 客户端。见[连接只读邮箱](docs/guide.md#连接只读邮箱)。升级保留已选模型。OpenAI API 默认用 GPT-6.2 Sol，Gemini API 默认用 Helium。技能读取跟随打分服务。
 
 到 **设置 → AI → 账号与花费** 添加密钥。Gemini 免费层发送的内容（包括简历）可能用于改进 Google 产品，付费密钥不会。Carbon 和 Neon 仅限付费层。选择 **其他模型** 时填写可信的 Chat Completions 基础地址、密钥和模型 ID。请按模型填写 **上下文大小**，默认 128,000 个 token。填写申请表至少需要 64,000 个 token。Dayjob 记录 token 用量，费用未知，预算无法限制。
 

@@ -707,11 +707,28 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   };
   // Why the mail could not be read, in words the model can pass on.
   const MAIL_WHY = {
+    'direct-unavailable': 'The connected mailbox is unavailable or the message was ambiguous. Hand over to the user.',
     'mail-missing': 'Claude Code on this computer has no Gmail connector. The user connects Gmail on claude.ai (Settings → Connectors), with the mailbox the sites write to.',
     'mail-needs-auth': 'The Gmail connector in Claude Code is signed out. The user signs in to it again on claude.ai (Settings → Connectors).',
     'mail-failed': 'The Gmail connector in Claude Code did not connect.',
     'no-mail': 'Claude Code did not let the mail be searched.',
   };
+  const mailReason = result => MAIL_WHY[result.status] || result.detail || 'The mailbox could not be used.';
+  // A later re-enable is a new grant. Explicit full-access batches retain
+  // their own grant. Both routes still observe cancellation of the reply.
+  function mailAccess(context) {
+    const grant = context?.batch?.access === 'full' ? null : mailCodes.permission?.();
+    const signal = grant ? AbortSignal.any([grant, context?.signal].filter(Boolean)) : context?.signal;
+    const active = () => !signal?.aborted && mailAllowed(context);
+    return {
+      active,
+      async read(method, input) {
+        if (!active()) return null;
+        try { return await mailCodes[method]({ ...input, signal }); }
+        catch (error) { if (grant?.aborted) return null; throw error; }
+      },
+    };
+  }
   const MAIL_TRIES = 3;
   const browserTools = !browser ? [] : [
     {
@@ -1043,7 +1060,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       name: 'browser_reset_sign_in', tier: 'browser', view: 'browser',
       description: 'When a site refuses the saved sign-in of an account that is there (it says the password is wrong; or it says the email already has an account when you try to create '
         + 'one): have the site reset it, in three steps with your own clicks between them. step "ask": on the site\'s "Forgot password" form, Dayjob fills in the account\'s user name; '
-        + 'you click the form\'s button. step "link": Dayjob reads the reset mail in the user\'s Gmail on this computer and opens its link in this tab itself. step "set": on the form for '
+        + 'you click the form\'s button. step "link": Dayjob reads the reset mail in the connected mailbox on this computer and opens its link in this tab itself. step "set": on the form for '
         + 'the new password, Dayjob makes a strong password up, types it in and keeps it in the user\'s vault; you click the form\'s button, and then sign in with browser_sign_in. You '
         + 'learn only how each step went (status): never the user name, the mail, the link or the password, and you never open a link from a mail or type a password yourself. It works '
         + 'only when the user has switched on reading mail, and in manual confirm mode they are asked first. One reset per site in a conversation. length and symbols (step "set") are '
@@ -1068,14 +1085,16 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
           const status = known(put, 'unavailable');
           return say(status, put, status === 'set' ? { passwordBoxes: put.boxes, length: put.length } : {});
         }
+        const access = mailAccess(context);
         const waiting = await inBrowser('resetwait', {}, context);
         if (waiting.status !== 'asked') return say(known(waiting, 'not-asked'), waiting);
         if ((memo.resetMails || 0) >= RESET_MAILS) return say('too-many', waiting);
         memo.resetMails = (memo.resetMails || 0) + 1;
-        const got = await mailCodes.fetchLink({ site: waiting.site, since: waiting.since, signal: context?.signal });
+        const got = await access.read('fetchLink', { site: waiting.site, since: waiting.since });
+        if (!got || !access.active()) return say('off');
         if (got.status === 'not-found') return say('not-found', waiting);
         if (got.status === 'elsewhere') return say('no-fit', waiting);
-        if (got.status !== 'found') return say('no-mail', waiting, { why: MAIL_WHY[got.status] || got.detail || 'Claude Code could not be used.' });
+        if (got.status !== 'found') return say('no-mail', waiting, { why: mailReason(got) });
         const opened = await inBrowser('resetopen', { url: got.link }, context);
         if (opened.status === 'opened') return say('opened', opened, { from: got.from || null });
         return say(opened.status === 'elsewhere' ? 'no-fit' : known(opened, 'not-asked'), opened);
@@ -1084,7 +1103,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_mail_code', tier: 'browser', view: 'browser',
       description: 'When a site has sent the user a verification code by email and the page in the Dayjob browser shows a box for it (a new account, a sign-in from a new device): ask Dayjob to '
-        + 'fetch it. Dayjob reads the newest such mail in the user\'s Gmail on this computer and types the code into the box. You learn only how it went (status), never the code or the mail, '
+        + 'fetch it. Dayjob reads the newest such mail in the connected mailbox on this computer and types the code into the box. You learn only how it went (status), never the code or the mail, '
         + 'and you never type a code yourself. It works only when the user has switched it on, and in manual confirm mode they are asked each time. It sends nothing: click the button '
         + 'that confirms the code afterwards. Only for a code sent by mail: not for a text message or an authenticator app (those are the user\'s); a link in the mail is browser_mail_link.',
       shape: {},
@@ -1094,15 +1113,17 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         // 定时投递: nobody is there to type the code, so with reading mail off the application ends here.
         if (!mailAllowed(context) && context?.batch) context.endsWith?.('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.');
         if (!mailAllowed(context)) return say('off');
+        const access = mailAccess(context);
         const box = await inBrowser('codebox', {}, context);
         if (box.status !== 'field') return say(MAIL_CODE[box.status] ? box.status : 'unavailable', box.site, { page: box.page });
         const memo = context?.memo || {};
         if ((memo.mailCodes || 0) >= MAIL_TRIES) return say('too-many', box.site, { page: box.page });
         memo.mailCodes = (memo.mailCodes || 0) + 1;
         const exact = box.boxes > 1;
-        const got = await mailCodes.fetch({ site: box.site, title: box.title, length: box.length, exact, signal: context?.signal });
+        const got = await access.read('fetch', { site: box.site, title: box.title, length: box.length, exact });
+        if (!got || !access.active()) return say('off');
         if (got.status === 'not-found') return say('not-found', box.site, { page: box.page });
-        if (got.status !== 'found') return say('no-mail', box.site, { why: MAIL_WHY[got.status] || got.detail || 'Claude Code could not be used.', page: box.page });
+        if (got.status !== 'found') return say('no-mail', box.site, { why: mailReason(got), page: box.page });
         const put = await inBrowser('codefill', { code: got.code, requestId: box.requestId }, context);
         if (put.status === 'filled') return { result: { status: 'filled', site: box.site, what: MAIL_CODE.filled[0], from: got.from || null, boxes: put.boxes, page: put.page } };
         return say(put.status === 'length' ? 'no-fit' : MAIL_CODE[put.status] ? put.status : 'no-field', box.site, { page: put.page });
@@ -1111,7 +1132,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_mail_link', tier: 'browser', view: 'browser',
       description: 'When a site has sent the user a mail with a link to follow (confirm the email address, activate the account, go on with the application) and waits for it: ask Dayjob '
-        + 'to follow it. Dayjob reads the newest such mail in the user\'s Gmail on this computer and opens its link in a new tab, only when it leads to this site; the tab you were in stays '
+        + 'to follow it. Dayjob reads the newest such mail in the connected mailbox on this computer and opens its link in a new tab, only when it leads to this site; the tab you were in stays '
         + 'open. You learn only how it went (status) and the page, never the mail or the link, and you never open a link from a mail yourself. It works only when the user has switched on '
         + 'reading mail, and in manual confirm mode they are asked first. Only for a link: a code goes to browser_mail_code, a password reset to browser_reset_sign_in.',
       shape: {},
@@ -1121,14 +1142,16 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         // 定时投递: nobody is there to open the link, so with reading mail off the application ends here.
         if (!mailAllowed(context) && context?.batch) context.endsWith?.('needs-user', 'The site mailed a link to follow, and reading mail is off in Settings.');
         if (!mailAllowed(context)) return say('off');
+        const access = mailAccess(context);
         const waiting = await inBrowser('linkwait', {}, context);
         if (waiting.status !== 'asked') return say(MAIL_LINK[waiting.status] ? waiting.status : 'unavailable', waiting);
         const memo = context?.memo || {};
         if ((memo.resetMails || 0) >= RESET_MAILS) return say('too-many', waiting);
         memo.resetMails = (memo.resetMails || 0) + 1;
-        const got = await mailCodes.fetchVerify({ site: waiting.site, title: waiting.title, since: waiting.since, signal: context?.signal });
+        const got = await access.read('fetchVerify', { site: waiting.site, title: waiting.title, since: waiting.since });
+        if (!got || !access.active()) return say('off');
         if (got.status === 'not-found') return say('not-found', waiting);
-        if (got.status !== 'found') return say('no-mail', waiting, { why: MAIL_WHY[got.status] || got.detail || 'Claude Code could not be used.' });
+        if (got.status !== 'found') return say('no-mail', waiting, { why: mailReason(got) });
         const opened = await inBrowser('linkopen', { url: got.link }, context);
         if (opened.status === 'opened') return say('opened', opened, { from: got.from || null, asking: opened.asking ? { id: opened.asking.id, title: opened.asking.title } : null });
         return say(MAIL_LINK[opened.status] ? opened.status : 'elsewhere', opened);

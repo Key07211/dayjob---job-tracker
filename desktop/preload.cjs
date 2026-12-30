@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   // 投递留档: an application's pages kept as PDFs (before and after it was sent).
   hasRecord: id => ipcRenderer.invoke('dayjob:has-record', String(id)),
   openRecord: id => ipcRenderer.invoke('dayjob:open-record', String(id)),
+  mailboxSettings: input => ipcRenderer.invoke('dayjob:mailbox', input),
   getClaudeStatus: () => ipcRenderer.invoke('dayjob:claude-status'),
   checkClaude: () => ipcRenderer.invoke('dayjob:check-claude'),
   connectClaude: () => ipcRenderer.invoke('dayjob:connect-claude'),

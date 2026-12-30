@@ -1,10 +1,11 @@
 import { taskRegistry } from '../jobs/task-registry.mjs';
 import { randomUUID } from 'node:crypto';
 import { HttpError, readJson, respond } from '../http.mjs';
-import { ASSISTANT_ENGINES, CLAUDE_HELPERS, PROVIDERS, belongsTo, claudeReader, helperChoice, validModelId } from '../jobs/scoring/models.mjs';
+import { ASSISTANT_ENGINES, CLAUDE_HELPERS, ASSISTANT_PROVIDERS as PROVIDERS, belongsTo, claudeReader, helperChoice, validModelId } from '../jobs/scoring/models.mjs';
 import { costOf } from '../jobs/scoring/prices.mjs';
 import { createApiEngine, createTokenCounter } from './engine-api.mjs';
 import { createHttpEngine } from './engine-http.mjs';
+import { createAgentEngine } from './engine-agent.mjs';
 import { createCliEngine } from './engine-cli.mjs';
 import { handleMcp } from './mcp-http.mjs';
 import { untilStopped } from './stop.mjs';
@@ -15,7 +16,7 @@ import { createFeedback, scrub, sumSteps } from './feedback.mjs';
 import { createBills, holder, runIdOf, sizeOf } from './bill.mjs';
 import { APPLY_STEPS, createTools } from './tools.mjs';
 import { ASK_MINUTES, SCHEDULE_CHANGERS } from './schedule-tools.mjs';
-import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, mailRules, mailSince, pagesFor } from './check.mjs';
+import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, checkMailbox, mailSince, pageEvidence, pagesFor } from './check.mjs';
 import { createMailCodes } from './mail-code.mjs';
 import { HELPER_TOOLS, fillWithHelper } from './helper.mjs';
 import { BROWSER_ANSWERS_MAX } from '../validation.mjs';
@@ -200,13 +201,14 @@ const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return 
 // usageDir: the folder of the token bills (bill.mjs; none: no bills are written). tokenCounter: { ready(), count({ model,
 // text, signal }) } that counts tool results for a bill on the Claude API engine (by default the API's own, see
 // engine-api.mjs, except when the engines are stand-ins); countTimeoutMs: how long counting may take.
-export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
+export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, mailbox = null, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
+  let mailConsent = new AbortController();
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
-    mailCodes: { enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
+    mailCodes: { permission: () => mailConsent.signal, enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
     planner: { enabled: () => settings().helper !== 'off', fill: (plan, context) => fillPlan(plan, context) }, schedules });
   const store = createConversationStore(db);
   const runStore = createRunStore(db);
@@ -214,6 +216,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const available = engines || {
     'claude-cli': createCliEngine({ getSettings, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
     'anthropic-api': createApiEngine({ getSettings }),
+    ...Object.fromEntries(['codex-cli', 'gemini-cli'].map(id => [id, createAgentEngine({ id, getSettings })])),
     ...Object.fromEntries(['openai-api', 'gemini-api', 'compatible-api'].map(id => [id, createHttpEngine({ id, getSettings })])),
   };
   // 申请账单: what each application cost, as CSV files beside the feedback file. The applications from before there
@@ -252,7 +255,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // They are known to the tool endpoint and are offered none of Dayjob's tools (null). 跑腿 (helper.mjs): the
   // helper model's conversation on Claude Code, offered its few tools ({ tools, callTool }).
   const helpers = new Map();
-  const mailCodes = createMailCodes({ engine: available['claude-cli'], hold: id => helpers.set(id, null), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
+  const mailCodes = createMailCodes({ mailbox, engine: available['claude-cli'], hold: id => helpers.set(id, null), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
   const need = (value, label = 'Conversation') => {
     if (!value) throw new HttpError(404, `${label} not found.`);
     return value;
@@ -278,7 +281,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (!input.models || typeof input.models !== 'object' || Array.isArray(input.models)) throw new HttpError(400, 'models must be an object.');
       for (const [id, value] of Object.entries(input.models)) {
         if (!ENGINES.includes(id)) throw new HttpError(400, `Unknown engine ${id}.`);
-        if (typeof value !== 'string' || (value && (!validModelId(id, value) || !belongsTo(id, value)))) throw new HttpError(400, 'Model must be a model id such as claude-opus-5-6.');
+        if (typeof value !== 'string' || (value && (!validModelId(id, value) || !belongsTo(id, value) || (id.endsWith('-cli') && value.startsWith('-'))))) throw new HttpError(400, 'Model must be a model id such as claude-opus-5-6.');
         models[id] = value;
       }
     }
@@ -297,6 +300,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const claudeHelper = selected && PROVIDERS[selected.engine].family !== 'claude' ? claudeReader(current) : null;
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
       mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
+    if (current.mailCodes && input.mailCodes === false) {
+      mailConsent.abort();
+      mailConsent = new AbortController();
+    }
     // More room at once: the applications that were waiting for it start.
     if (input.parallel !== undefined) pump();
     return settings();
@@ -499,6 +506,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       log(`[dayjob] assistant tool ${tools.get(name)?.name || 'unknown'} failed: ${failureInfo(error)}`);
       outcome = { ok: false, error: 'Dayjob could not do that.', tier, view: null };
     } finally { engine?.hold?.(holding, false); }
+    conversation.check?.evidence?.observe(name, input, outcome);
     // 定时投递: what the application did beyond filling in, from the tool's own result (batch.mjs didOf).
     if (outcome.ok && conversation.run?.batch) {
       const word = didOf(name, outcome.result);
@@ -595,7 +603,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   };
   // What a conversation is offered: a task a schedule started only what it may use (TASK_OFFERED).
   // 定时投递: an application a schedule sends only what it may (BATCH_OFFERED).
-  const mayUse = conversation => (conversation.task ? taskMay : conversation.run?.batch ? name => batchMay(name, conversation.run.batch) : null);
+  function mayUse(conversation) {
+    if (conversation.check) {
+      const allowed = checkTools(conversation);
+      return name => allowed.has(name);
+    }
+    if (conversation.task) return taskMay;
+    return conversation.run?.batch ? name => batchMay(name, conversation.run.batch) : null;
+  }
   const definitionsFor = conversation => { const may = mayUse(conversation); return may ? tools.definitions(tools.list.map(tool => tool.name).filter(may)) : tools.definitions(); };
   function groupsFor(conversation) {
     const groups = tools.groups();
@@ -628,7 +643,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // the new one starts from the turns kept here.
   function engage(conversation) {
     const { engine: chosen, models, apply } = settings();
-    // A status check runs on Claude Code whatever engine is chosen: the mail connector is there.
+    // A legacy Gmail status check stays on Claude Code. Direct accounts use the chosen engine.
     const engineId = conversation.pin || chosen;
     const account = engineId === 'compatible-api' ? getSettings().ai : null;
     const model = models[engineId] || account?.compatibleModel || '';
@@ -1263,6 +1278,17 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   function checkRefuses(conversation, name, input) {
     if (!checkTools(conversation).has(name)) return 'The status check cannot use this tool: it only looks, and records what it finds with update_application.';
     if (name !== 'update_application') return null;
+    const { events, evidence, originals } = conversation.check;
+    if (events) {
+      const original = originals?.get(input?.id);
+      const current = original && repo.getApplication(input.id);
+      if (!current || current.status !== original.status || current.updatedAt !== original.updatedAt ||
+        (input.status && input.status === current.status) || (input.note && current.events.some(event => event.note === input.note))) {
+        return 'This application has changed or the event is already recorded. Leave it unchanged.';
+      }
+    }
+    if (events && !evidence?.supports(input?.id, input?.status) && !events.some(event => event.id === input?.id && event.status === input?.status &&
+      (!input.statusAt || String(input.statusAt).slice(0, 10) === event.date))) return 'No matching application event was found.';
     if (input?.status !== undefined && !CHECK_STATUSES.includes(input.status)) return `The status check sets only these statuses: ${CHECK_STATUSES.join(', ')}. Anything else is left to the user: say it in the summary.`;
     const other = Object.keys(input || {}).filter(key => !['id', 'status', 'statusAt', 'note'].includes(key));
     if (other.length) return `The status check records a status and a timeline note only (id, status, statusAt, note), not ${other.join(', ')}.`;
@@ -1270,6 +1296,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     return null;
   }
   const MAIL_TROUBLE = {
+    unavailable: ['只读邮箱连接不可用，请在助手设置中重新连接。', 'Reconnect the read-only mailbox in Assistant settings.'],
     missing: ['这台电脑上的 Claude Code 里没有 Gmail 连接器。', 'Claude Code on this computer has no Gmail connector.'],
     'needs-auth': ['Claude Code 里的 Gmail 连接器需要重新登录。', 'The Gmail connector in Claude Code has to be signed in to again.'],
     failed: ['Claude Code 里的 Gmail 连接器没有连上。', 'The Gmail connector in Claude Code did not connect.'],
@@ -1302,10 +1329,11 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const used = sumSteps(turn.steps);
     // The mail counts as read only when a search came back: one that Claude Code refused or that failed does not.
     const searches = check.outside.filter(tool => /__search_threads$/.test(tool.name));
-    const readMail = searches.some(tool => tool.ok);
+    const readMail = check.mail === 'read' || searches.some(tool => tool.ok);
     if (check.state === 'done' && readMail) checks.noteMail();
     const open = new Set(repo.listApplications({ open: true }).map(item => item.id));
-    if (check.pages.length && turn.tools.some(tool => tool.ok && tool.name === 'browser_open')) checks.noteLooked(check.pages, open);
+    if (check.evidence) checks.noteLooked(check.evidence.ids(), open);
+    else if (check.pages.length && turn.tools.some(tool => tool.ok && tool.name === 'browser_open')) checks.noteLooked(check.pages, open);
     checks.record({ at: check.at, day: check.day, trigger: check.trigger, state: check.state,
       // "ready" but never searched: the model did not get to the mail, which the window should not call read.
       // Searched and nothing came back: "refused".
@@ -1335,7 +1363,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     for (const old of [...conversations.values()]) if (old.check && !old.flight) release(old);
     const conversation = create();
     const controller = new AbortController();
-    conversation.pin = 'claude-cli';
+    conversation.pin = settings().engine;
     conversation.title = english() ? 'Status check' : '申请状态检查';
     conversation.check = { ...stamp, state: 'running', mail: 'off', pages: [], open: null, outside: [] };
     conversation.flight = controller;
@@ -1352,19 +1380,31 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       release(conversation);
     };
     background.follow('check', (async () => {
-      // Which servers the user's Claude Code has: asked of Claude Code itself, without a message to a model.
-      const servers = await available['claude-cli'].servers?.({ signal: controller.signal }) ?? null;
-      if (controller.signal.aborted) throw controller.signal.reason || new Error('Stopped.');
-      const rules = mailRules(servers, { read: config.mail });
+      const since = mailSince({ applications, last: checks.mailAt(), now: now() });
+      const rules = await checkMailbox({ read: config.mail, mailbox, legacy: available['claude-cli'], applications, since, signal: controller.signal });
+      controller.signal.throwIfAborted();
+      if (rules.open) conversation.pin = 'claude-cli';
       const pages = config.pages && browser ? pagesFor(applications, checks.looked()) : [];
-      Object.assign(conversation.check, { mail: rules.mail, pages: pages.map(item => item.id), open: { allow: rules.allow, deny: rules.deny } });
-      const readsMail = rules.mail === 'ready' || rules.mail === 'unknown';
+      Object.assign(conversation.check, { ...rules, pages: pages.map(item => item.id), evidence: rules.events ? pageEvidence(pages) : null,
+        originals: rules.events ? new Map(applications.map(({ id, status, updatedAt }) => [id, { status, updatedAt }])) : null });
+      // A local search with no events and no page to open needs no model.
+      if (['read','partial'].includes(rules.mail) && !rules.events.length && !pages.length) {
+        if (rules.mail === 'read') checks.noteMail();
+        checks.record({ ...stamp, ...none, state: 'done', mail: rules.mail, cost: 0,
+          summary: rules.mail === 'partial' ? (english() ? 'Only some messages were checked. Review the rest manually.' : '只检查了部分邮件，请手动核对其余邮件。')
+            : english() ? 'No matching application news found locally.' : '本机未匹配到新的申请进展。' });
+        conversation.flight = null;
+        if (checking === conversation) checking = null;
+        release(conversation);
+        return;
+      }
+      const readsMail = ['read', 'partial', 'ready', 'unknown'].includes(rules.mail);
       if (!readsMail && !pages.length) {
         const trouble = MAIL_TROUBLE[rules.mail];
         fail(`mail-${rules.mail}`, trouble ? trouble[english() ? 1 : 0] : english() ? 'There is nothing to check: reading mail and looking at the pages are both switched off.' : '没有可查的：读邮件和查看申请页面都关着。');
         return;
       }
-      conversation.notes.push(checkNote({ applications, mail: rules.mail, since: mailSince({ applications, last: checks.mailAt(), now: now() }), pages, english: english(), today: localDay(now()) }));
+      conversation.notes.push(checkNote({ applications, mail: rules.mail, since, events: rules.events, pages, english: english(), today: localDay(now()) }));
       await reply(conversation, english() ? 'Check my applications for news.' : '查一下我的申请有没有新进展。', event => cast(conversation, event), controller);
     })().catch(error => {
       if (!(error instanceof AssistantError) && !controller.signal.aborted) log(`[dayjob] status check: ${failureInfo(error)}`);
@@ -1470,7 +1510,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // ---------- HTTP ----------
   async function state() {
     const selected = settings();
-    const engines = await Promise.all(ENGINES.map(async id => [id, await available[id]?.status(id === 'compatible-api' ? selected.models[id] : undefined) || { available: false }]));
+    const helper = helperChoice(selected.helper, selected.engine)?.engine;
+    const engines = await Promise.all(ENGINES.map(async id => {
+      // Opening an unrelated panel must not start other local AI clients.
+      if (['codex-cli', 'gemini-cli'].includes(id) && selected.engine !== id && helper !== id) return [id, { available: false, unchecked: true }];
+      return [id, await available[id]?.status(id === 'compatible-api' ? selected.models[id] : undefined) || { available: false }];
+    }));
     return { settings: selected, engines: Object.fromEntries(engines),
       models: PROVIDERS[selected.engine].models.map(model => ({ id: model.id, name: model.name, tag: model.tag || null })),
       defaultModels: Object.fromEntries(ENGINES.map(id => [id, PROVIDERS[id].defaultModel])), kept: store.list(), browser: Boolean(browser), memory: memory.list(),
@@ -1566,7 +1611,13 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (pathname === '/api/assistant/chat' && method === 'POST') return stream(response, await begin(input));
     if (pathname === '/api/assistant/settings' && method === 'PATCH') return respond(response, 200, saveSettings(input));
     // 申请状态检查: its switches, starting one now, and stopping the one that runs.
-    if (pathname === '/api/assistant/check' && method === 'PATCH') { onCheckSettings(checks.save(input)); return respond(response, 200, checkView()); }
+    if (pathname === '/api/assistant/check' && method === 'PATCH') {
+      const before = checks.settings();
+      const saved = checks.save(input);
+      if ((before.mail && !saved.mail) || (before.pages && !saved.pages)) stopCheck();
+      onCheckSettings(saved);
+      return respond(response, 200, checkView());
+    }
     if (pathname === '/api/assistant/check/run' && method === 'POST') { startCheck({ trigger: 'manual' }); return respond(response, 202, checkView()); }
     if (pathname === '/api/assistant/check/stop' && method === 'POST') { if (checking) stop(checking); return respond(response, 200, checkView()); }
     // 同时申请: an application of its own for a posting; and taking one off the list (one at work is stopped first).

@@ -92,7 +92,93 @@ export function mailSince({ applications, last, now }) {
   return new Date(Math.max(floor, Number.isFinite(from) ? from : floor));
 }
 
+// Only a legacy Gmail connection opens a Claude Code session with outside
+// tools. Direct accounts provide fixed, locally matched events to any engine.
+export async function checkMailbox({ read, mailbox, legacy, applications, since, signal }) {
+  if (!read) return { mail: 'off', open: null, events: [] };
+  if (mailbox) {
+    const active = applications
+      .slice(0, MAX_LISTED)
+      .map(({ id, company, title, jobUrl, appliedAt }) => ({ id, company, title, jobUrl, appliedAt }));
+    let result;
+    try {
+      result = await mailbox({ type: 'updates', applications: active, since: since.getTime() }, { signal });
+    } catch {
+      signal.throwIfAborted();
+    }
+    signal.throwIfAborted();
+    if (result?.source !== 'claude') {
+      const failed = { mail: 'unavailable', open: null, events: [] };
+      if (result?.source === 'off' && result.status === 'off') return { ...failed, mail: 'off' };
+      if (!['gmail', 'outlook'].includes(result?.source) || result.status !== 'read' || !Array.isArray(result.events))
+        return failed;
+      // Keep the projection closed even if a newer desktop adds fields.
+      const events = result.events
+        .slice(0, MAX_LISTED)
+        .filter(
+          row =>
+            active.some(item => item.id === row?.id) &&
+            CHECK_STATUSES.includes(row.status) &&
+            /^\d{4}-\d{2}-\d{2}$/.test(row.date)
+        )
+        .map(({ id, status, date }) => ({ id, status, date }));
+      return { mail: result.partial || applications.length > MAX_LISTED ? 'partial' : 'read', events, open: null };
+    }
+  }
+  const servers = (await legacy?.servers?.({ signal })) ?? null;
+  signal.throwIfAborted();
+  const { mail, allow, deny } = mailRules(servers);
+  return { mail, open: { allow, deny } };
+}
+
+// Selecting a candidate in the check queue proves nothing. A direct-mail
+// or pages-only check can rely on a portal only after reading the same
+// application's page. Keep evidence in memory as status names, never text.
+export function pageEvidence(pages) {
+  const markers = {
+    interview: /\binterview (?:scheduled|invitation|confirmed)\b|\binterviewing\b|面试(?:邀请|已安排|中)/i,
+    offer: /\boffer (?:extended|received|of employment|letter)\b|录用通知|聘用通知/i,
+    rejected: /\b(?:rejected|not selected|no longer under consideration)\b|未通过|申请已拒绝/i,
+    oa: /\b(?:assessment (?:sent|invitation)|online assessment)\b|测评邀请/i,
+  };
+  const read = new Map();
+  let target;
+  return {
+    observe(name, input, outcome) {
+      if (name !== 'browser_open' && name !== 'browser_read') return;
+      if (name === 'browser_open') target = null;
+      if (!outcome.ok) return;
+      const { page, text } = outcome.result || {};
+      try {
+        const url = new URL(page.url);
+        if (name === 'browser_open') {
+          const wanted = new URL(input.url);
+          const matches = pages.filter(row => row.jobUrl === input.url);
+          if (matches.length === 1 && url.protocol === 'https:' && wanted.origin === url.origin) {
+            target = { job: matches[0], origin: url.origin, tab: page.id };
+          }
+          return;
+        }
+        if (!target || target.origin !== url.origin || target.tab !== page.id || !text) return;
+        const content = String(text).toLowerCase();
+        const title = target.job.title?.trim().toLowerCase();
+        if (!title || !content.includes(title)) return;
+        const occurrences = content.split(title);
+        if (occurrences.length !== 2) return;
+        const excerpt = occurrences[1].slice(0, 145);
+        const statuses = CHECK_STATUSES.filter(key => markers[key].test(excerpt));
+        read.set(target.job.id, statuses.length === 1 ? statuses[0] : null);
+      } catch {
+        /* No usable page address. */
+      }
+    },
+    supports: (id, status) => read.has(id) && (!status || read.get(id) === status),
+    ids: () => [...read.keys()],
+  };
+}
+
 const MAIL_OFF = {
+  unavailable: 'the selected read-only mailbox is unavailable',
   missing: 'This Claude Code has no Gmail connector',
   'needs-auth': 'the Gmail connector is signed out',
   failed: 'the Gmail connector did not connect',
@@ -101,7 +187,7 @@ const MAIL_OFF = {
 
 // What the model is told for one check. The user's own message in the pane is a single line; this goes with it
 // as a note. applications: the open ones; since: a Date; pages: the ones whose pages are looked at (may be empty).
-export function checkNote({ applications, mail, since, pages, english, today }) {
+export function checkNote({ applications, mail, since, pages, english, today, events }) {
   const lines = applications.slice(0, MAX_LISTED).map(item => `- ${item.id} | ${item.company} | ${item.title} | ${item.status} | applied ${day(item.appliedAt)} | last change ${day(item.statusChangedAt)}`);
   const more = applications.length > MAX_LISTED ? `\n(${applications.length - MAX_LISTED} more are not listed: list_applications with open: true has them.)` : '';
   const searchFrom = `${since.getFullYear()}/${String(since.getMonth() + 1).padStart(2, '0')}/${String(since.getDate()).padStart(2, '0')}`;
@@ -110,7 +196,9 @@ export function checkNote({ applications, mail, since, pages, english, today }) 
     `This conversation is Dayjob's status check (today is ${today}). It runs by itself in the background and nobody is at the chat: do not ask anything, and do not wait for an answer. `
       + 'Look for news on the applications below, record what you find, and end with a short summary. You only look and record: you never apply, withdraw, answer, fill in or send anything, anywhere.',
     `Applications that are still open (id | company | title | status | applied | last change):\n${lines.join('\n')}${more}`,
-    readsMail
+    events && ['read','partial'].includes(mail)
+      ? (mail === 'partial' ? 'Only some messages were checked. Mention the limit. ' : '') + 'Mail was checked locally. Here are the only matched events (id, status, date). Never infer other messages or ask for mailbox access. ' + JSON.stringify(events)
+      : readsMail
       ? `Mail. The user's Gmail is at hand through the tools search_threads and get_thread of their Gmail connector${mail === 'unknown' ? ' (if you have no such tools, mail cannot be read in this run: say so in the summary and go on)' : ''}. `
         + `Search for mail from ${searchFrom} on, with the query language of Gmail, for example: after:${searchFrom} (application OR interview OR assessment OR offer OR "thank you for applying" OR unfortunately OR "next steps"). `
         + 'If that brings too much or too little, search by company name instead (after:… "Company"). Make at most 6 searches. Open a thread (get_thread) only when its sender or subject plainly concerns one of the applications above; '

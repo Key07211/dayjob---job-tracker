@@ -1,12 +1,14 @@
 // 申请账单: the one line under a reply that worked on an application, once Dayjob has written its bill (see
-// server/assistant/bill.mjs): the company, the steps, what it cost, and the three dearest tools. On Claude Code the
+// server/assistant/bill.mjs): the company, the steps, what it cost, and the three dearest tools. For CLI sign-ins the
 // dollars are what the tokens would have cost at API prices, marked ≈ as the step usage above it is.
 // bill: { company, job, steps, cost, engine, top: [{ tool, cost }] }; t: (zh, en) => text.
 const money = value => (typeof value === 'number' ? `$${value.toFixed(4)}` : '');
 
+export const estimatedBill = bill => bill.engine?.endsWith('-cli') || bill.estimated;
+
 export function billLine(bill, t) {
   if (!bill) return '';
-  const about = bill.engine === 'claude-cli' ? '≈ ' : '';
+  const about = estimatedBill(bill) ? '≈ ' : '';
   const name = bill.company || bill.job || t('这个岗位', 'this job');
   const tools = (bill.top || []).map(item => `${item.tool}${money(item.cost) ? ` ${about}${money(item.cost)}` : ''}`);
   return [

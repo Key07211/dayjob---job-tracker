@@ -171,12 +171,12 @@ function scripted(id, mail = {}) {
       return { usage: USAGE, model: 'test-model', rounds: 2 };
     } };
 }
-async function start({ browser, mail } = {}) {
+async function start({ browser, mail, mailbox } = {}) {
   const engines = Object.fromEntries(ASSISTANT_ENGINES.map(id => [id, scripted(id, id === 'claude-cli' ? mail : {})]));
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {},
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
-    assistantEngines: engines, ...(browser ? { browser } : {}) });
+    assistantEngines: engines, mailbox, ...(browser ? { browser } : {}) });
   const url = await app.listen(0);
   const boot = await (await fetch(`${url}/api/bootstrap`)).json();
   const writeHeaders = { 'content-type': 'application/json', 'x-dayjob-token': boot.csrfToken };
@@ -310,3 +310,111 @@ test('the code box is the assistant\'s alone: not on the browser API, and the pr
   assert.doesNotThrow(() => new Function(script));
   assert.match(loginModule.loginScript('code'), /\.code\(\)$/);
 });
+
+for (const engine of ASSISTANT_ENGINES)
+  test(engine + ' direct mail needs permission and never shares the code or starts the Claude reader', async t => {
+    const site = 'careers.example.com';
+    const browser = fakeBrowser({
+      codebox: { status: 'field', site, boxes: 6, length: 6, requestId: 'receipt-1' },
+      codefill: () => ({ status: 'filled', site, boxes: 6 }),
+    });
+    const requests = [];
+    const mailbox = async input => {
+      requests.push(input);
+      return { source: 'outlook', status: 'found', code: '190628', from: 'mail.example.com' };
+    };
+    const { app, call, chat, engines } = await start({
+      browser,
+      mailbox,
+      mail: { answer: 'CODE 000000\nFROM wrong.example.com' },
+    });
+    t.after(() => app.close());
+    await call('/api/assistant/settings', { method: 'PATCH', body: { engine } });
+    await chat('call:browser_mail_code {}');
+    assert.equal(requests.length, 0);
+    await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true } });
+    const done = await chat('call:browser_mail_code {}');
+    assert.equal(engines[engine].results.at(-1).value.status, 'filled');
+    assert.equal(engines['claude-cli'].helper.length, 0);
+    assert.deepEqual(requests, [{ type: 'code', site, length: 6, exact: true }]);
+    const put = browser.calls.find(item => item.action === 'codefill');
+    assert.deepEqual(put.input, { code: '190628', requestId: 'receipt-1' });
+    assert.doesNotMatch(
+      JSON.stringify([engines[engine].results, done.events, app.repo.listSteps(done.id)]),
+      /190628|000000/
+    );
+  });
+
+test('a disconnected mailbox stops without a Claude fallback or leaking a provider error', async t => {
+  const browser = fakeBrowser({ codebox: { status: 'field', site: 'jobs.example.com', boxes: 6, length: 6 } });
+  const { app, call, chat, engines } = await start({
+    browser,
+    mailbox: async () => {
+      throw Error('never disclose this value');
+    },
+    mail: { answer: 'CODE 000000\nFROM wrong.example.com' },
+  });
+  t.after(() => app.close());
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'codex-cli', mailCodes: true } });
+  const done = await chat('call:browser_mail_code {}');
+  assert.equal(engines['codex-cli'].results.at(-1).value.status, 'no-mail');
+  assert.equal(engines['claude-cli'].helper.length, 0);
+  assert.doesNotMatch(JSON.stringify(done.events), /never disclose/);
+  assert.deepEqual(
+    browser.calls.map(c => c.action),
+    ['codebox']
+  );
+});
+
+for (const stage of ['approval', 'reading'])
+  test('revoking mail while awaiting ' + stage + ' invalidates the prior request even when re-enabled', async t => {
+    const started = Promise.withResolvers(),
+      proceed = Promise.withResolvers();
+    let count = 0,
+      cancelled = false;
+    const browser = fakeBrowser({
+      codebox: async () => {
+        if (stage === 'approval') {
+          started.resolve();
+          await proceed.promise;
+        }
+        return { status: 'field', site: 'jobs.example.com', boxes: 6, length: 6 };
+      },
+      codefill: { status: 'filled', site: 'jobs.example.com', boxes: 6 },
+    });
+    const { app, call, chat, engines } = await start({
+      browser,
+      mailbox: async (input, { signal }) => {
+        count++;
+        if (stage === 'reading') {
+          signal.addEventListener(
+            'abort',
+            () => {
+              cancelled = true;
+            },
+            { once: true }
+          );
+          started.resolve();
+          await proceed.promise;
+        }
+        return { source: 'outlook', status: 'found', code: '817293', from: 'mail.example.com' };
+      },
+    });
+    t.after(() => app.close());
+    const enable = mailCodes =>
+      call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'codex-cli', mailCodes } });
+    await enable(true);
+    const reply = chat('call:browser_mail_code {}');
+    await started.promise;
+    await enable(false);
+    await enable(true);
+    proceed.resolve();
+    await reply;
+    assert.equal(count, stage === 'reading' ? 1 : 0);
+    assert.equal(cancelled, stage === 'reading');
+    assert.equal(engines['codex-cli'].results.at(-1).value.status, 'off');
+    assert.deepEqual(
+      browser.calls.map(x => x.action),
+      ['codebox']
+    );
+  });

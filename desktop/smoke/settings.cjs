@@ -108,9 +108,9 @@ async function checkScreens(narrow) {
           const entries = [...list().querySelectorAll('[role=option]')].map(item => item.textContent);
           const labels = [...list().querySelectorAll('.picker-group')].map(node => node.textContent);
           if (!/^Claude,ChatGPT,Gemini,(其他模型|Other models)$/.test(labels.join(','))) missed.push('assistant-groups-' + index);
-          const expected = index === 3 ? ['Claude Code', 'Claude API', 'OpenAI API', 'Gemini API']
+          const expected = index === 3 ? ['Claude Code', 'Claude API', 'Codex', 'OpenAI API', 'Gemini CLI', 'Gemini API']
             : ['Claude Haiku 5.5', 'GPT-6.2 Sol', 'Gemini Helium'];
-          if (entries.some(label => /Codex/.test(label)) || !expected.every(name => entries.some(label => label.includes(name)))
+          if (!['Codex', 'Gemini CLI'].every(name => entries.some(label => label.includes(name))) || !expected.every(name => entries.some(label => label.includes(name)))
             || !entries.some(label => /其他模型|Other models/.test(label))) missed.push('assistant-picker-' + index);
           await repickModel(control, list(), 'assistant-repick-' + index);
         }
@@ -120,6 +120,28 @@ async function checkScreens(narrow) {
       // In the narrow settings menu the same selection must reopen the
       // screen, return focus to its heading, and scroll back to the top.
       if (narrow && !skills && (!await choose(id) || pane.scrollTop)) missed.push('settings-menu-repick');
+    }
+    if (id === 'assistant') {
+      // Exercise both native OAuth choices without starting a login.
+      const box = one('#screen-assistant [data-mailbox]');
+      const control = box?.querySelector('[role=combobox]');
+      if (!control || !await wait(() => !control.disabled)) { missed.push('mailbox-control'); continue; }
+      for (const [index, count] of [[1,2],[2,1]]) {
+        control.scrollIntoView({ block: 'nearest' });
+        control.click();
+        const list = () => document.getElementById(control.getAttribute('aria-controls'));
+        if (!await wait(() => list()?.querySelectorAll('[role=option]').length === 4)) {
+          missed.push('mailbox-options');
+          break;
+        }
+        list().querySelectorAll('[role=option]')[index].click();
+        if (!await wait(() => box.querySelectorAll('input').length === count && box.querySelector('button.primary:disabled'))) {
+          missed.push('mailbox-credentials-' + index);
+        }
+        await wait(() => !list());
+        box.querySelector('button.primary + button')?.click();
+        if (!await wait(() => !box.querySelector('input'))) missed.push('mailbox-back');
+      }
     }
     if (id === 'tracking' && !await wait(() => all('#screen-tracking .status-check-options input').length === 3)) missed.push('status');
     if (id === 'browser') {

@@ -257,20 +257,17 @@ test('scoring uses the selected Gemini model and attributes each request to its 
   assert.deepEqual([spend.keys[0].id, spend.keys[0].monthUsd], [account.id, 0.0084]);
 });
 
-test('assistant and helper settings accept API services and refuse Codex and unqualified foreign helper IDs', async t => {
+test('assistant and helper settings accept API and local services and refuse unqualified foreign helper IDs', async t => {
   const { app, call } = await start();
   t.after(() => app.close());
   const save = body => call('/api/assistant/settings', { method: 'PATCH', body });
-  for (const [engine, id] of [['gemini-api', 'gemini-helium'], ['compatible-api', 'example/model'], ['codex-cli', 'gpt-6.1-terra'], ['openai-api', 'gpt-6.2-sol']]) {
-    const allowed = engine === 'codex-cli' ? 400 : 200;
-    assert.equal((await save({ engine })).status, allowed);
-    assert.equal((await save({ models: { [engine]: id } })).status, allowed);
-    assert.equal((await save({ helper: engine + '|' + id })).status, allowed);
-    if (allowed === 200) {
-      const current = app.assistant.settings();
-      assert.deepEqual([current.engine, current.models[engine], current.helper], [engine, id, engine + '|' + id]);
-      assert.equal((await save({ engine: 'claude-cli', helper: 'claude-haiku-5-5' })).status, 200);
-    }
+  for (const [engine, id] of [['gemini-api', 'gemini-helium'], ['gemini-cli', 'gemini-helium'], ['compatible-api', 'example/model'], ['codex-cli', 'gpt-6.1-terra'], ['openai-api', 'gpt-6.2-sol']]) {
+    assert.equal((await save({ engine })).status, 200);
+    assert.equal((await save({ models: { [engine]: id } })).status, 200);
+    assert.equal((await save({ helper: engine + '|' + id })).status, 200);
+    const current = app.assistant.settings();
+    assert.deepEqual([current.engine, current.models[engine], current.helper], [engine, id, engine + '|' + id]);
+    assert.equal((await save({ engine: 'claude-cli', helper: 'claude-haiku-5-5' })).status, 200);
     assert.equal((await save({ helper: id })).status, 400);
   }
   for (const engine of ['claude-cli', 'anthropic-api']) {
@@ -280,7 +277,7 @@ test('assistant and helper settings accept API services and refuse Codex and unq
   assert.deepEqual([engine, helper], ['claude-cli', 'claude-haiku-5-5']);
 });
 
-test('scoring can check Codex sign-in without selecting it or making it an assistant engine', async t => {
+test('checking Codex sign-in leaves both choices alone and the assistant can switch independently', async t => {
   const { app, call } = await start({ providers: {
     'claude-cli': { id: 'claude-cli', status: () => ({ available: true }) },
     'codex-cli': { id: 'codex-cli', status: () => ({ available: false, signedOut: true, detail: 'Example' }) },
@@ -290,7 +287,9 @@ test('scoring can check Codex sign-in without selecting it or making it an assis
   assert.deepEqual(result.body, { available: false, signedOut: true });
   assert.equal((await call('/api/scoring/status')).body.provider, 'claude-cli');
   assert.equal((await call('/api/scoring/status?provider=example')).status, 400);
-  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'codex-cli' } })).status, 400);
+  assert.equal(app.assistant.settings().engine, 'claude-cli');
+  assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'codex-cli' } })).status, 200);
+  assert.equal((await call('/api/scoring/status')).body.provider, 'claude-cli');
 });
 
 test('several API keys can be kept; one per service is in use, and a key comes back only when asked to be shown', async () => {

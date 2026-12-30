@@ -71,9 +71,10 @@ export const FAMILIES = [...new Set(PROVIDER_IDS.map(id => PROVIDERS[id].family)
 export const CLAUDE_HELPERS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
 export const COMPATIBLE_CONTEXT = { min: 32_000, max: 2_000_000, default: 128_000, full: 64_000 };
 
-// The assistant can use only services whose tools Dayjob controls.
-export const ASSISTANT_ENGINES = ['claude-cli', 'anthropic-api', 'openai-api', 'gemini-api', 'compatible-api'];
-export const ASSISTANT_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API', 'compatible-api': 'Other models' };
+// A local assistant route does not make that CLI a scoring provider.
+export const ASSISTANT_PROVIDERS = { ...PROVIDERS, 'gemini-cli': { family: 'gemini', models: GEMINI_MODELS, defaultModel: '' } };
+export const ASSISTANT_ENGINES = ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-cli', 'gemini-api', 'compatible-api'];
+export const ASSISTANT_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API', 'gemini-cli': 'Gemini CLI', 'gemini-api': 'Gemini API', 'compatible-api': 'Other models' };
 
 // Before 0.85 a bare helper ID followed the conversation's Claude service.
 // A new selection pins the service, even for Claude. The empty compatible
@@ -84,22 +85,22 @@ export function helperChoice(value, conversation) {
   const [engine, model, extra] = value.split('|');
   if (!ASSISTANT_ENGINES.includes(engine) || model === undefined || extra !== undefined) return null;
   const valid = engine === 'compatible-api' ? !model || validModelId(engine, model)
-    : PROVIDERS[engine].family === 'claude' ? CLAUDE_HELPERS.includes(model)
-      : PROVIDERS[engine].models.some(item => item.id === model);
+    : ASSISTANT_PROVIDERS[engine].family === 'claude' ? CLAUDE_HELPERS.includes(model)
+      : ASSISTANT_PROVIDERS[engine].models.some(item => item.id === model);
   return valid ? { engine, model } : null;
 }
 
 export function claudeReader(settings) {
   const choice = helperChoice(settings?.helper, settings?.engine);
-  return choice && PROVIDERS[choice.engine].family === 'claude' ? choice.model : settings?.claudeHelper || CLAUDE_HELPERS[0];
+  return choice && ASSISTANT_PROVIDERS[choice.engine].family === 'claude' ? choice.model : settings?.claudeHelper || CLAUDE_HELPERS[0];
 }
 
-export const modelFor = (provider, model) => model || PROVIDERS[provider]?.defaultModel || '';
+export const modelFor = (provider, model) => model || ASSISTANT_PROVIDERS[provider]?.defaultModel || '';
 
 // The catalog entry, or null for a typed-in id or the CLI's default model.
 export function modelInfo(provider, model) {
   const id = modelFor(provider, model);
-  return PROVIDERS[provider]?.models?.find(item => item.id === id) || null;
+  return ASSISTANT_PROVIDERS[provider]?.models?.find(item => item.id === id) || null;
 }
 
 export function effortsFor(provider, model) {
