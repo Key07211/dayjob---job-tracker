@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
-import { detectCommand, runInTempFolder, runOnce, stopProcess } from './cli-process.mjs';
+import { createCliLookup, detectCommand, runInTempFolder, runOnce, stopProcess } from './cli-process.mjs';
 import { effortFor } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore, parseJsonText, withSchema } from './prompt.mjs';
 import { formulaOf } from './formula.mjs';
@@ -10,7 +10,7 @@ import { formulaOf } from './formula.mjs';
 const TIMEOUT_MS = 6 * 60 * 1000;
 const MODEL_ID = /^[\w.:[\]-]+$/;
 
-// Codex installs through npm (codex.cmd on Windows) or its own installer.
+// Explicit paths, normal installs and PATH all take priority over the desktop app.
 export function codexCandidates(configured, env = process.env, platform = process.platform) {
   const list = [configured, env.CODEX_BIN].filter(Boolean);
   const home = env.USERPROFILE || env.HOME || os.homedir();
@@ -23,8 +23,49 @@ export function codexCandidates(configured, env = process.env, platform = proces
   return [...new Set(list)];
 }
 
-export function detectCodex(configured, { run = execFile, exists = fs.existsSync, env = process.env, platform = process.platform } = {}) {
-  return detectCommand(codexCandidates(configured, env, platform), { run, exists });
+function versionParts(text) {
+  const match = /^(?:codex(?:-cli)?\s+)?v?(\d+)\.(\d+)\.(\d+)(?:-([\w-]+(?:\.[\w-]+)*))?(?:\+[\w.-]+)?$/i.exec(text);
+  if (!match) return null;
+  const [, major, minor, patch, pre] = match;
+  // Compare the release numbers first. A final release wins a tie with a prerelease.
+  return [Number(major), Number(minor), Number(patch), pre ? 0 : 1,
+    ...(pre ? pre.split('.').map(part => /^\d+$/.test(part) ? Number(part) : part) : [])];
+}
+
+function newer(left, right) {
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    if (left[i] === right[i]) continue;
+    if (typeof left[i] !== typeof right[i]) return typeof left[i] === 'string';
+    return left[i] > right[i];
+  }
+  return left.length > right.length;
+}
+
+export async function detectCodex(configured, {
+  run = execFile, fsImpl = fs, exists = fsImpl.existsSync, env = process.env, platform = process.platform,
+} = {}) {
+  const windows = platform === 'win32';
+  const probe = { run, exists, isAbsolute: windows ? path.win32.isAbsolute : path.isAbsolute };
+  let found = await detectCommand(codexCandidates(configured, env, platform), probe);
+  if (found.available || !windows || !env.LOCALAPPDATA) return found;
+
+  const bin = path.win32.join(env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
+  const folders = [bin];
+  try {
+    for (const item of fsImpl.readdirSync(bin, { withFileTypes: true })) {
+      if (item.isDirectory()) folders.push(path.win32.join(bin, item.name));
+    }
+  } catch { /* The top-level executable may still be accessible. */ }
+  let best;
+  for (const folder of folders) {
+    const copy = await detectCommand([path.win32.join(folder, 'codex.exe')], probe);
+    const parts = copy.available && versionParts(copy.version);
+    if (parts && (!best || newer(parts, best))) {
+      best = parts;
+      found = copy;
+    }
+  }
+  return found;
 }
 
 // The schema and the reply are files in the working folder, named relative
@@ -62,32 +103,25 @@ function exitMessage({ code, stderr }) {
 
 // Asks through the user's signed-in Codex CLI (a ChatGPT plan), so no API key
 // is needed. The sandbox is read-only and the folder is empty.
-export function createCodexCliProvider({ getSettings, now, spawn = nodeSpawn, detect = detectCodex, run = execFile, timeoutMs = TIMEOUT_MS, stop = stopProcess }) {
-  let cached = null;
-  let signedOut = 0;
-  async function info(refresh = false) {
-    const configured = getSettings().ai.codexCommand || '';
-    if (!cached || refresh || cached.configured !== configured) {
-      const result = await detect(configured);
-      // `codex login status` exits non-zero when signed out; older releases
-      // without it are left to the first score to find out.
-      if (result.available) {
-        const login = await runOnce(result.command, ['login', 'status'], run);
-        if (!login.ok && SIGNED_OUT_REPLY.test(login.stdout + login.stderr)) signedOut = Date.now();
-        else if (login.ok) signedOut = 0;
-      }
-      cached = { configured, result };
-    }
-    return cached.result;
-  }
+export function createCodexCliProvider({
+  getSettings, now, spawn = nodeSpawn, detect = detectCodex, run = execFile, timeoutMs = TIMEOUT_MS, stop = stopProcess,
+  fsImpl = fs, env = process.env, platform = process.platform, clock,
+}) {
+  const lookup = createCliLookup(async configured => {
+    const result = await detect(configured, { run, fsImpl, env, platform });
+    if (!result.available) return result;
+    // Older releases without login status are left to the first score to find out.
+    const login = await runOnce(result.command, ['login', 'status'], run);
+    return { ...result, signedOut: !login.ok && SIGNED_OUT_REPLY.test(login.stdout + login.stderr) };
+  }, { exists: fsImpl.existsSync, clock, platform });
+  const info = refresh => lookup.get(getSettings().ai.codexCommand || '', { refresh });
   const execute = (command, args, { input, schema, signal }) => runInTempFolder({ spawn, stop, timeoutMs },
     { command, args, input, signal, files: { 'schema.json': JSON.stringify(schema) }, read: 'reply.txt' });
   return {
     id: 'codex-cli',
     async status(refresh = false) {
-      if (refresh) signedOut = 0;
       const found = await info(refresh);
-      if (found.available && signedOut && Date.now() - signedOut < 30 * 60 * 1000) return { available: false, detail: SIGNED_OUT, signedOut: true };
+      if (found.signedOut) return { available: false, detail: SIGNED_OUT, signedOut: true };
       const { model } = getSettings().ai;
       return { available: found.available, detail: found.available ? `Codex ${found.version.replace(/^codex(-cli)?\s*/i, '')}${model ? ` · ${model}` : ''}` : NOT_FOUND };
     },
@@ -107,10 +141,10 @@ export function createCodexCliProvider({ getSettings, now, spawn = nodeSpawn, de
       }
       const reply = result.output.trim() || (result.code === 0 ? result.stdout.trim() : '');
       if (!reply) {
-        if (SIGNED_OUT_REPLY.test(result.stderr)) { signedOut = Date.now(); throw new Error(SIGNED_OUT); }
+        if (SIGNED_OUT_REPLY.test(result.stderr)) { found.signedOut = true; throw new Error(SIGNED_OUT); }
         throw new Error(exitMessage(result));
       }
-      signedOut = 0;
+      found.signedOut = false;
       // Codex does not report what a call used.
       let value;
       try { value = parseJsonText(reply); } catch { throw new Error('The AI reply did not contain JSON.'); }

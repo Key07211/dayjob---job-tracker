@@ -3,12 +3,11 @@ import path from 'node:path';
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { detectCodex } from '../jobs/scoring/codex-cli.mjs';
-import { detectCommand, runInTempFolder, runOnce, stopProcess } from '../jobs/scoring/cli-process.mjs';
+import { createCliLookup, detectCommand, runInTempFolder, runOnce, stopProcess } from '../jobs/scoring/cli-process.mjs';
 import { openAiUsage } from '../jobs/scoring/usage.mjs';
 import { validModelId } from '../jobs/scoring/models.mjs';
 import { createToolEngine, tooLong } from './engine-loop.mjs';
 import { functionTools } from './function-tools.mjs';
-import { untilStopped } from './stop.mjs';
 import { AssistantError, estimateTokens } from './prompt.mjs';
 
 // The CLI is a text planner. It gets neither the Dayjob MCP bearer nor a
@@ -81,7 +80,7 @@ const disabled = [
 ];
 const disableFlags = disabled.flatMap(name => ['--disable', name]);
 
-async function restrictedCodex(command, probe) {
+export async function restrictedCodex(command, probe = execFile) {
   const help = await runOnce(command, ['exec', '--help'], probe);
   if (
     !help.ok ||
@@ -294,34 +293,32 @@ export function createAgentPrompt({
   getSettings,
   spawn = nodeSpawn,
   run = execFile,
+  fsImpl = fs,
+  env = process.env,
+  platform = process.platform,
+  clock,
   stop = stopProcess,
   timeoutMs = 360000,
 }) {
   const gemini = id === 'gemini-cli';
   if (!gemini && id !== 'codex-cli') throw new Error('Unsupported assistant agent.');
-  let cached;
-  async function find(signal) {
-    signal?.throwIfAborted();
+  const lookup = createCliLookup(async (configured, signal) => {
     const probe = (cmd, args, options, cb) => {
       if (signal?.aborted) return cb(signal.reason || Error('Cancelled'), '', '');
       return run(cmd, args, { ...options, env: environment(), signal }, cb);
     };
-    const configured = gemini ? process.env.GEMINI_BIN || '' : getSettings().ai.codexCommand || '';
-    if (cached?.configured === configured && Date.now() < cached.until) return cached.value;
-    const discovery = (async () => {
-      if (gemini) return findGemini(configured, probe);
-      const found = await detectCodex(configured, { run: probe });
-      if (!found.available) return { available: false, detail: 'Codex CLI was not found.' };
-      if (!(await restrictedCodex(found.command, probe))) return { available: false, update: true, detail: oldCodex };
-      const login = await runOnce(found.command, ['login', 'status'], probe);
-      if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
-        return { available: false, signedOut: true, detail: codexLogin };
-      return { available: true, command: found.command, detail: 'Codex', billing: 'subscription' };
-    })();
-    const value = await untilStopped(discovery, signal, null);
-    signal?.throwIfAborted();
-    cached = { configured, value, until: Date.now() + (value.available ? 30000 : 3000) };
-    return value;
+    if (gemini) return findGemini(configured, probe);
+    const { available, command } = await detectCodex(configured, { run: probe, fsImpl, env, platform });
+    if (!available) return { available: false, detail: 'Codex CLI was not found.' };
+    if (!(await restrictedCodex(command, probe))) return { available: false, command, update: true, detail: oldCodex };
+    const login = await runOnce(command, ['login', 'status'], probe);
+    if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
+      return { available: false, command, signedOut: true, detail: codexLogin };
+    return { available: true, command, detail: 'Codex', billing: 'subscription' };
+  }, { exists: fsImpl.existsSync, clock, platform });
+  function find(signal) {
+    const configured = gemini ? env.GEMINI_BIN || '' : getSettings().ai.codexCommand || '';
+    return lookup.get(configured, { signal });
   }
   async function prepare(model, signal) {
     if (model && (!validModelId(id, model) || model.startsWith('-'))) throw invalid();
@@ -370,7 +367,7 @@ export function createAgentPrompt({
     );
     abort.throwIfAborted();
     if (result.code !== 0) {
-      cached = null;
+      lookup.forget(ready);
       if (!gemini && /unknown feature|unexpected argument|unknown option|unrecognized option/i.test(result.stderr))
         throw new AssistantError('old-cli', oldCodex);
       if (/context window|context length|input too long/i.test(result.stderr)) throw tooLong();
