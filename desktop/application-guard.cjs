@@ -252,7 +252,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     // A failed consultation leaves an ordinary batch write to the original
     // browser action, including its own handling of append and Enter.
     const localBatch = ctx.batch && start.before.local && !start.data.fields.some(field => category(field) === 'sponsorship');
-    const result = await perform(localBatch ? undefined : start);
+    const result = await perform(start, localBatch);
     const checked = localBatch ? start.before : await finish(tab, ctx, start, start.selected);
     if (result && typeof result === 'object') {
       if (checked.issues?.length) result.reviewIssues = checked.issues;

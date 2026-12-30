@@ -1765,8 +1765,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (ctx.batch) for (const edit of edits) await factGate(tab, edit.ref, edit.value, ctx);
       const separate = input.pressEnter || input.append || (reviewing() && edits.length !== changes.length);
       if (separate && !ctx.batch) fail(409, 'REVIEW_SEPARATE');
-      return applicationGuard.write(tab,ctx,edits,async start=>{
-        if (!start) return run();
+      return applicationGuard.write(tab,ctx,edits,async (start, localBatch)=>{
+        if (!start || localBatch) return run();
         if (separate) fail(409, 'REVIEW_SEPARATE');
         const issue = action !== 'answers' && applicationGuard.deferred(start, input.ref);
         if (issue) refuseAnswer(issue);
