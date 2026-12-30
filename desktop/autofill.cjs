@@ -808,8 +808,8 @@ function keyFor(field, review = true) {
   const label = words(field.label);
   const attributes = words(`${field.name} ${field.id} ${field.placeholder}`);
   if (SKIP.test(label) || (!label && SKIP.test(attributes))) return null;
-  const right = review && eligibility.question(field.label || field.name || field.placeholder);
-  if (right) return right.key;
+  const right = eligibility.question(field.label || field.name || field.placeholder);
+  if (right && (review || right.meaning === 'withoutFuture')) return right.key;
   if (review && /\b(?:salary|pay|compensation|wages?|income)\b|薪资|薪酬|工资/.test(label)
       && /current|present|last|prior|previous|history|past|earning|目前|当前|现在|上份|原先/.test(label)) return null;
   // These need a separate answer. A name is not its pronunciation and

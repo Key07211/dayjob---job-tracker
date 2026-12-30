@@ -92,7 +92,12 @@ function question(raw) {
       !/\b(?:can|could|able to|may) (?:you |i )?(?:legally )?work\b|可以工作|能否.{0,14}工作|能.{0,12}工作/.test(q)
     )
       return deny;
-    if (future && !unlimited) return deny;
+    if (future && !unlimited) {
+      // An "or" elsewhere in the question cannot join the two periods.
+      const period = now ? /\b(?:now|currently) or in (?:the )?future\b/ : /\bsponsorship\b.*\bin the future\b/;
+      if (!period.test(q) || !/\bwithout\b.*\bsponsorship\b/.test(q) || (!now && /\bor\b/.test(q))) return deny;
+      return { key: 'authorizedWithoutSponsorship', meaning: 'withoutFuture', country };
+    }
     return { key: 'authorizedWithoutSponsorship', meaning: unlimited ? 'indefinite' : 'without', country };
   }
   if (/\bwithout\b|无需|不需要/.test(q) || unlimited) return deny;
@@ -104,7 +109,7 @@ function question(raw) {
   return { key: 'workAuthorized', meaning: 'authorized', country };
 }
 
-function resolve(q, facts, jobCountry) {
+function resolve(q, facts, jobCountry, reviewMode) {
   if (
     !q ||
     !facts ||
@@ -129,6 +134,10 @@ function resolve(q, facts, jobCountry) {
       return now === 'yes' || future === 'yes' ? 'yes' : now === 'no' && future === 'no' ? 'no' : '';
     case 'without':
       return authorized && now ? (authorized === 'yes' && now === 'no' ? 'yes' : 'no') : '';
+    case 'withoutFuture':
+      if (!future && (reviewMode === 'smart' || reviewMode === 'independent')) return '';
+      if (authorized === 'no' || now === 'yes' || future === 'yes') return 'no';
+      return authorized && now && future ? 'yes' : '';
     case 'indefinite':
       return authorized && now && future && binary(facts.indefinite)
         ? authorized === 'yes' && now === 'no' && future === 'no'
@@ -140,31 +149,33 @@ function resolve(q, facts, jobCountry) {
   }
 }
 
+function flatAnswer(q, profile) {
+  if (q.country && profile.jobCountry && q.country !== profile.jobCountry) return '';
+  const country = q.country || profile.jobCountry || 'unspecified';
+  const sponsorship = binary(profile.needsSponsorship);
+  return resolve(q, { country, authorized: profile.workAuthorized, now: sponsorship, future: sponsorship }, country);
+}
+
 function answer(field, profile, key) {
+  const q = question(field.label || field.name || field.placeholder);
   // Use the same flat facts for unreviewed autofill and scheduled actions.
   // Never project those values into the scoped review policy.
   if (profile.reviewEnabled === false && !profile.reviewMode) {
-    key ??= question(field.label || field.name || field.placeholder)?.key;
+    if (q?.meaning === 'withoutFuture') return flatAnswer(q, profile);
+    key ??= q?.key;
     if (key !== 'authorizedWithoutSponsorship') return String(profile[key] || '').trim();
     if (profile.needsSponsorship === 'yes') return 'no';
     return profile.workAuthorized === 'yes' && profile.needsSponsorship === 'no' ? 'yes' : '';
   }
-  const q = question(field.label || field.name || field.placeholder);
   // Old flat records can be displayed, but never infer a time range for
   // sponsorship. Desktop snapshots always include an explicit scope.
   if (q?.meaning === 'authorized' && !Object.hasOwn(profile, 'eligibility')) return binary(profile.workAuthorized);
   if (profile.blocked) return '';
   const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
-  if (!scopes.length && profile.reviewMode === 'basic' && q && q !== deny) {
-    if (q.country && profile.jobCountry && q.country !== profile.jobCountry) return '';
-    const country = q.country || profile.jobCountry || 'unspecified';
-    const sponsorship = binary(profile.needsSponsorship);
-    return resolve(q, { country, authorized: binary(profile.workAuthorized), now: sponsorship,
-      future: sponsorship }, country);
-  }
+  if (!scopes.length && profile.reviewMode === 'basic' && q && q !== deny) return flatAnswer(q, profile);
   const region = q?.country || profile.jobCountry;
   const candidates = region ? scopes.filter(scope => scope.country === region) : scopes;
-  return candidates.length === 1 ? resolve(q, candidates[0], profile.jobCountry) : '';
+  return candidates.length === 1 ? resolve(q, candidates[0], profile.jobCountry, profile.reviewMode) : '';
 }
 
 function optionValue(option, key) {

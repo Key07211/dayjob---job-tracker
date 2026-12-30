@@ -44,7 +44,8 @@ function reference() {
 }
 
 const permit = 'Are you authorized to work in the US?';
-const ambiguous = 'Are you able to work in the United States without visa sponsorship now or in the future?';
+const withoutFuture = 'Are you able to work in the United States without visa sponsorship now or in the future?';
+const ambiguous = 'Are you able to work in the United States without visa sponsorship now and in the future?';
 const sponsorship = 'Do you require visa sponsorship in the US?';
 const consent = '<label><input type="checkbox" checked>I consent to the privacy policy</label>';
 const salary = '<label>Desired salary<input required value="100"></label>';
@@ -91,14 +92,11 @@ async function run(mode, modules) {
       return standIn(packet);
     },
   } });
-  service.facts.confirm({ choice: 'save', baseRevision: 0, changeId: crypto.randomUUID(),
-    value: { country: 'US', authorized: 'yes', now: 'no', future: 'no', indefinite: '' } });
   const policy = async selected => {
     const view = await service.manage({ type: 'view' });
     await service.manage({ type: 'policy', nonce: view.nonce, baseRevision: view.profile.revision,
       settings: { ...view.review, mode: selected, daily: 500 } });
   };
-  if (!baseline) await policy(failing ? 'smart' : mode);
   let onCard, cardError, page, id = 0;
   const { createBrowser } = baseline ? reference() : require('../desktop/browser.cjs');
   const window = new BrowserWindow({ show: false, width: 1100, height: 800 });
@@ -162,6 +160,26 @@ async function run(mode, modules) {
   }
   try {
     const batch = { batch: { home: new URL(origin).hostname, access: 'full' } };
+    if (mode === 'basic') {
+      for (const [name, needsSponsorship, index] of [
+        ['batch-without-future-no-sponsor', 'no', 2],
+        ['batch-without-future-sponsor', 'yes', 1],
+      ]) {
+        await scenario(name, [1, 0, 0], async () => {
+          repo.updateSettings({ applicant: { workAuthorized: 'yes', needsSponsorship } });
+          assert.equal(service.profile().reviewMode, 'basic');
+          assert.equal(service.profile().scopes.length, 0);
+          await visit(form(select(withoutFuture, false)));
+          await agent('autofill', { resume: false }, batch);
+          assert.equal(await page.executeJavaScript("document.querySelector('select').selectedIndex"), index);
+          await agent('click', { ref: await ref(e => e.name === send) }, batch);
+          return 'sent';
+        });
+      }
+    }
+    service.facts.confirm({ choice: 'save', baseRevision: 0, changeId: crypto.randomUUID(),
+      value: { country: 'US', authorized: 'yes', now: 'no', future: 'no', indefinite: '' } });
+    if (!baseline) await policy(failing ? 'smart' : mode);
     for (const [name, question] of batchQuestions) {
       await scenario(name, reviewed ? [0, 0, 1] : [1, 0, n], async () => {
         await visit(form(select(question, false)));

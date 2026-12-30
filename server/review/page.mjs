@@ -79,7 +79,9 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       if (type && type !== 'local' && type !== 'voluntary') important.push({ field });
       if (!type || browserOnly) continue;
       const proposed = targeted && !after ? targets.get(ref) : value;
-      const result = fill.factVerdict(field, proposed, basic);
+      // A reviewed future exemption needs confirmed scoped evidence even on local fallback.
+      const scoped = mode !== 'basic' && type === 'sponsorship' && eligibility.question(field.label)?.meaning === 'withoutFuture';
+      const result = fill.factVerdict(field, proposed, scoped ? { ...profile, jobCountry: data.country } : basic);
       const binary = ['sponsorship', 'willingToRelocate'].includes(type);
       const readable = !binary || !!eligibility.optionValue(proposed, result?.key);
       if (targeted && type !== 'local' && type !== 'voluntary' && present(proposed) && readable && result && !result.missing && !result.ok) {

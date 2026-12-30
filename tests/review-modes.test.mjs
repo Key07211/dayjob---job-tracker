@@ -112,6 +112,35 @@ test('basic detects definite contradictions and changed readback, leaving unread
   assert.equal(h.calls.length, 0);
 });
 
+for (const mode of ['smart', 'independent']) test(mode + ' checks both sponsorship periods against scoped evidence', async t => {
+  const question = { ...field, label: 'Are you able to work in the United States without visa sponsorship now or in the future?' };
+  const packets = [];
+  const h = setup(t, { reviewTransport: async ({ packet }) => {
+    packets.push(packet);
+    const [q] = packet.questions;
+    return { value: { fields: [{ id: q.id, meaning: 'withoutFuture', status: 'SUPPORTED',
+      answer: q.options[1].id, evidence: packet.facts.map(f => f.id) }] }, usage: { inputTokens: 20, outputTokens: 10 } };
+  } });
+  await h.permit();
+  await h.manage('policy', { mode });
+  const checked = await h.write({ ...h.page([question]), batch: true });
+  assert.deepEqual(checked.issues, []);
+  assert.equal(packets.length, mode === 'smart' ? 1 : 2);
+  for (const packet of packets) {
+    assert.deepEqual(packet.facts.map(f => f.key).sort(), ['authorized', 'future', 'now']);
+    assert.ok(packet.facts.every(f => f.scope === 'US'));
+  }
+
+  const pending = setup(t);
+  await pending.manage('decision', { choice: 'save', value: {
+    country: 'US', authorized: 'yes', now: 'yes', future: '', indefinite: '',
+  } });
+  await pending.manage('policy', { mode });
+  const data = { ...pending.page([question]), batch: true };
+  await assert.rejects(pending.write(data, 'No'), /FACT_MISSING/);
+  assert.equal(pending.calls.length, 0);
+});
+
 for (const mode of modes) test(mode + ' leaves ordinary batch facts to the browser on local fallback', async t => {
   let calls = 0;
   const h = setup(t, { reviewTransport: async () => {
