@@ -74,7 +74,7 @@ export async function createApp(options = {}) {
   const { db, filename } = openDatabase(dataDir);
   const store = createRepository(db, { now });
   const shutdown = new AbortController();
-  const protection = createProtection({ db, repo: store, now, publish: options.onProfile, signal: shutdown.signal, options: { ...options, dataDir } });
+  const protection = createProtection({ db, repo: store, now, publish: options.onProfile, signal: shutdown.signal, options: { ...options, dataDir, reviewAsk: (id, input) => scorer.reviewAsk(id, input), reviewAuth: () => claudeAuth.status() } });
   const repo = { ...store, updateSettings: protection.facts.saveSettings };
   const rematches = new Set();
   function changeResume(change) {

@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
 import { GuideHelp } from '../guide/GuideHelp.jsx';
+import { ReviewSettings } from './ReviewSettings.jsx';
+import { wording } from './review-mode.js';
 import { useControl, reasonText } from './control.js';
 import { VinylMotion, isTierInstalled } from './VinylMotion.jsx';
 
@@ -288,10 +290,7 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
       <div className="dj-tier-note">
         <ShieldCheck size={18} />
         <span>
-          {t(
-            '审核是单独的可选功能，默认关闭，与档位无关。切换档位不会替你提交。',
-            'Review is a separate, optional feature, off by default and independent of the tier. Switching tiers never submits an application.'
-          )}
+          {wording(t).tierNote}
         </span>
       </div>
     </div>
@@ -300,7 +299,8 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
 
 export function TierSettings({ active }) {
   const { t } = useI18n();
-  const { data, act, working, failure } = useControl(active);
+  const control = useControl(active);
+  const { data, act, working, failure } = control;
   const [question, setQuestion] = useState('');
   const [sample, setSample] = useState(null);
   const local = data?.local || initial;
@@ -315,6 +315,7 @@ export function TierSettings({ active }) {
         {t('性能与本地模型', 'Performance & local models')}
         <GuideHelp id="performance" />
       </h2>
+      <ReviewSettings active={active} control={control}>
       <TierDeck
         state={local}
         active={active}
@@ -324,6 +325,7 @@ export function TierSettings({ active }) {
         }}
         locked={working || !data}
       />
+      </ReviewSettings>
       {failure && (
         <p className="warn" role="alert">
           {reasonText(failure, t)}

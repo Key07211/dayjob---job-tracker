@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { Check, ShieldCheck, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
 import { useDirty } from '../settings-draft.js';
+import { Select } from '../groove/Picker.jsx';
+import { Tip } from '../Tip.jsx';
+import { modes, useReviewMode } from './review-mode.js';
 import { useControl, reasonText } from './control.js';
 
 const scopes = [
@@ -202,8 +205,8 @@ export function ProfileFields({ state, after }) {
       </div>
       <p className="hint">
         {t(
-          '启用复核时，按国家分别核对工作许可和担保。申请时仍会使用你的记忆。同意或签署由你本人决定。',
-          'When review is on, authorization and sponsorship are checked by country. Your notes remain available during applications. You decide on consent and signatures.'
+          '按国家核对工作许可和担保。申请时仍会使用你的记忆，同意或签署由你本人决定。',
+          'Check authorization and sponsorship by country. Your notes remain available during applications. You decide on consent and signatures.'
         )}
       </p>
       <div className="dj-controls">
@@ -230,8 +233,8 @@ export function ProfileFields({ state, after }) {
         <div className="dj-review-card">
           <p>
             {t(
-              '以下资料已变化。使用独立复核前请先确认。',
-              'Confirm these changes before using independent review.'
+              '以下资料已变化。确认后可用于核对答案。',
+              'Confirm changes to use these details for review.'
             )}
           </p>
           <p>
@@ -291,110 +294,75 @@ export function ProfileFields({ state, after }) {
   );
 }
 
-export function ReviewSettings({ active = false }) {
+export function ReviewSettings({ active = false, control, children }) {
   const { t } = useI18n();
-  const { data, act, working, failure } = useControl(active);
-  const [draft, setDraft] = useState(null);
-  useDirty(!!draft);
-  if (!data) return null;
-  const fields = draft?.values || data.review;
-  const patch = (key, val) => setDraft({ values: { ...fields, [key]: val }, at: draft?.at ?? data.profile.revision });
-  const provider = model => (model.startsWith('claude') ? 'anthropic' : 'openai');
-  return (
-    <section className="card-section dj-review">
-      <h2>
-        <ShieldCheck size={18} />
-        {t('独立云端审核', 'Independent cloud review')}
-      </h2>
-      <p>
-        {t(
-          '申请复核可选，默认关闭，与本地模型档位无关。关闭时自动填写照常运行，不收取复核费用。投递审批设置始终有效。',
-          'Application review is optional and off by default, independent of the local model tier. With review off, autofill works as usual at no review cost. Your submission permissions still apply.'
-        )}
-      </p>
-      {[
-        [
-          'review',
-          'model',
-          t('允许复核申请表', 'Review application forms'),
-          t(
-            '发送题目、选项、开放题草稿和相关事实，包括工作许可和担保。联系方式在本机核对。',
-            'Share questions, choices, draft responses to open questions and relevant facts, including authorization and sponsorship. Contact fields are checked locally.'
-          ),
-        ],
-        [
-          'organize',
-          'organizer',
-          t('允许整理已保存的记忆', 'Organize saved notes'),
-          t('仅发送相关记忆原文。新提议仍需逐项确认。', 'Send relevant note text only. You still approve every proposal.'),
-        ],
-      ].map(([flag, key, label, note]) => (
-        <div key={key} className="dj-review-card">
-          <div className="dj-line">
-            <label className="check-line">
-              <input type="checkbox" checked={fields[flag]} onChange={e => patch(flag, e.target.checked)} />
-              {label}
-            </label>
-            <select aria-label={label} value={fields[key]} onChange={e => patch(key, e.target.value)}>
-              <option value="claude-opus-5-6">Anthropic · Opus 5.6</option>
-              <option value="gpt-6.3-astra">OpenAI · GPT-6.3 Astra</option>
-            </select>
-          </div>
-          <p className="hint">{note}</p>
-          {fields[flag] && <p className="hint">{t('开启此功能后，使用时可能产生 API 费用。', 'Using this feature while enabled may incur API charges.')}</p>}
-          {fields[flag] && !data.keys[provider(fields[key])] && (
-            <p className="warn">
-              {t('请先在“账号与花费”配置对应的 API 密钥。', 'Add the matching API key in Accounts & spending.')}
-            </p>
-          )}
-        </div>
-      ))}
-      {(fields.review || fields.organize) && <div className="dj-fact-grid">
-        {['limit', 'daily'].map((key, i) => (
-          <label key={key}>
-            {i ? t('每日审核上限（美元）', 'Daily review limit (USD)') : t('单次申请上限（美元）', 'Per application (USD)')}
-            <input
-              type="number"
-              min="0.01"
-              max={i ? 500 : 25}
-              step="0.01"
-              value={fields[key]}
-              onChange={e => patch(key, e.target.value)}
-            />
-          </label>
-        ))}
+  const own = useControl(active && !control);
+  const state = control || own;
+  const view = useReviewMode(state, active, t);
+  if (!view) return children;
+  const { copy, rows, policy, summary, services, models, working, patch, custom } = view;
+  return <>
+    <div className="dj-combination">
+      {children && <div className="dj-choice-card">
+        <h3>{copy.tier} <Tip>{copy.tip}</Tip></h3>
+        {children}
       </div>}
-      <div className="dj-controls">
-        <button
-          type="button"
-          className="button primary"
-          disabled={!draft || working}
-          onClick={async () => {
-            if (
-              await act({
-                type: 'policy',
-                baseRevision: draft.at,
-                settings: { ...fields, limit: Number(fields.limit), daily: Number(fields.daily) },
-              })
-            )
-              setDraft(null);
-          }}
-        >
-          {t('保存审核设置', 'Save review settings')}
-        </button>
-        {draft && (
-          <button type="button" className="link" onClick={() => setDraft(null)}>
-            {t('放弃修改', 'Discard changes')}
-          </button>
-        )}
+      <div className="dj-choice-card dj-mode">
+        <h3><ShieldCheck size={17} /> {copy.title} <Tip>{copy.fallback}</Tip></h3>
+        <div role="radiogroup" aria-label={copy.title}>
+          {modes.map(mode => (
+            <label key={mode} className="dj-mode-row" data-selected={policy.mode === mode}>
+              <input type="radio" name="review-mode" checked={policy.mode === mode} disabled={working}
+                onChange={() => patch({ mode })} />
+              <span><strong>{rows[mode][0]}</strong><span>{rows[mode][1]}</span><small>{rows[mode][2]}</small></span>
+            </label>
+          ))}
+        </div>
+        {policy.mode === 'basic' && <small>{copy.basicNote}</small>}
+        {policy.mode === 'independent' && <>
+          <label>{copy.service}
+            <Select aria-label={copy.service} value={policy.service} disabled={working}
+              onChange={event => patch({ service: event.target.value })}>
+              {services.map(s => <option key={s.service} disabled={s.disabled} value={s.service}>{s.name}</option>)}
+            </Select>
+          </label>
+          <label>{copy.model}
+            <Select aria-label={copy.model} value={policy.model} disabled={working}
+              onChange={event => patch({ model: event.target.value })}>
+              <option value="">{custom || copy.defaultModel}</option>
+              {policy.model && !models.some(m => m.id === policy.model) && <option value={policy.model}>{policy.model}</option>}
+              {models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </Select>
+          </label>
+          <div className="dj-fact-grid">
+            {['limit', 'daily'].map(key => (
+              <label key={key}>{copy[key]}
+                <input key={policy[key]} type="number" min="0.01" max={key === 'limit' ? 25 : 500}
+                  step="0.01" defaultValue={policy[key]} disabled={working}
+                  onBlur={({ target }) => {
+                    if (!target.validity.valid || !target.value) target.value = policy[key];
+                    else if (Number(target.value) !== policy[key]) patch({ [key]: Number(target.value) });
+                  }} />
+              </label>
+            ))}
+          </div>
+          <small>{copy.limits}</small>
+        </>}
+        {policy.mode !== 'basic' && view.update.length > 0 && <p className="warn">{view.update.join(' · ')} · {copy.update}</p>}
+        {policy.mode !== 'basic' && view.signedOut && <p className="warn">{copy.signIn}</p>}
+        <label className="check-line">
+          <input type="checkbox" checked={policy.organize} disabled={working}
+            onChange={event => patch({ organize: event.target.checked })} />
+          {copy.organize} <Tip>{copy.notes}</Tip>
+        </label>
       </div>
-      {failure && (
-        <p role="alert" className="warn">
-          {reasonText(failure, t)}
-        </p>
-      )}
-    </section>
-  );
+    </div>
+    <div className="dj-summary" aria-live="polite">
+      <h3>{copy.combination}</h3>
+      <dl>{summary.map(([label, text]) => <div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
+    </div>
+    {!control && state.failure && <p role="alert">{reasonText(state.failure, t)}</p>}
+  </>;
 }
 
 export function ReviewStatus({ active = true, detail = false }) {
@@ -412,28 +380,21 @@ export function ReviewStatus({ active = true, detail = false }) {
   return (
     <div className="dj-review">
       <h3>{t('投递核对', 'Application checks')}</h3>
-      {!review.review && (
-        <p className="hint">
-          {t(
-            '独立复核已关闭。自动填写照常运行，不收取复核费用。投递仍按原有设置进行。',
-            'Independent review is off. Autofill works as usual at no review cost. Your submission settings still apply.'
-          )}
-        </p>
-      )}
-      {review.review && last && (
+      {review.mode !== 'basic' && last && (
         <div className="dj-review-card" role="status">
-          {last.label && <strong>{last.label}</strong>}
+          {last.issues?.length ? last.issues.map((item, index) => <p key={index}><strong>{item.label}</strong> {reasonText(item.code, t)}</p>)
+            : last.label && <strong>{last.label}</strong>}
           {last.selected && (
             <p>
               {t('页面读回', 'Page answer')} · {last.selected}
             </p>
           )}
-          <p>{last.code === 'PASS' ? t('独立复核通过', 'Independent check passed') : reasonText(last.code, t)}</p>
+          {!last.issues?.length && <p>{last.code === 'PASS' ? t('核对通过', 'Check passed') : reasonText(last.code, t)}</p>}
         </div>
       )}
-      {(review.review || review.organize) && <>
+      {(review.mode === 'independent' || review.organize) && <>
       <p>
-        {t('今日审核可用', 'Available today')} · ${left.toFixed(3)} / ${review.daily}
+        {t('今日审核剩余额度', 'Review budget remaining today')} · ${left.toFixed(3)} / ${review.daily}
       </p>
       {usage.unknown > 0 && (
         <p className="warn">{t('有费用待核实，按预留额计算。', 'Unresolved charges count against the limit.')}</p>
@@ -451,10 +412,10 @@ export function ReviewStatus({ active = true, detail = false }) {
           </p>
         ))}
       </>}
-      {review.review && issues.blocked.map(x => (
+      {review.mode !== 'basic' && issues.blocked.map(x => (
         <div key={x.rule} className="dj-review-card">
           <strong>
-            {t('已暂停的规则', 'Paused rule')} · {x.rule} × {x.hits}
+            {t('需核对的规则', 'Rule to check')} · {x.rule} × {x.hits}
           </strong>
           <p>{reasonText(x.reason, t)}</p>
           <button

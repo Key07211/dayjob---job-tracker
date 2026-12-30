@@ -225,6 +225,44 @@ const gemini = (response, totalCalls = 0) =>
     },
   });
 
+test('single-prompt review uses fresh tool-free CLI sessions and rejects native tool activity', async () => {
+  const { createAgentPrompt } = await import('../server/assistant/engine-agent.mjs');
+  const request = { system: 'Check facts', prompt: '{}', schema: { type: 'object' }, use: { model: '' } };
+  for (const id of ['codex-cli', 'gemini-cli']) {
+    const reply = id === 'codex-cli' ? codex('{}') : gemini('{}');
+    const h = program(id, [reply, reply]);
+    const provider = createAgentPrompt(h.config);
+    await provider.ask(request);
+    await provider.ask(request);
+    assert.equal(h.calls.length, 2);
+    assert.notEqual(h.calls[0].cwd, h.calls[1].cwd);
+    for (const c of h.calls) {
+      assert.ok(!c.prompt.includes('messages') && !c.prompt.includes('declarations'));
+      if (id === 'codex-cli') {
+        assert.ok(c.args.includes('--ignore-user-config') && c.args.includes('--ephemeral'));
+        assert.equal(c.args[c.args.indexOf('--web-search') + 1], 'disabled');
+        assert.equal(c.args[c.args.indexOf('--sandbox') + 1], 'read-only');
+        assert.ok(c.args.filter(arg => arg === '--disable').length >= 10);
+      } else {
+        assert.deepEqual(c.settings.tools.core, []);
+        assert.equal(c.settings.admin.mcp.enabled, false);
+        assert.equal(c.settings.admin.extensions.enabled, false);
+        assert.match(c.rules, /decision = "deny"/);
+      }
+    }
+  }
+  const unsafe = program('gemini-cli', [gemini('{}', 1)]);
+  await assert.rejects(createAgentPrompt(unsafe.config).ask(request), e => e.code === 'agent-tool');
+  const unsupported = program('codex-cli', []);
+  const run = unsupported.config.run;
+  unsupported.config.run = (cmd, args, opts, done) => args[0] === 'features'
+    ? done(null, 'shell_tool stable true', '') : run(cmd, args, opts, done);
+  const unavailable = createAgentPrompt(unsupported.config);
+  assert.equal((await unavailable.status()).update, true);
+  await assert.rejects(unavailable.ask(request), /Update/);
+  assert.equal(unsupported.calls.length, 0);
+});
+
 test('Gemini CLI receives only the plan and uses a deny-all local policy, without changing to API billing', async () => {
   const { createAgentEngine } = await import('../server/assistant/engine-agent.mjs');
   const h = program('gemini-cli', [gemini(envelope('', 'list_postings', { limit: 3 })), gemini(envelope('Done.'))]);

@@ -8,7 +8,7 @@ import { conversationPlace, groupLabel, orderedStrip } from './assistant/pages.j
 import { api } from '../api.js';
 import { formatDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
-import { serverText } from './server-text.js';
+import { serverText, reasonText } from './server-text.js';
 import { emit, useGroove } from './groove/bus.js';
 import { cue, reducedMotion } from './groove/sound.js';
 import { Q, flyTo, holdToConfirm, leave, shake } from './groove/fx.js';
@@ -152,7 +152,9 @@ function Approval({ approval, elsewhere = false }) {
             ? t(`在 ${site} 的“${approval.name}”里按回车，这可能会提交表单。`, `Press Enter in “${approval.name}” on ${site}. This may submit the form.`)
             : t(`在 ${site} 上点击“${approval.name}”，这可能会提交或发送内容。`, `Click “${approval.name}” on ${site}. This may submit or send something.`)}
         {approval.job ? <span>{elsewhere ? t(`这是另一个标签页里的申请：${approval.job}。`, `This is for an application in another tab: ${approval.job}.`) : t(`申请：${approval.job}。`, `Application: ${approval.job}.`)}</span> : null}
-        {approval.warnings?.length ? <strong>{t('以下问题没有已确认的资料，请在发送前核对。', 'Check these answers before sending. Your profile has no confirmed answers for them.')} {approval.warnings.join(' · ')}</strong> : null}
+        {approval.warnings?.length ? <strong>{t('请在发送前核对以下答案。', 'Check these answers before sending.')} {approval.reviewIssues?.length
+          ? approval.reviewIssues.map(issue => [issue.label, reasonText(issue.code, t)].join(' — ')).join(' · ')
+          : approval.warnings.join(' · ')}</strong> : null}
         <span>{t('允许前可以先看一下页面上填写的内容。', 'You can check what is filled in on the page first.')}</span>
       </p>
       <div className="form-actions">

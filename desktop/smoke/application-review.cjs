@@ -5,12 +5,9 @@ const phases = [];
 function reviewTransport({ packet }) {
   phases.push(packet.phase);
   const fields = packet.questions.map(q => {
-    const city = packet.facts.find(f => f.key === 'city');
-    if (q.label === 'City' && city)
-      return { id: q.id, meaning: 'city', answer: city.id, evidence: [city.id], status: 'SUPPORTED' };
-    if ('draft' in q)
-      return { id: q.id, meaning: 'open', answer: '', evidence: [], status: 'SUPPORTED' };
-    return { id: q.id, meaning: 'unknown', answer: '', evidence: [], status: 'UNSURE' };
+    const item = packet.facts.find(f => f.key === 'salary');
+    if (!item || q.label !== 'Desired salary') throw new Error('REVIEW_PRIVATE');
+    return { id: q.id, meaning: item.key, answer: item.id, evidence: [item.id], status: 'SUPPORTED' };
   });
   return { text: JSON.stringify({ fields }), usage: { inputTokens: 50, outputTokens: 20 } };
 }
@@ -19,26 +16,26 @@ const page = `<!doctype html><meta charset="utf-8">
   <form>
     <label>City<input required></label>
     <label>Why are you interested in this role?<textarea required></textarea></label>
-    <label>Referral source<input required></label>
+    <label>Desired salary<input required></label>
     <button type="button">Add another</button>
     <button type="button">Next</button>
     <button type="button" id="correct">Correct</button>
-    <button>Submit application</button>
+    <button type="button" id="finish">Submit application</button>
   </form>
   <script>
     let tries = 0;
     document.querySelector('#correct').onclick = () => document.querySelector('input').removeAttribute('aria-invalid');
-    document.querySelector('form').onsubmit = event => {
+    document.querySelector('#finish').onclick = event => {
       event.preventDefault();
       if (++tries === 1) document.querySelector('input').setAttribute('aria-invalid', 'true');
-      else fetch('/received', { method: 'POST' });
+      else document.querySelector('#finish').textContent = 'Dry run complete';
     };
   </script>`;
 
-async function check({ browser, protection, enabled, until }) {
+async function check({ browser, protection, mode, until }) {
   let received = 0;
   const site = http.createServer((request, response) => {
-    if (request.method === 'POST' && request.url === '/received') received++;
+    if (request.method !== 'GET') received++;
     response.writeHead(200, { 'Content-Type': 'text/html' });
     response.end(request.url === '/jobs/123' ? page : '<a href="/jobs/123">Apply now</a>');
   });
@@ -50,9 +47,9 @@ async function check({ browser, protection, enabled, until }) {
   };
   const run = (action, args = {}, context = {}) => browser.agent(action, args, { by: 'assistant', ...context });
   try {
-    const state = await manage({ type: 'save-profile', applicant: { city: 'test' } });
-    if (enabled) await manage({ type: 'policy', settings: { ...state.review, review: true } });
-    result.mode = protection.profile().reviewEnabled === enabled;
+    const state = await manage({ type: 'save-profile', applicant: { city: 'test', salary: '100' } });
+    if (mode !== 'basic') await manage({ type: 'policy', settings: { ...state.review, mode } });
+    result.mode = protection.profile().reviewMode === mode;
     browser.setAutoTrack(false);
     browser.setAutoSubmit(false);
     await run('open', { url: 'http://127.0.0.1:' + site.address().port + '/start' });
@@ -68,23 +65,26 @@ async function check({ browser, protection, enabled, until }) {
     const filled = await run('answers', { answers: [
       { ref: ref('City'), value: 'test' },
       { ref: ref('Why are you interested in this role?'), value: 'I enjoy solving problems.' },
-      { ref: ref('Referral source'), value: 'test' },
+      { ref: ref('Desired salary'), value: '100' },
     ] });
     result.filled = filled.answered === 3;
-    result.review = phases.join() === (enabled ? 'before,after' : '');
+    const expected = { basic: '', smart: 'before', independent: 'before,after' }[mode];
+    result.review = phases.join() === expected;
     async function send() {
       const action = click('Submit application').then(() => true, () => false);
       if (!await until(() => !!browser.state().approval, 5000)) return false;
       const card = browser.state().approval;
-      const warning = card.warnings?.includes('Referral source') ?? false;
+      const warning = !!card.warnings?.length;
       browser.answer(card.id, true);
-      return (await action) && warning === enabled;
+      return (await action) && !warning;
     }
     result.confirm = await send();
     result.validation = received === 0 && !(await protection.manage({ type: 'view' })).issues.pending.length;
     await click('Correct');
-    result.retry = await send() && await until(() => received === 1, 3000);
-    result.singleSend = received === 1 && (await protection.manage({ type: 'view' })).issues.pending.length === Number(enabled);
+    result.retry = await send() && (await run('read')).elements.some(item => item.name === 'Dry run complete');
+    result.singleSend = (await protection.manage({ type: 'view' })).issues.pending.length === 1;
+    result.noSubmission = received === 0;
+    result.reused = phases.join() === expected;
     result.ok = Object.values(result).every(Boolean);
   } catch (error) {
     result.error = /^[A-Z_]+$/.test(error.message) ? error.message : 'SMOKE_FAILED';

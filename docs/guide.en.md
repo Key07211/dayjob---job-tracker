@@ -603,7 +603,7 @@ Some answers are the same every time and have no field in the application profil
 - Gender and ethnicity questions: decline to answer
 - How did you hear about us: LinkedIn
 
-Notes can help organize a profile. With review on, eligibility and sponsorship use the facts you confirmed on the desktop. In confirm mode, check any answers flagged on the approval card. An unattended application stops if a fact is missing. Review declarations, signatures and voluntary disclosures yourself.
+Notes can help organize a profile. Review uses your applicable authorization and sponsorship facts. In confirm mode, check any answers flagged on the approval card. An unattended application stops if a fact is missing. Review declarations, signatures and voluntary disclosures yourself.
 
 - Say "remember: …" in the chat, or answer a question that will come up again, and it adds a note itself. That line in the chat has **Undo**, and **All notes** opens the list in Settings.
 - Every note in the list can be reworded or removed; the ones the assistant added are marked. Up to 60 notes of 400 characters each.
@@ -781,19 +781,20 @@ When an application is sent in the Dayjob browser, whether you clicked Submit yo
 
 It goes by the words on the page, so some sites will not be recognized (no confirmation after sending, or an unusual one): click **Mark applied** there as before.
 
-### Profile sync and independent review
+### Profile sync and review modes
 
-Application review is optional and off by default. With review off, autofill works as usual with no review fee. Your saved work authorization and sponsorship answers, notes, scheduled applications and approval settings continue to work after an upgrade.
+Choose **Settings → App → Performance & local models**. Performance tier and review mode are independent. **Current combination** shows which channel will review answers and how it is billed. Changing either setting never submits an application.
 
-- Turn on review in **Settings → AI → Models → Independent cloud review**. Only enabled checks use the review API and may incur charges. Your assistant subscription does not cover these requests. Organizing saved notes is a separate opt-in, also off by default.
-- With review on, confirm eligibility by country in **Resume & profile** or **Settings → Assistant & applications → Assistant → Profile sync and conflicts**. Confirm present and future sponsorship separately. Dates are optional. You can organize notes on save, in groups or manually. Your notes remain available during applications. Keep passwords and codes out of them.
-- Review checks application fields and the final send. The reviewer receives questions, options, relevant facts and drafts of open answers to check for contradictions. Readback uses actual choices and local comparisons. Review requests omit original files, contact fields, passwords and codes.
-- Your approval settings still apply. Check flagged answers on the confirmation card. An unattended application stops for missing facts. If a page rejects an answer, correct it and try again. If the outcome is uncertain, check the site and your inbox before resolving it under **Accounts & spending → Application checks**. Clearing a block never sends the form.
+- **Basic review** is the default for new installations and upgrades. A previously enabled cloud reviewer becomes **Independent advanced review** with the saved model and limits. Basic review runs locally without a model or API charge. It checks the question against your profile, reads back what the form kept and stops a definite contradiction. Unclear answers stay with you. A scheduled application that cannot verify a required fact needs your input.
+- **Smart review (recommended)** uses the current assistant service and model to recheck important questions once per page. The verdict is reused for the same page and profile revision. A subscription can cover this check. An API channel charges the assistant’s account.
+- **Independent advanced review** uses the service and model you select for separate checks before and after filling. Budget limits apply to metered services only. For a command-line service the charge can depend on how you signed in. Update an unsupported command-line tool to enable tool-free review.
+- Model checks cover work authorization, sponsorship, relocation, pay, start dates, legal statements, consent and unclear facts. They omit contact values, codes, passwords, files and voluntary self-identification answers. Each check starts fresh without assistant tools or conversation history. On failure, local checks continue on their own. You decide uncertain or disputed answers. The reviewer never switches to another paid service or grants approval to send.
+- Use **Resume & profile** to edit details. Keep authorization and sponsorship separate by country. Application notes stay available in all modes. **Organize saved notes** is a separate opt-in that can incur API charges. Check the site and your inbox before resolving an uncertain submission in **Accounts & spending → Application checks**. Clearing an issue never resends a form.
 - Upgrades keep a snapshot beside the local database. Treat the snapshot as private. Never lower the SQLite schema version or overwrite unresolved sends.
 
 ### Performance and local models
 
-Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Tiers only change local processing. Switching tiers never downloads weights, turns on review or submits an application.
+Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Tiers only change local processing. Switching tiers never downloads weights, changes the review mode or submits an application.
 
 The briefcase turntable starts still. Click a tier, or move focus with the arrow keys and press Space or Enter, to play the transition. Select it again to replay. Low closes the case and shows an acoustic guitar. Ultra reveals two sheets and an electric guitar. Persistent expands the back to the right, showing more files and a drum kit. Your system’s reduced motion setting switches between still views.
 

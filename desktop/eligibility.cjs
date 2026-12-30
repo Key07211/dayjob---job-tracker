@@ -79,6 +79,10 @@ function question(raw) {
     /\bwithout (?:the need (?:for|of) |requiring |needing |having to obtain )?(?:an? )?(?:(?:employment|work|visa|employer|company|any|immigration) ){0,4}sponsor|无需.{0,12}担保|不需要.{0,12}担保/.test(
       q
     );
+  // The negation applies only to sponsorship in this conjunction.
+  if (permit && !future && !unlimited && !/\b(?:not|never|without)\b/.test(q.split(' and ')[0]) &&
+      /\band (?:do not|don't) (?:need|require) (?:visa |employer )?sponsorship[?*. ]*$/.test(q))
+    return { key: 'authorizedWithoutSponsorship', meaning: 'without', country };
   if (/\b(?:not|never|cannot|unable|unable to|ineligible|unauthori[sz]ed)\b|n't\b|不(?:是|能|具备|确定)|并非|无需不/.test(q))
     return deny;
   if (now && future && !either) return deny;
@@ -139,7 +143,7 @@ function resolve(q, facts, jobCountry) {
 function answer(field, profile, key) {
   // Use the same flat facts for unreviewed autofill and scheduled actions.
   // Never project those values into the scoped review policy.
-  if (profile.reviewEnabled === false) {
+  if (profile.reviewEnabled === false && !profile.reviewMode) {
     key ??= question(field.label || field.name || field.placeholder)?.key;
     if (key !== 'authorizedWithoutSponsorship') return String(profile[key] || '').trim();
     if (profile.needsSponsorship === 'yes') return 'no';
@@ -151,6 +155,13 @@ function answer(field, profile, key) {
   if (q?.meaning === 'authorized' && !Object.hasOwn(profile, 'eligibility')) return binary(profile.workAuthorized);
   if (profile.blocked) return '';
   const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
+  if (!scopes.length && profile.reviewMode === 'basic' && q && q !== deny) {
+    if (q.country && profile.jobCountry && q.country !== profile.jobCountry) return '';
+    const country = q.country || profile.jobCountry || 'unspecified';
+    const sponsorship = binary(profile.needsSponsorship);
+    return resolve(q, { country, authorized: binary(profile.workAuthorized), now: sponsorship,
+      future: sponsorship }, country);
+  }
   const region = q?.country || profile.jobCountry;
   const candidates = region ? scopes.filter(scope => scope.country === region) : scopes;
   return candidates.length === 1 ? resolve(q, candidates[0], profile.jobCountry) : '';

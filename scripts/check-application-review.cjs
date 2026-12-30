@@ -26,6 +26,7 @@ const probe = ({ packet }) => {
   const { facts, questions } = packet;
   const byKey = name => facts.find(f => f.key === name)?.id;
   const fields = questions.map(q => {
+    if (q.kind === 'check') return { id: q.id, meaning: 'manual', answer: '', evidence: [], status: 'SUPPORTED' };
     if (q.kind === 'file') {
       const item = byKey('attachment:resume');
       return { id: q.id, meaning: 'attachment', answer: item, evidence: [item], status: 'SUPPORTED' };
@@ -80,8 +81,9 @@ async function main() {
       changeId: crypto.randomUUID(),
     });
   };
+  const phases = [];
   const prefs = (await protection.manage({ type: 'view' })).review;
-  await manage({
+  const confirmScope = () => manage({
     type: 'decision',
     choice: 'save',
     value: { country: 'US', authorized: 'yes', now: 'no', future: 'yes', indefinite: '' },
@@ -90,7 +92,7 @@ async function main() {
   // user's opt-out. No review request may escape the fixture process.
   let unavailable = false;
   async function availability(off) {
-    await manage({ type: 'policy', settings: { ...prefs, review: true } });
+    await manage({ type: 'policy', settings: { ...prefs, mode: 'independent' } });
     unavailable = off;
   }
   browser = createBrowser({
@@ -105,6 +107,7 @@ async function main() {
     getProfile: protection.profile,
     review: async (input, signal) => {
       if (unavailable) throw Object.assign(new Error('REVIEW_UNAVAILABLE'), { status: 409 });
+      if (['before','after'].includes(input.op)) phases.push(input.op);
       return protection.review(input, signal);
     },
     onApproval: card => cards.push(card),
@@ -127,7 +130,8 @@ async function main() {
     fields +
     '<button>Submit application</button></form>';
   if (process.argv.includes('--matrix')) {
-    await manage({ type: 'policy', settings: { ...prefs, review: true, daily: 100 } });
+    await confirmScope();
+    await manage({ type: 'policy', settings: { ...prefs, mode: 'independent', daily: 100 } });
     await require('./review-matrix.cjs').matrix({ browser, agent, pages, origin, question, requests, received });
     browser.dispose();
     win.destroy();
@@ -140,6 +144,7 @@ async function main() {
   await agent('upload', { resumeId: 'r1' });
   assert.equal(await uploadPage.executeJavaScript('document.querySelector("input").files.length'), 1);
   assert.equal(requests.length, 0);
+  await confirmScope();
   await availability(true);
   const page = await visit(1000, form);
   await assert.rejects(agent('autofill', { resume: false }), /REVIEW_UNAVAILABLE/);
@@ -181,7 +186,7 @@ async function main() {
   const uploaded = await agent('upload', { resumeId: 'r1' });
   assert.equal(uploaded.uploaded.resume, 'candidate.txt');
   assert.deepEqual(
-    requests.slice(-2).map(q => q.phase),
+    phases.slice(-2),
     ['before', 'after']
   );
   assert.ok(!JSON.stringify(requests).includes('candidate.txt'));
@@ -189,10 +194,12 @@ async function main() {
   await files.executeJavaScript('document.querySelector("input").value="";true');
   await assert.rejects(agent('upload', { resumeId: 'r1' }), /ATTACHMENT_UNCONFIRMED/);
   console.log('A missing or lost attachment cannot silently upload twice');
-  const previousChecks = requests.length;
+  const previousChecks = phases.length;
+  const callsBeforeReplacement = requests.length;
   await agent('upload', { resumeId: 'replacement' });
   await agent('upload', { resumeId: 'r1' });
-  assert.equal(requests.length, previousChecks + 4);
+  assert.equal(phases.length, previousChecks + 4);
+  assert.equal(requests.length, callsBeforeReplacement);
   assert.equal(await files.executeJavaScript('document.querySelector("input").files.length'), 1);
   // Cross-site application behind a same-origin wrapper and an open
   // shadow tree. A manual edit while the model is pending survives.
@@ -407,7 +414,7 @@ async function main() {
   await agent('read');
   const calls = requests.length;
   for (const enabled of [true, false, true]) {
-    await manage({ type: 'policy', settings: { ...prefs, review: enabled } });
+    await manage({ type: 'policy', settings: { ...prefs, mode: enabled ? 'independent' : 'basic' } });
     await navigation.executeJavaScript('document.querySelector("input").focus();true');
     for (const key of ['Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageDown', 'PageUp']) {
       assert.equal((await agent('key', { key })).pressed, key);

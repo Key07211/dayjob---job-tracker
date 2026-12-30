@@ -68,6 +68,16 @@ export function parseCliOutput(stdout) {
 // has `auth status` and `auth login` (an old one has neither, and is never asked a command it would take for a prompt).
 // status() -> { loggedIn: true | false | null, mark }; loginPlan() -> { command, args, typeLogin } or null.
 // What `auth --help` said is read again after 30 minutes (Claude Code updates itself) and on 重新检测 (forget).
+export function authBilling(stdout) {
+  try {
+    const status = JSON.parse(stdout);
+    if (status.loggedIn !== true) return 'unknown';
+    if (/api.?key/i.test(status.authMethod) || (status.apiKeySource && status.apiKeySource !== 'none')) return 'api';
+    if (status.authMethod === 'claude.ai' && /^(pro|max|team|enterprise)$/i.test(status.subscriptionType)) return 'subscription';
+  } catch { /* An older CLI may only report login state. */ }
+  return 'unknown';
+}
+
 export function createClaudeAuth({ getSettings, detect = detectClaude, run = execFile, stat = fs.statSync, env = process.env, now = () => Date.now() } = {}) {
   let cached = null;
   async function found() {
@@ -94,7 +104,8 @@ export function createClaudeAuth({ getSettings, detect = detectClaude, run = exe
       const folder = read.folder || path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude');
       let written = '';
       try { written = String(stat(path.join(folder, '.credentials.json')).mtimeMs); } catch { /* kept elsewhere, such as the macOS keychain */ }
-      return { loggedIn: read.loggedIn, mark: `${answer.stdout.trim()}\n${written}`, source: result.command };
+      const billing = authBilling(answer.stdout);
+      return { ...(billing === 'unknown' ? {} : { billing }), loggedIn: read.loggedIn, mark: `${answer.stdout.trim()}\n${written}`, source: result.command };
     },
     async loginPlan() {
       const { result, commands } = await found();
@@ -138,11 +149,11 @@ export function createClaudeCliProvider({ getSettings, now, spawn = nodeSpawn, d
       let input = shell ? allInText : prompt;
       let result = await execute(found.command, cliArgs({ model: ai.model, effort, shell, system, schema }), input, signal);
       // A computer whose MCP servers are set by an organization refuses --strict-mcp-config; score without it.
-      if (result.code !== 0 && /strict-mcp-config/i.test(result.stderr) && !/unknown option|unexpected argument/i.test(result.stderr)) {
+      if (kind !== 'review' && result.code !== 0 && /strict-mcp-config/i.test(result.stderr) && !/unknown option|unexpected argument/i.test(result.stderr)) {
         result = await execute(found.command, cliArgs({ model: ai.model, effort, shell, strictMcp: false, system, schema }), input, signal);
       }
       // Older Claude Code releases lack --json-schema, --tools or --effort; retry with the basics.
-      if (result.code !== 0 && /unknown option|unexpected argument/i.test(result.stderr)) {
+      if (kind !== 'review' && result.code !== 0 && /unknown option|unexpected argument/i.test(result.stderr)) {
         input = allInText;
         effort = '';
         result = await execute(found.command, cliArgs({ model: ai.model, shell, basic: true }), input, signal);

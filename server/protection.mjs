@@ -1,25 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
+import { readPolicy, parsePolicy, assistantChannel } from './review/settings.mjs';
+import { createChannels } from './review/channels.mjs';
 import { HttpError } from './http.mjs';
 import { settingsPatch } from './validation.mjs';
 import { createLocalModels } from './local/models.mjs';
 import { createFacts } from './profile/facts.mjs';
-import { createReviewer, reviewerModels } from './review/provider.mjs';
+import { createReviewer } from './review/provider.mjs';
 import { createLedger } from './review/ledger.mjs';
 import { createReviewPolicy } from './review/policy.mjs';
 import { BATCH_LIMITS, TASK_LIMITS } from './jobs/schedule-rules.mjs';
 
-const config = z
-  .object({
-    review: z.boolean(),
-    organize: z.boolean(),
-    model: z.enum(reviewerModels),
-    organizer: z.enum(reviewerModels),
-    limit: z.number().min(0.01).max(25),
-    daily: z.number().min(0.01).max(500),
-  })
-  .strict();
-const initial = { review: false, organize: false, model: reviewerModels[0], organizer: reviewerModels[0], limit: 2, daily: 10 };
 const fail = code => {
   throw new HttpError(409, code);
 };
@@ -31,8 +21,11 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     nonces = new Map();
   let last = null,
     policy;
-  const settings = () => config.parse({ ...initial, ...repo.getMeta('applicationReview') });
-  const reviewEnabled = () => settings().review;
+  const saved = repo.getMeta('applicationReview');
+  if (saved && Object.hasOwn(saved, 'review')) repo.setMeta('applicationReview', readPolicy(saved));
+  const settings = () => readPolicy(repo.getMeta('applicationReview'));
+  const reviewEnabled = () => settings().mode !== 'basic';
+  const channels = createChannels(repo, options, signal);
   const ledger = createLedger(db, now);
   const reviewer = createReviewer({
     db,
@@ -40,7 +33,9 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     settings,
     now,
     signal,
+    channels,
     transport: options.reviewTransport,
+    timeout: options.reviewTimeout,
     meter: (task, step) => repo.facts?.meter?.(task, step),
   });
   const facts = createFacts({
@@ -59,7 +54,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   repo.facts.suggest = local.suggest;
   const profile = () => {
     const { revision, eligibility, blocked, scopes } = facts.current();
-    return { ...repo.getSettings().applicant, reviewEnabled: reviewEnabled(),
+    return { ...repo.getSettings().applicant, reviewEnabled: reviewEnabled(), reviewMode: settings().mode,
       eligibility: blocked ? null : eligibility, revision, epoch, blocked, scopes };
   };
   const remaining = data => {
@@ -74,6 +69,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     ledger,
     profile,
     remaining,
+    channel: () => channels.select(settings()),
     onResult: item => {
       last = item;
     },
@@ -99,6 +95,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       profile: snapshot,
       local: local.status(),
       review: settings(),
+      assistant: assistantChannel(repo),
+      compatibleModel: ai.compatibleModel || '',
       keys: { anthropic: !!ai.apiKey, openai: !!ai.openaiApiKey },
       issues,
       last,
@@ -106,6 +104,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     };
   }
   async function manage(input) {
+    if (input?.type === 'channels') return channels.list();
     if (input?.type === 'view') return view();
     if (input?.type === 'status') return local.status();
     const challenge = nonces.get(input?.nonce);
@@ -130,9 +129,10 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       const sample = await local.suggest(input.query, { draft: input.draft === true, signal });
       return { ...view(), sample };
     } else if (input.type === 'policy') {
-      const next = config.safeParse(input.settings);
-      if (!next.success) fail('REVIEW_INVALID');
-      repo.setMeta('applicationReview', next.data);
+      const next = parsePolicy(input.settings);
+      if (!next) fail('REVIEW_INVALID');
+      repo.setMeta('applicationReview', next);
+      last = null;
       facts.changed('policy');
     } else if (input.type === 'clear') {
       if (!challenge.rules.has(input.rule)) fail('RULE_QUARANTINED');
@@ -149,13 +149,13 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   async function review(input, stop) {
     if (input.op === 'confirmed') return ledger.confirmed(input.intent);
     if (input.op === 'validation' || input.op === 'not-dispatched') return ledger.reconcile(input.intent, 'not-sent');
-    if (!reviewEnabled()) return { disabled: true };
+    if (!reviewEnabled() && !input.data) return { disabled: true };
     if (input.op === 'live' && !input.data) {
       if (profile().revision !== input.revision || input.epoch !== epoch) fail('PROFILE_STALE');
       ledger.check(input.rules || []);
       return true;
     }
-    const data = { ...input.data };
+    const data = { ...input.data, basic: !reviewEnabled() };
     input = { ...input, data };
     const posting = data.postingId && repo.getPosting(data.postingId);
     if (posting) {

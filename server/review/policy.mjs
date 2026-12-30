@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../http.mjs';
+import { createPageChecks } from './page.mjs';
 import { questions, narrative } from './questions.mjs';
 
 const verdict = z
@@ -30,6 +31,12 @@ const lifetime = 5 * 60_000;
 const scopeOf = p => digest(p.scopes ?? p.eligibility ?? null);
 function signature(data) {
   const { fields, validation, ...page } = data;
+  if (data.basic) {
+    // List widgets populate their options and add controls while filling.
+    // Bind the readback to the document and actor, and compare each edited
+    // field separately. The final send still binds the entire readback.
+    return digest([data.task, data.tab, data.document, data.url, data.revision, data.epoch, data.postingId, data.confirm]);
+  }
   return digest([page, fields.map(({ value, invalid, verified, planned, files, ...rest }) => rest)]);
 }
 
@@ -40,11 +47,13 @@ export function createReviewPolicy({
   reviewer,
   ledger,
   profile,
+  channel = () => ({}),
   remaining = () => undefined,
   now = Date.now,
   onResult = () => {},
 }) {
   const active = new Map();
+  const checks = createPageChecks({ reviewer, channel, remaining, verdict, ledger });
   const q = sql => db.prepare(sql);
   const clean = () => {
     for (const [key, r] of active) if (r.until <= now()) active.delete(key);
@@ -55,7 +64,7 @@ export function createReviewPolicy({
     const p = profile();
     if (signal?.aborted) refuse('REVIEW_CANCELLED');
     if (p.epoch !== data.epoch || p.revision !== data.revision) refuse('PROFILE_STALE');
-    if (p.blocked) refuse('FACT_CONFLICT');
+    if (p.blocked && !p.reviewMode) refuse('FACT_CONFLICT');
     return p;
   }
   function prior(id, phase, data, scope) {
@@ -106,13 +115,25 @@ export function createReviewPolicy({
     // Consume before any asynchronous work. An uncertain readback must
     // start from a fresh check, even when two replies arrive together.
     if (after) active.delete(expected);
+    const targets = new Map((after ? pre.edits : edits).map(x => [x.ref, x.value]));
+    if ((!after && targets.size !== edits.length) || [...targets.keys()].some(ref => !data.fields.some(x => x.ref === ref)))
+      refuse('FRAME_CHANGED');
+    if (p.reviewMode) {
+      // A searchable list may display a full option for a short search
+      // term. Compare the kept row with the exact row the desktop clicked.
+      if (after) for (const { ref, selected } of request.selected || []) {
+        if (targets.has(ref) && typeof selected === 'string' && data.fields.some(f => f.ref === ref && f.kind === 'choice'))
+          targets.set(ref, selected);
+      }
+      const checked = await checks.check({ data, profile: p, targets, after, pre, signal });
+      if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
+      ledger.check(checked.rules);
+      return issue({ data, op, edits, scope, ...checked });
+    }
     const { all: fields, facts } = questions(data, p);
     const all = fields.filter(item => !item.personal);
     const rules = all.map(x => x.rule);
     ledger.check(rules);
-    const targets = new Map((after ? pre.edits : edits).map(x => [x.ref, x.value]));
-    if ((!after && targets.size !== edits.length) || [...targets.keys()].some(ref => !fields.some(x => x.f.ref === ref)))
-      refuse('FRAME_CHANGED');
     const confirm = data.confirm === true && !data.batch && !data.scheduled;
     if (!confirm && all.some(x => x.missingScope && (x.actual || targets.has(x.f.ref)))) refuse('FACT_SCOPE');
     const packet = {
@@ -190,6 +211,10 @@ export function createReviewPolicy({
       if (after && targeted && !actual) refuse('REVIEW_NOT_KEPT');
       if (actual && !correcting && (!item.matches(f.value) || f.invalid)) mismatch(item, op);
     }
+    return issue({ data, op, edits, scope, rules, ready, warnings, main: all.find(x => x.rule === 'sponsorship') || fields[0] });
+  }
+  function issue({ data, op, edits, scope, rules, ready, warnings, issues = [], deferred = [], main, failure }) {
+    const after = op === 'after';
     const id = randomUUID(),
       until = now() + lifetime;
     const record = {
@@ -201,20 +226,19 @@ export function createReviewPolicy({
       shape: signature(data),
       actual: digest(data),
       actor: digest([data.task, data.tab, data.postingId, data.revision, data.epoch]),
-      edits: after ? [] : edits,
+      issues, failure,
+      edits: after ? [] : edits.filter(edit => !deferred.includes(edit.ref)),
     };
     active.set(id, record);
     q('INSERT INTO review_receipts VALUES(?,?,?,?,?)').run(id, data.revision, op, 'PASS', until);
-    const main = all.find(x => x.rule === 'sponsorship') || fields[0];
+    const issue = issues[0];
     onResult({
-      phase: op,
-      code: 'PASS',
-      label: main.q.label,
-      meaning: main.meaning,
-      selected: main.rule === 'sponsorship' && after ? main.f.value : undefined,
-      fields: fields.length,
+      phase: op, code: issue?.code || failure || 'PASS',
+      label: issue?.label || main?.q.label, meaning: main?.meaning,
+      issues: issues.map(({ label, code }) => ({ label, code })),
+      fields: data.fields.length,
     });
-    return { receipt: id, ready, until, ...(warnings.length ? { warnings } : {}) };
+    return { receipt: id, ready, until, deferred, issues, ...(warnings.length ? { warnings } : {}) };
   }
   function live(id, data, signal) {
     const r = prior(id, 'before', data, scopeOf(current(data, signal)));
@@ -225,6 +249,7 @@ export function createReviewPolicy({
     run,
     live,
     invalidate() {
+      checks.clear();
       active.clear();
       q('DELETE FROM review_receipts').run();
     },

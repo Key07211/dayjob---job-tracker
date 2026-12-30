@@ -33,16 +33,22 @@ export function createApiProvider({ getSettings, now, createClient = anthropicCl
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort (models.mjs,
     // scoringChoice) in place of the ones in Settings.
-    async ask({ system, prompt, schema, signal, use }) {
+    async ask({ system, prompt, schema, signal, use, kind, limit }) {
       const ai = { ...getSettings().ai, ...use };
       const key = keyInUse(ai);
       if (!key.apiKey) throw new Error('No Anthropic API key is set.');
       const request = apiRequest({ ai, system, prompt, schema });
-      const client = await createClient(clientOptions(key, { maxRetries: 2, timeout: (request.max_tokens > 16000 ? 10 : 5) * 60 * 1000 }));
+      const review = kind === 'review';
+      if (review) {
+        delete request.fallbacks;
+        delete request.betas;
+        request.max_tokens = limit;
+      }
+      const client = await createClient(clientOptions(key, { maxRetries: review ? 0 : 2, timeout: (request.max_tokens > 16000 ? 10 : 5) * 60 * 1000 }));
       let response;
       // Claude Opus 5.6 and Sonnet 5.6 may end a reply that does not match the schema (schema_enforcement_failed):
       // that reply is thrown away and the question asked once more.
-      for (let tries = 0; tries < 2; tries += 1) {
+      for (let tries = 0; tries < (review ? 1 : 2); tries += 1) {
         try {
           response = await client.beta.messages.create(request, { signal });
         } catch (error) {

@@ -6907,7 +6907,8 @@ async function runSmoke() {
     ? await require('./smoke/backend.cjs').checkBackend({ backend, origin, window, browser, until, crash: () => smokeOwner.kill() })
     : smokePart === 'settings' ? await smokeSettings()
     : smokePart === 'application-review' ? await require('./smoke/application-review.cjs').check({
-        browser, protection: service.protection, enabled: process.argv.includes('--smoke-review-on'), until })
+        browser, protection: service.protection, mode: process.argv.includes('--smoke-review-mode')
+          ? process.argv[process.argv.indexOf('--smoke-review-mode') + 1] : 'basic', until })
     : families.length ? await smokeBrowser(state.csrfToken, families, timings) : null;
   if (browserCheck) timings.browser = Date.now() - started;
   const closing = appSteps ? await smokeClosing(started, timings) : {};

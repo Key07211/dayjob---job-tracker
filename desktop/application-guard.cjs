@@ -3,10 +3,11 @@
 const block = code => {
   throw Object.assign(new Error(code), { status: 409, ends: 'needs-user', why: code });
 };
+const { category } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function applicationForm(page) {
-  return !page.password && (page.fields.length > 0 || page.incomplete);
+  return !page.password && !page.code && (page.fields.length > 0 || page.incomplete);
 }
 
 // A server validation response can replace every node. Match the returned
@@ -20,7 +21,7 @@ function rejectedForm(before, now) {
 
 function reviewAction(page, target) {
   const { ref, name = '' } = target;
-  if (page.password || page.browse.includes(ref)) return;
+  if (page.password || page.code || page.browse.includes(ref)) return;
   const button = page.actions.find(action => action.ref === ref);
   if (!applicationForm(page)) {
     // An explicit send link with no readable form cannot be verified.
@@ -34,7 +35,13 @@ function reviewAction(page, target) {
 }
 
 function createGuard({ review, profile, current, inventory, confirm = () => false }) {
-  const enabled = (p = profile()) => !!review && p?.reviewEnabled === true;
+  const enabled = (p = profile(), page) => !!review && (p?.reviewMode === 'basic'
+    ? !!page?.fields.some(category) : p?.reviewEnabled === true);
+  const available = () => !!review && (enabled() || profile()?.reviewMode === 'basic');
+  function deferred(start, ref) {
+    const field = start?.data.fields.find(f => f.ref === ref || f.refs?.includes(ref));
+    return field && start.before.issues?.find(issue => issue.defer && issue.ref === field.ref);
+  }
   const saved = new WeakMap(),
     history = new WeakMap(),
     sending = new WeakMap();
@@ -44,10 +51,11 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   }
   async function read(tab, ctx = {}, replacing) {
     const p = profile();
-    if (!enabled(p)) return;
+    if (!available()) return;
     active(tab, ctx);
-    if (!p?.epoch || p.blocked) block(p?.blocked ? 'FACT_CONFLICT' : 'PROFILE_STALE');
+    if (!p?.epoch || (p.blocked && !p.reviewMode)) block(p?.blocked ? 'FACT_CONFLICT' : 'PROFILE_STALE');
     const at = await inventory(tab, ctx, replacing);
+    if (!enabled(p, at)) return;
     active(tab, ctx);
     const owner = String(ctx.run?.key || tab.conversation || tab.id);
     const data = {
@@ -86,8 +94,8 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     return result;
   }
   async function begin(tab, ctx, edits, snapshot) {
-    if (!enabled()) return;
     const data = snapshot || (await read(tab, ctx));
+    if (!data) return;
     if (pending.has(tab)) block('REVIEW_PENDING');
     const handle = {};
     pending.set(tab, handle);
@@ -107,18 +115,18 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     active(tab, ctx);
     if (!valid) block('FRAME_CHANGED');
   }
-  async function finish(tab, ctx, start) {
+  async function finish(tab, ctx, start, selected = []) {
     if (!start && !enabled()) return;
     const data = await read(tab, ctx);
-    const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, data });
+    const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, data, selected });
     const result = { data, ...value };
     saved.set(tab, result);
     return result;
   }
   async function ready(tab, ctx, op = 'send') {
-    if (!enabled()) return;
-    if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     const data = await read(tab, ctx);
+    if (!data) return;
+    if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     let entry = saved.get(tab);
     if (!entry || entry.consumed || !same(data, entry.data) || Date.now() >= entry.until) {
       const start = await begin(tab, ctx, [], data);
@@ -168,13 +176,15 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     });
   }
   async function write(tab, ctx, changes, perform) {
-    if (!changes.length || !enabled()) return perform();
+    if (!changes.length) return perform();
     const snapshot = await read(tab, ctx);
+    if (!snapshot) return perform();
     const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
     const result = await perform(start);
-    await finish(tab, ctx, start);
+    const checked = await finish(tab, ctx, start);
+    if (checked.issues?.length && result && typeof result === 'object') result.reviewIssues = checked.issues;
     return result;
   }
-  return { enabled, begin, finish, live, ready, commit, read, unchanged, write, mapEdits, outcome };
+  return { enabled, available, deferred, begin, finish, live, ready, commit, read, unchanged, write, mapEdits, outcome };
 }
 module.exports = { createGuard, applicationForm, reviewAction, rejectedForm };

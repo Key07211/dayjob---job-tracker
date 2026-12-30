@@ -751,7 +751,6 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
   // One step of an assistant reply (see assistant_steps in db.mjs). The cost is what index.mjs worked out for it.
   function logStep({ at, conversationId, replyAt, step, kind = 'reply', postingId = null, provider, model = null, tools = [], usage = null, cost = null }) {
-    if (kind.startsWith('review-')) provider = model?.startsWith('claude-') ? 'anthropic-api' : 'openai-api';
     q(`INSERT INTO assistant_steps (at, conversation_id, reply_at, step, kind, posting_id, provider, model, tools, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(at || iso(), String(conversationId), String(replyAt), whole(step), String(kind), postingId, String(provider || 'unknown'), model || null,
       tools.join(',') || null, usage ? whole(usage.inputTokens) : null, usage ? whole(usage.outputTokens) : null, usage ? whole(usage.cacheReadTokens) : null,

@@ -25,7 +25,7 @@ async function checkScreens(narrow) {
   async function choose(id) {
     pane.scrollTop = pane.scrollHeight;
     if (narrow) {
-      picker.click();
+      one('.settings-picker').click();
       const options = () => all('.picker-list:not(.closing) [role=option]');
       if (!await wait(() => options().length === ids.length && all('.picker-list:not(.closing) .picker-group').length === 4)) return false;
       const item = options()[ids.indexOf(id)];
@@ -239,14 +239,28 @@ async function checkScreens(narrow) {
   if (!await wait(() => !current())) missed.push('leave');
   one('.pkey[data-view=settings]').click();
   if (!await wait(() => current()?.dataset.screen === last)) missed.push('remember');
+  if (!await choose('performance') || !await wait(() => all('#screen-performance .dj-mode-row').length === 3 &&
+    all('#screen-performance .dj-summary dd').length === 6)) missed.push('review-layout');
+  else {
+    const cards = all('#screen-performance .dj-choice-card');
+    if (cards.length !== 2 || (cards[0].offsetTop === cards[1].offsetTop) === narrow ||
+        cards.some(card => card.scrollWidth > card.clientWidth + 1)) missed.push('review-columns');
+  }
+  one('.settings-pane').scrollTop = 0;
   return missed;
 }
 
 exports.settingsScreens = async function settingsScreens({ window, ui, until, output }) {
+  const visible = window.isVisible();
+  if (!visible) window.showInactive();
   const before = window.getContentSize();
   const minimum = window.getMinimumSize();
   const misses = [];
-  const settle = () => new Promise(resolve => setTimeout(resolve, 400));
+  const settle = async () => {
+    await ui("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+    window.webContents.invalidate();
+    await new Promise(resolve => setTimeout(resolve, 550));
+  };
   try {
     await ui("document.querySelector('.pkey[data-view=resume]').click(); true");
     if (!await until(() => ui("Boolean(document.querySelector('.resume-scoring button')) && !document.querySelector('#scoring')"), 5000)) return 'summary';
@@ -272,8 +286,37 @@ exports.settingsScreens = async function settingsScreens({ window, ui, until, ou
         const { x, y, width, height } = document.querySelector('.main-view').getBoundingClientRect();
         return { x: Math.round(x), y: Math.round(y), width: Math.floor(width), height: Math.floor(height) };
       })()`);
+      if (!await until(() => ui("!!document.querySelector('#screen-performance:not([hidden]) .dj-summary') && !document.querySelector('.guide')"), 4000)) {
+        misses.push({ narrow, missed: ['review-visible'] });
+      }
+      await settle();
       const image = await window.webContents.capturePage(rect);
       fs.writeFileSync(path.join(path.dirname(output), narrow ? 'settings-narrow.png' : 'settings-wide.png'), image.toPNG());
+      const pane = "document.querySelector('.settings-pane')";
+      for (const section of ['mode', 'summary']) {
+        await ui(`document.querySelector('#screen-performance .dj-${section}')?.scrollIntoView({block: 'start', behavior: 'instant'}); true`);
+        await settle();
+        fs.writeFileSync(path.join(path.dirname(output), 'settings-' + (narrow ? 'narrow' : 'wide') + '-' + section + '.png'),
+          (await window.webContents.capturePage(rect)).toPNG());
+      }
+      // Exercise the same private settings bridge as a user. These changes
+      // never open an application or contact a model.
+      for (const [index, mode] of [[1, 'smart'], [2, 'independent'], [0, 'basic']]) {
+        const radio = "document.querySelectorAll('#screen-performance input[name=review-mode]')[" + index + "]";
+        await ui(radio + '?.click(); true');
+        const ready = await until(() => ui(`Boolean(${radio}?.checked && !${radio}.disabled &&
+          document.querySelector('#screen-performance [data-tier=ultra][aria-checked=true]') &&
+          document.querySelectorAll('#screen-performance .dj-mode input[type=number]').length === ${index === 2 ? 2 : 0})`), 5000);
+        if (!ready) misses.push({ narrow, missed: ['review-' + mode] });
+        if (!index) break;
+        await ui(`document.querySelector('#screen-performance .dj-summary')?.scrollIntoView({block:'end', behavior:'instant'}); true`);
+        await settle();
+        if (await ui("Array.from(document.querySelectorAll('#screen-performance .dj-choice-card, #screen-performance .dj-summary')).some(n => n.scrollWidth > n.clientWidth + 1)"))
+          misses.push({ narrow, missed: ['review-overflow-' + mode] });
+        fs.writeFileSync(path.join(path.dirname(output), 'settings-' + (narrow ? 'narrow' : 'wide') + '-' + mode + '.png'),
+          (await window.webContents.capturePage(rect)).toPNG());
+      }
+      await ui(pane + '.scrollTop=0; true');
       if (narrow) {
         await ui("document.querySelector('.settings-picker').click(); true");
         await settle();
@@ -285,5 +328,6 @@ exports.settingsScreens = async function settingsScreens({ window, ui, until, ou
   } finally {
     window.setMinimumSize(...minimum);
     window.setContentSize(...before);
+    if (!visible) window.hide();
   }
 };

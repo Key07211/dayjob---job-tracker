@@ -30,6 +30,7 @@ function makeInventory({
     const group = new Map();
     let incomplete = false;
     let validation = false;
+    let code = false;
     const compact = value =>
       String(value || '')
         .trim()
@@ -116,6 +117,7 @@ function makeInventory({
       )
         continue;
       if (secret(element)) {
+        code = true;
         incomplete = true;
         continue;
       }
@@ -194,7 +196,7 @@ function makeInventory({
     }
     const received = /\bapplication (?:has been |was )?(?:successfully )?(?:submitted|received|sent)\b|\breceived your application\b|申请已(?:提交|收到)|投递成功/i
       .test((document.body?.innerText || '').slice(0, 30000));
-    return { fields, actions, alerts, frames, browse, validation, received, incomplete: incomplete || fields.length > 100 };
+    return { fields, actions, alerts, frames, browse, validation, received, code, incomplete: incomplete || fields.length > 100 };
   }
   return inventory;
 }

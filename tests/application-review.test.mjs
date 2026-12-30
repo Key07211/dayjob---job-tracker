@@ -41,7 +41,7 @@ function setup(t, seed = () => {}) {
 async function switchReview(service, review) {
   const state = await service.manage({ type: 'view' });
   return service.manage({ type: 'policy', nonce: state.nonce, baseRevision: state.profile.revision,
-    settings: { ...state.review, review } });
+    settings: { ...state.review, mode: review ? 'independent' : 'basic' } });
 }
 
 test('migration leaves the f8daefb applicant usable before any confirmation', t => {
@@ -199,7 +199,7 @@ test('a desktop upgrade without a switch leaves fields, navigation and file writ
   }
 });
 
-test('the live switch restores f8daefb answers and the batch gate for ambiguous eligibility questions', async t => {
+test('live modes abstain from ambiguous eligibility while legacy inputs retain f8daefb behavior', async t => {
   const { service, guard } = setup(t, repo => {
     repo.updateSettings({ applicant: { workAuthorized: 'yes', needsSponsorship: 'no' } });
   });
@@ -208,7 +208,11 @@ test('the live switch restores f8daefb answers and the batch gate for ambiguous 
     .map((label, index) => ({ label, index, frame: 0, kind: 'radio', options: ['Yes', 'No'], required: true }));
   for (const enabled of [false, true, false]) {
     await switchReview(service, enabled);
-    const profile = service.profile();
+    const active = service.profile();
+    assert.deepEqual(planFill(fields, active).fills, []);
+    for (const field of fields) assert.ok(factVerdict(field, 'Yes', active).missing);
+    const { reviewMode, ...profile } = active;
+    assert.equal(reviewMode, enabled ? 'independent' : 'basic');
     assert.equal(guard.enabled(), enabled);
     assert.deepEqual(planFill(fields, profile).fills.map(f => f.option), enabled ? [] : [1, 1, 0, 0]);
     for (const [i, field] of fields.entries()) {
@@ -311,7 +315,7 @@ test('only a definite validation failure releases the matching reservation, exac
   const { service, guard, tab } = setup(t);
   const view = await service.manage({ type: 'view' });
   await service.manage({ type: 'policy', baseRevision: view.profile.revision, nonce: view.nonce,
-    settings: { ...view.review, review: true } });
+    settings: { ...view.review, mode: 'independent' } });
   const ctx = {};
   const send = async () => {
     const ticket = await guard.ready(tab, ctx);
@@ -386,8 +390,10 @@ test('off-mode plans use the f8daefb date, compensation and option matching rule
     { label: 'Education from (YYYY)' },
     { label: 'Do you require sponsorship?', kind: 'select', options: ['Yes', 'No, I do not'] },
   ].map((field, index) => ({ kind: 'text', type: 'text', index, frame: 0, ...field }));
-  const { fills } = planFill(fields, profile);
+  assert.equal(planFill(fields, profile).fills.some(item => item.index === 3), false);
+  const { reviewMode, ...legacy } = profile;
+  const { fills } = planFill(fields, legacy);
   assert.deepEqual(fills.map(item => item.index), [0, 3]);
-  assert.ok(factVerdict(fields[3], 'No', profile).ok);
-  assert.ok(!factVerdict(fields[3], 'Yes', profile).ok);
+  assert.ok(factVerdict(fields[3], 'No', legacy).ok);
+  assert.ok(!factVerdict(fields[3], 'Yes', legacy).ok);
 });

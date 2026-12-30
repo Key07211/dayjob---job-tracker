@@ -360,6 +360,7 @@ function applicationFrames(contents, beforeAction = () => {}) {
       if (method === 'inventory') {
         main.incomplete ||= embedded.incomplete;
         main.password ||= embedded.password;
+        main.code ||= embedded.code;
         main.validation ||= embedded.validation;
         main.received ||= embedded.received;
         for (const key of ['fields','actions','alerts','browse']) main[key].push(...embedded[key]);

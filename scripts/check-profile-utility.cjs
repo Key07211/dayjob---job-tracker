@@ -47,7 +47,7 @@ async function check() {
     return client.manage({ type, nonce, baseRevision: profile.revision, changeId: crypto.randomUUID(), ...obj });
   };
   const { review } = await client.manage({ type: 'view' });
-  await manage('policy', { settings: { ...review, review: true } });
+  await manage('policy', { settings: { ...review, mode: 'independent' } });
   await call(
     'settings',
     {

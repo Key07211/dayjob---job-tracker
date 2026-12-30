@@ -1067,13 +1067,14 @@ const FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'degree', 'graduation'
 const SEND_FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability'];
 function factVerdict(field, value, profile = {}) {
   const review = profile.reviewEnabled !== false;
-  const key = keyFor(field, review);
+  const strict = review || (!!profile.reviewMode && !!eligibility.question(field.label || field.name || field.placeholder));
+  const key = keyFor(field, strict);
   if (key === 'eligibilityReview') return { key, ok: false, missing: true };
   if (!key || !FACT_KEYS.includes(key)) return null;
   let answer = eligibility.keys.includes(key) ? eligibility.answer(field, profile, key) : String(answerFor(key, profile, 0) || '').trim();
   if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field, review);
   if (!answer) return { key, ok: false, missing: true };
-  if (review && eligibility.keys.includes(key)) {
+  if (strict && eligibility.keys.includes(key)) {
     const options = field.options || [];
     const index = options.length ? eligibility.optionIndex(key, answer, options) : -1;
     if (options.length && index < 0) return { key, ok: false, missing: true };
@@ -1117,7 +1118,8 @@ function planFill(fields, profile) {
   let streetTaken = false;
   for (const field of fields) {
     if (field.kind === 'file') continue;
-    const key = keyFor(field, review);
+    const strict = review || (!!profile.reviewMode && !!eligibility.question(field.label || field.name || field.placeholder));
+    const key = keyFor(field, strict);
     if (!key) continue;
     if (key === 'address') {
       if (streetTaken) continue;
@@ -1175,7 +1177,7 @@ function planFill(fields, profile) {
     } else if (field.kind === 'select' || field.kind === 'radio') {
       const list = field.options || [];
       const option = review && (key === 'city' || key === 'location') && list.some(row => String(row).includes(','))
-        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list, review);
+        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list, strict);
       if (option < 0) continue;
       fills.push({ frame: field.frame, index: field.index, option });
     } else if (field.kind === 'combo' && PICK_KEYS.includes(key)) {
@@ -1185,7 +1187,7 @@ function planFill(fields, profile) {
       if (!field.ref) continue;
       const place = !PLACE_KEYS.includes(key) ? null : key === 'workLocation' ? placeOf(answer) : { city: profile.city || placeOf(answer).city, state: profile.state || '', country: profile.country || '' };
       const text = SEARCH_KEYS.includes(key) && typed(field, key, answer) ? answer : '';
-      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(!review && eligibility.keys.includes(key) ? { reviewEnabled: false } : {}), ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
+      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(!strict && eligibility.keys.includes(key) ? { reviewEnabled: false } : {}), ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
       continue;
     } else {
       if (!typed(field, key, answer)) continue;

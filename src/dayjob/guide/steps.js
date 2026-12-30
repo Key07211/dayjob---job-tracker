@@ -421,7 +421,7 @@ export function settingsSteps({ browser = true } = {}) {
       say: [{text:['默认选中 Ultra。点击下载后才会启用本地语义模型，唱针显示当前可用档位。','Ultra is selected initially. Download to enable semantic search. The needle shows the active tier.']}],
       terms: [
         {name:['卸载并降级','Uninstall & downgrade'],means:['移除专用模型时保留资料和共享模型。','Removing managed models preserves your profile and shared models.']},
-        {name:['独立云端审核','Independent cloud review'],means:['审核可选，默认关闭。切换档位只改变本地处理方式，不会开启审核或提交申请。','Review is optional and off by default. Switching tiers only changes local processing. It never enables review or submits an application.']},
+        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。智能审核使用当前助手模型复核重要问题，独立高级审核使用另选的模型在填写前后复核。切换档位不会改变审核模式或提交申请。','Basic review runs locally by default. Smart review rechecks important questions with the current assistant model. Independent advanced review uses a separately selected model before and after filling. Switching tiers never changes the review mode or submits an application.']},
       ],
     }] : []),
     {

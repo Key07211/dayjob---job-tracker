@@ -233,7 +233,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       const { model, usage, kind, provider } = review;
       // The review service has already logged its single paid request.
       // Keep the visible running bill in sync without another inference.
-      const step = { n: live.turn.steps.length + 1, at: iso(), kind, provider, model, tools: [], ...usage, cost: costOf(model, usage, 1, now(), provider) };
+      const step = { n: live.turn.steps.length + 1, at: iso(), kind, provider, model, tools: [], ...usage, cost: review.cost };
       live.turn.steps.push(step);
       if (run) {
         run.used.steps++;

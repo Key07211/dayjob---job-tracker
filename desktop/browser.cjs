@@ -579,7 +579,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // A load stopped (by the user, a new address, or answered's stop) is not a load that failed.
   const aborted = error => error?.errno === -3 || error?.code === 'ERR_ABORTED' || /ERR_ABORTED|\(-3\)/.test(String(error?.message || ''));
   // way: 'google' for an account made with the site's Google button (用 Google 注册), so the card says so.
-  const asked = item => ({ id: item.id, action: item.action, name: item.name, site: item.site, by: item.by, run: item.run, job: item.job, tabId: item.tab.id, minutes: item.minutes, ...(item.way ? { way: item.way } : {}), ...(item.warnings ? { warnings: item.warnings } : {}) });
+  const asked = item => ({ id: item.id, action: item.action, name: item.name, site: item.site, by: item.by, run: item.run, job: item.job, tabId: item.tab.id, minutes: item.minutes, ...(item.way ? { way: item.way } : {}), ...(item.warnings ? { warnings: item.warnings, reviewIssues: item.reviewIssues } : {}) });
   // approval: the question the page on show is waiting on, else the one that has waited longest; approvals: all of them.
   // runs: the applications that have a tab of their own, for the interface to show which is whose.
   function state() {
@@ -1680,15 +1680,25 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const contents = tab.view.webContents;
       const version = formVersion(tab);
       const read = await page(tab,'inventory');
-      await attachmentCheck.inspect(tab, read, replacing);
+      if (reviewing()) await attachmentCheck.inspect(tab, read, replacing);
       const at = contents.getURL();
-      if (formVersion(tab)!==version || !read || read.frames.length || read.alerts.length) fail(409,'FRAME_CHANGED');
-      return { fields:read.fields, actions:read.actions, incomplete:read.incomplete, validation:read.validation, received:read.received, url:at,
+      if (formVersion(tab) !== version || !read || (reviewing() && (read.frames.length || read.alerts.length))) fail(409,'FRAME_CHANGED');
+      return { fields:read.fields, actions:read.actions, incomplete:reviewing() && read.incomplete, validation:read.validation, received:read.received, url:at,
         document:version, generation:tab.generation, owner:tab.conversation, touched:tab.touchedAt || 0, fileVersion:fileVersion(),
         postingId:tab.applying?.postingId || tab.job?.postingId || '', group:tab.group || '', reader:readerEpoch };
     },
   });
   const reviewing = () => applicationGuard?.enabled();
+  const { category } = require('./review-fields.cjs');
+  function fieldForReview(state, ref) {
+    const field = state.fields.find(f => f.ref === ref || f.refs?.includes(ref));
+    if (reviewing()) return field;
+    return field && category(field) && category(field) !== 'local' ? field : null;
+  }
+  const reviewedPage = state => applicationForm(state) && applicationGuard?.enabled(getProfile(), state);
+  async function checkForm(tab) {
+    return applicationGuard?.available() && reviewedPage(await page(tab, 'inventory'));
+  }
   const contextOf = () => acting.getStore() || {};
   async function finishSend(tab, ticket, tracked, confirmed = false) {
     if (!ticket) return;
@@ -1710,7 +1720,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     guard:applicationGuard, fileVersion, formVersion, fileShown, fail, context:contextOf,
   });
   async function beforeBatch(tab,ctx,roots,name,fields,plan,picks) {
-    if (!reviewing() || !applicationForm(await page(tab, 'inventory'))) return;
+    if (!await checkForm(tab)) return;
     const data=await applicationGuard.read(tab,ctx);
     const refs=await Promise.all(roots.map(root=>inFrame(tab,root,name,'references')));
     const changes = plan.fills.map(item=>{
@@ -1722,21 +1732,34 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       return {ref,value:item.value ?? field.options?.[item.option] ?? item.check};
     });
     for (const pick of picks) changes.push({ref:pick.ref,value:pick.text||pick.answer});
-    const checked=await applicationGuard.begin(tab,ctx,applicationGuard.mapEdits(data,changes),data);
+    const relevant = changes.filter(item => fieldForReview(data, item.ref));
+    if (!relevant.length && !reviewing()) return;
+    const checked=await applicationGuard.begin(tab,ctx,applicationGuard.mapEdits(data,relevant),data);
     return {...checked,refs};
   }
   async function controlledAction(tab,action,input,ctx) {
     const run=()=>actions[action](input,ctx);
-    if (!reviewing() || !tab) return run();
+    if (!applicationGuard?.available() || !tab) return run();
     if (['answers','type','select'].includes(action)) {
       const read=await page(tab,'inventory');
-      if (!applicationForm(read)) return run();
+      if (!reviewedPage(read)) return run();
       const changes = action === 'answers' ? input.answers : [{ ref: input.ref, value: action === 'type' ? input.text : input.option }];
-      const edits = changes.filter(change => !read.browse.includes(change.ref));
+      const edits = changes.filter(change => {
+        if (read.browse.includes(change.ref)) return false;
+        const field = fieldForReview(read, change.ref);
+        if (!reviewing() && field?.kind === 'choice' && !field.optionState &&
+            (action === 'type' || category(field) === 'voluntary')) return false;
+        return !!field;
+      });
       if (!edits.length) return run();
-      if (input.pressEnter || input.append || edits.length !== changes.length) fail(409, 'REVIEW_SEPARATE');
+      // Keep the scheduled gate's question-specific needs-user reason and
+      // do not start a model check for a write this gate already refuses.
+      if (ctx.batch) for (const edit of edits) await factGate(tab, edit.ref, edit.value, ctx);
+      if (input.pressEnter || input.append || (reviewing() && edits.length !== changes.length)) fail(409, 'REVIEW_SEPARATE');
       return applicationGuard.write(tab,ctx,edits,async start=>{
         if (!start) return run();
+        const issue = action !== 'answers' && applicationGuard.deferred(start, input.ref);
+        if (issue) fail(409, issue.code);
         await applicationGuard.live(tab,ctx,start);
         ctx.writing = start;
         try { return await run(); } finally { ctx.writing=false; }
@@ -2108,7 +2131,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (!Array.isArray(fields)) endsHere('Dayjob could not read the form fields. The scheduled application was not sent.');
     const profile = getProfile() || {};
     for (const field of fields) {
-      const key = keyFor(field, profile.reviewEnabled !== false);
+      const key = keyFor(field, !!profile.reviewMode || profile.reviewEnabled !== false);
       if (key !== 'eligibilityReview' && !SEND_FACT_KEYS.includes(key)) continue;
       // A box to tick is read for the yes / no questions only (work authorisation, sponsorship, relocation).
       if (field.box && !YES_NO_FACTS.includes(key)) continue;
@@ -2130,7 +2153,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     }
   }
   // Resolves true when auto-submit, or the assistant's full takeover, allowed it without asking.
-  async function approve(tab, action, name, context = {}, way = '', warnings) {
+  async function approve(tab, action, name, context = {}, way = '', ticket) {
+    const warnings = ticket?.warnings;
     // 申请状态检查: it runs with nobody there and only looks, whatever auto-submit and takeover say.
     if (context.unattended) fail(409, 'Nothing happened: this is the status check, which only looks. It never sends or submits anything.');
     // 定时任务: a task a schedule started never sends, submits, signs up or resets a sign-in; it may only ask before
@@ -2149,6 +2173,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     // since the user allowed that in Settings or gave the schedule full access (with neither, the tool is not
     // reached, and the application ends there). Nobody is there to answer a card: a batch shows none.
     if (context.batch) {
+      if (ticket?.issues?.some(item => item.defer && item.required)) endsHere('FACT_MISSING', 'FACT_MISSING');
       // (The once-a-day count is resetask's, which knows the employer's part of a portal.)
       if (action === 'reset' && context.batch.access !== 'full') endsHere('Nothing happened: this schedule has limited access, so it never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
       if (action === 'maillink' && !context.batch.signUp) {
@@ -2159,7 +2184,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       return true;
     }
-    if (!context.scheduled && (autoSubmit || context.takeover)) return true;
+    if (!warnings?.length) {
+      if (!context.scheduled && (autoSubmit || context.takeover)) return true;
+    }
     const id = randomUUID();
     const byAssistant = context.by === 'assistant';
     const wait = context.waitMs || (context.run?.own ? RUN_APPROVAL_MS : byAssistant ? ASSISTANT_APPROVAL_MS : APPROVAL_MS);
@@ -2169,7 +2196,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     // run, job: the application this is asked for, so the interface can put the question where it belongs.
     const asking = { id, action, name: String(name || '').slice(0, 120), site: host(tab.view.webContents.getURL()), by: byAssistant ? 'assistant' : 'claude',
       run: context.run?.key || null, job: String(context.run?.job || '').slice(0, 200), tab, minutes, resolve, answered, ...(way ? { way } : {}) };
-    if (warnings?.length) asking.warnings = warnings;
+    if (warnings?.length) Object.assign(asking, { warnings, reviewIssues: ticket.issues });
     approvals.set(id, asking);
     const timer = setTimeout(() => resolve(null), wait);
     const stopped = () => resolve(false);
@@ -2644,6 +2671,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       if (index < 0 || !same()) return false;
       await actions.select({ ref, option: seen.options[index] }, {}, tab);
+      pick.selected = seen.options[index];
       open = false;
       return true;
     } catch { return false; } finally {
@@ -3193,6 +3221,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (transcript) recordFile(tab, 'transcript', transcript);
     if ([attachment, transcript].some(item => item?.attached || item?.reason === 'unverified')) fields = await scanFilled(tab, roots, name);
     const filled = [];
+    let reviewIssues = [];
     // The dropdowns already tried: one that had no row for the answer is not opened a second time.
     const tried = new Set();
     const refused = new Set();
@@ -3202,12 +3231,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const picks = plan.picks.filter(pick => !tried.has(pick.ref));
       if (!plan.fills.length && !picks.length) break;
       const reviewStart=await beforeBatch(tab,contextOf(),roots,name,fields,plan,picks);
+      if (reviewStart) for (const item of [...plan.fills, ...picks]) {
+        const ref = item.ref || reviewStart.refs[item.frame]?.fields[item.index]?.[0];
+        if (applicationGuard.deferred(reviewStart, ref)) refused.add(fieldKey(item.frame, item.index));
+      }
       for (const [frame, root] of roots.entries()) {
         const items = plan.fills.filter(item => item.frame === frame && !refused.has(fieldKey(frame, item.index))).map(({ index, value, option, check }) => ({ index, value, option, check }));
         if (!items.length) continue;
         if (reviewStart) {
           await applicationGuard.live(tab,contextOf(),reviewStart);
-          for (const item of items) {
+          if (reviewing()) for (const item of items) {
             const ref=reviewStart.refs[frame].fields[item.index][0];
             item.proof=reviewStart.data.fields.find(f=>f.ref===ref || f.refs?.includes(ref));
             if (!item.proof) fail(409,'FRAME_CHANGED');
@@ -3226,6 +3259,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (picks.length) engage(tab);
       for (const pick of picks) {
         if (!tabs.includes(tab)) break;
+        if (refused.has(fieldKey(pick.frame, pick.index))) continue;
         if (reviewStart) await applicationGuard.live(tab,contextOf(),reviewStart);
         tried.add(pick.ref);
         if (await pickFor(tab, pick)) { chosen.push(pick); recordDid(tab, recorded, pick.frame, pick.index, 'chose a row', true); }
@@ -3239,7 +3273,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       await delay(250);
       fields = await scanFilled(tab, roots, name);
-      if (reviewStart) await applicationGuard.finish(tab,contextOf(),reviewStart);
+      if (reviewStart) {
+        const selected = chosen.map(({ ref, selected }) => ({ ref, selected }));
+        reviewIssues = (await applicationGuard.finish(tab, contextOf(), reviewStart, selected)).issues || [];
+      }
       // What was typed into a box that suggests counts only when the box kept it.
       const rejected = new Set(fields.filter(field => field.invalid).map(field => fieldKey(field.frame, field.index)));
       const accepted = item => !refused.has(fieldKey(item.frame, item.index)) && !rejected.has(fieldKey(item.frame, item.index));
@@ -3259,6 +3296,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       ...(transcript && !['no-field', 'other-field', 'prefill-only'].includes(transcript.reason)
         ? { transcript: transcript.reason === 'by-hand' ? { ...transcript, note: byHand(transcript, (transcript.transcripts || []).map(item => item.name).join('”, “'), 'transcript') } : transcript.leftOpen ? { ...transcript, note: LEFT_OPEN(transcript.leftOpen) } : transcript } : {}),
       optionalLeft: fields.filter(field => !field.required && !field.filled && field.kind !== 'checkbox' && !isTrap(field)).length, submitted: false };
+    if (reviewIssues.length) outcome.reviewIssues = reviewIssues;
     // A file the page wants from the user's own hand is still missing, or the box an upload button opened is still
     // open over the form waiting to be finished: the form is not sent.
     const waits = ['ambiguous', 'no-file', 'no-resume', 'failed', 'type'].includes(attachment?.reason)
@@ -3269,7 +3307,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const order = roots.map((root, frame) => ({ root, count: fields.filter(field => field.frame === frame).length }))
       .filter(item => item.count).sort((a, b) => b.count - a.count);
     let button = null;
-    const ticket = reviewing() && applicationForm(await page(tab, 'inventory')) && await applicationGuard.ready(tab, contextOf());
+    const ticket = await checkForm(tab) && await applicationGuard.ready(tab, contextOf());
+    if (ticket?.deferred?.length) return { ...outcome, reviewIssues: ticket.issues, page: info(tab) };
     let destination;
     if (ticket) {
       // Find the exact button before reserving. After dispatch a missing
@@ -3786,14 +3825,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
       let ticket, choiceCheck;
-      if (reviewing() && !context.writing) {
+      if (applicationGuard?.available() && !context.writing) {
         const state = await page(tab, 'inventory');
-        if (input.x != null && applicationForm(state) && !ref) fail(409, 'REVIEW_SEPARATE');
-        const operation = reviewAction(state, target);
-        if (operation === 'choice') {
+        if (input.x != null && reviewedPage(state) && !ref) fail(409, 'REVIEW_SEPARATE');
+        const operation = (reviewing() || reviewedPage(state)) && reviewAction(state, target);
+        if (operation === 'choice' && fieldForReview(state, ref)) {
           const data = await applicationGuard.read(tab, context);
           const edits = applicationGuard.mapEdits(data, [{ ref, checked: true }]);
           choiceCheck = await applicationGuard.begin(tab, context, edits, data);
+          const issue = applicationGuard.deferred(choiceCheck, ref);
+          if (issue) fail(409, issue.code);
         } else if (operation === 'send') {
           ticket = await applicationGuard.ready(tab, context);
           if (!ticket.data.actions.some(button => button.ref === ref && button.label === target.name && !button.disabled))
@@ -3805,7 +3846,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // that…") is still asked about, but nothing is waited for after it and the form does not count as sent.
       const sends = asked && !target.choice;
       if (asked) {
-        auto = await approve(tab, 'click', target.name || target.role, context, '', ticket?.warnings);
+        auto = await approve(tab, 'click', target.name || target.role, context, '', ticket);
         target = await aim(tab, again);
         if (sends) await beforeSend(tab, sender(context), context);
       }
@@ -3926,7 +3967,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // A dropdown is chosen from, not typed in: whatever tool the answer came through, it is taken as the option
       // meant, so that no text is left in a box that only keeps a row of its list.
       const kind = checked(await page(tab, 'kind', { ref }), ref);
-      if (applicationGuard && context.writing) {
+      if (reviewing() && context.writing && fieldForReview(context.writing.data, ref)) {
         const proof=context.writing.data.fields.find(f=>f.ref===ref);
         if (!proof) fail(409,'FRAME_CHANGED');
         expected={name:kind.name,role:kind.role,owner:proof.owner,...expected,proof};
@@ -4074,6 +4115,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (applicationGuard && context.writing) await applicationGuard.live(tab,context,context.writing);
         const entry = { ref };
         done.push(entry);
+        const issue = context.writing && applicationGuard.deferred(context.writing, ref);
+        if (issue) { entry.error = issue.code; continue; }
         try {
           const kind = await page(tab, 'kind', { ref });
           if (kind.error) {
@@ -4154,8 +4197,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!within && context.batch) await factGate(tab, ref, option, context);
       // 跑腿: the helper's choice is only an option that is its answer as written (tidied: case, spaces, accents,
       // punctuation); anything else comes back with the closest options, for the assistant to settle.
-      const proof=context?.writing?.data?.fields.find(f=>f.ref===ref);
-      const exact = Boolean(context?.helper || proof);
+      const proof=reviewing() && context?.writing && fieldForReview(context.writing.data, ref);
+      const exact = Boolean(context?.helper || (reviewing() && proof));
       const real = await page(tab, 'choose', { ref, option, exact, proof });
       if (real?.error === 'no-option') {
         failChoices(409, `No option like that in ${ref}. Options: ${(real.options || []).join(' | ')}`, { option, options: real.all || real.options || [], count: real.count || 0,
@@ -4414,19 +4457,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         }
       }
       if (context.batch && (key === 'Enter' || key === 'Space')) await factCheck(tab, context, { goesOn: true });
-      const review = (key === 'Enter' || key === 'Space') && reviewing();
+      const review = (key === 'Enter' || key === 'Space') && applicationGuard?.available();
       const risk = await page(tab, 'keyRisk', { key, review });
       let ticket, choice;
       if (review) {
         const state = await page(tab, 'inventory');
         const target = risk.submit || risk;
         const button = state.actions.find(item => item.ref === target.ref);
-        if (applicationForm(state) && !state.browse.includes(risk.ref)) {
+        if (reviewedPage(state) && !state.browse.includes(risk.ref)) {
           if (risk.choice === null) fail(409, 'REVIEW_SEPARATE');
           if (risk.choice) {
             const data = await applicationGuard.read(tab, context);
             const edits = applicationGuard.mapEdits(data, [{ ref: risk.ref, ...risk.choice }]);
             choice = await applicationGuard.begin(tab, context, edits, data);
+            const issue = applicationGuard.deferred(choice, risk.ref);
+            if (issue) fail(409, issue.code);
           } else if (risk.implicit || (button && reviewAction(state, target) === 'send')) {
             ticket = await applicationGuard.ready(tab, context);
             if (button && !ticket.data.actions.some(item => item.ref === target.ref && item.label === target.name && !item.disabled))
@@ -4435,7 +4480,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         }
       }
       const sends = !choice && Boolean(risk.risky || ticket);
-      const auto = sends && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context, '', ticket?.warnings);
+      const auto = sends && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context, '', ticket);
       if (sends) await beforeSend(tab, sender(context), context);
       if (ticket || choice) {
         const verify = async () => {

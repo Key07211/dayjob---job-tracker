@@ -1,5 +1,5 @@
 import { TierSettings } from './application/Tiers.jsx';
-import { ReviewSettings, ReviewStatus } from './application/ReviewSettings.jsx';
+import { ReviewStatus } from './application/ReviewSettings.jsx';
 import { Layers } from 'lucide-react';
 import { followHeading, groups, guideScreen, screenFor } from './settings-screens.js';
 import { AgentControl, AutoSubmit, AutoTrack } from './BrowserView.jsx';
@@ -1120,7 +1120,6 @@ function SettingsScreen({ id, active, setDirty, children }) {
     <div className="settings-screen" data-screen={id} id={`screen-${id}`} hidden={!active}>
       <DraftScreen.Provider value={report}>
         {children}
-        {id === 'models' && <ReviewSettings active={active}/>}
         {id === 'accounts' && <ReviewStatus active={active} detail/>}
       </DraftScreen.Provider>
     </div>

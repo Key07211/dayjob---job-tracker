@@ -241,7 +241,7 @@ function ProfileEntries({ kind, items, setItems, inputs, blank, max, legend, add
 function ApplicantProfile({ boot, reload, pointed }) {
   const { t } = useI18n();
   const control = useControl();
-  const reviewing = control.data?.review.review === true;
+  const reviewing = ['smart', 'independent'].includes(control.data?.review.mode);
   const card = useRef(null);
   const stored = useMemo(() => withKeys(boot.settings.applicant), [boot.settings.applicant]);
   const { form, edit, set: setField, saved: clearSaved } = useSettingsDraft(stored);

@@ -15,7 +15,7 @@ const applicable = (x, day) => (!x.validFrom || x.validFrom <= day) && (!x.valid
 const date = now => now().toISOString();
 
 export function createFacts({ db, repo, now = () => new Date(), publish = () => {}, propose,
-  reviewEnabled = () => repo.getMeta('applicationReview')?.review === true }) {
+  reviewEnabled = () => ['smart', 'independent'].includes(repo.getMeta('applicationReview')?.mode) }) {
   let stopped = false,
     notifying = Promise.resolve(),
     acknowledged = -1;
