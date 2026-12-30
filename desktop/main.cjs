@@ -2207,6 +2207,11 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const { workAuthorized, ...applicant } = smokeApplicant;
     const manage = async input => {
       const { nonce, profile } = await service.protection.manage({ type: 'view' });
+      if (input.type === 'decision') {
+        const active = profile.confirmed.find(fact => fact.proposal.country === input.value.country)
+          ?? profile.pending.find(fact => fact.status === 'updated' && fact.proposal.country === input.value.country);
+        if (active) input.replace = active.id;
+      }
       return service.protection.manage({ ...input, nonce, baseRevision: profile.revision, changeId: require('node:crypto').randomUUID() });
     };
     await manage({ type: 'save-profile', applicant });
