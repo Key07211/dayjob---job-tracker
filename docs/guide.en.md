@@ -124,7 +124,7 @@ Anthropic keys come in two kinds. A key made for one workspace works as soon as 
 
 ### Model and reasoning effort
 
-**Settings → AI → Models** groups the scoring, skills, assistant and helper choices under Claude, ChatGPT, Gemini and Other models. Each model shows how it connects. Use **Accounts & spending** to resolve a missing key or sign-in. Upgrading preserves saved choices.
+Under **Settings → AI → Models**, choose a service for scoring, the assistant and the helper, then one of that service's models. The services are Claude Code, Codex and Gemini CLI on this computer (scoring uses the first two) and every service with a saved API key: add one under **Accounts & spending** and it appears. The light beside each title says whether the service is ready. Upgrading preserves saved choices.
 
 For **Other models**, add a key with a trusted base URL such as `https://example.invalid/v1/` and an ID such as `example/model`. Dayjob appends `chat/completions`. Use HTTPS except for HTTP on localhost, 127.0.0.1 or [::1]. Leave credentials, query and fragment out of the URL. Changing the origin requires re-entering the key. Dayjob does not follow redirects. Only this provider accepts a slash in a model ID. The service receives the content you ask it to process, including resume text for scoring.
 
@@ -321,7 +321,7 @@ Dayjob opens on **Home**, which puts applications, tracking and goals on one pag
 
 The **Skills in demand** card on Home opens a page that counts, for each resume (say a data analyst one and a data scientist one), which skills most of its postings' descriptions ask for, and what share of them. Postings marked not interested, applied or closed count too, each posting once. Skills come in three bands: **Shared by most** (half of the postings or more), **Common**, and **More skills**, folded, under a line you pick (3, 5 or 10%, remembered). A tick says your resume names the skill, and a note says how many postings ask for it only as a plus. Degree, years of experience and work authorization (no visa sponsorship, citizen or green card, security clearance) each have a block of their own. Compare two resumes, switch to a table, or filter by state, time and score; click a skill to list the postings that name it, and one of those to open it beside. The page counts with the word list built into Dayjob, on this computer, with no model; words the scores often list as missing join the list by themselves, and you can add, merge or hide words.
 
-The **Skills model** picker under **Settings → AI → Scoring** shares its selection with scoring. Changing it updates scoring immediately. For Claude it shows the Claude helper, which you can change in **Models**.
+**Reading model** under **Settings → AI → Scoring** shows what reads the skills: scoring's own service and model, or the Claude helper with Claude. Click it to change either in **Models**.
 
 **Reading with the model (optional, off by default)**: under **Settings → AI → Scoring**, turn on **Read descriptions with the model**. You can also switch the source to **Read by the model** on the skills page and turn it on there. Once on, each newly scored posting is read once; the earlier ones only after the page shows how many there are, about how many tokens and what they cost (on a Claude Code or Codex subscription the dollars are a reference only), and you press **Start reading**. A run shows its progress and can be stopped at any time, keeping what was read. Only the description goes out, never your resume; it uses the AI scoring service (with Claude, the helper model, Haiku by default), its use is logged like scoring (kind "skills") and counts against the key's allowance. With the model as the source, the shares count only the postings it has read (the page says "read by the model: k of n"); skills it finds that are not in the word list are listed there to merge or hide.
 
@@ -471,7 +471,7 @@ Each additional model turn may read the earlier conversation and page again. Wit
 3. Dayjob reads the answers back and checks them against the plan. Long previews show their length, while the check uses the full planned answer. Dayjob can click a requested next step only after a complete match and with no new messages from you. The assistant sees a short summary of any differences.
 4. What differs, the questions for you, the cover letter, accounts and the decision to send stay with the conversation's model, as before.
 
-Under **Settings → AI → Models → Helper model**, choose a service and model independently of the conversation. **Claude Haiku 5.5** remains the default. Previously saved Claude helpers follow the conversation’s Claude service. **Off** leaves filling to the assistant. Skills reading with Claude keeps the Claude helper even if another provider fills forms.
+Under **Settings → AI → Models → Helper**, choose a service and model independently of the conversation. **Claude Haiku 5.5** remains the default. Previously saved Claude helpers follow the conversation’s Claude service. **Off** leaves filling to the assistant. Skills reading with Claude keeps the Claude helper even if another provider fills forms.
 
 The helper receives the plan and relevant page readings. Dayjob handles file attachments locally. If setup is missing, check **Accounts & spending**. A failed helper can retry once on its own service with Sonnet 5.6, GPT-6.2 Sol or Gemini Helium. With no alternative, the assistant gets the remaining work. Each helper request appears under [Tokens for every step](#tokens-for-every-step) and counts against its own service. The feedback file and bill omit field values.
 
@@ -649,7 +649,7 @@ Choose the assistant engine and model under **Settings → AI → Models → Ass
 
 Schedules use the assistant and helper you selected. The two new CLI routes use text only and start a separate process for every tool request. This can be slower than a persistent connection. See [mailbox setup](#connect-a-read-only-mailbox). A budget cannot limit calls with unknown prices. Step and time limits still apply. MCP cannot set keys or service URLs.
 
-The assistant is not the "Browser assistant" panel inside the browser, which handles autofill and passwords (when it applies for you, it uses the autofill and the vault behind that panel). It is also separate from "Connect Claude (MCP)" below: that lets a Claude Code or Claude Desktop outside Dayjob use it, while the assistant lives in the Dayjob window and needs no setup.
+The assistant is not the "Browser assistant" panel inside the browser, which handles autofill and passwords (when it applies for you, it uses the autofill and the vault behind that panel). It is also separate from "Connect an assistant (MCP)" below: that lets a Claude Code or Claude Desktop outside Dayjob use it, while the assistant lives in the Dayjob window and needs no setup.
 
 ## User guide
 
@@ -673,7 +673,7 @@ Desktop Settings has 14 pages in four groups. It opens on Models the first time 
 
 Changes take effect at once, and **Saved** shows for a moment at the top right. API keys, passwords and mailbox access wait for you to confirm them.
 
-- **AI** includes Models, Scoring (including the rare skills line, source, model reading and word list), Accounts & spending (API key, Paths & status and API spending) and Connect Claude (MCP).
+- **AI** includes Models, Scoring (including the rare skills line, source, model reading and word list), Accounts & spending (API key, Paths & status and API spending) and the connection screen (MCP), named after the service in use: Connect Claude, Codex or Gemini.
 - **Search & alerts** includes Daily search (including Results per source and JobSpy), Application tracking (including Status check) and Notifications.
 - **Assistant & applications** includes Assistant (including memory), Passwords and Browser. Browser lets you control automatic recording, auto-submit and Claude access, clear sign-ins and cache, and manage application page records.
 - **App** includes Language, look and data, Performance & review, Sound and Background & updates.
@@ -682,14 +682,19 @@ A dot marks a page with something not saved yet, such as a half-typed number. It
 
 Click **Explain settings** at the top right for the 20-step tour. Some headings, such as API key and JobSpy, have a **question mark** that starts it there. **Next**, **Back** and the → and ← keys switch screens and highlight the setting being explained. You can scroll within that screen. Press Esc or click the cross to finish. The guide changes no settings, calls no model and needs no network.
 
-## Connect Claude (MCP)
+## Connect an assistant (MCP)
 
-Desktop installer: **Settings → AI → Connect Claude** adds Dayjob to Claude Code (`~/.claude.json`) and Claude Desktop, backing up each file first and touching only the `dayjob` entry.
+Desktop installer: the last screen under **Settings → AI** shows the app behind the service you use, and both when the assistant and scoring use different ones: **Connect Claude** with Claude, **Connect Codex** with ChatGPT, **Connect Gemini** with Gemini. **Connect to …** writes that app's config: Claude Code's `~/.claude.json` and Claude Desktop's file, Codex's `~/.codex/config.toml`, or Gemini CLI's `~/.gemini/settings.json` and Antigravity's `~/.gemini/config/mcp_config.json`. Each file is backed up first and only the `dayjob` entry is touched. Reopen the app afterwards.
 
 From source, run this in a terminal (with your Dayjob folder):
 
 ```bash
+# Claude Code
 claude mcp add dayjob -s user -e DAYJOB_URL=http://127.0.0.1:4318 -- node <Dayjob folder>/integrations/mcp-server.mjs
+# Codex
+codex mcp add dayjob --env DAYJOB_URL=http://127.0.0.1:4318 -- node <Dayjob folder>/integrations/mcp-server.mjs
+# Gemini CLI
+gemini mcp add -s user -e DAYJOB_URL=http://127.0.0.1:4318 dayjob node <Dayjob folder>/integrations/mcp-server.mjs
 ```
 
 Dayjob needs to be running. Then try:

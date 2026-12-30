@@ -109,7 +109,7 @@ test('all model choices, scoring rules and paths have one home each, and nothing
   }
   only('#models', '.model-row', 3);
   only('#models', '.model-row [role=combobox]', 6);
-  for (const name of ['Provider', 'Scoring model', 'Reasoning effort', 'Assistant engine', 'Assistant model', 'Helper model']) {
+  for (const name of ['Provider', 'Scoring model', 'Reasoning effort', 'Assistant engine', 'Assistant model', 'Helper service']) {
     only('#models', `[role=combobox][aria-label="${name}"]`);
   }
   only('#models', '[name=modelId]');
@@ -123,7 +123,7 @@ test('all model choices, scoring rules and paths have one home each, and nothing
   only('#scoring', '.formula-row input', 6);
   only('#scoring', '.formula-cap input', 2);
   only('#scoring', '[data-skills-model=switch]');
-  only('#scoring', '[data-skills-model=picker][aria-label="Skills model"]');
+  only('#scoring', '[data-skills-model=link]');
   only('#scoring', '[data-fx=sparkle]');
   only('#accounts', '[name=claudeCommand]');
   only('#accounts', '[name=codexCommand]');

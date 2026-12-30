@@ -22,13 +22,14 @@ import { Spend } from './Spend.jsx';
 import { SoundSettings } from './groove/SoundSettings.jsx';
 import { prefs, usePrefs } from './groove/prefs.js';
 import { cue } from './groove/sound.js';
-import { leaveThen, pop, shake, unfold } from './groove/fx.js';
+import { leaveThen, shake, unfold } from './groove/fx.js';
 import { formatTime } from './format.js';
 import { SavedLabel, useSaved } from './groove/Fx.jsx';
 import { DayNight } from './groove/DayNight.jsx';
 import { ActionRow, Columns, Field, Group, Lamp, LinkRow, Row, Segments, SliderRow, StepRow, SwitchRow, Value } from './settings/controls.jsx';
 import { SavedContext, useAutoSave } from './settings/autosave.js';
-import { Cables, DayDial, Meter } from './settings/art.jsx';
+import { DayDial, Meter } from './settings/art.jsx';
+import { Connections, agentsInUse, connectName } from './settings/Connection.jsx';
 import { releaseThemeHold, setThemeChoice, setThemeHours, useThemeSettings } from './theme.js';
 import { updateProblem } from './UpdateButton.jsx';
 import { Select, TimeField } from './groove/Picker.jsx';
@@ -36,57 +37,6 @@ import { COUNT_MAX, SEARCH_LIMIT, SHARE_MAX, TOTAL_MAX, sourcePlan } from '../..
 import { Tip } from './Tip.jsx';
 
 const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : undefined;
-const CLAUDE_STATES = { ready: ['已连接', 'Connected'], missing: ['未连接', 'Not connected'], conflict: ['已有同名连接（未改动）', 'Another Dayjob connection exists (left as is)'],
-  error: ['连接异常', 'Connection problem'], unavailable: ['没有找到 Claude Code 或 Claude Desktop', 'Claude Code or Claude Desktop not found'] };
-
-function ClaudeConnection() {
-  const { t } = useI18n();
-  const [status, setStatus] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const lamp = useRef(null);
-  useEffect(() => { desktop?.getClaudeStatus().then(setStatus).catch(() => {}); }, []);
-  if (!desktop) {
-    return (
-      <Group data-guide="mcp">
-        <p className="set-note">{t('在桌面版里可以一键连接。源码运行时，在终端执行：', 'The desktop app connects in one click. When running from source, run this in a terminal:')}</p>
-        <pre className="code">{`claude mcp add dayjob -s user -e DAYJOB_URL=http://127.0.0.1:4318 -- node <${t('Dayjob 文件夹', 'Dayjob folder')}>/integrations/mcp-server.mjs`}</pre>
-      </Group>
-    );
-  }
-  // Connected answers with a lamp that pops; anything else shakes the button that was pressed.
-  async function run(work, button) {
-    setBusy(true);
-    setError('');
-    try {
-      const next = await work();
-      setStatus(next);
-      if (next?.state === 'ready') { cue('success'); requestAnimationFrame(() => pop(lamp.current, 1.35)); } else shake(button);
-    } catch (failure) { setError(failure.message); } finally { setBusy(false); }
-  }
-  const ready = status?.state === 'ready';
-  const clients = status?.clients?.filter(client => client.state !== 'unavailable') || [];
-  const state = value => t(...(CLAUDE_STATES[value] || [value, value]));
-  return (
-    <div className="set-stack" data-guide="mcp">
-      <section className="set-sheet plate">
-        <Cables clients={(clients.length ? clients : [{ label: 'Claude Code' }, { label: 'Claude Desktop' }]).slice(0, 2).map(client => ({ name: client.label, on: ready && client.state === 'ready' }))} />
-        <Tip>{t('连接后，在 Claude Code 或 Claude Desktop 里可以说“看看今天高匹配的岗位”“对照我的简历分析这个岗位”“根据 Gmail 更新我的投递状态”。Claude 需要 Dayjob 保持运行。',
-          'Once connected, ask Claude Code or Claude Desktop things like “show today\'s strong matches”, “analyse this job against my resume” or “update my applications from Gmail”. Dayjob needs to be running.')}</Tip>
-      </section>
-      <Group>
-        <Row label={t('连接', 'Connection')}><span ref={lamp}><Lamp on={ready} off={Boolean(status) && !ready}>{status ? state(status.state) : t('检查中…', 'Checking…')}</Lamp></span></Row>
-        {clients.map(client => <Row key={client.id} label={client.label}><Lamp on={client.state === 'ready'} off={client.state !== 'ready'}>{state(client.state)}</Lamp></Row>)}
-        {status?.message && !ready ? <p className="set-note">{serverText(status.message)}</p> : null}
-        {error ? <p className="notice error">{error}</p> : null}
-        {ready ? null : <ActionRow icon={Link2} onClick={event => run(() => desktop.connectClaude(), event.currentTarget)} disabled={busy}
-          title={t('会写入 Claude Code 的 ~/.claude.json 和 Claude Desktop 的配置文件（改之前自动备份）。Claude Desktop 需要重启后才会看到新工具。',
-            'Writes Claude Code\'s ~/.claude.json and Claude Desktop\'s config file, backing each up first. Restart Claude Desktop to see the new tools.')}>{t('连接到 Claude', 'Connect to Claude')}</ActionRow>}
-        <ActionRow icon={RefreshCw} data-fx="refresh" onClick={event => run(() => desktop.checkClaude(), event.currentTarget)} disabled={busy}>{t('重新检查', 'Check again')}</ActionRow>
-      </Group>
-    </div>
-  );
-}
 
 // API key: several can be kept, and each service uses the one marked 使用中.
 // A saved key stays hidden behind a few of its characters until the eye is clicked.
@@ -1001,7 +951,7 @@ const screens = {
   models: [Cpu, '模型', 'Models', 'a', 'models', [['用哪个 AI', 'Provider'], ['推理强度', 'Reasoning effort'], ['跑腿', 'Helper'], ['Claude Code'], ['Codex'], ['Gemini']]],
   scoring: [Sparkles, '打分', 'Scoring', 'b', 'scoring', [['每次最多打分', 'Scores per run'], ['同时打几个', 'At the same time'], ['低分线', 'Low-score line'], ['分析语言', 'Analysis language'], ['什么时候打分', 'When to score'], ['评分公式', 'Score formula'], ['权重', 'Weights'], ['技能需求', 'Skills'], ['词表', 'Word list'], ['用量', 'Usage']]],
   accounts: [Wallet, '账号与花费', 'Accounts & spending', 'c', 'keys', [['API key'], ['API 消费', 'API spending'], ['预算', 'Budget'], ['Claude Code 路径', 'Claude Code path'], ['Codex 路径', 'Codex path'], ['登录', 'Sign in']]],
-  mcp: [Link2, '连接 Claude', 'Connect Claude', 'd', 'mcp', [['MCP'], ['Claude Desktop']]],
+  mcp: [Link2, '连接助手', 'Connect an assistant', 'd', 'mcp', [['MCP'], ['Claude Desktop'], ['Codex'], ['Gemini CLI'], ['Antigravity']]],
   daily: [Search, '每日抓取', 'Daily search', 'a', 'daily', [['时间', 'Time'], ['岗位保留', 'Keep jobs'], ['每个来源抓多少', 'Results per source'], ['JobSpy'], ['Python']]],
   tracking: [BriefcaseBusiness, '投递追踪', 'Application tracking', 'd', 'tracking', [['跟进提醒', 'Follow-up reminder'], ['无回音提示', 'No-reply flag'], ['申请状态检查', 'Status check'], ['岗位是否关闭', 'Closed jobs'], ['读邮件', 'Read mail']]],
   notify: [Bell, '通知', 'Notifications', 'b', 'notify', [['高匹配分数线', 'Strong-match score'], ['Windows 桌面通知', 'Windows desktop notifications']]],
@@ -1026,21 +976,25 @@ function lastScreen() {
   return 'models';
 }
 
+// A screen's name. 连接 names the agents behind the services in use.
+const nameOf = (id, agents) => (id === 'mcp' && agents ? connectName(agents) : screens[id].slice(1, 3));
+
 // What the search in the menu finds: a screen by its own name (no word then), or by the name of something on it.
-function finds(id, query, t) {
+function finds(id, query, t, agents) {
   const words = query.trim().toLowerCase();
-  const [, zh, en, , , others] = screens[id];
+  const [zh, en] = nameOf(id, agents);
+  const others = screens[id][5];
   if (!words || t(zh, en).toLowerCase().includes(words)) return { word: '' };
   const hit = others.find(names => names.some(name => name.toLowerCase().includes(words)));
   return hit ? { word: t(hit[0], hit[1] ?? hit[0]) } : null;
 }
 
-export function SettingsMenu({ current, choose, dirty }) {
+export function SettingsMenu({ current, choose, dirty, agents }) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const label = t('设置页面', 'Settings screen');
   const dot = id => (dirty[id] ? <span className="settings-dot"><span>{t('未保存的更改', 'Unsaved changes')}</span></span> : null);
-  const shown = available.map(([group, title, ids]) => [group, title, ids.map(id => [id, finds(id, query, t)]).filter(([, found]) => found)]).filter(([, , ids]) => ids.length);
+  const shown = available.map(([group, title, ids]) => [group, title, ids.map(id => [id, finds(id, query, t, agents)]).filter(([, found]) => found)]).filter(([, , ids]) => ids.length);
   function move(event) {
     const by = { ArrowUp: -1, ArrowDown: 1 }[event.key];
     if (!by) return;
@@ -1064,10 +1018,10 @@ export function SettingsMenu({ current, choose, dirty }) {
           <section key={group} aria-labelledby={`group-${group}`}>
             <h2 id={`group-${group}`}>{t(...title)}</h2>
             {ids.map(([id, { word }]) => {
-              const [Icon, zh, en, tone] = screens[id];
+              const [Icon, , , tone] = screens[id];
               return (
                 <button key={id} type="button" aria-controls={`screen-${id}`} aria-current={current === id ? 'page' : undefined} onClick={() => choose(id)}>
-                  <span className={`set-tile ${tone}`} aria-hidden="true"><Icon size={17} /></span><span>{t(zh, en)}{word ? <span className="found">{word}</span> : null}</span>{dot(id)}
+                  <span className={`set-tile ${tone}`} aria-hidden="true"><Icon size={17} /></span><span>{t(...nameOf(id, agents))}{word ? <span className="found">{word}</span> : null}</span>{dot(id)}
                 </button>
               );
             })}
@@ -1078,7 +1032,7 @@ export function SettingsMenu({ current, choose, dirty }) {
       <Select repick className="settings-picker" aria-label={label} value={current} onChange={event => choose(event.target.value)}>
         {available.map(([group, title, ids]) => (
           <optgroup key={group} label={t(...title)}>
-            {ids.map(id => { const [Icon, zh, en] = screens[id]; return <option key={id} value={id}><Icon size={16} aria-hidden="true" />{t(zh, en)}{dot(id)}</option>; })}
+            {ids.map(id => { const [Icon] = screens[id]; return <option key={id} value={id}><Icon size={16} aria-hidden="true" />{t(...nameOf(id, agents))}{dot(id)}</option>; })}
           </optgroup>
         ))}
       </Select>
@@ -1086,17 +1040,16 @@ export function SettingsMenu({ current, choose, dirty }) {
   );
 }
 
-function SettingsScreen({ id, active, setDirty, children }) {
+function SettingsScreen({ id, active, setDirty, agents, children }) {
   const { t } = useI18n();
   const report = useCallback((field, changed) => setDirty(previous => {
     const next = new Set(previous[id]);
     if (changed) next.add(field); else next.delete(field);
     return { ...previous, [id]: next.size ? next : null };
   }), [id, setDirty]);
-  const [, zh, en] = screens[id];
   return (
     <div className="settings-screen" data-screen={id} id={`screen-${id}`} hidden={!active}>
-      <h2>{t(zh, en)}</h2>
+      <h2>{t(...nameOf(id, agents))}</h2>
       <DraftScreen.Provider value={report}>
         {children}
         {id === 'accounts' && <ReviewStatus active={active} detail/>}
@@ -1109,6 +1062,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   const { t } = useI18n();
   const { ai } = boot.settings;
   const { info } = useAssistant();
+  const agents = agentsInUse(info?.settings.engine, ai.provider);
   const tour = useGuide();
   const step = tour.on && tour.tour === 'settings' ? tour.at || 'models' : null;
   const pane = useRef(null);
@@ -1130,7 +1084,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   useEffect(() => { void assistant.refresh(); }, [ai.hasApiKey, ai.claudeCommand]);
   const [codex, setCodex] = useState(null);
   useEffect(() => {
-    if (id !== 'models' && id !== 'scoring') return;
+    if (id !== 'models') return;
     let cancelled = false;
     api('/api/scoring/status?provider=codex-cli').then(state => {
       if (!cancelled) setCodex(state);
@@ -1158,7 +1112,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   const content = {
     models: <ModelSettings ai={ai} codex={codex} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
     scoring: <>
-      <ScoringSettings boot={boot} codex={codex} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
+      <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
       <SkillWordsSettings active={id === 'scoring'} reload={reload} />
     </>,
     accounts: (
@@ -1168,7 +1122,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
         <Spend boot={boot} reload={reload} active={id === 'accounts'} focused={target === 'api-spend'} />
       </div>
     ),
-    mcp: <ClaudeConnection />,
+    mcp: <Connections agents={agents} active={id === 'mcp'} />,
     assistant: <AssistantSettings focus={target} focusAt={focusAt} active={id==='assistant'} reload={reload}/>,
     vault: <PasswordVault active={id === 'vault'} />,
     browser: <BrowserData browser={browser} active={id === 'browser'} />,
@@ -1192,7 +1146,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
             {onKeys ? <button type="button" className="settings-keys" aria-pressed={keysOut} title={keys} aria-label={keys} onClick={() => onKeys(!keysOut)}><PanelLeft size={20} /></button> : null}
             <h1>{t('设置', 'Settings')}</h1>
           </header>
-          <SettingsMenu current={id} dirty={dirty} choose={next => select({ focus, focusAt, id: next })} />
+          <SettingsMenu current={id} dirty={dirty} agents={agents} choose={next => select({ focus, focusAt, id: next })} />
         </div>
         <div className="settings-main">
           <div className="settings-tools header-actions">
@@ -1206,7 +1160,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
           <SavedContext.Provider value={saySaved}>
             <div className="settings-pane" ref={pane}>
               {screenIds.map(screen => (
-                <SettingsScreen key={screen} id={screen} active={screen === id} setDirty={setDirty}>
+                <SettingsScreen key={screen} id={screen} active={screen === id} setDirty={setDirty} agents={agents}>
                   {content[screen] || <SearchSettings screen={screen} active={screen === id} boot={boot} reload={reload} />}
                 </SettingsScreen>
               ))}

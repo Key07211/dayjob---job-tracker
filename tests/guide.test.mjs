@@ -170,7 +170,7 @@ test('what stands at the foot of the sidebar is lit by itself: the record, the b
 test('the Settings guide goes through the groups of the page from top to bottom', () => {
   const steps = settingsSteps({ browser: true });
   assert.deepEqual(steps.map(step => step.id), GROUPS);
-  const page = ['src/dayjob/SettingsView.jsx', 'src/dayjob/AiSettings.jsx', 'src/dayjob/Spend.jsx', 'src/dayjob/groove/SoundSettings.jsx', 'src/dayjob/application/Tiers.jsx', 'src/dayjob/assistant/AssistantSettings.jsx']
+  const page = ['src/dayjob/SettingsView.jsx', 'src/dayjob/AiSettings.jsx', 'src/dayjob/Spend.jsx', 'src/dayjob/groove/SoundSettings.jsx', 'src/dayjob/application/Tiers.jsx', 'src/dayjob/assistant/AssistantSettings.jsx', 'src/dayjob/settings/Connection.jsx']
     .map(file => fs.readFileSync(file, 'utf8')).join('\n');
   for (const step of steps) {
     // Each step lights the group marked with its name on the page, says what the group is for, and explains at

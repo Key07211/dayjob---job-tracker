@@ -152,7 +152,7 @@ export function guideSteps({ browser = true } = {}) {
       ],
       where: [
         { what: ['哪一组设置看不懂', 'A group of settings you are not sure about'], at: ['点本页右上角的“讲解设置”，我一项一项讲', 'click “Explain settings” at the top right of this page, and I go through it'], in: 'settings' },
-        { what: ['让电脑上的 Claude 也能用 Dayjob', 'Letting Claude on this computer use Dayjob'], at: ['设置 → AI → 连接 Claude', 'Settings → AI → Connect Claude'], in: 'settings' },
+        { what: ['让电脑上的 Claude、Codex 或 Gemini 也能用 Dayjob', 'Letting Claude, Codex or Gemini on this computer use Dayjob'], at: ['设置 → AI → 连接助手', 'Settings → AI → Connect an assistant'], in: 'settings' },
         { what: ['关窗口时退出还是留在托盘', 'Quit or stay in the tray when the window closes'], at: ['设置 → 应用 → 后台与更新', 'Settings → App → Background & updates'], in: 'settings', desktop: true },
       ].filter(item => browser || !item.desktop),
     },
@@ -221,9 +221,9 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['打分和助手可以各用一个模型。选好马上生效，手填模型 ID 时按回车或点到框外。', 'Scoring and the assistant can use different models. Each choice saves straight away. For a typed model ID, press Enter or leave the box.'] },
       ],
       terms: [
-        { name: ['服务', 'Service'], means: ['Claude Code 和 Codex 使用订阅额度。Claude、OpenAI 和 Gemini 的 API 按用量计费。其他模型使用你自己的服务。', 'Claude Code and Codex use your subscription. Claude, OpenAI and Gemini APIs bill by usage. Other models use your own service.'] },
+        { name: ['服务', 'Service'], means: ['Claude Code、Codex 使用订阅额度。填好 API key 的服务也会出现在这里，按用量计费。', 'Claude Code and Codex use your subscription. A service with a saved API key appears here too and bills by usage.'] },
         { name: ['推理强度', 'Reasoning effort'], means: ['只列出所选模型支持的档位。越高越细致，也越慢。', 'Only choices the model supports appear. Higher levels take a closer look and take longer.'] },
-        { name: ['助手', 'Assistant'], means: ['可选 Claude、ChatGPT、Gemini 或其他模型。换服务商后，对话文字会交给新服务商。', 'Choose Claude, ChatGPT, Gemini or Other models. Switching providers sends the conversation text to the new provider.'] },
+        { name: ['助手', 'Assistant'], means: ['先选服务，再选它的模型。换服务商后，对话文字会交给新服务商。', 'Choose the service, then one of its models. Switching providers sends the conversation text to the new provider.'] },
         { name: ['跑腿', 'Helper'], means: browser
           ? ['跑腿可以用另一家服务填表。选择关闭后由助手填写。Claude 读取技能时仍用 Claude 模型。', 'The helper can fill forms using a separate service. When off, the assistant fills them. Claude skills reading stays with Claude.']
           : ['Claude 读取技能时仍用 Claude 跑腿模型，默认 Haiku 5.5。', 'Claude reads skills with a Claude helper, Haiku 5.5 by default.'] },
@@ -280,13 +280,13 @@ export function settingsSteps({ browser = true } = {}) {
     },
     {
       id: 'mcp', target: group('mcp'),
-      title: ['连接 Claude', 'Connect Claude'],
+      title: ['连接助手', 'Connect an assistant'],
       say: [
-        { text: ['MCP 是让别的 AI 程序使用 Dayjob 的接口。连上以后，在 Claude Code 或 Claude Desktop 里说一句话，Claude 就能查看和修改 Dayjob 里的岗位和投递。', 'MCP is how other AI apps use Dayjob. Once connected, Claude Code or Claude Desktop can look up and change the jobs and applications in Dayjob when you ask.'] },
+        { text: ['MCP 是让别的 AI 程序使用 Dayjob 的接口。这里显示你正在用的服务对应的程序：Claude、Codex 或 Gemini（Gemini CLI、Antigravity）。连上以后，在那个程序里说一句话，它就能查看和修改 Dayjob 里的岗位和投递。', 'MCP is how other AI apps use Dayjob. This screen shows the app behind the service you use: Claude, Codex or Gemini (Gemini CLI, Antigravity). Once connected, it can look up and change the jobs and applications in Dayjob when you ask.'] },
         { text: ['侧边栏里的助手用不着它，不连也照常工作。', 'The assistant in the sidebar does not need it and works without it.'] },
       ],
       terms: [
-        { name: ['连接到 Claude', 'Connect to Claude'], means: ['把 Dayjob 写进 Claude 的配置文件，改之前自动备份。', 'Writes Dayjob into Claude\'s config files, with a backup made first.'] },
+        { name: ['连接到', 'Connect to'], means: ['把 Dayjob 写进那个程序的配置文件，改之前自动备份。', 'Writes Dayjob into that app\'s config file, with a backup made first.'] },
         { name: ['重新检查', 'Check again'], means: ['再看一眼现在连上了没有。', 'Looks again at whether it is connected.'] },
       ],
     },

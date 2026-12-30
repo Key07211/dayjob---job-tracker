@@ -97,7 +97,6 @@
 /* A dropdown at the end of a row reads as the row's value. */
 .set-sheet .picker { flex: 0 1 auto; margin-left: auto; min-width: 0; max-width: 66%; min-height: 40px; padding: 6px 0 6px 10px; border-color: transparent; background: transparent; color: var(--muted); font-size: 16px; }
 .set-sheet .picker .picker-value { text-align: right; }
-.set-sheet .picker-value .model-route { display: none; }
 .set-sheet .picker:hover:not(:disabled), .set-sheet .picker.open { border-color: transparent; color: var(--text); }
 .set-sheet .picker:focus-visible { border-color: transparent; box-shadow: 0 0 0 2px var(--green); }
 .set-sheet .key-row .picker { max-width: none; margin-left: 0; padding-left: 0; color: var(--text); }
@@ -118,10 +117,11 @@
 .set-number { display: flex; align-items: baseline; gap: 6px; color: var(--muted); font-size: 15px; margin-right: -2px; }
 .settings-hub .set-number input { appearance: textfield; width: 62px; min-height: 34px; height: 34px; padding: 0 5px; border-color: transparent; background: transparent; text-align: right; font-size: 17px !important; font-weight: 700; }
 .set-number input::-webkit-inner-spin-button { display: none; }
-.settings-hub .set-number input:hover:not(:disabled) { background: var(--soft); }
 .settings-hub .set-number input:focus { background: var(--surface); border-color: var(--line-strong); }
 .set-number input:invalid { color: var(--red); }
-.set-steps { flex: none; display: flex; border-radius: 12px; background: var(--soft); box-shadow: inset 0 0 0 1.5px var(--line); }
+.set-steps { flex: none; display: flex; border-radius: 12px; background: var(--soft); }
+/* A frame answers a press or the keyboard, never the pointer passing over. */
+.set-steps:is(:active, :focus-within) { box-shadow: inset 0 0 0 1.5px var(--line-strong); }
 .set-steps button { display: grid; place-items: center; width: 44px; height: 40px; border-radius: 12px; }
 .set-steps button + button { background: linear-gradient(var(--line-strong), var(--line-strong)) 0 50% / 1px 18px no-repeat; }
 .set-steps button:hover:not(:disabled) { color: var(--green); }
@@ -170,7 +170,7 @@
 .set-pick { min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 14px; line-height: 20px; color: var(--muted); }
 .set-pick:disabled { cursor: default; }
 .set-pick-box { box-sizing: border-box; width: 100%; height: 88px; display: grid; place-items: center; padding: 0 8px 5px; border: 2px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: inset 0 -5px 0 var(--key-lip); transition: background-color .16s, border-color .16s; }
-.set-pick:hover:not(:disabled) .set-pick-box { border-color: var(--line-strong); }
+.set-pick:active:not(:disabled) .set-pick-box { border-color: var(--line-strong); }
 .set-pick[aria-checked="true"] .set-pick-box, .set-pick[aria-pressed="true"] .set-pick-box { background: var(--key-on-soft, var(--mid)); border-color: var(--green); box-shadow: inset 0 -5px 0 var(--key-on-lip); }
 :root[data-theme="night"] .set-pick:is([aria-checked="true"], [aria-pressed="true"]) .set-pick-box { background: #3A342D; }
 .set-pick:focus-visible { outline: none; }

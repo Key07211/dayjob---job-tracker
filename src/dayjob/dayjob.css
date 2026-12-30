@@ -103,7 +103,17 @@ input, select, textarea {
 }
 input:focus, select:focus, textarea:focus { border-color: var(--line-strong); box-shadow: 0 0 0 3px var(--focus); }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 2px; }
-input[type="checkbox"], input[type="radio"] { accent-color: var(--green); min-height: 0; width: 15px; height: 15px; margin: 0; }
+/* Boxes to tick and to choose from are drawn by Dayjob too: a tick in a rounded square, a record for one of several. */
+input:is([type="checkbox"], [type="radio"]) { min-height: 0; width: 18px; height: 18px; margin: 0; }
+input:is([type="checkbox"], [type="radio"]):where(:not(.set-sheet *)) { appearance: none; flex: none; display: inline-grid; place-items: center; padding: 0; border-color: var(--line-strong); border-radius: 6px; cursor: pointer; transition: background-color .12s, border-color .12s; }
+input[type="radio"]:where(:not(.set-sheet *)) { border-radius: 50%; }
+input:is([type="checkbox"], [type="radio"]):where(:not(.set-sheet *))::before { content: ""; width: 11px; height: 11px; background: var(--on-green); clip-path: polygon(14% 46%, 0 62%, 40% 100%, 100% 20%, 84% 6%, 38% 68%); transform: scale(0); transition: transform .12s cubic-bezier(.3, 0, 0, 1); }
+input[type="radio"]:where(:not(.set-sheet *))::before { width: 6px; height: 6px; border-radius: 50%; clip-path: none; }
+input:is([type="checkbox"], [type="radio"]):where(:not(.set-sheet *)):checked { background: var(--green); border-color: var(--green); }
+input:is([type="checkbox"], [type="radio"]):where(:not(.set-sheet *)):checked::before { transform: none; }
+input:is([type="checkbox"], [type="radio"]):disabled { opacity: .45; cursor: default; }
+input[type="number"] { appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button { display: none; }
 code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
 /* Switching themes fades every colour over one beat (625 ms at 96 BPM). */
 :root.theme-fading, :root.theme-fading * { transition: background-color 625ms cubic-bezier(.45, 0, .55, 1), color 625ms cubic-bezier(.45, 0, .55, 1), border-color 625ms cubic-bezier(.45, 0, .55, 1), fill 625ms, stroke 625ms !important; }
@@ -224,7 +234,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .posting-item > .posting-row { flex: 1; min-width: 0; border-bottom: 0; }
 .posting-item.picking > .posting-row { padding-left: 10px; }
 .posting-item .pick { flex-shrink: 0; width: 30px; display: flex; justify-content: flex-end; padding-top: 21px; }
-.posting-item .pick input { width: 16px; height: 16px; margin: 0; accent-color: var(--green); cursor: pointer; }
+.posting-item .pick input { margin: 0; cursor: pointer; }
 .logo { width: 36px; height: 36px; border-radius: 8px; background: var(--soft); border: 1px solid var(--line); display: grid; place-items: center; overflow: hidden; flex-shrink: 0; font-weight: 600; color: var(--muted); }
 .logo img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
 .logo.large { width: 52px; height: 52px; border-radius: 12px; font-size: 20px; }
@@ -360,7 +370,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .status-editor h3, .timeline h3 { font-size: 14.5px; }
 .status-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .status-chip { border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 13px; background: var(--card); }
-.status-chip:hover:not(:disabled) { border-color: var(--line-strong); }
+.status-chip:active:not(:disabled) { border-color: var(--line-strong); }
 .status-chip.active { background: var(--green); border-color: var(--green); color: var(--on-green); font-weight: 600; }
 /* A column's smallest width is never more than the room there is: min(…, 100%) here and wherever a grid names one. */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 12px 16px; }
@@ -678,7 +688,8 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 /* Language */
 .language-toggle { margin-left: auto; min-width: 30px; height: 26px; padding: 0 7px; border-radius: 7px; border: 1px solid var(--line); background: var(--card);
   color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
-.language-toggle:hover { color: var(--green); border-color: var(--green); }
+.language-toggle:hover { color: var(--green); }
+.language-toggle:active { border-color: var(--green); }
 .option-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .option-row > span { min-width: 72px; font-size: 14px; }
 .option-row > small { flex-basis: 100%; font-size: 12px; color: var(--muted); }
@@ -774,7 +785,7 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .home { display: flex; flex-direction: column; }
 .kpi-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
 .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; text-align: left; min-width: 0; }
-.kpi.clickable:hover { border-color: var(--line-strong); }
+.kpi.clickable:active { border-color: var(--line-strong); }
 .kpi span { font-size: 12.5px; color: var(--muted); }
 .kpi strong { font-size: 26px; line-height: 1.25; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .kpi small { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -873,7 +884,7 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 
 /* 技能需求: the home card (a row across the grid) and the page. Nothing moves until it is clicked. */
 .home-card.skills-card { grid-column: 1 / -1; text-align: left; cursor: pointer; }
-.home-card.skills-card:hover, .home-card.skills-card:focus-visible { border-color: var(--line-strong); }
+.home-card.skills-card:active, .home-card.skills-card:focus-visible { border-color: var(--line-strong); }
 .skills-card .more { font-size: 12.5px; color: var(--muted); align-self: flex-end; }
 .skill-bars { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .skill-bars.top { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px 16px; }
@@ -1188,7 +1199,8 @@ button.skill-row:hover { background: var(--soft); }
 .tabs button.active { color: var(--text); border-bottom-color: var(--green); }
 .notifications { border-radius: 20px; border-color: transparent; box-shadow: var(--float-shadow); }
 .language-toggle { border-radius: 999px; border: 1.5px solid var(--side-hover); background: transparent; color: var(--side-muted); }
-.language-toggle:hover { color: var(--side-text); border-color: var(--side-text); }
+.language-toggle:hover { color: var(--side-text); }
+.language-toggle:active { border-color: var(--side-text); }
 .site-picker label { border-radius: 14px; border-width: 1.5px; }
 .status-chip { border-width: 1.5px; }
 /* New jobs come in one after another, an eighth note (78 ms) apart. */

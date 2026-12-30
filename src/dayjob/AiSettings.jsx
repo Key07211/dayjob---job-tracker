@@ -11,7 +11,7 @@ import { ActionRow, ChoiceRow, Columns, Field, Group, Lamp, LinkRow, Row, StepRo
 import { useAutoSave, useFlashSaved } from './settings/autosave.js';
 import { ScoreFormula, formulaForm, formulaFrom } from './ScoreFormula.jsx';
 import { Select } from './groove/Picker.jsx';
-import { ASSISTANT_ENGINES, CLAUDE_HELPERS, claudeReader, helperChoice, FAMILIES, ASSISTANT_PROVIDERS as PROVIDERS, PROVIDER_IDS, effortFor, effortsFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
+import { ASSISTANT_ENGINES, CLAUDE_HELPERS, claudeReader, helperChoice, ASSISTANT_PROVIDERS as PROVIDERS, PROVIDER_IDS, effortFor, effortsFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
 import { SkillsChoices, costLine } from './SkillsView.jsx';
 import { assistant, useAssistant } from './assistant/store.js';
 import { GuideHelp } from './guide/GuideHelp.jsx';
@@ -26,9 +26,8 @@ const SCORE_MODES = [
     detail: ['在岗位详情点“AI 打分”，或在列表里勾选几个一起打分。', 'Click “Score with AI” on a job, or tick a few in the list and score them together.'] },
 ];
 
-const FAMILY_NAMES = { claude: ['Claude', 'Claude'], openai: ['ChatGPT', 'ChatGPT'], gemini: ['Gemini', 'Gemini'], compatible: ['其他模型', 'Other models'] };
 const ROUTES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'gemini-cli': 'Gemini CLI', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API' };
-const MODEL_TAGS = { recommended: ['推荐', 'recommended'], top: ['最强', 'most capable'], fast: ['快、省', 'fast, cheap'], older: ['旧版', 'older'] };
+const MODEL_TAGS = { recommended: ['推荐', 'recommended'], top: ['最强', 'most capable'], fast: ['快、省', 'fast, cheap'] };
 const EFFORT_LABELS = { minimal: ['最低', 'Minimal'], low: ['低（更快更省）', 'Low (faster, cheaper)'], medium: ['中', 'Medium'], high: ['高（更细致）', 'High (more thorough)'],
   xhigh: ['很高', 'Extra high'], max: ['最高（最慢、用量最多）', 'Max (slowest, uses the most)'] };
 const CLI_DEFAULT = { 'claude-cli': ['跟随 Claude Code 的设置', 'Claude Code\'s own setting'], 'codex-cli': ['Codex 默认模型', 'Codex default'], 'gemini-cli': ['Gemini CLI 默认模型', 'Gemini CLI default'] };
@@ -36,7 +35,7 @@ const CUSTOM = 'custom';
 const listed = (provider, model) => PROVIDERS[provider].models.some(item => item.id === model);
 
 // One kind of work and the model that does it: its rows save themselves, and the lamp says whether its service is ready.
-function ModelGroup({ title, need, tip, children }) {
+function ModelGroup({ title, state = null, tip, children }) {
   const { t } = useI18n();
   const flashSaved = useFlashSaved();
   const [error, setError] = useState('');
@@ -51,72 +50,66 @@ function ModelGroup({ title, need, tip, children }) {
     } catch (failure) { setError(failure.message); } finally { setBusy(false); }
   }
   return (
-    <Group className="model-row" title={title} tip={tip} side={need === null ? null : <Lamp on={!need} off={Boolean(need)}>{need || t('可用', 'Ready')}</Lamp>}>
+    <Group className="model-row" title={title} tip={tip} side={state ? <Lamp on={state.ready} off={Boolean(state.need)}>{state.need || state.waiting || t('可用', 'Ready')}</Lamp> : null}>
       {children(save, busy)}
       {error ? <p className="notice error" role="alert">{error}</p> : null}
     </Group>
   );
 }
 
-// All pickers share the same four groups. Include the route in
-// the value since some model IDs work both on a subscription and with a key.
+// What the pickers offer: the assistants on this computer and the services with a saved key, and for a service only
+// its own models, the older ones at the end. A value names its service, since some model IDs work on several.
 function choices(ai, info, signedOut, codex, t) {
-  const ready = {
-    'claude-cli': !signedOut && info?.engines['claude-cli']?.available,
-    'codex-cli': info?.engines['codex-cli'] && !info.engines['codex-cli'].unchecked ? info.engines['codex-cli'].available : codex?.available,
-    'gemini-cli': info?.engines['gemini-cli']?.authenticated,
+  const keyed = {
     'anthropic-api': ai.hasApiKey || ai.apiKeyFromEnv,
     'openai-api': ai.hasOpenaiApiKey || ai.openaiKeyFromEnv,
     'gemini-api': ai.hasGeminiApiKey || ai.geminiKeyFromEnv,
-    'compatible-api': ai.hasCompatibleApiKey && ai.compatibleModel,
+    'compatible-api': ai.hasCompatibleApiKey,
   };
-  const name = id => ROUTES[id] || t(...FAMILY_NAMES.compatible);
-  const need = id => ready[id] ? '' : info?.engines[id]?.authenticated === null ? t('首次使用时验证登录', 'Sign-in not yet verified') : info?.engines[id]?.unchecked ? t('选中后检测', 'Check on selection') : id.endsWith('-cli')
-    ? ((id === 'claude-cli' ? signedOut || info?.engines[id]?.signedOut : id === 'codex-cli' && (info?.engines[id]?.signedOut || codex?.signedOut)) ? t('需登录', 'Sign in') : t('需安装并登录', 'Install and sign in'))
-    : id === 'compatible-api' && !ai.compatibleModel ? t('需地址、密钥和模型 ID', 'Set URL, key and model ID') : t('缺少 API key', 'API key needed');
-  const label = id => [name(id), need(id)].filter(Boolean).join(' · ');
-  function groups(options, ids = PROVIDER_IDS) {
-    return FAMILIES.map(family => <optgroup key={family} label={t(...FAMILY_NAMES[family])}>
-      {ids.filter(id => PROVIDERS[id].family === family).map(options)}
-    </optgroup>);
+  const name = id => ROUTES[id] || t('其他模型', 'Other models');
+  // How a service stands: ready, being looked at, or what it needs. Scoring asks less of Codex than the assistant does.
+  function state(id, kind = 'assistant') {
+    if (!id.endsWith('-cli')) {
+      if (id === 'compatible-api' && !(keyed[id] && ai.compatibleModel)) return { need: t('需地址、密钥和模型 ID', 'Set URL, key and model ID') };
+      return keyed[id] ? { ready: true } : { need: t('缺少 API key', 'API key needed') };
+    }
+    const engine = info?.engines[id];
+    const found = id === 'codex-cli' && (kind === 'score' || !engine || engine.unchecked) ? codex : engine;
+    if (!found || found.unchecked) return { waiting: t('检测中…', 'Checking…') };
+    if (found.signedOut || (id === 'claude-cli' && signedOut)) return { need: t('需登录', 'Sign in'), signIn: true };
+    if (found.available && found.authenticated === null) return { waiting: t('首次使用时验证登录', 'Sign-in not yet verified') };
+    if (found.available) return { ready: true };
+    return { need: found.update ? t('需更新', 'Needs an update') : t('未找到', 'Not found') };
   }
-  const routes = groups(id => <option key={id} value={id}>{label(id)}</option>);
-  const assistantRoutes = groups(id => <option key={id} value={id}>{label(id)}</option>, ASSISTANT_ENGINES);
-  function models(current, stored, kind) {
-    const helper = kind === 'helper';
-    return groups(id => {
-      const { family, models, defaultModel } = PROVIDERS[id];
-      const claudeSkills = kind === 'skills' && family === 'claude';
-      const option = (value, title) => <option key={id + '|' + value} value={id + '|' + value}>{title}<span className="model-route"> · {label(id)}</span></option>;
-      if (claudeSkills) {
-        const reader = claudeReader(info?.settings);
-        return option('', modelInfo(id, reader).name);
-      }
-      if (helper) {
-        if (id === 'compatible-api') return [
-          option('', ai.compatibleModel || t('自定义模型', 'Custom model')),
-          id === current && stored ? option(stored, stored) : null,
-        ];
-        return models.filter(item => family !== 'claude' || CLAUDE_HELPERS.includes(item.id))
-          .map(item => option(item.id, item.name + (item.id === CLAUDE_HELPERS[0] ? t('（默认）', ' (default)') : '')));
-      }
-      const fallback = CLI_DEFAULT[id] ? t(...CLI_DEFAULT[id]) : defaultModel
-        ? t(`默认（${modelInfo(id, '').name}）`, `Default (${modelInfo(id, '').name})`) : ai.compatibleModel || t('自定义模型', 'Custom model');
-      return [
-        option('', fallback),
-        id === current && stored && !listed(id, stored) ? option(stored, stored) : null,
-        ...models.map(item => option(item.id, item.name + (item.tag ? ' · ' + t(...MODEL_TAGS[item.tag]) : ''))),
-      ];
-    }, helper || kind === 'assistant' ? ASSISTANT_ENGINES : PROVIDER_IDS);
+  const offered = (ids, current) => ids.filter(id => id.endsWith('-cli') || keyed[id] || id === current);
+  const services = (current, ids) => offered(ids, current).map(id => <option key={id} value={id}>{name(id)}</option>);
+  function models(id, stored, { helper = false, custom = null } = {}) {
+    const { family, models: list, defaultModel } = PROVIDERS[id];
+    const option = (model, title) => <option key={id + '|' + model} value={id + '|' + model}>{title}</option>;
+    const own = ai.compatibleModel || t('自定义模型', 'Custom model');
+    if (helper && id !== 'compatible-api') {
+      return list.filter(item => family !== 'claude' || CLAUDE_HELPERS.includes(item.id)).map(item => option(item.id, item.name));
+    }
+    const titled = item => option(item.id, item.name + (item.tag && item.tag !== 'older' ? ' · ' + t(...MODEL_TAGS[item.tag]) : ''));
+    const older = list.filter(item => item.tag === 'older');
+    return [
+      option('', CLI_DEFAULT[id] ? t(...CLI_DEFAULT[id]) : defaultModel ? t(`默认（${modelInfo(id, '').name}）`, `Default (${modelInfo(id, '').name})`) : own),
+      stored && !listed(id, stored) ? option(stored, stored) : null,
+      ...list.filter(item => item.tag !== 'older').map(titled),
+      custom,
+      older.length ? <optgroup key="older" label={t('旧版', 'Older')}>{older.map(titled)}</optgroup> : null,
+    ];
   }
-  return { routes, assistantRoutes, models, need };
+  return { state, services, models };
 }
 
-function SetupLink({ id, choices, openItem }) {
+// The model a service starts with as the helper: its quick one.
+const helperFor = id => (PROVIDERS[id].family === 'claude' ? CLAUDE_HELPERS[0] : PROVIDERS[id].models.find(item => item.tag === 'fast')?.id || '');
+
+function SetupLink({ id, state, openItem }) {
   const { t } = useI18n();
-  const missing = choices.need(id);
-  if (!missing && id !== 'compatible-api') return null;
-  return <LinkRow label={id.endsWith('-cli') ? t('去登录', 'Sign in') : t('去填 API key', 'Add the API key')} onClick={() => openItem('settings', id.endsWith('-cli') ? 'ai-status' : 'api-keys')} />;
+  if (!state.need && id !== 'compatible-api') return null;
+  return <LinkRow label={id.endsWith('-cli') ? state.signIn ? t('去登录', 'Sign in') : t('状态与路径', 'Status & paths') : t('去填 API key', 'Add the API key')} onClick={() => openItem('settings', id.endsWith('-cli') ? 'ai-status' : 'api-keys')} />;
 }
 
 function scoringSelection(ai, value) {
@@ -130,6 +123,7 @@ function ScoringModel({ ai, reload, options, openItem }) {
   useDirty(typed !== null && typed.trim() !== ai.model);
   const model = modelInfo(ai.provider, ai.model);
   const efforts = effortsFor(ai.provider, ai.model);
+  const state = options.state(ai.provider, 'score');
   const custom = typed !== null || (Boolean(ai.model) && !listed(ai.provider, ai.model));
   const select = async (key, value) => {
     const patch = key === 'choice' ? scoringSelection(ai, value) : modelPatch(ai, key, value);
@@ -138,22 +132,21 @@ function ScoringModel({ ai, reload, options, openItem }) {
     if (key !== 'effort') setTyped(current => current === typed ? null : current);
   };
   return (
-    <ModelGroup title={t('打分', 'Scoring')} need={options.need(ai.provider)}
+    <ModelGroup title={t('打分', 'Scoring')} state={state}
       tip={<>{t('打分和技能读取可用 Claude Code 或 Codex 的订阅额度。ChatGPT Free 和 Go 仅可用 Luna，Terra 需要 Codex CLI 0.159.0 或更高版本。其他模型使用你配置的 Chat Completions 服务。',
         'Scoring and skills can use your Claude Code or Codex subscription. ChatGPT Free and Go offer only Luna. Terra requires Codex CLI 0.159.0 or later. Other models use your own Chat Completions service.')}
         {ai.provider === 'anthropic-api' && model?.fallback ? t('如果所选模型拒绝了某次请求，Anthropic 会自动换用备用模型重试一次。', ' If the chosen model declines a request, Anthropic retries it once with a fallback model.') : ''}</>}>{(save, busy) => (
       <>
         <Row label={t('服务', 'Service')}>
           <Select name="provider" aria-label={t('用哪个 AI', 'Provider')} value={ai.provider} disabled={busy} onChange={event => save(() => select('provider', event.target.value))}>
-            {options.routes}
+            {options.services(ai.provider, PROVIDER_IDS)}
           </Select>
         </Row>
-        <SetupLink id={ai.provider} choices={options} openItem={openItem} />
+        <SetupLink id={ai.provider} state={state} openItem={openItem} />
         <Row label={t('模型', 'Model')}>
           <Select name="model" aria-label={t('打分模型', 'Scoring model')} value={typed !== null ? CUSTOM : ai.provider + '|' + ai.model} disabled={busy}
             onChange={event => event.target.value === CUSTOM ? setTyped(ai.model) : save(() => select('choice', event.target.value))}>
-            {options.models(ai.provider, ai.model, 'score')}
-            <option value={CUSTOM}>{t('输入当前服务的模型 ID', 'Type a model ID for this provider')}</option>
+            {options.models(ai.provider, ai.model, { custom: <option key={CUSTOM} value={CUSTOM}>{t('输入模型 ID', 'Type a model ID')}</option> })}
           </Select>
         </Row>
         {custom ? <Field label={t('模型 ID', 'Model ID')}><input name="modelId" value={typed ?? ai.model} onChange={event => setTyped(event.target.value)} maxLength={100}
@@ -181,7 +174,6 @@ export function ModelSettings({ ai, codex, reload, openItem, signedOut }) {
   const { engine, models, helper } = info?.settings || {};
   const options = choices(ai, info, signedOut, codex, t);
   const selected = helperChoice(helper, engine);
-  const helperValue = selected ? selected.engine + '|' + selected.model : 'off';
   function pickAssistant(value) {
     const [engine, model] = value.split('|');
     return assistant.saveSettings({ engine, models: { [engine]: model } });
@@ -191,38 +183,46 @@ export function ModelSettings({ ai, codex, reload, openItem, signedOut }) {
       <Columns>
         <ScoringModel ai={ai} reload={reload} options={options} openItem={openItem} />
         {info ? <div className="set-stack">
-          <ModelGroup title={t('助手', 'Assistant')} need={options.need(engine)}
+          <ModelGroup title={t('助手', 'Assistant')} state={options.state(engine)}
             tip={t('Codex 和 Gemini CLI 使用本机客户端，请先在终端登录；助手请求的网页操作由 Dayjob 核对和执行。切换服务商后，下一条消息会把当前对话的文字交给新服务商。在助手设置里连接 Gmail 或 Outlook，可独立读取验证邮件和查询申请状态。',
               'Sign in to Codex or Gemini CLI in your terminal first; Dayjob checks and performs the browser actions the assistant asks for. If you switch providers, the next message sends the text of this conversation to the new provider. Connect Gmail or Outlook in Assistant settings for independent verification and status checks.')}>{(save, busy) => (
             <>
               <Row label={t('服务', 'Service')}>
                 <Select name="engine" aria-label={t('助手引擎', 'Assistant engine')} value={engine} disabled={busy}
                   onChange={event => save(() => assistant.saveSettings({ engine: event.target.value }))}>
-                  {options.assistantRoutes}
+                  {options.services(engine, ASSISTANT_ENGINES)}
                 </Select>
               </Row>
-              <SetupLink id={engine} choices={options} openItem={openItem} />
+              <SetupLink id={engine} state={options.state(engine)} openItem={openItem} />
               <Row label={t('模型', 'Model')}>
                 <Select name="assistantModel" aria-label={t('助手模型', 'Assistant model')} value={engine + '|' + (models[engine] || '')} disabled={busy}
                   onChange={event => save(() => pickAssistant(event.target.value))}>
-                  {options.models(engine, models[engine], 'assistant')}
+                  {options.models(engine, models[engine])}
                 </Select>
               </Row>
             </>
           )}</ModelGroup>
-          <ModelGroup title={t('跑腿', 'Helper')} need={selected ? options.need(selected.engine) : null}
+          <ModelGroup title={t('跑腿', 'Helper')} state={selected ? options.state(selected.engine) : null}
             tip={<>{info.browser ? t('助手读完页面、写好填表计划后，由跑腿模型填写，Dayjob 逐项核对。跑腿模型不能提交、登录或查看密码和文件内容。关闭后由助手自己填写。',
               'The assistant plans what to fill in, the helper fills it in and Dayjob checks each field. The helper cannot submit, sign in or see passwords or file contents. Turn it off to have the assistant fill in every field. ') : ''}
               {t('跑腿服务商会收到填表计划和所需的页面信息。只在同一服务内重试，剩余工作交回助手。Claude 读取技能时仍用 Claude 的跑腿模型，默认是 Haiku 5.5。价格未知时，定时任务的预算无法限制这些调用。',
                 'The helper provider receives the form plan and relevant page information. Retries stay on that service. The assistant handles anything left. Claude skills reading keeps its Claude helper, Haiku 5.5 by default. A schedule’s budget cannot limit calls with unknown prices.')}</>}>{(save, busy) => (
             <>
-              <Row label={t('模型', 'Model')}>
-                <Select name="helper" aria-label={t('跑腿模型', 'Helper model')} value={helperValue} disabled={busy} onChange={event => save(() => assistant.saveSettings({ helper: event.target.value }))}>
+              <Row label={t('服务', 'Service')}>
+                <Select name="helperEngine" aria-label={t('跑腿服务', 'Helper service')} value={selected?.engine || 'off'} disabled={busy}
+                  onChange={event => save(() => assistant.saveSettings({ helper: event.target.value === 'off' ? 'off' : event.target.value + '|' + helperFor(event.target.value) }))}>
                   <option value="off">{t('关', 'Off')}</option>
-                  {options.models(selected?.engine, selected?.model, 'helper')}
+                  {options.services(selected?.engine, ASSISTANT_ENGINES)}
                 </Select>
               </Row>
-              {selected ? <SetupLink id={selected.engine} choices={options} openItem={openItem} /> : null}
+              {selected ? <>
+                <SetupLink id={selected.engine} state={options.state(selected.engine)} openItem={openItem} />
+                <Row label={t('模型', 'Model')}>
+                  <Select name="helper" aria-label={t('跑腿模型', 'Helper model')} value={selected.engine + '|' + selected.model} disabled={busy} onChange={event => save(() => assistant.saveSettings({ helper: event.target.value }))}>
+                    {options.models(selected.engine, selected.model, { helper: true })}
+                  </Select>
+                </Row>
+              </> : null}
             </>
           )}</ModelGroup>
         </div> : null}
@@ -335,39 +335,14 @@ function Usage({ landed, provider, openItem }) {
   );
 }
 
-// Skills always use the scoring route. The one Claude entry for each
-// route displays its helper, which can be changed in the Models screen.
-function SkillsModelPicker({ boot, info, codex, reload, openItem }) {
+// Skills are read by the scoring service: Claude's quick helper there, or the scoring model itself. Both are chosen
+// on the Models screen.
+function SkillsReader({ ai, info, openItem }) {
   const { t } = useI18n();
-  const { ai } = boot.settings;
-  const options = choices(ai, info, boot.claude?.signedOut, codex, t);
-  const current = PROVIDERS[ai.provider].family === 'claude' ? '' : ai.model;
-  const flashSaved = useFlashSaved();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function choose(value) {
-    const selected = scoringSelection(ai, value);
-    const patch = PROVIDERS[selected.provider].family === 'claude' ? modelPatch(ai, 'provider', selected.provider) : selected;
-    setBusy(true);
-    setError('');
-    try {
-      await api('/api/settings', { method: 'PATCH', body: { ai: patch } });
-      await reload();
-      flashSaved();
-    } catch (failure) { setError(failure.message); } finally { setBusy(false); }
-  }
-  return (
-    <>
-      <Row label={t('读取模型', 'Reading model')} tip={t('和打分共用：选择后立即更改打分服务和模型。Claude 读取技能时用跑腿模型，保留所选 Claude 打分模型。',
-        'Shared with scoring: choosing here immediately changes scoring too. Claude uses its helper for skills and keeps the selected Claude scoring model.')}>
-        <Select aria-label={t('技能读取模型', 'Skills model')} data-skills-model="picker" disabled={busy} value={ai.provider + '|' + current}
-          onChange={event => choose(event.target.value)}>{options.models(ai.provider, current, 'skills')}</Select>
-      </Row>
-      <SetupLink id={ai.provider} choices={options} openItem={openItem} />
-      <LinkRow label={t('选择 Claude 跑腿模型', 'Choose a Claude helper')} onClick={() => openItem('settings', 'models')} />
-      {error ? <p role="alert" className="notice error">{error}</p> : null}
-    </>
-  );
+  const { provider } = ai;
+  const model = PROVIDERS[provider].family === 'claude' ? claudeReader(info?.settings) : ai.model;
+  const name = modelInfo(provider, model)?.name || model || (CLI_DEFAULT[provider] ? t(...CLI_DEFAULT[provider]) : ai.compatibleModel || t('自定义模型', 'Custom model'));
+  return <LinkRow data-skills-model="link" label={t('读取模型', 'Reading model')} value={name} onClick={() => openItem('settings', 'models')} />;
 }
 
 function SkillsModelSetting({ boot, on, onChange, helper, active }) {
@@ -387,7 +362,7 @@ function SkillsModelSetting({ boot, on, onChange, helper, active }) {
   );
 }
 
-export function ScoringSettings({ boot, codex, reload, scoring, openItem, active }) {
+export function ScoringSettings({ boot, reload, scoring, openItem, active }) {
   const { t } = useI18n();
   const { ai, skills } = boot.settings;
   const { info } = useAssistant();
@@ -455,7 +430,7 @@ export function ScoringSettings({ boot, codex, reload, scoring, openItem, active
       <Columns>
         <Group title={t('技能需求', 'Skills')}>
           <SkillsModelSetting active={active} boot={boot} helper={info?.settings.helper} on={form.readSkills} onChange={value => set('readSkills', value)} />
-          <SkillsModelPicker boot={boot} codex={codex} info={info} reload={reload} openItem={openItem} />
+          <SkillsReader ai={ai} info={info} openItem={openItem} />
           <SkillsChoices rows line={form.line} source={form.source} setLine={value => set('line', value)} setSource={value => set('source', value)} />
         </Group>
         {active ? <Usage landed={scoring.landed?.at(-1)?.seq ?? 0} provider={ai.provider} openItem={openItem} /> : null}

@@ -86,36 +86,40 @@ async function checkScreens(narrow) {
       if (!visible(one('#models .manage-accounts')) || sheets.length !== 4) missed.push('models-link');
       else if ([sheets[0], sheets.at(-1)].some(sheet => Math.abs(sheet.getBoundingClientRect().left - edge) > 1)) missed.push('models-link-left');
     }
-    if (id === 'models' || id === 'scoring') {
-      const skills = id === 'scoring';
-      const pickers = all(skills ? '#scoring [data-skills-model=picker]' : '#models [role=combobox]');
-      if (pickers.length !== (skills ? 1 : 6)) missed.push(id + '-pickers');
+    if (id === 'scoring' && all('#scoring [data-skills-model=link]').length !== 1) missed.push('skills-model-link');
+    if (id === 'models') {
+      // Service and model for each kind of work: a service list names services only, and a model list holds the models
+      // of the service chosen above it.
+      const pickers = all('#models [role=combobox]');
+      if (pickers.length !== 7) missed.push(id + '-pickers');
+      const FAMILY = { Claude: /^Claude /, Codex: /^GPT-/, OpenAI: /^GPT-/, Gemini: /^Gemini / };
       for (const [index, control] of pickers.entries()) {
+        const name = control.dataset.name;
         control.scrollIntoView({ block: 'nearest' });
         control.click();
         const list = () => document.getElementById(control.getAttribute('aria-controls'));
         if (!await wait(() => list()?.querySelector('[role=option]'))) missed.push(id + '-picker-open-' + index);
-        else if (skills || index < 2) {
-          const labels = [...list().querySelectorAll('.picker-group')].map(node => node.textContent);
-          if (!/^Claude,ChatGPT,Gemini,(其他模型|Other models)$/.test(labels.join(','))) missed.push(id + '-picker-groups-' + index);
-          if ((skills || index === 1) && !['GPT-6.2 Sol', 'Gemini Helium'].every(name => list().textContent.includes(name))) missed.push('picker-models-' + index);
-          await repickModel(control, list(), id + '-repick-' + index);
-        } else if (index >= 3) {
+        else if (name !== 'effort') {
           const entries = [...list().querySelectorAll('[role=option]')].map(item => item.textContent);
-          const labels = [...list().querySelectorAll('.picker-group')].map(node => node.textContent);
-          if (!/^Claude,ChatGPT,Gemini,(其他模型|Other models)$/.test(labels.join(','))) missed.push('assistant-groups-' + index);
-          const expected = index === 3 ? ['Claude Code', 'Claude API', 'Codex', 'OpenAI API', 'Gemini CLI', 'Gemini API']
-            : ['Claude Haiku 5.5', 'GPT-6.2 Sol', 'Gemini Helium'];
-          if (!['Codex', 'Gemini CLI'].every(name => entries.some(label => label.includes(name))) || !expected.every(name => entries.some(label => label.includes(name)))
-            || !entries.some(label => /其他模型|Other models/.test(label))) missed.push('assistant-picker-' + index);
-          await repickModel(control, list(), 'assistant-repick-' + index);
+          if (['provider', 'engine', 'helperEngine'].includes(name)) {
+            if (list().querySelector('.picker-group')) missed.push('service-groups-' + name);
+            if (new Set(entries).size !== entries.length || entries.some(label => label.includes(' · '))) missed.push('service-names-' + name);
+            const wanted = name === 'provider' ? ['Claude Code', 'Codex'] : ['Claude Code', 'Codex', 'Gemini CLI'];
+            if (!wanted.every(label => entries.includes(label))) missed.push('services-' + name);
+          } else {
+            const service = pickers[index - 1].textContent.trim();
+            const own = FAMILY[service.split(' ')[0]];
+            const others = Object.values(FAMILY).filter(family => family !== own && String(family) !== String(own));
+            if (!own || !entries.some(label => own.test(label)) || entries.some(label => others.some(family => family.test(label)))) missed.push('models-of-' + name);
+          }
+          await repickModel(control, list(), name + '-repick');
         }
         if (control.getAttribute('aria-expanded') === 'true') control.click();
         await wait(() => !list());
       }
       // In the narrow settings menu the same selection must reopen the
       // screen, return focus to its heading, and scroll back to the top.
-      if (narrow && !skills && (!await choose(id) || pane.scrollTop)) missed.push('settings-menu-repick');
+      if (narrow && (!await choose(id) || pane.scrollTop)) missed.push('settings-menu-repick');
     }
     if (id === 'assistant') {
       // Exercise both native OAuth choices without starting a login.

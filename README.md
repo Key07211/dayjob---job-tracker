@@ -34,7 +34,7 @@ Windows x64。程序还没有签名，第一次打开时点“更多信息 → �
 | 6 | [定时](https://key07211.github.io/dayjob---job-tracker/#zh-schedules) | 每日抓取、岗位还在吗、定时投递 |
 | 7 | [简历与资料](https://key07211.github.io/dayjob---job-tracker/#zh-resume) | 简历、求职信、成绩单和申请资料 |
 | 8 | [技能需求](https://key07211.github.io/dayjob---job-tracker/#zh-skills) | 抓到的岗位最常要哪些技能，点一个技能看是哪些岗位 |
-| 9 | [设置](https://key07211.github.io/dayjob---job-tracker/#zh-settings) | 模型选择、打分规则、连接 Claude（MCP）、密码保管、外观与语言 |
+| 9 | [设置](https://key07211.github.io/dayjob---job-tracker/#zh-settings) | 模型选择、打分规则、连接 Claude / Codex / Gemini（MCP）、密码保管、外观与语言 |
 
 演示里的公司、岗位、投递记录和简历都是虚构的。演示页的做法见 [sim/](sim/README.md)。
 

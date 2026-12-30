@@ -157,7 +157,7 @@ export function Select({ value, onChange, children, disabled = false, repick = f
   }
   return (
     <>
-      <button type="button" ref={joinRefs(pop.box, ref)} className={`picker${className ? ` ${className}` : ''}${pop.open ? ' open' : ''}`} role="combobox"
+      <button type="button" data-name={name} ref={joinRefs(pop.box, ref)} className={`picker${className ? ` ${className}` : ''}${pop.open ? ' open' : ''}`} role="combobox"
         aria-haspopup="listbox" aria-expanded={pop.open} aria-controls={pop.open ? `${id}-list` : undefined} aria-activedescendant={pop.open ? optionId(active) : undefined}
         disabled={disabled} onKeyDown={onKeyDown} onKeyUp={event => { if (event.key === ' ') event.preventDefault(); }}
         onClick={() => { if (keyed.current) { keyed.current = false; return; } if (pop.open) pop.hide(); else openAt(selected); }} {...rest}>

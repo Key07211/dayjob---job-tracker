@@ -122,7 +122,8 @@
 .brand .language-toggle { margin-left: 0; }
 .brand .sound-button { margin-left: auto; }
 .sound-button { width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; color: var(--side-muted); border: 1.5px solid var(--side-hover); transition: color 156ms, border-color 156ms, background 156ms; }
-.sound-button:hover { color: var(--side-text); border-color: var(--side-text); }
+.sound-button:hover { color: var(--side-text); }
+.sound-button:active { border-color: var(--side-text); }
 .sound-button.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
 .sidebar-foot { padding: 0 12px; gap: 8px; }
 .sidebar-foot .nav-item { padding: 7px 10px; border-radius: 999px; color: var(--side-muted); }
@@ -159,7 +160,7 @@
 .turntable { position: relative; display: flex; flex-direction: column; gap: 8px; }
 .deck-box { position: relative; align-self: center; width: 204px; height: 180px; zoom: .92; }
 .deck { position: absolute; inset: 0; padding: 0; border: 1px solid var(--deck-edge); border-radius: 22px; background: var(--side-card); color: inherit; overflow: visible; transition: border-color 156ms; }
-.deck:not(:disabled):hover { border-color: var(--green); }
+.deck:not(:disabled):active { border-color: var(--green); }
 .deck:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 .deck:disabled { cursor: default; opacity: 1; }
 .platter { position: absolute; left: 16px; top: 16px; width: 148px; height: 148px; border-radius: 50%;

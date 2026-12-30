@@ -74,7 +74,7 @@
 .assistant-card-forms { display: flex; gap: 6px; }
 .assistant-card-forms button { flex: 1; min-width: 0; height: 28px; border-radius: 999px; border: 1.5px solid var(--side-hover); font-size: 12.5px; font-weight: 600; color: var(--side-text);
   transition: background 156ms, border-color 156ms, color 156ms; }
-.assistant-card-forms button:hover { border-color: var(--side-text); }
+.assistant-card-forms button:active { border-color: var(--side-text); }
 .assistant-card-forms button.active { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
 /* The sidebar's steps (groove.css; main.jsx puts them on it as classes). Not a tall one: the small gramophone, its
    name beside it, the two buttons under them. */
@@ -161,7 +161,8 @@
 .asst-chip em { flex: none; font-style: normal; font-size: 11.5px; color: var(--muted); }
 .asst-chip button { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 1px 9px; border-radius: 999px; background: var(--card); border: 1px solid var(--line-strong);
   font-size: 12px; color: var(--text); }
-.asst-chip button:hover:not(:disabled) { border-color: var(--green); color: var(--green); }
+.asst-chip button:hover:not(:disabled) { color: var(--green); }
+.asst-chip button:active:not(:disabled) { border-color: var(--green); }
 .asst-chip.failed { align-items: flex-start; border-radius: 12px; padding: 5px 10px; background: var(--red-soft); color: var(--red); overflow-wrap: anywhere; }
 .asst-chip.failed svg { margin-top: 2px; }
 .asst-dots { display: inline-flex; align-items: center; gap: 4px; height: 18px; color: var(--muted); }
@@ -180,7 +181,8 @@
 .asst-compact-line::before, .asst-compact-line::after { content: ""; flex: 1; min-width: 12px; height: 1px; background: var(--line-strong); }
 .asst-compact-line span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .asst-compact-line button { flex: none; padding: 1px 9px; border-radius: 999px; background: var(--card); border: 1px solid var(--line-strong); font-size: 12px; color: var(--text); white-space: nowrap; }
-.asst-compact-line button:hover { border-color: var(--green); color: var(--green); }
+.asst-compact-line button:hover { color: var(--green); }
+.asst-compact-line button:active { border-color: var(--green); }
 .asst-compact-summary { display: flex; flex-direction: column; gap: 8px; max-height: min(320px, 42vh); overflow-y: auto; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface);
   font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .asst-compact-summary small { font-size: 12px; line-height: 1.5; color: var(--muted); }
@@ -284,7 +286,8 @@
    corner, under the score, which moves up to make room. */
 .posting-item > .row-apply { position: absolute; right: 16px; bottom: 9px; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 23px; padding: 0 9px 0 8px; border-radius: 999px;
   border: 1px solid var(--line-strong); background: var(--card); color: var(--text); font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap; transition: border-color 156ms, color 156ms, background-color 156ms; }
-.posting-item > .row-apply:hover:not(:disabled) { border-color: var(--green); color: var(--green); }
+.posting-item > .row-apply:hover:not(:disabled) { color: var(--green); }
+.posting-item > .row-apply:active:not(:disabled) { border-color: var(--green); }
 .posting-item > .row-apply:disabled { opacity: .6; }
 .posting-item > .row-apply .asst-dots { height: 12px; gap: 3px; color: inherit; }
 .posting-item > .row-apply .asst-dots b { width: 4px; height: 4px; }
