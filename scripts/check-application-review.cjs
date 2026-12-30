@@ -172,9 +172,13 @@ async function main() {
   browser.answer(cards[0].id, true);
   await attempt;
   assert.equal(sent, 1);
-  await assert.rejects(agent('click', { ref: button.ref }, { ...ctx, takeover: true }), /SEND_UNKNOWN/);
+  assert.equal((await protection.manage({ type: 'view' })).issues.pending.length, 0);
+  // An explicit success is final even if the site leaves its controls visible.
+  await page.executeJavaScript("document.querySelector('form').onsubmit=e=>{e.preventDefault();document.body.append('Application received')};true");
+  await agent('click', { ref: button.ref }, { ...ctx, takeover: true });
+  await assert.rejects(agent('click', { ref: button.ref }, { ...ctx, takeover: true }), /ALREADY_SENT/);
   assert.equal(sent, 1);
-  console.log('Approval retained; a missing receipt cannot cause a second POST');
+  console.log('A confirmed send cannot cause a second POST');
   const files = await visit(
     2000,
     '<form><label>Resume<input type="file" accept=".txt"></label><button>Submit application</button></form>'
@@ -288,7 +292,7 @@ async function main() {
     await wait(130);
     return sent - before;
   };
-  const submitJS = "event.preventDefault();fetch('/submitted',{method:'POST'})";
+  const submitJS = "event.preventDefault();fetch('/submitted',{method:'POST'});document.body.append('Application received')";
   const primary =
     '<form onsubmit="' + submitJS + '"><label>Email<input type="email" value="applicant@example.invalid"></label>';
   const cases = {};
@@ -336,8 +340,8 @@ async function main() {
     disguised: 0,
     link: 0,
     dual: 1,
-    next: 1,
-    implicit: 1,
+    next: 2,
+    implicit: 2,
     hidden: 0,
     concealed: 0,
     shadowDuplicate: 0,
@@ -391,7 +395,7 @@ async function main() {
   await keyboard.executeJavaScript('document.querySelector("button").focus();true');
   const prior = sent;
   await agent('key', { key: 'Enter' });
-  await assert.rejects(agent('key', { key: 'Enter' }), /SEND_UNKNOWN/);
+  await assert.rejects(agent('key', { key: 'Enter' }), /ALREADY_SENT/);
   assert.equal(sent, prior + 1);
   const active = async (id, body) => {
     const url = origin + '/jobs/' + id;
@@ -406,7 +410,7 @@ async function main() {
   assert.equal(await pending(), previous);
   await active(6202, primary + '<button>Submit application</button></form>');
   assert.ok((await submitForm()).submitted);
-  await assert.rejects(submitForm(), /SEND_UNKNOWN/);
+  await assert.rejects(submitForm(), /ALREADY_SENT/);
   assert.equal(sent, prior + 2);
   console.log('A key and an automatic submit each send once. No button leaves no pending send.');
   const navigation = await visit(6203, '<form><input aria-label="First name"><label><input type="checkbox">I consent</label>' +
@@ -434,7 +438,7 @@ async function main() {
   await agent('key', { key: 'Space' });
   assert.ok(await navigation.executeJavaScript('document.querySelector("input[type=checkbox]").checked'));
   const rejected = await visit(6204, primary.replace(submitJS,
-    "event.preventDefault(); if (window.ready) fetch('/submitted',{method:'POST'}); else " +
+    "event.preventDefault(); if (window.ready) {fetch('/submitted',{method:'POST'});document.body.append('Application received')} else " +
     "this.innerHTML=this.innerHTML+'<p class=field-error>This answer is required.</p>'") +
     '<button>Submit application</button></form>');
   const dispatch = async () => {
@@ -447,7 +451,8 @@ async function main() {
   await rejected.executeJavaScript("document.querySelector('.field-error').remove();window.ready=true");
   await dispatch();
   assert.equal(sent, prior + 3);
-  await assert.rejects(dispatch(), /SEND_UNKNOWN/);
+  await assert.rejects(dispatch(), /ALREADY_SENT/);
+  assert.equal(sent, prior + 3);
   await visit(6205, primary.replace(submitJS, "event.preventDefault();this.textContent='Application received'") +
     '<button>Submit application</button></form>');
   const outstanding = await pending();

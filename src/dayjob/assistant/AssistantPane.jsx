@@ -172,6 +172,8 @@ function ConfirmCard({ approval, run, onShow = null }) {
         : mail ? t(`${site} 把验证码发到了你的邮箱。Dayjob 从已连接的邮箱读最近 15 分钟内的那封邮件，把验证码填进网页；只读，助手看不到验证码。`,
           `${site} sent a verification code to your email. Dayjob reads that mail among the last 15 minutes from the connected mailbox and types the code into the page. It only reads, and the assistant never sees the code.`)
         : approval.action === 'enter' ? t(`在 ${site} 的“${approval.name}”里按回车。`, `Press Enter in “${approval.name}” on ${site}.`) : t(`在 ${site} 上点击“${approval.name}”。`, `Click “${approval.name}” on ${site}.`)}</p>
+      {approval.retryId && <p>{t(`上次提交 #${approval.retryId} 尚未确认。要再次提交吗？`, `Submission #${approval.retryId} is unconfirmed. Send again?`)}</p>}
+      {approval.changed && <p>{t('这些问题或答案已更改。', 'These questions or answers changed.')} {approval.changed.join(' · ')}</p>}
       {approval.warnings?.length ? <p className="asst-confirm-facts"><strong>{t('请在发送前核对以下答案。', 'Check these answers before sending.')} {approval.reviewIssues?.length
           ? approval.reviewIssues.map(issue => [issue.label, reasonText(issue.code, t)].join(' — ')).join(' · ')
           : approval.warnings.join(' · ')}</strong></p> : null}

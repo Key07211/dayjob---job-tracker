@@ -61,15 +61,16 @@ async function check({ browser, protection, mode, until }) {
     const click = name => run('click', { ref: ref(name) });
     await click('Add another');
     await click('Next');
-    result.navigation = phases.length === 0;
+    const expected = { basic: '', smart: 'before', independent: 'before,after' }[mode];
+    result.navigation = phases.join() === expected && !browser.state().approval;
     const filled = await run('answers', { answers: [
       { ref: ref('City'), value: 'test' },
       { ref: ref('Why are you interested in this role?'), value: 'I enjoy solving problems.' },
       { ref: ref('Desired salary'), value: '100' },
     ] });
     result.filled = filled.answered === 3;
-    const expected = { basic: '', smart: 'before', independent: 'before,after' }[mode];
-    result.review = phases.join() === expected;
+    const reviewed = mode === 'independent' ? expected + ',after' : expected;
+    result.review = phases.join() === reviewed;
     async function send() {
       const action = click('Submit application').then(() => true, () => false);
       if (!await until(() => !!browser.state().approval, 5000)) return false;
@@ -82,9 +83,10 @@ async function check({ browser, protection, mode, until }) {
     result.validation = received === 0 && !(await protection.manage({ type: 'view' })).issues.pending.length;
     await click('Correct');
     result.retry = await send() && (await run('read')).elements.some(item => item.name === 'Dry run complete');
-    result.singleSend = (await protection.manage({ type: 'view' })).issues.pending.length === 1;
+    result.singleSend = (await protection.manage({ type: 'view' })).issues.pending.length === 0 && await run('read').then(view =>
+      view.elements.filter(e => e.name === 'Dry run complete').length === 1);
     result.noSubmission = received === 0;
-    result.reused = phases.join() === expected;
+    result.reused = phases.join() === reviewed;
     result.ok = Object.values(result).every(Boolean);
   } catch (error) {
     result.error = /^[A-Z_]+$/.test(error.message) ? error.message : 'SMOKE_FAILED';

@@ -155,9 +155,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       // Manual tracker entries also start at "applied". Only an observed
       // submission or the ledger's atomic reservation establishes a send.
       const application = repo.applicationForPosting(posting.id);
-      if (!data.basic && data.operation === 'send' && application && !application.toCheckAt && application.events?.some(event =>
-        event.source === 'auto' && event.type === 'status' && event.toStatus === 'applied' && !event.fromStatus))
-        fail('ALREADY_SENT');
+      data.recorded = !!(application && !application.toCheckAt && application.events?.some(event =>
+        event.source === 'auto' && event.type === 'status' && event.toStatus === 'applied' && !event.fromStatus));
       data.postingUrl = posting.jobUrl;
       data.applyUrl = posting.applyUrl;
       const region = String(posting.country || '')
@@ -181,7 +180,9 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     }
     if (input.op === 'live') return policy.live(input.receipt, data, stop);
     try {
-      return await policy.run(input, stop);
+      const result = await policy.run(input, stop);
+      if (data.recorded && data.operation === 'send' && !result.local) fail('ALREADY_SENT');
+      return result;
     } catch (error) {
       const code = /^([A-Z_]+)$/.test(error.message) ? error.message : 'REVIEW_UNAVAILABLE';
       last = { code, phase: input.op, label: error.extra?.label };

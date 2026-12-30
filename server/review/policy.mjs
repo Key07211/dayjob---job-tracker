@@ -43,14 +43,14 @@ export function createReviewPolicy({
   profile,
   channel = () => ({}),
   remaining = () => undefined,
-  now = Date.now,
+  now = () => Date.now(),
   onResult = () => {},
 }) {
   const active = new Map();
   const checks = createPageChecks({ reviewer, channel, remaining, verdict, ledger });
   const q = sql => db.prepare(sql);
   const clean = () => {
-    for (const [key, r] of active) if (r.until <= now()) active.delete(key);
+    for (const [key, r] of active) if ((r.renewUntil || r.until) <= now()) active.delete(key);
     while (active.size > 200) active.delete(active.keys().next().value);
     q('DELETE FROM review_receipts WHERE expires<=?').run(now());
   };
@@ -84,22 +84,22 @@ export function createReviewPolicy({
     const p = current(data, signal);
     if (!data.basic) clean();
     const scope = scopeOf(p);
+    if (op === 'renew') {
+      const old = active.get(receipt);
+      if (!old?.renewUntil || old.renewUntil <= now() || old.scope !== scope || old.actual !== digest(data))
+        refuse('FRAME_CHANGED');
+      active.delete(receipt);
+      return issue({ data, op: 'after', edits: [], scope, ready: old.ready, issues: old.issues,
+        warnings: old.issues.map(x => x.label), deferred: old.issues.map(x => x.ref) });
+    }
     if (op === 'send' || op === 'advance') {
       const r = prior(receipt, 'after', data, scope);
       if (!r.ready || r.actual !== digest(data)) refuse('FRAME_CHANGED');
-      for (const key of data.history || []) {
-        const old = active.get(key);
-        if (!old?.advanced || old.actor !== digest([data.task, data.tab, data.postingId, data.revision, data.epoch]))
-          refuse('FRAME_CHANGED');
-        if (scope !== old.scope) refuse('PROFILE_STALE');
-      }
-      if (op === 'advance') {
-        if (r.advanced) refuse('FRAME_CHANGED');
-        r.advanced = true;
-        return { advanced: receipt };
-      }
+      if (data.operation && op !== data.operation) refuse('FRAME_CHANGED');
       active.delete(receipt);
-      return { intent: ledger.reserve(data) };
+      if (op === 'advance') return { advanced: receipt };
+      if (request.retry && request.retry !== r.earlier?.id) refuse('SEND_UNKNOWN');
+      return { intent: ledger.reserve(data, request.retry) };
     }
     if (!['before', 'after'].includes(op)) refuse('REVIEW_INVALID');
     const after = op === 'after';
@@ -209,7 +209,12 @@ export function createReviewPolicy({
     const after = op === 'after';
     const id = randomUUID(),
       until = now() + lifetime;
+    const attempt = after && data.operation === 'send' && ledger.previous(data);
+    const earlier = attempt?.state === 'pending' ? attempt : undefined;
     const record = {
+      earlier,
+      // Keep only the comparison record through the longest approval wait.
+      renewUntil: after && data.operation ? now() + 65 * 60_000 : undefined,
       phase: op,
       ready,
       until,
@@ -229,7 +234,7 @@ export function createReviewPolicy({
       issues: issues.map(({ label, code }) => ({ label, code })),
       fields: data.fields.length,
     });
-    return { receipt: id, ready, until, deferred, issues, ...(warnings.length ? { warnings } : {}) };
+    return { receipt: id, ready, until, earlier, deferred, issues, ...(warnings.length ? { warnings } : {}) };
   }
   function live(id, data, signal) {
     const r = prior(id, 'before', data, scopeOf(current(data, signal)));

@@ -105,15 +105,17 @@ test('an automatically recorded receipt still protects an application sent befor
   await assert.rejects(guard.ready(tab, { run: { postingId: 'recorded' } }), /ALREADY_SENT/);
 });
 
-test('only a new validation error on the same questions allows an automatic retry', () => {
+test('the same form allows a retry regardless of validation wording or unrelated alerts', () => {
   const before = { fields: [{ label: 'City', kind: 'text', ref: 'e1' }] };
   const returned = { fields: [{ ...before.fields[0], ref: 'e9' }], validation: true, frames: [], alerts: [] };
   assert.equal(rejectedForm(before, returned), true);
-  for (const change of [{ received: true }, { validation: false }, { alerts: ['Timed out'] },
+  for (const change of [{ validation: false }, { alerts: ['Timed out'] }])
+    assert.equal(rejectedForm(before, { ...returned, ...change }), true);
+  for (const change of [{ received: true }, { password: true }, { frames: [{}] },
     { fields: [{ label: 'Password', kind: 'text' }] }, { incomplete: true }]) {
     assert.equal(rejectedForm(before, { ...returned, ...change }), false);
   }
-  assert.equal(rejectedForm({ ...before, validation: true }, returned), false);
+  assert.equal(rejectedForm({ ...before, validation: true }, returned), true);
 });
 
 test('settings and MCP patches, including imported profile fields, are available immediately with review off', async t => {
@@ -220,7 +222,11 @@ test('live modes abstain from ambiguous eligibility while legacy inputs retain f
 
 test('only send controls and choices in a form get reviewed', () => {
   const page = { fields: [{ ref: 'e1' }], actions: [{ ref: 'b', submits: true }], browse: ['search'] };
-  for (const name of ['Next', 'Add another', 'Accept all cookies', 'Menu']) {
+  for (const submits of [true, false]) for (const name of ['Next', 'Continue', 'Save and continue', 'Confirm and continue']) {
+    page.actions[0].submits = submits;
+    assert.equal(reviewAction(page, { name, ref: 'b' }), 'advance');
+  }
+  for (const name of ['Add another', 'Accept all cookies', 'Menu']) {
     assert.ok(!reviewAction(page, { name, ref: 'b' }));
   }
   for (const name of ['Apply', 'Apply now']) {
@@ -306,7 +312,36 @@ test('consent and voluntary fields keep the existing browser and scheduled rules
   }
 });
 
-test('only a definite validation failure releases the matching reservation, exactly once', async t => {
+test('only explicit retry approval can replace the named unresolved send', async t => {
+  const { service, guard, tab, db } = setup(t);
+  await switchReview(service, true);
+  const ledger = createLedger(db);
+  const previous = ledger.reserve({ url: 'https://example.test/jobs/123' });
+  for (const context of [{ batch: {} }, { scheduled: true }, { unattended: true }]) {
+    await assert.rejects(guard.ready(tab, context), error => error.ends === 'needs-user' &&
+      error.why.includes(previous.slice(0, 8)) && error.why.includes('SEND_UNKNOWN'));
+  }
+  const ctx = { takeover: true };
+  const ticket = await guard.ready(tab, ctx);
+  assert.equal(ticket.earlier.id, previous);
+  await assert.rejects(guard.commit(tab, ctx, ticket, 'send'), /SEND_UNKNOWN/);
+  assert.equal(ledger.status().pending[0].id, previous);
+  const stale = await guard.ready(tab, ctx);
+  stale.retry = previous;
+  ledger.reconcile(previous, 'not-sent');
+  const concurrent = ledger.reserve({ url: 'https://example.test/jobs/123' });
+  await assert.rejects(guard.commit(tab, ctx, stale, 'send'), /SEND_UNKNOWN/);
+  assert.equal(ledger.status().pending[0].id, concurrent);
+  const next = await guard.ready(tab, ctx);
+  next.retry = next.earlier.id;
+  await guard.commit(tab, ctx, next, 'send');
+  assert.equal(ledger.status().pending.length, 1);
+  assert.notEqual(ledger.status().pending[0].id, concurrent);
+  await guard.outcome(next, { confirmed: true });
+  assert.equal(ledger.status().pending.length, 0);
+});
+
+test('releasing the same form clears the matching reservation exactly once', async t => {
   const { service, guard, tab } = setup(t);
   const view = await service.manage({ type: 'view' });
   await service.manage({ type: 'policy', baseRevision: view.profile.revision, nonce: view.nonce,

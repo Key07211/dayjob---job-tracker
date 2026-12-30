@@ -11,10 +11,9 @@ function applicationForm(page) {
 }
 
 // A server validation response can replace every node. Match the returned
-// form by its questions as well as the address, never by URL alone.
+// form by its questions, even if the site does not label its errors.
 function rejectedForm(before, now) {
-  if (!now?.validation || before.validation || now.received || now.incomplete || now.password ||
-      now.alerts.length || now.frames.length || !now.fields.length) return false;
+  if (!now || now.received || now.incomplete || now.password || now.frames?.length || !now.fields.length) return false;
   const questions = fields => fields.map(f => [f.label, f.kind, f.options]);
   return same(questions(before.fields), questions(now.fields));
 }
@@ -29,7 +28,8 @@ function reviewAction(page, target) {
     return;
   }
   if (target.choice || ['checkbox', 'radio', 'switch', 'option'].includes(target.role)) return 'choice';
-  if (/^(?:next(?: step| page)?|add another\b.*|menu|(?:accept|reject|manage)(?: all)? cookies|下一步|下一页|再添加.*|菜单)\s*[›»→>]?$/i.test(name.trim())) return;
+  if (/^(?:(?:save and |confirm and )?continue|next(?: step| page)?|下一步|下一页|保存并继续|确认并继续)\s*[›»→>]?$/i.test(name.trim())) return 'advance';
+  if (/^(?:add another\b.*|menu|(?:accept|reject|manage)(?: all)? cookies|再添加.*|菜单)\s*[›»→>]?$/i.test(name.trim())) return;
   if (/\b(?:submit|send|finish|apply(?: now| for this job)?|confirm|complete)\b|提交|发送|投递|确认|完成/i.test(name) ||
       button?.submits) return 'send';
 }
@@ -43,13 +43,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     return field && start.before.issues?.find(issue => issue.defer && issue.ref === field.ref);
   }
   const saved = new WeakMap(),
-    history = new WeakMap(),
     sending = new WeakMap();
   const pending = new WeakMap();
   function active(tab, ctx) {
     if (ctx?.signal?.aborted || ctx?.late?.aborted || ctx?.unread?.() || !current(tab, ctx)) block('REVIEW_CANCELLED');
   }
-  async function read(tab, ctx = {}, replacing) {
+  async function read(tab, ctx = {}, replacing, target) {
     const p = profile();
     if (!available()) return;
     active(tab, ctx);
@@ -60,6 +59,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const owner = String(ctx.run?.key || tab.conversation || tab.id);
     const data = {
       ...at,
+      actions: target ? (at.actions || []).filter(button => button.ref === target.ref) : [],
       epoch: p.epoch,
       revision: p.revision,
       task: owner,
@@ -68,8 +68,14 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       batch: !!ctx.batch,
       scheduled: !!ctx.scheduled,
       confirm: !ctx.batch && !ctx.scheduled && !ctx.unattended && !ctx.takeover && confirm(ctx),
-      history: [...(history.get(tab) || [])],
     };
+    delete data.touched;
+    delete data.alerts;
+    if (target) {
+      const [button] = data.actions;
+      if (!button || button.disabled || button.label !== (target.name ?? target.label)) block('FRAME_CHANGED');
+      if (button.form) data.fields = data.fields.filter(field => field.owner === button.owner);
+    }
     if (data.incomplete) block('FRAME_CHANGED');
     return data;
   }
@@ -81,10 +87,11 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     return { epoch, revision, task, tab, postingId, document, url, batch, scheduled, fields, localWrite: true };
   }
   async function reread(tab, ctx, before) {
-    const now = await read(tab, ctx);
+    const now = await read(tab, ctx, undefined, before.actions?.[0]);
     if (!now) block('REVIEW_CANCELLED');
     if (now.epoch !== before.epoch || now.revision !== before.revision) block('PROFILE_STALE');
     if (before.operation) now.operation = before.operation;
+    if (before.recheck) now.recheck = before.recheck;
     if (before.localWrite) return forWrite(now, before.fields);
     return now;
   }
@@ -140,11 +147,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (!value.local) saved.set(tab, result);
     return result;
   }
-  async function ready(tab, ctx, op = 'send') {
+  async function ready(tab, ctx, op = 'send', target, recheck) {
     if (!enabled()) return;
-    const data = await read(tab, ctx);
+    const data = await read(tab, ctx, undefined, target);
     if (!data) return;
     data.operation = op;
+    if (recheck) data.recheck = recheck;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     let entry = saved.get(tab);
     if (!entry || entry.consumed || !same(data, entry.data) || Date.now() >= entry.until) {
@@ -154,7 +162,28 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       if (entry.local) return;
     }
     if (!entry.ready || data.validation) block('REVIEW_INCOMPLETE');
+    if (entry.earlier && (ctx.batch || ctx.scheduled || ctx.unattended))
+      block('Previous submission #' + entry.earlier.id.slice(0, 8) + ' is unconfirmed. Ask the user whether to send again. [SEND_UNKNOWN]');
     return entry;
+  }
+  async function refresh(tab, ctx, ticket) {
+    const before = ticket.data;
+    const now = await reread(tab, ctx, before);
+    const { fields, ...rest } = now;
+    const { fields: old, ...previous } = before;
+    if (!same(rest, previous)) block('FRAME_CHANGED');
+    if (!same(fields, old)) {
+      const changed = [...fields, ...old].filter(f => !old.some(x => same(x, f)) || !fields.some(x => same(x, f)));
+      const next = await ready(tab, ctx, before.operation, before.actions[0], randomUUID());
+      return { ticket: next, changed: [...new Set(changed.map(f => f.label || f.ref))] };
+    }
+    if (Date.now() >= ticket.until) {
+      const renewed = await ask(tab, ctx, { op: 'renew', receipt: ticket.receipt, data: now });
+      const again = ticket.earlier?.id !== renewed.earlier?.id;
+      Object.assign(ticket, renewed);
+      if (again && ticket.earlier) return { ticket, again };
+    }
+    return { ticket };
   }
   async function commit(tab, ctx, ticket, op) {
     if (!ticket && !enabled()) return;
@@ -162,7 +191,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (ticket.consumed || saved.get(tab) !== ticket) block('FRAME_CHANGED');
     ticket.consumed = true;
     await unchanged(tab, ctx, ticket.data);
-    const result = await review({ op, receipt: ticket.receipt, data: ticket.data }, ctx.signal);
+    const result = await review({ op, receipt: ticket.receipt, data: ticket.data, retry: ticket.retry }, ctx.signal);
     if (op === 'send' && result?.intent) sending.set(ticket, result.intent);
     else if (op !== 'advance' || !result?.advanced) block('REVIEW_UNAVAILABLE');
     try {
@@ -172,7 +201,6 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       await outcome(ticket, { notDispatched: true });
       throw error;
     }
-    if (op === 'advance') history.set(tab, [...ticket.data.history, result.advanced]);
     saved.delete(tab);
   }
   async function outcome(ticket, { confirmed, validation, notDispatched }) {
@@ -202,13 +230,13 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (!snapshot) return perform();
     const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
     const result = await perform(start);
-    const checked = await finish(tab, ctx, start);
+    const checked = await finish(tab, ctx, start, start.selected);
     if (result && typeof result === 'object') {
       if (checked.issues?.length) result.reviewIssues = checked.issues;
       if (checked.failure) result.reviewNote = checked.failure;
     }
     return result;
   }
-  return { enabled, available, deferred, begin, finish, live, ready, commit, read, unchanged, write, mapEdits, outcome };
+  return { enabled, available, deferred, begin, finish, live, ready, refresh, commit, read, unchanged, write, mapEdits, outcome };
 }
 module.exports = { createGuard, applicationForm, reviewAction, rejectedForm };

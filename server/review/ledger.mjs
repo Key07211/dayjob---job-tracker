@@ -55,12 +55,24 @@ export function createLedger(db, now = () => new Date()) {
       ON CONFLICT(rule) DO UPDATE SET hits=hits+1,reason=excluded.reason,updated_at=excluded.updated_at,
       blocked=0`).run(rule, reason, stamp());
   }
-  function reserve(target) {
+  function previous(target) {
+    for (const alias of aliases(target)) {
+      const row = q(`SELECT id, state, created_at FROM submission_attempts
+          JOIN submission_aliases ON intent=id WHERE alias=?`).get(alias);
+      if (row) return row;
+    }
+  }
+  function reserve(target, retry) {
     const keys = aliases(target);
     return transaction(db, () => {
-      for (const alias of keys) {
-        const match = q('SELECT state FROM submission_attempts JOIN submission_aliases ON intent=id WHERE alias=?').get(alias);
-        if (match) refuse(match.state === 'confirmed' ? 'ALREADY_SENT' : 'SEND_UNKNOWN');
+      const match = previous(target);
+      if (match?.state === 'confirmed') refuse('ALREADY_SENT');
+      if (match?.id !== retry) refuse('SEND_UNKNOWN');
+      if (match) {
+        if (target.batch || target.scheduled) refuse('SEND_UNKNOWN');
+        q("UPDATE submission_attempts SET state='cleared', updated_at=? WHERE id=?").run(stamp(), retry);
+        q('DELETE FROM submission_aliases WHERE intent=?').run(retry);
+        if (previous(target)) refuse('SEND_UNKNOWN');
       }
       const id = randomUUID();
       q('INSERT INTO submission_attempts(id,target,state,created_at,updated_at,posting_id) VALUES(?,?,?,?,?,?)').run(
@@ -90,6 +102,7 @@ export function createLedger(db, now = () => new Date()) {
   }
   return {
     incident,
+    previous,
     reserve,
     reconcile,
     confirmed: id => reconcile(id, 'sent'),

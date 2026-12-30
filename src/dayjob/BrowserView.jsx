@@ -152,6 +152,8 @@ function Approval({ approval, elsewhere = false }) {
             ? t(`在 ${site} 的“${approval.name}”里按回车，这可能会提交表单。`, `Press Enter in “${approval.name}” on ${site}. This may submit the form.`)
             : t(`在 ${site} 上点击“${approval.name}”，这可能会提交或发送内容。`, `Click “${approval.name}” on ${site}. This may submit or send something.`)}
         {approval.job ? <span>{elsewhere ? t(`这是另一个标签页里的申请：${approval.job}。`, `This is for an application in another tab: ${approval.job}.`) : t(`申请：${approval.job}。`, `Application: ${approval.job}.`)}</span> : null}
+        {approval.retryId && <strong>{t(`上次提交 #${approval.retryId} 尚未确认。要再次提交吗？`, `Submission #${approval.retryId} is unconfirmed. Send again?`)}</strong>}
+        {approval.changed && <strong>{t('这些问题或答案已更改。', 'These questions or answers changed.')} {approval.changed.join(' · ')}</strong>}
         {approval.warnings?.length ? <strong>{t('请在发送前核对以下答案。', 'Check these answers before sending.')} {approval.reviewIssues?.length
           ? approval.reviewIssues.map(issue => [issue.label, reasonText(issue.code, t)].join(' — ')).join(' · ')
           : approval.warnings.join(' · ')}</strong> : null}

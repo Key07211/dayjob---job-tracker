@@ -581,7 +581,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // A load stopped (by the user, a new address, or answered's stop) is not a load that failed.
   const aborted = error => error?.errno === -3 || error?.code === 'ERR_ABORTED' || /ERR_ABORTED|\(-3\)/.test(String(error?.message || ''));
   // way: 'google' for an account made with the site's Google button (用 Google 注册), so the card says so.
-  const asked = item => ({ id: item.id, action: item.action, name: item.name, site: item.site, by: item.by, run: item.run, job: item.job, tabId: item.tab.id, minutes: item.minutes, ...(item.way ? { way: item.way } : {}), ...(item.warnings ? { warnings: item.warnings, reviewIssues: item.reviewIssues } : {}) });
+  const asked = item => ({ id: item.id, action: item.action, name: item.name, site: item.site, by: item.by, run: item.run, job: item.job, tabId: item.tab.id, minutes: item.minutes, ...(item.way ? { way: item.way } : {}), ...(item.warnings ? { warnings: item.warnings, reviewIssues: item.reviewIssues } : {}),
+    ...(item.retryId ? { retryId: item.retryId } : {}), ...(item.changed ? { changed: item.changed } : {}) });
   // approval: the question the page on show is waiting on, else the one that has waited longest; approvals: all of them.
   // runs: the applications that have a tab of their own, for the interface to show which is whose.
   function state() {
@@ -1694,7 +1695,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   const { category } = require('./review-fields.cjs');
   function fieldForReview(state, ref) {
     const field = state.fields.find(f => f.ref === ref || f.refs?.includes(ref));
-    return field;
+    // Ordinary text and list controls already read back their selected row
+    // or formatted text. Only profile questions need the extra local gate.
+    if (reviewing()) return field;
+    return field && category(field) && category(field) !== 'local' ? field : null;
   }
   const reviewedPage = state => applicationForm(state) && applicationGuard?.enabled(getProfile(), state);
   async function checkForm(tab) {
@@ -1706,12 +1710,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     confirmed ||= !!tracked.recorded;
     let validation = false;
     const before = ticket.data;
-    if (!confirmed && !tracked.sending?.still && tabs.includes(tab) && !tab.asleep) {
+    if (!confirmed && tabs.includes(tab) && !tab.asleep) {
       const document = formVersion(tab);
       const now = await page(tab, 'inventory').catch(() => null);
       if (now && tabs.includes(tab) && !tab.asleep && formVersion(tab) === document) {
         confirmed = !!now.received && !before.received && !now.validation;
-        validation = pageSpot(tab.view.webContents.getURL()) === pageSpot(before.url) && rejectedForm(before, now);
+        validation = rejectedForm(before, now);
       }
     }
     await applicationGuard.outcome(ticket, { confirmed, validation });
@@ -1724,14 +1728,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (!await checkForm(tab)) return;
     const data=await applicationGuard.read(tab,ctx);
     const refs=await Promise.all(roots.map(root=>inFrame(tab,root,name,'references')));
-    const changes = plan.fills.map(item=>{
+    const changes = [];
+    for (const item of plan.fills) {
       const field=fields.find(f=>f.index===item.index && f.frame===item.frame);
+      if (!reviewing() && !category(field)) continue;
       const group=refs[item.frame]?.fields?.[item.index];
       const radio=field?.kind==='radio';
       const ref=group?.[radio ? item.option : 0];
       if (!ref) fail(409,'FRAME_CHANGED');
-      return {ref,value:item.value ?? field.options?.[item.option] ?? item.check};
-    });
+      changes.push({ref,value:item.value ?? field.options?.[item.option] ?? item.check});
+    }
     for (const pick of picks) changes.push({ref:pick.ref,value:pick.text||pick.answer});
     const relevant = changes.filter(item => fieldForReview(data, item.ref));
     if (!relevant.length && !reviewing()) return;
@@ -2155,7 +2161,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   }
   // Resolves true when auto-submit, or the assistant's full takeover, allowed it without asking.
   async function approve(tab, action, name, context = {}, way = '', ticket) {
-    const warnings = ticket?.warnings;
+    const warnings = ticket?.data.operation === 'advance' ? undefined : ticket?.warnings;
     // 申请状态检查: it runs with nobody there and only looks, whatever auto-submit and takeover say.
     if (context.unattended) fail(409, 'Nothing happened: this is the status check, which only looks. It never sends or submits anything.');
     // 定时任务: a task a schedule started never sends, submits, signs up or resets a sign-in; it may only ask before
@@ -2185,7 +2191,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       return true;
     }
-    if (!warnings?.length) {
+    if (!warnings?.length && !ticket?.earlier && !ticket?.changed) {
       if (!context.scheduled && (autoSubmit || context.takeover)) return true;
     }
     const id = randomUUID();
@@ -2198,6 +2204,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const asking = { id, action, name: String(name || '').slice(0, 120), site: host(tab.view.webContents.getURL()), by: byAssistant ? 'assistant' : 'claude',
       run: context.run?.key || null, job: String(context.run?.job || '').slice(0, 200), tab, minutes, resolve, answered, ...(way ? { way } : {}) };
     if (warnings?.length) Object.assign(asking, { warnings, reviewIssues: ticket.issues });
+    if (ticket?.earlier) asking.retryId = ticket.earlier.id.slice(0, 8);
+    if (ticket?.changed) asking.changed = ticket.changed;
     approvals.set(id, asking);
     const timer = setTimeout(() => resolve(null), wait);
     const stopped = () => resolve(false);
@@ -2232,6 +2240,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (!allowed) fail(409, 'The user declined this in Dayjob, so nothing happened.');
     if (context.current) await context.current();
     return false;
+  }
+  async function approveForm(tab, action, name, context, ticket) {
+    for (;;) {
+      const auto = await approve(tab, action, name, context, '', ticket);
+      if (!ticket || auto) return { auto, ticket };
+      const retry = ticket.earlier?.id;
+      const next = await applicationGuard.refresh(tab, context, ticket);
+      ticket = next.ticket;
+      if (next.changed || next.again) {
+        if (ticket) ticket.changed = next.changed;
+        continue;
+      }
+      ticket.retry = retry;
+      return { auto, ticket };
+    }
   }
   function answer(id, allowed) {
     approvals.get(id)?.resolve(Boolean(allowed));
@@ -3308,20 +3331,22 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const order = roots.map((root, frame) => ({ root, count: fields.filter(field => field.frame === frame).length }))
       .filter(item => item.count).sort((a, b) => b.count - a.count);
     let button = null;
-    const ticket = reviewing() && await checkForm(tab) && await applicationGuard.ready(tab, contextOf());
-    if (ticket?.deferred?.length) return { ...outcome, reviewIssues: ticket.issues, page: info(tab) };
-    let destination;
-    if (ticket) {
-      // Find the exact button before reserving. After dispatch a missing
-      // renderer reply is ambiguous and must never try the next frame.
+    let ticket, destination;
+    if (reviewing() && await checkForm(tab)) {
+      const state = await page(tab, 'inventory');
       for (const { root } of order) {
-        const candidate = await inFrame(tab, root, name, 'submit', { reviewed: ticket.data.actions, inspect: true });
+        const candidate = await inFrame(tab, root, name, 'submit', { reviewed: state.actions, inspect: true });
         if (candidate?.ref) {
-          destination = { root, reviewed: ticket.data.actions.filter(action => action.ref === candidate.ref) };
+          const button = state.actions.find(action => action.ref === candidate.ref);
+          const op = reviewAction(state, { ref: button.ref, name: button.label });
+          ticket = await applicationGuard.ready(tab, contextOf(), op, button);
+          destination = { root, reviewed: [button] };
           break;
         }
       }
       if (!destination) return { ...outcome, noButton: true, page: info(tab) };
+      if (ticket?.deferred?.length && !ticket.earlier) return { ...outcome, reviewIssues: ticket.issues, page: info(tab) };
+      if (ticket?.earlier) ({ ticket } = await approveForm(tab, 'click', destination.reviewed[0].label, contextOf(), ticket));
     }
     // 投递留档: the page as it stands before Dayjob sends it.
     if (recordsDir && track && autoTrack) tab.before = { at: Date.now(), pdf: await pagePdf(tab) };
@@ -3330,7 +3355,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     sending = { tab, by: 'user', until: Date.now() + 20000 };
     if (ticket) {
       if (!autoSubmit) fail(409, 'REVIEW_CANCELLED');
-      await applicationGuard.commit(tab, contextOf(), ticket, 'send');
+      await applicationGuard.commit(tab, contextOf(), ticket, ticket.data.operation);
       const dispatched = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
       if (!dispatched?.clicked) {
         sending = null;
@@ -3836,18 +3861,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           choiceCheck = await applicationGuard.begin(tab, context, edits, data);
           const issue = applicationGuard.deferred(choiceCheck, ref);
           if (issue) refuseAnswer(issue);
-        } else if (reviewing() && operation === 'send') {
-          ticket = await applicationGuard.ready(tab, context);
-          if (ticket && !ticket.data.actions.some(button => button.ref === ref && button.label === target.name && !button.disabled))
-            fail(409, 'FRAME_CHANGED');
+        } else if (reviewing() && (operation === 'send' || operation === 'advance')) {
+          ticket = await applicationGuard.ready(tab, context, operation, target);
         }
       }
-      const asked = Boolean(target.risky || ticket);
+      const asked = Boolean(target.risky || ticket?.data.operation === 'send');
       // A real checkbox or radio button sends nothing by itself. One that reads like a button that does ("I confirm
       // that…") is still asked about, but nothing is waited for after it and the form does not count as sent.
       const sends = asked && !target.choice;
       if (asked) {
-        auto = await approve(tab, 'click', target.name || target.role, context, '', ticket);
+        if (ticket) ({ auto, ticket } = await approveForm(tab, 'click', target.name || target.role, context, ticket));
+        else auto = await approve(tab, 'click', target.name || target.role, context);
         target = await aim(tab, again);
         if (sends) await beforeSend(tab, sender(context), context);
       }
@@ -3874,7 +3898,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             const last=await aim(tab,{ref});
             if (last.name!==target.name || last.role!==target.role || last.disabled || last.coveredBy ||
               Math.abs(last.x-target.x)>2 || Math.abs(last.y-target.y)>2) fail(409,'FRAME_CHANGED');
-            await applicationGuard.commit(tab, context, ticket, 'send');
+            await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
           } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data) : null});
           await settle(tab);
           const fresh = tabs.filter(item => !had.has(item)).at(-1);
@@ -3924,7 +3948,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       still.human = () => human;
       let tracked = {};
       try { tracked = sends ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null, context) : {}; } finally { net?.stop(); }
-      if (ticket && sends) await finishSend(tab, ticket, tracked);
+      if (ticket?.data.operation === 'send' && sends) await finishSend(tab, ticket, tracked);
       if (tracked.sending?.still) {
         tracked.sending.note = (tracked.sending.humanCheck
           ? `After the click the page went on sending and is waiting on a check that the visitor is a person (${tracked.sending.humanCheck}), which has not been answered. Dayjob cannot see into such a check or click it: `
@@ -4207,6 +4231,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       if (real?.error !== 'not-select') {
         const chosen = checked(real, ref);
+        if (context.writing) (context.writing.selected ||= []).push({ ref, selected: chosen.value });
         await settle(tab, 150);
         return { selected: { ref, name: chosen.name, value: chosen.value }, page: info(tab) };
       }
@@ -4473,15 +4498,19 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             choice = await applicationGuard.begin(tab, context, edits, data);
             const issue = applicationGuard.deferred(choice, risk.ref);
             if (issue) refuseAnswer(issue);
-          } else if (reviewing() && (risk.implicit || (button && reviewAction(state, target) === 'send'))) {
-            ticket = await applicationGuard.ready(tab, context);
-            if (button && ticket && !ticket.data.actions.some(item => item.ref === target.ref && item.label === target.name && !item.disabled))
-              fail(409, 'FRAME_CHANGED');
+          } else if (reviewing()) {
+            const op = risk.implicit ? 'send' : button && reviewAction(state, target);
+            if (op === 'send' || op === 'advance') ticket = await applicationGuard.ready(tab, context, op, button && target);
           }
         }
       }
-      const sends = !choice && Boolean(risk.risky || ticket);
-      const auto = sends && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context, '', ticket);
+      const sends = !choice && Boolean(risk.risky || ticket?.data.operation === 'send');
+      let auto = false;
+      if (sends) {
+        const action = key === 'Enter' ? 'enter' : 'click';
+        if (ticket) ({ auto, ticket } = await approveForm(tab, action, risk.name, context, ticket));
+        else auto = await approve(tab, action, risk.name, context);
+      }
       if (sends) await beforeSend(tab, sender(context), context);
       if (ticket || choice) {
         const verify = async () => {
@@ -4489,7 +4518,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           if (JSON.stringify(now) !== JSON.stringify(risk)) fail(409, 'FRAME_CHANGED');
         };
         await verify();
-        if (ticket) await applicationGuard.commit(tab, context, ticket, 'send');
+        if (ticket) await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
         else await applicationGuard.unchanged(tab, context, choice.data);
         try {
           await verify();
@@ -4503,7 +4532,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       await settle(tab, 200);
       if (choice) await applicationGuard.finish(tab, context, choice);
       const tracked = sends ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
-      if (ticket) await finishSend(tab, ticket, tracked);
+      if (ticket?.data.operation === 'send') await finishSend(tab, ticket, tracked);
       return result(tab, before, { pressed: key, ...(sends ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked, ...(auto ? { note: autoNote(context) } : {}) }, context);
     },
     async scroll({ direction, ref }, context) {
@@ -5436,7 +5465,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     } catch (error) {
       if (/^(?:REVIEW_\w+|FACT_\w+|FRAME_CHANGED|PROFILE_STALE|ALREADY_SENT|SEND_UNKNOWN|FIELD_EDITED|ATTACHMENT_UNCONFIRMED|TARGET_UNKNOWN)$/.test(error.message)) {
         error.code = error.message;
-        error.message = explanation(error.code, error.question);
+        error.message = explanation(error.code, error.question || undefined);
       }
       throw error;
     } finally {

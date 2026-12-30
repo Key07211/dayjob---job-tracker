@@ -71,7 +71,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       const result = fill.factVerdict(field, proposed, basic);
       const binary = ['sponsorship', 'willingToRelocate'].includes(type);
       const readable = !binary || !!eligibility.optionValue(proposed, result?.key);
-      if (targeted && type !== 'voluntary' && present(proposed) && readable && result && !result.missing && !result.ok) {
+      if (targeted && type !== 'local' && type !== 'voluntary' && present(proposed) && readable && result && !result.missing && !result.ok) {
         if (mode !== 'basic') ledger.incident(type, 'REVIEW_MISMATCH');
         refuse('REVIEW_MISMATCH', field, result);
       }

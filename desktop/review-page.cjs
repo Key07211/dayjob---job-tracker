@@ -105,6 +105,7 @@ function makeInventory({
           label: name(element),
           owner: ownerOfField(element),
           disabled: disabled(element),
+          form: !!element.form,
           submits: !!element.form && ['submit', 'image'].includes(element.type),
         });
         continue;
