@@ -1,13 +1,13 @@
 import { useDirty } from './settings-draft.js';
 import { useEffect, useRef, useState } from 'react';
-import { CircleDollarSign, TriangleAlert, X } from 'lucide-react';
+import { TriangleAlert, X } from 'lucide-react';
+import { Group } from './settings/controls.jsx';
 import { api } from '../api.js';
 import { useI18n } from '../i18n.jsx';
 import { formatDay, usd } from './format.js';
 import { Select } from './groove/Picker.jsx';
 import { GuideHelp } from './guide/GuideHelp.jsx';
 import { shake } from './groove/fx.js';
-import { Tip } from './Tip.jsx';
 
 // What the API keys have cost and how much each has left, by Dayjob's own count: every call's tokens at the list
 // prices of the day it was made. The services show no balance to an ordinary key, so the allowance is the amount
@@ -140,27 +140,23 @@ export function Spend({ boot, reload, focused, active }) {
   useEffect(() => { if (focused && loaded) card.current?.scrollIntoView({ block: 'start' }); }, [focused, loaded]);
   const hints = new Map(keys.map(entry => [entry.id, entry.hint]));
   const calls = count => t(`${count} 次调用`, `${count} ${count === 1 ? 'call' : 'calls'}`);
-  const head = (
-    <>
-      <h2><CircleDollarSign size={18} />{t('API 消费', 'API spending')}<GuideHelp id="spend" /></h2>
-      <Tip>{t('Dayjob 把每次打分和助手回答用掉的 token，按服务商的公开标价折成美元记下来。在每把 key 上填一个额度，就能看到还剩百分之几；剩得不多时会发通知。',
-        'Dayjob turns the tokens of every score and every assistant reply into US dollars at the services\' list prices. Give a key an allowance to see what share of it is left; a notification says when it runs low.')}</Tip>
-    </>
-  );
-  // The card is on the page from the start, so a link to it has somewhere to land before the sums arrive.
-  if (!spend) return <section className="account-section" id="api-spend" data-guide="spend" ref={card}>{head}</section>;
+  const head = { id: 'api-spend', as: 'h2', title: t('API 消费', 'API spending'), help: <GuideHelp id="spend" />,
+    tip: <>{t('Dayjob 把每次打分和助手回答用掉的 token，按服务商的公开标价折成美元记下来。在每把 key 上填一个额度，就能看到还剩百分之几；剩得不多时会发通知。',
+        'Dayjob turns the tokens of every score and every assistant reply into US dollars at the services\' list prices. Give a key an allowance to see what share of it is left; a notification says when it runs low.')}{spend ? t(`价格是 ${spend.pricesAsOf} 更新的价目表，包括 OpenAI 标准价和 Gemini 付费价。服务商不让普通 key 查余额，所以这是 Dayjob 自己记的数：只算 Dayjob 里的调用，同一把 key 在别处的用量、批量折扣和税不在内，实际以服务商的账单为准。没有公开价格的模型只记 token，费用未知，预算无法限制这些调用。`,
+        `The list includes OpenAI standard and Gemini paid rates, updated on ${spend.pricesAsOf}. The services show no balance to an ordinary key, so this is Dayjob's own count: only calls made in Dayjob, without the same key's use elsewhere, volume discounts or tax. The service's bill is what counts. For models without a listed price, Dayjob records tokens; their cost is unknown and a budget cannot limit them.`) : null}</> };
+  // The group is on the page from the start, so a link to it has somewhere to land before the sums arrive.
+  if (!spend) return <div ref={card}><Group data-guide="spend" {...head} /></div>;
   const quiet = !spend.last30.calls;
   return (
-    <section className="account-section" id="api-spend" data-guide="spend" ref={card}>
-      {head}
-      {quiet && !spend.keys.length ? <p className="hint">{t('还没有用 API key 调用过。', 'No calls have been made with an API key yet.')}</p> : (
-        <dl className="spend-stats">
+    <div ref={card}><Group data-guide="spend" {...head}>
+      {quiet && !spend.keys.length ? <p className="set-note">{t('还没有用 API key 调用过。', 'No calls have been made with an API key yet.')}</p> : (
+        <div className="set-inset"><dl className="spend-stats">
           {[[t('今天', 'Today'), spend.today], [t('本月', 'This month'), spend.month], [t('近 30 天', 'Last 30 days'), spend.last30]].map(([label, item]) => (
             <div key={label}><dt>{label}</dt><dd>{amountText(item.usd, t)}{item.unpriced && item.usd !== null ? ' + ?' : ''}</dd><small>{calls(item.calls)}</small></div>
           ))}
         </dl>
+        {quiet || spend.last30.usd === null ? null : <Days daily={spend.daily} />}</div>
       )}
-      {quiet || spend.last30.usd === null ? null : <Days daily={spend.daily} />}
       {spend.keys.length ? (
         <ul className="spend-keys">
           {spend.keys.map(item => <KeyRow key={item.id} item={item} hint={hints.get(item.id)} lowPercent={spend.lowPercent} onDone={async () => { await reload(); await load.current(); }} />)}
@@ -172,14 +168,10 @@ export function Spend({ boot, reload, focused, active }) {
           ) : null}
         </ul>
       ) : null}
-      {spend.plan.calls ? <p className="hint">{t(`本机 Claude Code 和 Codex 走订阅，本月 ${spend.plan.calls} 次调用不花 API 的钱`, `Claude Code and Codex on this computer run on a subscription: this month's ${calls(spend.plan.calls)} cost no API money`)}
+      {spend.plan.calls ? <p className="set-note">{t(`本机 Claude Code 和 Codex 走订阅，本月 ${spend.plan.calls} 次调用不花 API 的钱`, `Claude Code and Codex on this computer run on a subscription: this month's ${calls(spend.plan.calls)} cost no API money`)}
         {spend.plan.usd > 0 ? t(`；同样的用量按 API 价大约是 ${usd(spend.plan.usd)}。`, `. The same usage at API prices would be about ${usd(spend.plan.usd)}.`) : t('。', '.')}</p> : null}
-      {spend.last30.unpriced ? <p className="hint">{t(`近 30 天有 ${spend.last30.unpriced} 次调用的模型不在价格表里，没有算进去。`,
+      {spend.last30.unpriced ? <p className="set-note">{t(`近 30 天有 ${spend.last30.unpriced} 次调用的模型不在价格表里，没有算进去。`,
         `${spend.last30.unpriced} ${spend.last30.unpriced === 1 ? 'call' : 'calls'} in the last 30 days used a model that is not in the price list and ${spend.last30.unpriced === 1 ? 'is' : 'are'} not counted.`)}</p> : null}
-      <p className="hint">{t('没有公开价格的模型只记 token，费用未知，预算无法限制这些调用。',
-        'For models without a listed price, Dayjob records tokens. Cost is unknown and a budget cannot limit these calls.')}</p>
-      <Tip>{t(`价格是 ${spend.pricesAsOf} 更新的价目表，包括 OpenAI 标准价和 Gemini 付费价。服务商不让普通 key 查余额，所以这是 Dayjob 自己记的数：只算 Dayjob 里的调用，同一把 key 在别处的用量、批量折扣和税不在内，实际以服务商的账单为准。`,
-        `The list includes OpenAI standard and Gemini paid rates, updated on ${spend.pricesAsOf}. The services show no balance to an ordinary key, so this is Dayjob's own count: only calls made in Dayjob, without the same key's use elsewhere, volume discounts or tax. The service's bill is what counts.`)}</Tip>
-    </section>
+    </Group></div>
   );
 }

@@ -47,6 +47,8 @@ import './dayjob/groove/groove.css';
 import './dayjob/groove/keys.css';
 import './dayjob/groove/fx.css';
 import './dayjob/groove/picker.css';
+import './dayjob/settings/settings.css';
+import './dayjob/groove/rail.css';
 import './dayjob/groove/opening.css';
 import './dayjob/assistant/assistant.css';
 import './dayjob/guide/guide.css';
@@ -194,6 +196,15 @@ function App() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [runMessage, setRunMessage] = useState('');
   const side = useSidebarRoom();
+  // On the Settings page the sidebar steps back: its keys draw in to a rail of icons, so that the settings' own menu
+  // beside it leads. The button in that menu lets the keys out again, for as long as the window is open.
+  const [keysOut, setKeysOut] = useState(false);
+  const settingsShown = Boolean(boot) && view === 'settings' && !wide && !assistantFull;
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (settingsShown) root.dataset.settings = keysOut ? 'keys' : 'rail'; else delete root.dataset.settings;
+    return () => { delete root.dataset.settings; };
+  }, [settingsShown, keysOut]);
   // Stopping a search: while it winds down, then what it kept, for a few seconds under the record.
   const [stopping, setStopping] = useState(false);
   const [deckNote, setDeckNote] = useState('');
@@ -560,7 +571,7 @@ function App() {
         {recovery === 'retry' ? <button className="link" onClick={() => refreshConnection('recovered')}>{t('重试', 'Retry')}</button>
           : recovery !== 'offline' && <button className="link" onClick={() => setRecovery('')}>{t('知道了', 'Dismiss')}</button>}
       </div>}
-      <aside className={`sidebar${side.steps}`} inert={tour.on}>
+      <aside className={`sidebar${side.steps}${settingsShown && !keysOut ? ' rail' : ''}`} inert={tour.on}>
         <div className="brand">
           <BrandMark label={t('回到主页', 'Back to Home')} onClick={() => goTo('home')} />
           <Wordmark />
@@ -574,7 +585,7 @@ function App() {
         <div className="sidebar-foot">
           <UpdateItem state={update} />
           <AssistantCard form={assistantForm} asking={asking} onForm={assistant.setForm} large={side.room > 729} />
-          <button ref={bell} className={`nav-item${showNotifications ? ' active' : ''}`} data-fx="bell" onClick={() => setShowNotifications(value => !value)}>
+          <button ref={bell} className={`nav-item${showNotifications ? ' active' : ''}`} data-fx="bell" title={t('通知', 'Notifications')} onClick={() => setShowNotifications(value => !value)}>
             <Bell size={18} /><span>{t('通知', 'Notifications')}</span>{stats.unreadNotifications ? <em key={stats.unreadNotifications}>{stats.unreadNotifications}</em> : null}
           </button>
           <Turntable busy={deckBusy} disabled={halting} progress={deckProgress} playing={Boolean(track)} onStart={scheduler.running ? stopRun : runNow}
@@ -586,8 +597,8 @@ function App() {
             <div className="run-extra" ref={side.extraRef}>
               {scoring.paused ? <p className="run-paused"><Pause size={14} />{scoring.held ? t(`AI 打分已暂停，${scoring.held} 个岗位等着打分`, `AI scoring is paused; ${scoring.held} ${scoring.held === 1 ? 'job is' : 'jobs are'} waiting`) : t('AI 打分已暂停', 'AI scoring is paused')}</p> : null}
               {runMessage ? <p className="run-message" title={runMessage}>{runMessage}</p> : null}
-              {scoringNow ? <button className="button block" data-fx="morph" onClick={() => setScoringPaused(true)}><Pause size={15} />{t('暂停打分', 'Pause scoring')}</button>
-                : scoring.paused ? <button className="button block" data-fx="morph" onClick={() => setScoringPaused(false)}><Play size={15} />{t('继续打分', 'Resume scoring')}</button> : null}
+              {scoringNow ? <button className="button block" data-fx="morph" title={t('暂停打分', 'Pause scoring')} onClick={() => setScoringPaused(true)}><Pause size={15} />{t('暂停打分', 'Pause scoring')}</button>
+                : scoring.paused ? <button className="button block" data-fx="morph" title={t('继续打分', 'Resume scoring')} onClick={() => setScoringPaused(false)}><Play size={15} />{t('继续打分', 'Resume scoring')}</button> : null}
             </div>
           ) : null}
         </div>
@@ -607,7 +618,7 @@ function App() {
               {view === 'schedules' ? <SchedulesView {...shared} browserGroups={browser?.groups || []} /> : null}
               {view === 'skills' ? <SkillsView {...shared} openItem={openItem} browser={browser} /> : null}
               {view === 'resume' ? <ResumeView focus={focusFor('resume')} focusAt={focusAt('resume')} {...shared} openItem={openItem} /> : null}
-              {view === 'settings' ? <SettingsView focus={focusFor('settings')} focusAt={focusAt('settings')} browser={browser} {...shared} status={status} openItem={openItem} update={update} /> : null}
+              {view === 'settings' ? <SettingsView focus={focusFor('settings')} focusAt={focusAt('settings')} browser={browser} {...shared} status={status} openItem={openItem} update={update} keysOut={keysOut} onKeys={setKeysOut} /> : null}
             </>
           )}
         </div>

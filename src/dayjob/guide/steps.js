@@ -80,7 +80,7 @@ export function guideSteps({ browser = true } = {}) {
         { text: ['你收藏的岗位留在这里，不会跟着旧岗位一起被清理。准备好了，就从这里去投。', 'Jobs you save stay here and are not cleared with the old ones. When you are ready, apply from here.'] },
       ],
       where: [
-        { what: ['没收藏的旧岗位留多少天', 'How long unsaved jobs are kept'], at: ['设置 → 抓取与提醒 → 每日抓取 → 岗位保留天数', 'Settings → Search & alerts → Daily search → Keep jobs (days)'], in: 'settings' },
+        { what: ['没收藏的旧岗位留多少天', 'How long unsaved jobs are kept'], at: ['设置 → 抓取与提醒 → 每日抓取 → 岗位保留', 'Settings → Search & alerts → Daily search → Keep jobs'], in: 'settings' },
         { what: ['每天检查岗位是否已经关闭', 'The daily check for closed jobs'], at: ['设置 → 抓取与提醒 → 投递追踪', 'Settings → Search & alerts → Application tracking'], in: 'settings' },
       ],
     },
@@ -147,12 +147,12 @@ export function guideSteps({ browser = true } = {}) {
       id: 'settings', view: 'settings', key: 'settings', target: [key('settings')],
       title: ['设置', 'Settings'],
       say: [
-        { text: ['从左侧分组菜单选择一个设置页面。窗口较窄时，在顶部选择。圆点表示还有未保存的修改。', 'Choose a screen from the groups on the left, or from the picker at the top in a narrow window. A dot marks unsaved changes.'] },
-        { text: ['选模型时自动保存。改打分规则后点“保存”，改抓取和提醒后点“保存设置”。', 'Model choices save immediately. Click “Save” for scoring rules and “Save settings” for search and alert changes.'] },
+        { text: ['从左侧菜单选一页，或者直接搜索设置的名字。窗口较窄时，在顶部选择。', 'Choose a page from the menu on the left, or search for a setting by name. In a narrow window, choose at the top.'] },
+        { text: ['改完马上生效，不用点保存。API key 和密码要自己确认才存。', 'Changes take effect at once, with no Save button. Only API keys and passwords wait for you to confirm them.'] },
       ],
       where: [
-        { what: ['哪一组设置看不懂', 'A group of settings you are not sure about'], at: ['点它标题右边的问号，或本页右上角的“讲解设置”，我一项一项讲', 'click the question mark beside its title, or “Explain settings” at the top right of this page, and I go through it'], in: 'settings' },
-        { what: ['让电脑上的 Claude 也能用 Dayjob', 'Letting Claude on this computer use Dayjob'], at: ['设置 → AI → 连接 Claude（MCP）', 'Settings → AI → Connect Claude (MCP)'], in: 'settings' },
+        { what: ['哪一组设置看不懂', 'A group of settings you are not sure about'], at: ['点本页右上角的“讲解设置”，我一项一项讲', 'click “Explain settings” at the top right of this page, and I go through it'], in: 'settings' },
+        { what: ['让电脑上的 Claude 也能用 Dayjob', 'Letting Claude on this computer use Dayjob'], at: ['设置 → AI → 连接 Claude', 'Settings → AI → Connect Claude'], in: 'settings' },
         { what: ['关窗口时退出还是留在托盘', 'Quit or stay in the tray when the window closes'], at: ['设置 → 应用 → 后台与更新', 'Settings → App → Background & updates'], in: 'settings', desktop: true },
       ].filter(item => browser || !item.desktop),
     },
@@ -218,13 +218,13 @@ export function settingsSteps({ browser = true } = {}) {
       id: 'models', target: group('models'),
       title: ['模型', 'Models'],
       say: [
-        { text: ['打分和助手可以各用一个模型。选好就保存，手填模型 ID 时按回车或点到框外。', 'Scoring and the assistant can use different models. Each choice saves straight away. For a typed model ID, press Enter or leave the box.'] },
+        { text: ['打分和助手可以各用一个模型。选好马上生效，手填模型 ID 时按回车或点到框外。', 'Scoring and the assistant can use different models. Each choice saves straight away. For a typed model ID, press Enter or leave the box.'] },
       ],
       terms: [
-        { name: ['用哪个 AI', 'Provider'], means: ['Claude Code 和 Codex 使用订阅额度。Claude、OpenAI 和 Gemini 的 API 按用量计费。其他模型使用你自己的服务。', 'Claude Code and Codex use your subscription. Claude, OpenAI and Gemini APIs bill by usage. Other models use your own service.'] },
+        { name: ['服务', 'Service'], means: ['Claude Code 和 Codex 使用订阅额度。Claude、OpenAI 和 Gemini 的 API 按用量计费。其他模型使用你自己的服务。', 'Claude Code and Codex use your subscription. Claude, OpenAI and Gemini APIs bill by usage. Other models use your own service.'] },
         { name: ['推理强度', 'Reasoning effort'], means: ['只列出所选模型支持的档位。越高越细致，也越慢。', 'Only choices the model supports appear. Higher levels take a closer look and take longer.'] },
-        { name: ['助手引擎', 'Assistant engine'], means: ['可选 Claude、ChatGPT、Gemini 或其他模型。换服务商后，对话文字会交给新服务商。', 'Choose Claude, ChatGPT, Gemini or Other models. Switching providers sends the conversation text to the new provider.'] },
-        { name: ['跑腿模型', 'Helper model'], means: browser
+        { name: ['助手', 'Assistant'], means: ['可选 Claude、ChatGPT、Gemini 或其他模型。换服务商后，对话文字会交给新服务商。', 'Choose Claude, ChatGPT, Gemini or Other models. Switching providers sends the conversation text to the new provider.'] },
+        { name: ['跑腿', 'Helper'], means: browser
           ? ['跑腿可以用另一家服务填表。选择关闭后由助手填写。Claude 读取技能时仍用 Claude 模型。', 'The helper can fill forms using a separate service. When off, the assistant fills them. Claude skills reading stays with Claude.']
           : ['Claude 读取技能时仍用 Claude 跑腿模型，默认 Haiku 5.5。', 'Claude reads skills with a Claude helper, Haiku 5.5 by default.'] },
       ],
@@ -233,11 +233,11 @@ export function settingsSteps({ browser = true } = {}) {
       id: 'scoring', target: group('scoring'),
       title: ['打分', 'Scoring'],
       say: [
-        { text: ['选好打分的数量、时机和分析语言，改完点“保存”。下面能查看用量，也可以给未打分的岗位打分。', 'Choose how many jobs to score, when and in which language, then click “Save”. Below you can check usage and score unscored jobs.'] },
+        { text: ['选好打分的数量、时机和分析语言，改完马上生效。下面能查看用量，也可以给未打分的岗位打分。', 'Choose how many jobs to score, when and in which language. Each change takes effect at once. Below you can check usage and score unscored jobs.'] },
         { text: ['低分线用来筛选今日岗位。点剔除按钮会移走低于这条线的新岗位，已收藏的岗位不动。', 'Use the low-score line to filter Today. The Remove button moves new jobs below the line to Not interested. Saved jobs stay.'] },
       ],
       terms: [
-        { name: ['每次最多打分', 'Scores per run'], means: ['每次抓取或批量打分最多打几个。勾选“不限”就打完全部，手动勾选的岗位始终全部打分。', 'Limits a search or batch. “No limit” scores them all. Every job picked by hand is always scored.'] },
+        { name: ['每次最多打分', 'Scores per run'], means: ['每次抓取或批量打分最多打几个。打开“不限数量”就打完全部，手动勾选的岗位始终全部打分。', 'Limits a search or batch. “No limit” scores them all. Every job picked by hand is always scored.'] },
         { name: ['同时打几个', 'At the same time'], means: ['最多同时打 1 到 8 个，每个岗位用一次 AI。', 'Score 1 to 8 jobs at once. Each job uses one AI call.'] },
         { name: ['什么时候打分', 'When to score'], means: ['每次抓取后自动打、只打收藏的，或者只在你点的时候打。', 'Score after every search, only saved jobs or only when you ask.'] },
         { name: ['评分公式', 'Score formula'], means: ['改权重、硬性条件上限和调整范围。已有分项的岗位会重新计算，不再调用 AI。', 'Edit weights, the hard requirement cap and the adjustment range. Scores with parts are recalculated without another AI call.'] },
@@ -263,8 +263,8 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['这里显示打分和助手是否可用。Claude Code 登录过期时，可以从这里重新登录。', 'Check whether scoring and the assistant are ready. If your Claude Code sign-in expires, you can sign in again here.'] },
       ],
       terms: [
-        { name: ['Claude Code 路径（可选）', 'Claude Code path (optional)'], means: ['找不到 Claude Code 时填完整路径，打分和助手共用。', 'If Claude Code is missing, enter its full path for both scoring and the assistant.'] },
-        { name: ['Codex 路径（可选）', 'Codex path (optional)'], means: ['找不到 Codex 时填完整路径，改好点“保存路径”。', 'If Codex is missing, enter its full path and click “Save paths”.'] },
+        { name: ['Claude Code 路径', 'Claude Code path'], means: ['找不到 Claude Code 时填完整路径，打分和助手共用。', 'If Claude Code is missing, enter its full path for both scoring and the assistant.'] },
+        { name: ['Codex 路径', 'Codex path'], means: ['找不到 Codex 时填完整路径，打分和助手共用。', 'If Codex is missing, enter its full path for both scoring and the assistant.'] },
       ],
     },
     {
@@ -280,7 +280,7 @@ export function settingsSteps({ browser = true } = {}) {
     },
     {
       id: 'mcp', target: group('mcp'),
-      title: ['连接 Claude（MCP）', 'Connect Claude (MCP)'],
+      title: ['连接 Claude', 'Connect Claude'],
       say: [
         { text: ['MCP 是让别的 AI 程序使用 Dayjob 的接口。连上以后，在 Claude Code 或 Claude Desktop 里说一句话，Claude 就能查看和修改 Dayjob 里的岗位和投递。', 'MCP is how other AI apps use Dayjob. Once connected, Claude Code or Claude Desktop can look up and change the jobs and applications in Dayjob when you ask.'] },
         { text: ['侧边栏里的助手用不着它，不连也照常工作。', 'The assistant in the sidebar does not need it and works without it.'] },
@@ -299,9 +299,8 @@ export function settingsSteps({ browser = true } = {}) {
       terms: [
         { name: ['每天自动抓取', 'Search every day'], means: ['关掉后，只有你点侧边栏的唱片时才抓。', 'Off, a search runs only when you click the record in the sidebar.'] },
         { name: ['时间', 'Time'], means: ['每天几点开始。那时电脑关着也不要紧，当天再打开 Dayjob 会补上。', 'When it starts each day. If the computer is off at that time, Dayjob catches up when it next opens that day.'] },
-        { name: ['岗位保留天数', 'Keep jobs (days)'], means: ['没收藏、没投递的岗位，过了这么多天自动清掉。', 'Jobs you neither saved nor applied to are cleared after this many days.'] },
+        { name: ['岗位保留', 'Keep jobs'], means: ['没收藏、没投递的岗位，过了这么多天自动清掉。', 'Jobs you neither saved nor applied to are cleared after this many days.'] },
       ],
-      note: ['每日抓取、投递追踪和通知各自保存。点“保存设置”只保存当前页的修改。', 'Daily search, Application tracking and Notifications each have a “Save settings” button for that screen.'],
     },
     {
       id: 'sources', target: group('sources'),
@@ -335,9 +334,9 @@ export function settingsSteps({ browser = true } = {}) {
       ],
       terms: [
         { name: ['申请状态检查', 'Status check'], means: ['选择是否每天检查、读邮件或查看申请页面。这三个开关自动保存。', 'Choose whether to check daily, read mail or look at application pages. These switches save immediately.'] },
-        { name: ['跟进提醒（天）', 'Follow-up reminder (days)'], means: ['投递或状态变化后过这么多天，通知你去问一声。填 0 就不提醒。', 'This many days after you apply or a status changes, a notification suggests you follow up. 0 turns it off.'] },
-        { name: ['无回音提示（天）', 'No-reply flag (days)'], means: ['一份投递停在“已投递”超过这么多天，就标成没有回音。', 'An application still at “Applied” after this many days is flagged as having no reply.'] },
-        { name: ['每天检查已投递和已收藏的岗位是否关闭', 'Check daily whether applied and saved jobs have closed'], means: ['去招聘网站看一眼原帖，岗位下架了就告诉你。它就是“定时”里的“岗位还在吗”，查哪些、多少、什么时候查在那里改。', 'Dayjob looks at the original postings and tells you when one has been taken down. It is “Are the jobs still open” under “Schedules”, where what it checks, how many and when are set.'] },
+        { name: ['跟进提醒', 'Follow-up reminder'], means: ['投递或状态变化后过这么多天，通知你去问一声。填 0 就不提醒。', 'This many days after you apply or a status changes, a notification suggests you follow up. 0 turns it off.'] },
+        { name: ['无回音提示', 'No-reply flag'], means: ['一份投递停在“已投递”超过这么多天，就标成没有回音。', 'An application still at “Applied” after this many days is flagged as having no reply.'] },
+        { name: ['每天检查岗位是否关闭', 'Check daily whether jobs have closed'], means: ['去招聘网站看一眼已投递和已收藏岗位的原帖，下架了就告诉你。它就是“定时”里的“岗位还在吗”，查哪些、多少、什么时候查在那里改。', 'Dayjob looks at the original postings of applied and saved jobs and tells you when one has been taken down. It is “Are the jobs still open” under “Schedules”, where what it checks, how many and when are set.'] },
       ],
     },
     {
@@ -359,8 +358,8 @@ export function settingsSteps({ browser = true } = {}) {
       ],
       terms: [
         ...(browser ? [
-          { name: ['替你投递', 'Applying for you'], means: ['“手动确认”是提交前先问你；“全权接管”是助手自己点提交。', '“Ask me first” asks before anything is sent. “Full takeover” lets the assistant click Submit itself.'] },
-          { name: ['邮箱验证码', 'Codes by mail'], means: ['允许助手用 Claude Code 的 Gmail 连接器读取验证码和验证链接。', 'Lets the assistant use the Gmail connector in Claude Code to read codes and verification links.'] },
+          { name: ['谁按提交', 'Who submits'], means: ['“手动确认”是提交前先问你；“全权接管”是助手自己点提交。', '“Ask me first” asks before anything is sent. “Full takeover” lets the assistant click Submit itself.'] },
+          { name: ['邮箱验证码', 'Codes by mail'], means: ['允许 Dayjob 从已连接的只读邮箱取验证码和验证链接。', 'Lets Dayjob take codes and verification links from the read-only mailbox you connected.'] },
           { name: ['同时申请', 'At the same time'], means: ['同时进行的申请数，超过的会排队。', 'How many applications run together. Any others wait their turn.'] },
         ] : []),
         { name: ['助手的记忆', 'What the assistant keeps in mind'], means: ['点开查看或编辑助手记住的内容。', 'Open this to read or edit the notes the assistant keeps for you.'] },
@@ -372,7 +371,7 @@ export function settingsSteps({ browser = true } = {}) {
       say: [
         { text: ['把每次都一样的答案写在这里，比如需不需要签证担保。助手填申请表时照着答，不再每次问你。', 'Write down the answers that never change, such as whether you need visa sponsorship. The assistant uses them when it fills in forms and stops asking each time.'] },
         { text: ['这些内容会随对话发给模型，所以不要写密码。', 'These notes go to the model with a conversation, so do not write passwords here.'] },
-        { text: ['平时这一组是收起的，标题旁写着有几条，点标题就展开。', 'Most of the time this group is folded, with the number of notes beside its title; press the title to open it.'] },
+        { text: ['平时这一组是收起的，右边写着有几条，点一下就展开。', 'Most of the time this group is folded, with the number of notes at the right; press it to open.'] },
       ],
       terms: [
         { name: ['记住', 'Remember'], means: ['把输入框里那一行存成一条记忆。在对话里让助手记住什么，它也会自己记到这里。', 'Saves the line in the box as a note. Tell the assistant to remember something in a chat and it adds a note here itself.'] },
@@ -411,17 +410,17 @@ export function settingsSteps({ browser = true } = {}) {
       terms: [
         { name: ['界面语言', 'Language'], means: browser ? ['界面用中文还是 English，通知和托盘菜单跟着换。', 'The interface in 中文 or English. Notifications and the tray menu follow it.'] : ['界面用中文还是 English，通知跟着换。', 'The interface in 中文 or English. Notifications follow it.'] },
         { name: ['外观', 'Appearance'], means: ['“按时间”是白天浅色、晚上深色，到点自己换；也可以跟随系统，或者固定一种。', '“By the clock” is light by day and dark by night, changing by itself. Or follow the system, or keep one look.'] },
-        { name: ['打开动画', 'Opening'], means: ['打开 Dayjob 时那一小段像素动画，不想看可以关掉。', 'The short pixel animation when Dayjob opens. Turn it off if you would rather not see it.'] },
-        { name: ['数据库', 'Database'], means: ['你的岗位、投递和设置都存在这台电脑上的这个文件里。', 'Your jobs, applications and settings are kept in this file, on this computer.'] },
+        { name: ['打开时放一小段动画', 'Play a short opening'], means: ['打开 Dayjob 时那一小段像素动画，不想看可以关掉。', 'The short pixel animation when Dayjob opens. Turn it off if you would rather not see it.'] },
+        { name: ['数据文件夹', 'Data folder'], means: ['你的岗位、投递和设置都存在这台电脑上的这个文件夹里。', 'Your jobs, applications and settings are kept in this folder, on this computer.'] },
       ],
     },
     ...(browser ? [{
       id: 'performance', target: group('performance'),
-      title: ['性能与本地模型','Performance & local models'],
-      say: [{text:['默认选中 Ultra。点击下载后才会启用本地语义模型，唱针显示当前可用档位。','Ultra is selected initially. Download to enable semantic search. The needle shows the active tier.']}],
+      title: ['性能与审核', 'Performance & review'],
+      say: [{text:['挡位有休闲、商务和运动三个，默认选中商务。下载后才会启用本地模型，唱针显示正在运行的挡位。','There are three tiers: Casual, Business and Sport. Business is selected at first. A local model runs only once it is downloaded, and the needle shows the tier that is running.']}],
       terms: [
         {name:['卸载并降级','Uninstall & downgrade'],means:['移除专用模型时保留资料和共享模型。','Removing managed models preserves your profile and shared models.']},
-        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。智能审核使用当前助手模型复核重要问题，独立高级审核使用另选的模型在填写前后复核。切换档位不会改变审核模式或提交申请。','Basic review runs locally by default. Smart review rechecks important questions with the current assistant model. Independent advanced review uses a separately selected model before and after filling. Switching tiers never changes the review mode or submits an application.']},
+        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。智能审核使用当前助手模型复核重要问题，独立高级审核使用另选的模型在填写前后复核。切换挡位不会改变审核模式或提交申请。','Basic review runs locally by default. Smart review rechecks important questions with the current assistant model. Independent advanced review uses a separately selected model before and after filling. Switching tiers never changes the review mode or submits an application.']},
       ],
     }] : []),
     {
@@ -444,7 +443,7 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['点窗口右上角的关闭按钮时，Dayjob 是留在后台，还是完全退出。', 'Whether Dayjob stays in the background or quits when you close its window.'] },
       ],
       terms: [
-        { name: ['关闭窗口后继续在后台运行', 'Keep running in the tray'], means: ['开着：窗口关了，Dayjob 还在屏幕右下角的托盘里，按时抓取、发提醒。关掉：关窗口就是退出，错过的抓取等当天再打开时补上。',
+        { name: ['关闭窗口后继续运行', 'Keep running after the window closes'], means: ['开着：窗口关了，Dayjob 还在屏幕右下角的托盘里，按时抓取、发提醒。关掉：关窗口就是退出，错过的抓取等当天再打开时补上。',
           'On: with the window closed, Dayjob stays in the tray at the corner of the screen, so the daily search and reminders still run. Off: closing the window quits it, and a missed search runs when you next open Dayjob that day.'] },
       ],
     }, {
@@ -454,7 +453,7 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['有新版本时，侧边栏的“检查更新”会变成下载按钮；下载完点“重启并更新”，你的数据都会保留。', 'When a new version is out, “Check for updates” in the sidebar turns into a download button. Once it has downloaded, click “Restart to update”. Your data stays.'] },
       ],
       terms: [
-        { name: ['每天自动检查一次', 'Check once a day'], means: ['关掉后，只有你点“立即检查”时才检查。', 'Off, Dayjob looks for a new version only when you click “Check now”.'] },
+        { name: ['每天自动检查', 'Check once a day'], means: ['关掉后，只有你点“立即检查”时才检查。', 'Off, Dayjob looks for a new version only when you click “Check now”.'] },
       ],
     }] : []),
   ];

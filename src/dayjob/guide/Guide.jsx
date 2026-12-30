@@ -50,7 +50,9 @@ const pageOf = () => document.querySelector('.settings-pane');
 // Where that part has to be scrolled to for a group (its boxes) to rest at the top of it.
 function restOf(page, boxes) {
   const top = Math.min(...boxes.map(box => box.top)) - page.getBoundingClientRect().top;
-  return Math.max(0, Math.min(page.scrollHeight - page.clientHeight, page.scrollTop + top - LEAD));
+  // The page's own title stays at its top while the rest scrolls under it.
+  const title = page.querySelector('[data-screen]:not([hidden]) > h2')?.offsetHeight || 0;
+  return Math.max(0, Math.min(page.scrollHeight - page.clientHeight, page.scrollTop + top - title - LEAD));
 }
 
 // The assistant saying a step. All of the text takes its room from the start (what has not been said yet is there

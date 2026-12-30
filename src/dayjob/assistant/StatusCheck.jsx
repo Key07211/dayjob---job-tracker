@@ -7,6 +7,8 @@ import { serverText } from '../server-text.js';
 import { Markdown } from '../Markdown.jsx';
 import { assistant, useAssistant } from './store.js';
 import { Tip } from '../Tip.jsx';
+import { Group, SwitchRow } from '../settings/controls.jsx';
+import { useFlashSaved } from '../settings/autosave.js';
 
 const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : null;
 
@@ -36,13 +38,15 @@ const MAIL_HELP = {
 };
 const STATE = { done: ['查完了', 'done'], stopped: ['被停下了', 'stopped'], failed: ['没有查成', 'did not finish'], nothing: ['没有在进行中的申请，没有查', 'no open applications, nothing to check'] };
 
+const CHECK_TIP = ['直连 Gmail 或 Outlook 时，Dayjob 在本机匹配邮件，只把申请编号、进展和日期交给当前助手。仅查网页也使用当前助手。使用 Claude Code 的 Gmail 连接器时由 Claude 读信。查询可能消耗额度或 API 费用。查到的变化可撤销。',
+        'For direct Gmail or Outlook connections, Dayjob matches messages locally and sends only matching application IDs, events and dates to your assistant. Page-only checks also use that assistant. The Claude Code connector lets Claude read Gmail. Checks may use your plan or API credits. You can undo changes.'];
+
 function CheckOptions({ check, toggle, login }) {
   const { t } = useI18n();
   const { settings } = check;
   return (
     <>
-      <Tip>{t('直连 Gmail 或 Outlook 时，Dayjob 在本机匹配邮件，只把申请编号、进展和日期交给当前助手。仅查网页也使用当前助手。使用 Claude Code 的 Gmail 连接器时由 Claude 读信。查询可能消耗额度或 API 费用。查到的变化可撤销。',
-        'For direct Gmail or Outlook connections, Dayjob matches messages locally and sends only matching application IDs, events and dates to your assistant. Page-only checks also use that assistant. The Claude Code connector lets Claude read Gmail. Checks may use your plan or API credits. You can undo changes.')}</Tip>
+      <Tip>{t(...CHECK_TIP)}</Tip>
       <div className="status-check-options">
         <label className="check-line"><input type="checkbox" checked={settings.enabled} onChange={toggle('enabled')} />{t('每天第一次打开 Dayjob 时自动查一次', 'Check by itself the first time Dayjob starts each day')}</label>
         {login}
@@ -56,19 +60,23 @@ function CheckOptions({ check, toggle, login }) {
 export function StatusCheckSettings() {
   const { t } = useI18n();
   const { check } = useAssistant();
+  const flashSaved = useFlashSaved();
   const [error, setError] = useState('');
   useEffect(() => { void assistant.refreshCheck(); }, []);
   const toggle = key => async () => {
     setError('');
-    try { await assistant.saveCheck({ [key]: !check.settings[key] }); }
+    try { await assistant.saveCheck({ [key]: !check.settings[key] }); flashSaved(); }
     catch (failure) { setError(serverText(failure.message)); }
   };
   return (
-    <div data-guide="tracking">
-      <h3 className="choice-title">{t('申请状态检查（自动保存）', 'Status check (saved automatically)')}</h3>
-      {check ? <CheckOptions check={check} toggle={toggle} /> : null}
+    <Group data-guide="tracking" title={t('申请状态检查', 'Status check')} tip={t(...CHECK_TIP)}>
+      {check ? <div className="status-check-options set-lines">
+        <SwitchRow checked={check.settings.enabled} onChange={toggle('enabled')} label={t('每天第一次打开时查一次', 'Once a day, when Dayjob first opens')} />
+        <SwitchRow checked={check.settings.mail} onChange={toggle('mail')} label={t('读邮件', 'Read mail')} />
+        <SwitchRow checked={check.settings.pages} disabled={!check.browser} onChange={toggle('pages')} label={t('查看申请页面', 'Look at application pages')} tip={t('每次最多 3 个', '3 at most each time')} />
+      </div> : null}
       {error ? <p className="notice error">{error}</p> : null}
-    </div>
+    </Group>
   );
 }
 

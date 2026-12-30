@@ -1,0 +1,46 @@
+/* ---------- 琴键收窄: the sidebar beside the settings ----------
+   Three grounds stand next to each other on the Settings page, each a step lighter than the last: the sidebar (1),
+   the settings' menu (2, settings/settings.css) and the page (3). The sidebar is the furthest back: its keys draw in
+   until only their icons are left, and the pressed key takes the menu's colour and runs into it, so the menu reads
+   as what that key opened. data-settings on the root is 'rail' while the keys are in and 'keys' once let out again. */
+:root { --l1: #CBE0F1; --l2: #E4EFF8; --l1-ink: #24567C; }
+:root[data-theme="night"] { --l1: #110F0D; --l2: #1C1916; --l1-ink: #F2C46D; }
+:root[data-settings] { --side: var(--l1); --side-hover: #B9D3E8; }
+:root[data-theme="night"][data-settings] { --side-hover: #2D2925; }
+:root[data-settings="rail"] { --side-w: 76px; }
+
+.sidebar { transition: width 220ms cubic-bezier(.2, .8, .2, 1); }
+.main { transition: margin-left 220ms cubic-bezier(.2, .8, .2, 1); }
+:root.asst-coming .main { transition: none; }
+
+:root[data-settings] .keys { margin-right: 0; border-radius: 0; background: transparent; gap: 2px; }
+:root[data-settings] .pkey { width: calc(100% - 10px); }
+:root[data-settings] .pkey:first-child { border-radius: 0 12px 0 0; }
+:root[data-settings] .pkey.on { width: 100%; background: var(--l2); color: var(--l1-ink); box-shadow: none; font-weight: 800; }
+:root[data-settings] .pkey.on:hover { filter: none; }
+
+.sidebar.rail .brand { padding: 0 0 0 20px; }
+.sidebar.rail .brand > :not(.brand-mark) { display: none; }
+.sidebar.rail .pkey { padding: 0 6px 0 28px; }
+.sidebar.rail .pkey > span { display: none; }
+.sidebar.rail .bkey { width: 18px; }
+/* What a key carries stands on the icon's shoulder. */
+.sidebar.rail .pkey em { position: absolute; right: 9px; top: 3px; min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 15px; text-align: center; background: var(--good); color: var(--on-good); }
+.sidebar.rail .pkey-busy { position: absolute; right: 12px; top: 8px; }
+.sidebar.rail .sidebar-foot { padding: 0 10px; align-items: center; }
+.sidebar.rail .sidebar-foot .nav-item { position: relative; width: 44px; height: 40px; padding: 0; gap: 0; justify-content: center; }
+.sidebar.rail .sidebar-foot .nav-item > span:not(.update-circle), .sidebar.rail .sidebar-foot .nav-item > small { display: none; }
+.sidebar.rail .sidebar-foot .nav-item .update-circle { margin: 0; }
+.sidebar.rail .sidebar-foot .nav-item em { position: absolute; right: 0; top: 1px; min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 15px; text-align: center; background: var(--good); color: var(--on-good); }
+.sidebar.rail .assistant-card { width: 56px; padding: 6px 0 8px; gap: 0; border-radius: 15px; }
+.sidebar.rail .assistant-card-face { min-height: 0; justify-content: center; align-items: center; }
+.sidebar.rail .assistant-card-face .gramophone { margin: 0; }
+.sidebar.rail .assistant-card-text, .sidebar.rail .assistant-card-forms { display: none; }
+.sidebar.rail .deck-box, .sidebar.rail .deck-text { display: none; }
+.sidebar.rail .turntable { padding: 0; background: none; }
+.sidebar.rail .minirec { display: block; }
+.sidebar.rail .run-extra { align-items: center; }
+.sidebar.rail .run-extra p { display: none; }
+.sidebar.rail .run-extra .button { width: 44px; padding: 0; gap: 0; font-size: 0; }
+
+@media (prefers-reduced-motion: reduce) { .sidebar, .main { transition: none; } }

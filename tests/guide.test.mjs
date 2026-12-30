@@ -180,11 +180,12 @@ test('the Settings guide goes through the groups of the page from top to bottom'
     assert.ok(step.say.length >= 1 && step.terms.length >= 1 && step.terms.length <= 4, step.id);
     assert.ok(!step.where && !step.key && !step.view, step.id);
   }
-  // Every marked group has its step, and every group but the first few has a question mark that starts there.
+  // Every marked group has its step.
   const marked = new Set([...page.matchAll(/data-guide="([a-z]+)"/g)].map(match => match[1]));
   assert.deepEqual([...marked].sort(), [...GROUPS].sort());
-  const asked = new Set([...page.matchAll(/<GuideHelp id="([a-z]+)"/g)].map(match => match[1]));
-  assert.deepEqual([...asked].sort(), GROUPS.filter(id => id !== 'sources').sort());
+  // The rest are reached from Explain settings: only a group whose name needs explaining has a question mark.
+  const asked = new Set([...page.matchAll(/<GuideHelp id="([a-z]+)"|\bhelp="([a-z]+)"/g)].map(match => match[1] || match[2]));
+  assert.deepEqual([...asked].sort(), ['accounts', 'close', 'jobspy', 'keys', 'memory', 'spend', 'updates']);
   // The web build has no vault, browser, tray or updates.
   const web = settingsSteps({ browser: false });
   assert.deepEqual(web.map(step => step.id), GROUPS.filter(id => !DESKTOP_ONLY.includes(id)));

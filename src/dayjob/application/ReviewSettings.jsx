@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Check, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, NotebookPen, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
 import { useDirty } from '../settings-draft.js';
 import { Select } from '../groove/Picker.jsx';
-import { Tip } from '../Tip.jsx';
+import { ActionRow, ChoiceRow, Columns, Field, Group, Lamp, LinkRow, Row, SwitchRow, Value } from '../settings/controls.jsx';
+import { useFlashSaved } from '../settings/autosave.js';
 import { modes, useReviewMode } from './review-mode.js';
 import { useControl, reasonText } from './control.js';
 
@@ -181,36 +182,44 @@ function Decision({ item, current, state, after, close }) {
 
 export function ProfileSync({ active = true, ...props }) {
   const state = useControl(active);
-  return <ProfileFields state={state} {...props} />;
+  const { t } = useI18n();
+  const profile = state.data?.profile;
+  if (!profile) return state.failure ? <p className="notice error" role="alert">{reasonText(state.failure, t)}</p> : null;
+  return (
+    <Group
+      title={t('工作许可与担保', 'Work authorization and sponsorship')}
+      data-profile-sync=""
+      side={<Lamp on={!profile.blocked && profile.acknowledged} off={profile.blocked}>{syncState(t, profile)}</Lamp>}
+      tip={t('按国家核对工作许可和担保。申请时仍会使用你的记忆，同意或签署由你本人决定。确认后，同一国家的自动申请将重新核对。',
+        'Check authorization and sponsorship by country. Your notes remain available during applications. You decide on consent and signatures. After you confirm, applications for that country are checked again.')}
+    >
+      <ProfileFields state={state} rows {...props} />
+    </Group>
+  );
 }
+const syncState = (t, profile) => profile.blocked ? t('待确认', 'To confirm') : profile.acknowledged ? t('已同步', 'Synced') : t('桌面待刷新', 'Refresh pending');
 
-export function ProfileFields({ state, after }) {
+// rows: as rows of a settings group, whose heading says the state; otherwise with its own heading (简历与资料).
+export function ProfileFields({ state, after, rows = false }) {
   const { t } = useI18n();
   const [edit, setEdit] = useState(null);
   const data = state.data;
   const profile = data?.profile;
   if (!profile) return state.failure ? <p role="alert">{reasonText(state.failure, t)}</p> : null;
+  const place = (label, control) => (rows ? <Row label={label}>{control}</Row> : <div className="dj-controls">{control}</div>);
+  const organize = profile.pending.length > 0 && data.review.organize ? () => state.act({ type: 'organize' }) : null;
+  const factState = item => item.expired ? t('已过期', 'Expired') : item.conflict ? t('有冲突', 'Conflict') : item.status === 'confirmed' ? t('已确认', 'Confirmed')
+    : item.status === 'organizing' ? t('整理中', 'Organizing') : t('待确认', 'To confirm');
   return (
-    <div className="dj-review" data-profile-sync="">
-      <div className="dj-line">
-        <h3>{t('资料同步与冲突', 'Profile sync and conflicts')}</h3>
-        <span className="chip">
-          {profile.blocked
-            ? t('复核前待确认', 'Confirm before review')
-            : profile.acknowledged
-              ? t('已同步', 'Synced')
-              : t('桌面待刷新', 'Refresh pending')}{' '}
-          · {profile.revision}
-        </span>
-      </div>
-      <p className="hint">
-        {t(
-          '按国家核对工作许可和担保。申请时仍会使用你的记忆，同意或签署由你本人决定。',
-          'Check authorization and sponsorship by country. Your notes remain available during applications. You decide on consent and signatures.'
-        )}
-      </p>
-      <div className="dj-controls">
-        <select
+    <div className={rows ? 'dj-profile set-lines' : 'dj-review'} data-profile-sync={rows ? undefined : ''}>
+      {rows ? null : (
+        <div className="dj-line">
+          <h3>{t('工作许可与担保', 'Work authorization and sponsorship')}</h3>
+          <span className="chip">{syncState(t, profile)}</span>
+        </div>
+      )}
+      {place(t('同步方式', 'Sync'),
+        <Select
           value={profile.mode}
           aria-label={t('同步方式', 'Sync mode')}
           onChange={e => state.act({ type: 'mode', mode: e.target.value })}
@@ -219,18 +228,9 @@ export function ProfileFields({ state, after }) {
           <option value="immediate">{t('保存后立即同步', 'Sync on save')}</option>
           <option value="batch">{t('集中确认', 'Review together')}</option>
           <option value="manual">{t('仅手动同步', 'Manual sync')}</option>
-        </select>
-        <button className="button" type="button" onClick={() => setEdit({})}>
-          {t('新增国家', 'Add country')}
-        </button>
-        {profile.pending.length > 0 && data.review.organize && (
-          <button type="button" className="button" onClick={() => state.act({ type: 'organize' })} disabled={state.working}>
-            {t('整理待确认记忆', 'Organize pending notes')}
-          </button>
-        )}
-      </div>
+        </Select>)}
       {!!profile.unverified.length && (
-        <div className="dj-review-card">
+        <div className={rows ? 'set-inset' : 'dj-review-card'}>
           <p>
             {t(
               '以下资料已变化。确认后可用于核对答案。',
@@ -258,23 +258,14 @@ export function ProfileFields({ state, after }) {
           </button>
         </div>
       )}
-      {[...profile.pending, ...profile.confirmed].map(item => (
-        <button type="button" key={item.id} className="dj-fact-row" onClick={() => setEdit(item)}>
-          <strong>
-            {item.proposal.country || t('范围未定', 'No scope')} ·{' '}
-            {item.expired
-              ? t('已过期', 'Expired')
-              : item.conflict
-                ? t('有冲突', 'Conflict')
-                : item.status === 'confirmed'
-                  ? t('已确认', 'Confirmed')
-                  : item.status === 'organizing'
-                    ? t('整理中', 'Organizing')
-                    : t('查看并确认', 'Review changes')}
-          </strong>
-          <span>{item.text || item.english}</span>
-        </button>
-      ))}
+      {[...profile.pending, ...profile.confirmed].map(item => rows
+        ? <LinkRow key={item.id} label={item.proposal.country || t('范围未定', 'No scope')} sub={item.text || item.english} value={factState(item)} onClick={() => setEdit(item)} />
+        : (
+          <button type="button" key={item.id} className="dj-fact-row" onClick={() => setEdit(item)}>
+            <strong>{item.proposal.country || t('范围未定', 'No scope')} · {factState(item)}</strong>
+            <span>{item.text || item.english}</span>
+          </button>
+        ))}
       {edit && (
         <Decision
           key={edit.id || 'new'}
@@ -285,8 +276,17 @@ export function ProfileFields({ state, after }) {
           close={() => setEdit(null)}
         />
       )}
+      {rows ? <>
+        <ActionRow icon={Plus} onClick={() => setEdit({})}>{t('新增国家', 'Add country')}</ActionRow>
+        {organize ? <ActionRow icon={NotebookPen} onClick={organize} disabled={state.working}>{t('整理待确认记忆', 'Organize pending notes')}</ActionRow> : null}
+      </> : (
+        <div className="dj-controls">
+          <button className="button" type="button" onClick={() => setEdit({})}>{t('新增国家', 'Add country')}</button>
+          {organize ? <button type="button" className="button" onClick={organize} disabled={state.working}>{t('整理待确认记忆', 'Organize pending notes')}</button> : null}
+        </div>
+      )}
       {state.failure && (
-        <p className="warn" role="alert">
+        <p className={rows ? 'notice error' : 'warn'} role="alert">
           {reasonText(state.failure, t)}
         </p>
       )}
@@ -294,74 +294,65 @@ export function ProfileFields({ state, after }) {
   );
 }
 
-export function ReviewSettings({ active = false, control, children }) {
+// 审核模式: how an answer is checked before it goes into a form, with which model, and what that takes.
+export function ReviewSettings({ active = false, control }) {
   const { t } = useI18n();
   const own = useControl(active && !control);
   const state = control || own;
+  const flashSaved = useFlashSaved();
+  const [typed, setTyped] = useState({});
   const view = useReviewMode(state, active, t);
-  if (!view) return children;
-  const { copy, rows, policy, summary, services, models, working, patch, custom } = view;
+  if (!view) return null;
+  const { copy, rows, policy, summary, services, models, working, custom } = view;
+  const patch = change => void Promise.resolve(view.patch(change)).then(result => { if (result) flashSaved(); });
+  const limits = { limit: 25, daily: 500 };
+  const amount = key => typed[key] ?? String(policy[key]);
+  const send = key => {
+    const value = Number(amount(key));
+    setTyped(now => ({ ...now, [key]: undefined }));
+    if (amount(key).trim() && value >= 0.01 && value <= limits[key] && value !== policy[key]) patch({ [key]: Math.round(value * 100) / 100 });
+  };
   return <>
-    <div className="dj-combination">
-      {children && <div className="dj-choice-card">
-        <h3>{copy.tier} <Tip>{copy.tip}</Tip></h3>
-        {children}
-      </div>}
-      <div className="dj-choice-card dj-mode">
-        <h3><ShieldCheck size={17} /> {copy.title} <Tip>{copy.fallback}</Tip></h3>
-        <div role="radiogroup" aria-label={copy.title}>
-          {modes.map(mode => (
-            <label key={mode} className="dj-mode-row" data-selected={policy.mode === mode}>
-              <input type="radio" name="review-mode" checked={policy.mode === mode} disabled={working}
-                onChange={() => patch({ mode })} />
-              <span><strong>{rows[mode][0]}</strong><span>{rows[mode][1]}</span><small>{rows[mode][2]}</small></span>
-            </label>
-          ))}
-        </div>
-        {policy.mode === 'basic' && <small>{copy.basicNote}</small>}
-        {policy.mode === 'independent' && <>
-          <label>{copy.service}
-            <Select aria-label={copy.service} value={policy.service} disabled={working}
-              onChange={event => patch({ service: event.target.value })}>
+    <Columns>
+      <Group title={copy.title} tip={copy.fallback} role="radiogroup" aria-label={copy.title} className="dj-mode">
+        {modes.map(mode => (
+          <ChoiceRow key={mode} className="dj-mode-row" name="review-mode" value={mode} checked={policy.mode === mode} disabled={working} onChange={() => patch({ mode })}
+            label={rows[mode][0]} tag={mode === 'smart' ? copy.recommended : null} sub={rows[mode][1]} note={rows[mode][2]} />
+        ))}
+      </Group>
+      {policy.mode === 'independent' ? (
+        <Group className="dj-reviewer" title={copy.model} tip={copy.limits}>
+          <Row label={t('服务', 'Service')}>
+            <Select aria-label={copy.service} value={policy.service} disabled={working} onChange={event => patch({ service: event.target.value })}>
               {services.map(s => <option key={s.service} disabled={s.disabled} value={s.service}>{s.name}</option>)}
             </Select>
-          </label>
-          <label>{copy.model}
-            <Select aria-label={copy.model} value={policy.model} disabled={working}
-              onChange={event => patch({ model: event.target.value })}>
+          </Row>
+          <Row label={t('模型', 'Model')}>
+            <Select aria-label={copy.model} value={policy.model} disabled={working} onChange={event => patch({ model: event.target.value })}>
               <option value="">{custom || copy.defaultModel}</option>
               {policy.model && !models.some(m => m.id === policy.model) && <option value={policy.model}>{policy.model}</option>}
               {models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
             </Select>
-          </label>
-          <div className="dj-fact-grid">
-            {['limit', 'daily'].map(key => (
-              <label key={key}>{copy[key]}
-                <input key={policy[key]} type="number" min="0.01" max={key === 'limit' ? 25 : 500}
-                  step="0.01" defaultValue={policy[key]} disabled={working}
-                  onBlur={({ target }) => {
-                    if (!target.validity.valid || !target.value) target.value = policy[key];
-                    else if (Number(target.value) !== policy[key]) patch({ [key]: Number(target.value) });
-                  }} />
-              </label>
-            ))}
-          </div>
-          <small>{copy.limits}</small>
-        </>}
-        {policy.mode !== 'basic' && view.update.length > 0 && <p className="warn">{view.update.join(' · ')} · {copy.update}</p>}
-        {policy.mode !== 'basic' && view.signedOut && <p className="warn">{copy.signIn}</p>}
-        <label className="check-line">
-          <input type="checkbox" checked={policy.organize} disabled={working}
-            onChange={event => patch({ organize: event.target.checked })} />
-          {copy.organize} <Tip>{copy.notes}</Tip>
-        </label>
+          </Row>
+          {['limit', 'daily'].map(key => (
+            <Field key={key} label={copy[key]}>
+              <input type="number" min="0.01" max={limits[key]} step="0.01" value={amount(key)} disabled={working}
+                onChange={event => setTyped(now => ({ ...now, [key]: event.target.value }))} onBlur={() => send(key)}
+                onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+            </Field>
+          ))}
+        </Group>
+      ) : null}
+      <div className="set-stack dj-summary" aria-live="polite">
+        <Group>{summary.slice(0, 2).map(([label, text]) => <Row key={label} label={label}><Value>{text}</Value></Row>)}</Group>
+        <Group>{summary.slice(2).map(([label, text]) => <Row key={label} label={label}><Value>{text}</Value></Row>)}
+          <SwitchRow checked={policy.organize} disabled={working} onChange={event => patch({ organize: event.target.checked })} label={copy.organize} tip={copy.notes} />
+        </Group>
       </div>
-    </div>
-    <div className="dj-summary" aria-live="polite">
-      <h3>{copy.combination}</h3>
-      <dl>{summary.map(([label, text]) => <div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
-    </div>
-    {!control && state.failure && <p role="alert">{reasonText(state.failure, t)}</p>}
+    </Columns>
+    {policy.mode !== 'basic' && view.update.length > 0 && <p className="notice error">{view.update.join(' · ')} · {copy.update}</p>}
+    {policy.mode !== 'basic' && view.signedOut && <p className="notice error">{copy.signIn}</p>}
+    {!control && state.failure && <p className="notice error" role="alert">{reasonText(state.failure, t)}</p>}
   </>;
 }
 
@@ -377,8 +368,11 @@ export function ReviewStatus({ active = true, detail = false }) {
   const manage = async input => {
     if (await act(input)) setConfirm(null);
   };
+  // Nothing to check or to decide: nothing to show.
+  const reviewed = review.mode !== 'basic';
+  if (!(reviewed && (last || issues.blocked.length)) && !issues.pending.length && review.mode !== 'independent' && !review.organize) return null;
   return (
-    <div className="dj-review">
+    <div className={detail ? 'set-sheet dj-review' : 'dj-review'}>
       <h3>{t('投递核对', 'Application checks')}</h3>
       {review.mode !== 'basic' && last && (
         <div className="dj-review-card" role="status">

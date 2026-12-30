@@ -41,7 +41,7 @@ async function checkScreens(narrow) {
     if (!selected) { missed.push(step + '-selection'); return; }
     const original = window.fetch;
     let saves = 0;
-    const note = control.closest('.model-row')?.querySelector('.model-saved');
+    const note = one('.set-saved-slot');
     const observer = new MutationObserver(() => { if (note.textContent) missed.push(step + '-saved-note'); });
     if (note) observer.observe(note, { childList: true, subtree: true, characterData: true });
     window.fetch = (path, options) => {
@@ -70,7 +70,7 @@ async function checkScreens(narrow) {
     const screen = current();
     const heading = screen.querySelector('h2').getBoundingClientRect();
     const bounds = pane.getBoundingClientRect();
-    const overflow = [screen, pane, outer, menu, one('.settings-hub'), one('.settings-layout'), ...screen.querySelectorAll('.card-section')]
+    const overflow = [screen, pane, outer, menu, one('.settings-hub'), one('.settings-layout'), ...screen.querySelectorAll('.set-group, .set-sheet')]
       .filter(node => node.scrollWidth > node.clientWidth + 1).map(node => [node.classList[0], node.scrollWidth - node.clientWidth]);
     if (all('.settings-screen').filter(visible).length !== 1 || button(id).getAttribute('aria-current') !== 'page'
       || pane.scrollTop || heading.top < bounds.top - 1 || heading.top > bounds.top + 24 || heading.bottom > bounds.bottom
@@ -78,17 +78,13 @@ async function checkScreens(narrow) {
       missed.push({ id, overflow, top: Math.round(heading.top - bounds.top), outer: outer.scrollHeight - outer.clientHeight });
     }
     if (id === 'models') {
-      const link = one('#models > .link');
-      const rows = all('#models > .model-row');
-      if (!visible(link) || rows.length !== 3) missed.push('models-link');
-      else {
-        // Measure the text itself: a stretched button can still center its label.
-        const label = document.createRange();
-        label.selectNodeContents(link);
-        const lines = [...label.getClientRects()];
-        const edges = [...lines, ...rows.map(row => row.getBoundingClientRect())];
-        if (!lines.length || edges.some(rect => Math.abs(rect.left - heading.left) > 1)) missed.push('models-link-left');
-      }
+      // The heading, the sheets and the last row's sheet start on one line.
+      const sheets = all('#models .set-sheet');
+      const words = document.createRange();
+      words.selectNodeContents(screen.querySelector('h2'));
+      const edge = words.getBoundingClientRect().left;
+      if (!visible(one('#models .manage-accounts')) || sheets.length !== 4) missed.push('models-link');
+      else if ([sheets[0], sheets.at(-1)].some(sheet => Math.abs(sheet.getBoundingClientRect().left - edge) > 1)) missed.push('models-link-left');
     }
     if (id === 'models' || id === 'scoring') {
       const skills = id === 'scoring';
@@ -135,11 +131,11 @@ async function checkScreens(narrow) {
           break;
         }
         list().querySelectorAll('[role=option]')[index].click();
-        if (!await wait(() => box.querySelectorAll('input').length === count && box.querySelector('button.primary:disabled'))) {
+        if (!await wait(() => box.querySelectorAll('input').length === count && box.querySelector('.set-action:disabled'))) {
           missed.push('mailbox-credentials-' + index);
         }
         await wait(() => !list());
-        box.querySelector('button.primary + button')?.click();
+        [...box.querySelectorAll('.set-action')].find(item => /^(返回|Back)$/.test(item.textContent.trim()))?.click();
         if (!await wait(() => !box.querySelector('input'))) missed.push('mailbox-back');
       }
     }
@@ -169,30 +165,51 @@ async function checkScreens(narrow) {
     }
     if (id === 'sound' && one('#screen-performance [data-case-pulse]')) missed.push('tier-leave');
   }
-  // The number and the accessible indicator survive a neighbouring save.
-  // The fixture is restored before leaving the screen.
-  await choose('daily');
-  const number = one('#screen-daily input[type=number]');
-  const before = number.value;
-  const edit = (value, input = number) => {
+  // What is changed takes effect by itself. A box still being typed in, or one that cannot be saved, keeps its dot
+  // and its draft; the fixture is restored before leaving the screen.
+  const edit = (value, input) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   };
+  const enter = input => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  const dot = id => button(id).querySelector('.settings-dot')?.textContent;
+  const told = () => Boolean(one('.set-saved-slot .set-saved'));
+  await choose('daily');
+  const number = one('#screen-daily input[name=retentionDays]');
+  const before = number.value;
   const changed = before === '63' ? '64' : '63';
-  edit(changed);
-  const dot = () => button('daily').querySelector('.settings-dot')?.textContent;
-  if (!await choose('notify') || !dot()) missed.push('daily-dot');
-  const other = one('#screen-notify input[type=number]');
-  const saved = other.value;
-  for (const value of [saved === '82' ? '83' : '82', saved]) {
+  number.focus({ preventScroll: true });
+  edit(changed, number);
+  if (!await wait(() => dot('daily'))) missed.push('daily-dot');
+  await pause(500);
+  if (told()) missed.push('daily-early');
+  enter(number);
+  if (!await wait(() => !dot('daily') && told())) missed.push('daily-saved');
+  edit('', number);
+  if (!await wait(() => dot('daily'))) missed.push('daily-invalid');
+  if (!await choose('notify') || !dot('daily')) missed.push('daily-held');
+  const other = one('#screen-notify input[name=minScore]');
+  const line = other.value;
+  if (!await wait(() => !told())) missed.push('saved-stays');
+  for (const value of [line === '82' ? '83' : '82', line]) {
     edit(value, other);
-    if (!await wait(() => button('notify').querySelector('.settings-dot'))) { missed.push('notify-dot'); break; }
-    one('#screen-notify [type=submit]').click();
-    if (!await wait(() => !button('notify').querySelector('.settings-dot') && !one('#screen-notify [type=submit]').disabled)) missed.push('save');
+    if (!await wait(told)) { missed.push('notify-save'); break; }
+    if (dot('notify')) missed.push('notify-dot');
+    await pause(600);
   }
-  if (!await choose('daily') || number.value !== changed || !dot()) missed.push('draft');
-  edit(before);
-  if (!await wait(() => !dot())) missed.push('revert');
+  if (other.value !== line) missed.push('notify-value');
+  if (!await choose('daily') || number.value !== '' || !dot('daily')) missed.push('draft');
+  number.focus({ preventScroll: true });
+  edit(before, number);
+  enter(number);
+  if (!await wait(() => !dot('daily')) || number.value !== before) missed.push('revert');
+  if (!narrow) {
+    const box = one('.settings-search input');
+    edit('gmail', box);
+    if (!await wait(() => all('.settings-menu button').length === 1 && visible(button('assistant')))) missed.push('search');
+    edit('', box);
+    if (!await wait(() => all('.settings-menu button').length === ids.length)) missed.push('search-clear');
+  }
   // Follow a real subsection link twice, including the second pointing
   // after the short spending placeholder has filled in.
   for (let i = 0; i < 2; i++) {
@@ -209,7 +226,9 @@ async function checkScreens(narrow) {
   if (!narrow) {
     const parts = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'jobspy', 'tracking', 'notify',
       'assistant', 'memory', 'vault', 'browser', 'look', 'performance', 'sound', 'close', 'updates'];
-    one('.settings-hub .header-actions button').click();
+    // The guide starts from the screen that is open.
+    await choose('models');
+    one('.settings-tools .icon-button').click();
     for (const part of parts) {
       if (!await wait(() => {
         const target = current()?.querySelector('[data-guide=' + part + ']');
@@ -240,9 +259,9 @@ async function checkScreens(narrow) {
   one('.pkey[data-view=settings]').click();
   if (!await wait(() => current()?.dataset.screen === last)) missed.push('remember');
   if (!await choose('performance') || !await wait(() => all('#screen-performance .dj-mode-row').length === 3 &&
-    all('#screen-performance .dj-summary dd').length === 6)) missed.push('review-layout');
+    all('#screen-performance .dj-summary .set-value').length === 4)) missed.push('review-layout');
   else {
-    const cards = all('#screen-performance .dj-choice-card');
+    const cards = all('#screen-performance .dj-mode, #screen-performance .dj-summary');
     if (cards.length !== 2 || (cards[0].offsetTop === cards[1].offsetTop) === narrow ||
         cards.some(card => card.scrollWidth > card.clientWidth + 1)) missed.push('review-columns');
   }
@@ -266,7 +285,7 @@ exports.settingsScreens = async function settingsScreens({ window, ui, until, ou
     if (!await until(() => ui("Boolean(document.querySelector('.resume-scoring button')) && !document.querySelector('#scoring')"), 5000)) return 'summary';
     await ui("document.querySelector('.resume-scoring button').click(); true");
     if (!await until(() => ui("Boolean(document.querySelector('#screen-models:not([hidden]) #models [role=combobox]'))"), 5000)) return 'ai';
-    window.setMinimumSize(480, 400);
+    window.setMinimumSize(420, 400);
     for (const narrow of [false, true]) {
       window.setContentSize(narrow ? 640 : 1440, Math.min(920, Math.max(760, before[1])));
       await settle();
@@ -306,12 +325,12 @@ exports.settingsScreens = async function settingsScreens({ window, ui, until, ou
         await ui(radio + '?.click(); true');
         const ready = await until(() => ui(`Boolean(${radio}?.checked && !${radio}.disabled &&
           document.querySelector('#screen-performance [data-tier=ultra][aria-checked=true]') &&
-          document.querySelectorAll('#screen-performance .dj-mode input[type=number]').length === ${index === 2 ? 2 : 0})`), 5000);
+          document.querySelectorAll('#screen-performance .dj-reviewer input[type=number]').length === ${index === 2 ? 2 : 0})`), 5000);
         if (!ready) misses.push({ narrow, missed: ['review-' + mode] });
         if (!index) break;
         await ui(`document.querySelector('#screen-performance .dj-summary')?.scrollIntoView({block:'end', behavior:'instant'}); true`);
         await settle();
-        if (await ui("Array.from(document.querySelectorAll('#screen-performance .dj-choice-card, #screen-performance .dj-summary')).some(n => n.scrollWidth > n.clientWidth + 1)"))
+        if (await ui("Array.from(document.querySelectorAll('#screen-performance .dj-mode, #screen-performance .dj-reviewer, #screen-performance .dj-summary')).some(n => n.scrollWidth > n.clientWidth + 1)"))
           misses.push({ narrow, missed: ['review-overflow-' + mode] });
         fs.writeFileSync(path.join(path.dirname(output), 'settings-' + (narrow ? 'narrow' : 'wide') + '-' + mode + '.png'),
           (await window.webContents.capturePage(rect)).toPNG());

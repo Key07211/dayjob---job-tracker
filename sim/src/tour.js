@@ -36,7 +36,9 @@
   const key = view => () => document.querySelector(`.pkey[data-view="${view}"]`);
   // The card (section) under a heading that starts with one of the given texts.
   const card = (...texts) => () => all('main h2, main h3').find(head => texts.some(text => head.textContent.trim().startsWith(text)))?.closest('section') || null;
-  const block = (...texts) => () => all('main h2, main h3').find(head => texts.some(text => head.textContent.trim().startsWith(text)))?.parentElement || null;
+  // Settings: a page in its menu, and a group of rows on the page that is open.
+  const page = id => () => all(`.settings-menu [aria-controls="screen-${id}"]`)[0] || null;
+  const group = (...texts) => () => all('.settings-screen .set-head').find(head => texts.some(text => head.textContent.trim().startsWith(text)))?.closest('section') || null;
 
   function tools(token) {
     const check = () => { if (token !== turn) throw new Stop(); };
@@ -193,17 +195,17 @@
     ],
     settings: [
       { say: ['用哪个模型打分、什么时候打，你来选。', 'Which model scores, and when, is your choice.'],
-        run: async t => { await t.show(() => document.querySelector('#models'), 2200); await t.show(block('什么时候打分', 'When to score'), 2000, 4); } },
+        run: async t => { await t.click(page('models'), 500); await t.show(() => document.querySelector('#models .set-columns'), 1800); await t.click(page('scoring'), 500); await t.show(group('什么时候打分', 'When to score'), 1800, 4); } },
       { say: ['分数怎么算也能调：六个分项各占多少。', 'The score itself is adjustable: how much each of the six parts counts.'],
-        run: async t => { await t.show(block('评分公式', 'Score formula'), 2800, 4); } },
+        run: async t => { await t.show(group('评分公式', 'Score formula'), 2800, 4); } },
       { say: ['连接 Claude：Claude Code 和 Claude Desktop 可以直接读你的岗位、更新投递。', 'Connect Claude: Claude Code and Claude Desktop can read your jobs and update your applications.'],
-        run: async t => { await t.show(card('连接 Claude', 'Connect Claude'), 2800); } },
+        run: async t => { await t.click(page('mcp'), 500); await t.show(() => all('.set-cables')[0]?.closest('section'), 2400); } },
       { say: ['密码箱：登录过的网站下次自动填好，密码只加密存在这台电脑上。', 'The vault: sites you signed in to are filled in next time, and passwords stay encrypted on this computer.'],
-        run: async t => { await t.show(card('密码保管', 'Passwords'), 2800); } },
+        run: async t => { await t.click(page('vault'), 500); await t.show(group('密码', 'Passwords'), 2400); } },
       { say: ['白天和夜晚各有一套配色，到点自己换，也可以点这个开关。', 'Day and night each have their own colours: by the clock, or with this switch.'],
         run: async t => { await t.click(() => document.querySelector('button.daynight'), 3400); } },
       { say: ['界面是中英双语的，随时可以切换。', 'The interface comes in Chinese and English: switch whenever you like.'],
-        run: async t => { await t.show(() => document.querySelector('.language-toggle'), 2200, 5); } },
+        run: async t => { await t.click(page('look'), 500); await t.show(() => all('.settings-screen .segmented button[lang="en"]')[0]?.parentElement, 2200, 5); } },
     ],
   };
 

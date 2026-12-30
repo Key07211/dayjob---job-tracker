@@ -1,48 +1,31 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  ChevronRight,
   Check,
   Download,
   HardDrive,
-  Layers,
   Pause,
   Play,
-  ShieldCheck,
   Trash2,
   X,
   RefreshCw,
 } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
-import { GuideHelp } from '../guide/GuideHelp.jsx';
+import { Group } from '../settings/controls.jsx';
+import { InstrumentBadge } from './InstrumentBadge.jsx';
+import { tierName } from './tier-names.js';
 import { ReviewSettings } from './ReviewSettings.jsx';
 import { wording } from './review-mode.js';
 import { useControl, reasonText } from './control.js';
 import { VinylMotion, isTierInstalled } from './VinylMotion.jsx';
 
 const tiers = [
-  {
-    key: 'low',
-    name: 'Low',
-    title: ['规则执行', 'Rules'],
-    text: ['匹配已确认的资料，核对网页实际填写值。', 'Match confirmed facts and check what the page retains.'],
-  },
-  {
-    key: 'ultra',
-    name: 'Ultra',
-    title: ['语义辅助', 'Semantic search'],
-    text: ['从工作经历中查找与岗位相关的中英文片段。', 'Find relevant work samples across languages.'],
-  },
-  {
-    key: 'persistent',
-    name: 'Persistent',
-    title: ['本地大模型', 'Local drafting'],
-    text: ['用本机大模型整理经历，起草开放题回答。', 'Turn matching experience into a local draft.'],
-  },
+  { key: 'low', does: ['匹配已确认的资料，核对网页实际填写值。', 'Match confirmed facts and check what the page retains.'] },
+  { key: 'ultra', size: 'E5 · 135 MB', does: ['从工作经历中查找与岗位相关的中英文片段。', 'Find relevant work samples across languages.'] },
+  { key: 'persistent', size: 'Qwen3 4B · 2.5 GB', does: ['用本机大模型整理经历，起草开放题回答。', 'Turn matching experience into a local draft.'] },
 ];
 const initial = { selected: 'ultra', active: 'low', semantic: false, large: false, bytes: 135390915 };
 const mb = n => Math.round(n / 1e6) + ' MB';
-const tier = key => tiers.find(t => t.key === key) || tiers[0];
 
 export function TierDeck({ state = initial, command, locked = false, active = true, demoTier = null }) {
   const { t } = useI18n();
@@ -60,7 +43,7 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
     if (clicked && (!active || clicked.tier !== state.selected)) setClicked(null);
   }, [active, clicked, state.selected]);
   const [ask, setAsk] = useState(null);
-  const chosen = tier(state.selected);
+  const chosen = tiers.find(item => item.key === state.selected) || tiers[0];
   const busy = state.busy || locked;
   const loading =
     state.stage === 'checking'
@@ -81,24 +64,17 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
   const primary = high && !state.semantic ? 'ultra' : chosen.key;
   return (
     <div className="dj-tiers" data-running={state.active}>
-      <div className="dj-line dj-tier-title" role="status" aria-live="polite">
-        <strong>
-          {t('已选', 'Selected')} {chosen.name}
-        </strong>
-        <span>
-          <i />
-          {t('正在运行', 'Running')} · {tier(state.active).name}
-        </span>
-      </div>
       <div className="dj-stage">
         <VinylMotion state={state} progress={percent} preview={cue?.tier || ''} cue={cue} />
-        <div className="dj-levels" role="radiogroup" aria-label={t('本地处理档位', 'Local processing tier')}>
-          {tiers.map(({ key, name, title, text }, i) => {
+        <div className="dj-levels set-tiles" role="radiogroup" aria-label={wording(t).tier}>
+          {tiers.map(({ key, size, does }, i) => {
             const selected = state.selected === key;
             const has = isTierInstalled(state, key);
             return (
               <button
                 type="button"
+                className="set-pick"
+                title={t(...does)}
                 role="radio"
                 aria-checked={selected}
                 key={key}
@@ -118,22 +94,23 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
                   if (activation.current === id) setClicked({ id, preset: demoTier, previous, tier: key });
                 }}
               >
-                <span className="dj-level-head">
-                  <strong>{name}</strong>
-                  <b>{t(...title)}</b>
-                  <span className="dj-ring">{selected && <Check size={13} strokeWidth={3} />}</span>
+                <span className="set-pick-box">
+                  <svg viewBox="-24 -24 48 48" width="58" height="58" aria-hidden="true"><InstrumentBadge level={i} /></svg>
                 </span>
-                <span>{t(...text)}</span>
+                <strong>{tierName(t, key)}</strong>
                 <span className="dj-installed">
-                  {key === 'low'
-                    ? t('内置', 'Built in')
-                    : key === 'persistent' && state.shared
-                      ? t('共享模型', 'Shared model')
-                      : has
-                        ? t('已安装', 'Installed')
-                        : t('未安装', 'Not installed')}
-                  {i > 0 && ' · ' + (i === 1 ? 'E5 / 135 MB' : 'Qwen3 4B / 2.5 GB')}
+                  {state.active === key
+                    ? t('正在运行', 'Running')
+                    : key === 'low'
+                      ? t('内置', 'Built in')
+                      : key === 'persistent' && state.shared
+                        ? t('共享模型', 'Shared model')
+                        : has
+                          ? t('已安装', 'Installed')
+                          : t('未安装', 'Not installed')}
                 </span>
+                {size ? <span className="dj-size">{size}</span> : null}
+                <span className="set-ring">{selected ? <Check size={16} strokeWidth={3.5} /> : null}</span>
               </button>
             );
           })}
@@ -188,16 +165,16 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
                 ? ask.key === 'persistent'
                   ? state.shared
                     ? t(
-                        '断开共享模型并退到 Ultra。不会删除模型或停止外部服务。',
-                        'Disconnect the shared model and switch to Ultra. The model and service stay intact.'
+                        `断开共享模型并退到${tierName(t, 'ultra')}。不会删除模型或停止外部服务。`,
+                        `Disconnect the shared model and switch to ${tierName(t, 'ultra')}. The model and service stay intact.`
                       )
                     : t(
                         '移除 Dayjob 专用的 Qwen3 模型，保留语义检索和申请资料。',
                         'Remove the Dayjob-owned Qwen3 model. Keep semantic search and your profile.'
                       )
                   : t(
-                      '移除 E5 和本机向量索引，回到 Low。保留所有原始资料。',
-                      'Remove E5 and its local index. Switch to Low and keep your original data.'
+                      `移除 E5 和本机向量索引，回到${tierName(t, 'low')}。保留所有原始资料。`,
+                      `Remove E5 and its local index. Switch to ${tierName(t, 'low')} and keep your original data.`
                     )
                 : ask.key === 'ultra'
                   ? t(
@@ -287,12 +264,6 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
           </>
         )}
       </div>
-      <div className="dj-tier-note">
-        <ShieldCheck size={18} />
-        <span>
-          {wording(t).tierNote}
-        </span>
-      </div>
     </div>
   );
 }
@@ -309,67 +280,64 @@ export function TierSettings({ active }) {
     setSample(result?.sample || null);
   };
   return (
-    <section className="card-section dj-tier-page" data-guide="performance">
-      <h2>
-        <Layers size={18} />
-        {t('性能与本地模型', 'Performance & local models')}
-        <GuideHelp id="performance" />
-      </h2>
-      <ReviewSettings active={active} control={control}>
-      <TierDeck
-        state={local}
-        active={active}
-        command={change => {
-          setSample(null);
-          return act({ type: 'models', ...change });
-        }}
-        locked={working || !data}
-      />
-      </ReviewSettings>
+    <div className="set-stack dj-tier-page" data-guide="performance">
+      <Group title={wording(t).tier} tip={wording(t).tip} bare>
+        <div className="set-sheet plate">
+          <TierDeck
+            state={local}
+            active={active}
+            command={change => {
+              setSample(null);
+              return act({ type: 'models', ...change });
+            }}
+            locked={working || !data}
+          />
+        </div>
+      </Group>
+      <ReviewSettings active={active} control={control} />
       {failure && (
-        <p className="warn" role="alert">
+        <p className="notice error" role="alert">
           {reasonText(failure, t)}
         </p>
       )}
-      <details className="dj-sample">
-        <summary>
-          {t('在本机试用经历检索', 'Try experience search locally')}
-          <ChevronRight size={15} />
-        </summary>
-        <p>
-          {t(
-            '输入工作内容或题目，例如“我做过哪些预测分析？”只搜索已保存的工作经历，结果不会直接填入申请。',
-            'Enter a question to search your saved work history. Results will not fill any application.'
-          )}
-        </p>
-        <input
-          maxLength={1200}
-          value={question}
-          onChange={e => {
-            setSample(null);
-            setQuestion(e.target.value);
-          }}
-          aria-label={t('经历主题', 'Experience topic')}
-        />
-        <div className="dj-controls">
-          <button type="button" className="button" disabled={working || !question.trim()} onClick={() => run(false)}>
-            {t('检索相关经历', 'Find experience')}
-          </button>
-          {local.active === 'persistent' && (
-            <button type="button" className="button" disabled={working || !question.trim()} onClick={() => run(true)}>
-              {t('用本地模型起草', 'Draft locally')}
+      <Group
+        title={t('试用经历检索', 'Try experience search')}
+        tip={t(
+          '输入工作内容或题目，例如“我做过哪些预测分析？”只在本机搜索已保存的工作经历，结果不会直接填入申请。',
+          'Enter a question to search your saved work history on this computer. Results will not fill any application.'
+        )}
+      >
+        <div className="set-inset dj-sample">
+          <input
+            maxLength={1200}
+            value={question}
+            onChange={e => {
+              setSample(null);
+              setQuestion(e.target.value);
+            }}
+            aria-label={t('经历主题', 'Experience topic')}
+            placeholder={t('我做过哪些预测分析？', 'What forecasting work have I done?')}
+          />
+          <div className="dj-controls">
+            <button type="button" className="button" disabled={working || !question.trim()} onClick={() => run(false)}>
+              {t('检索相关经历', 'Find experience')}
             </button>
+            {local.active === 'persistent' && (
+              <button type="button" className="button" disabled={working || !question.trim()} onClick={() => run(true)}>
+                {t('用本地模型起草', 'Draft locally')}
+              </button>
+            )}
+          </div>
+          {sample && (
+            <div role="status">
+              {sample.sources.length
+                ? sample.sources.map(x => t('工作经历', 'Experience') + ' #' + (Number(x.slice(5)) + 1)).join(' · ')
+                : t('没有匹配的经历。', 'No matching experience.')}
+              {sample.draft && <p>{sample.draft}</p>}
+            </div>
           )}
         </div>
-        {sample && (
-          <div role="status">
-            {sample.sources.length
-              ? sample.sources.map(x => t('工作经历', 'Experience') + ' #' + (Number(x.slice(5)) + 1)).join(' · ')
-              : t('没有匹配的经历。', 'No matching experience.')}
-            {sample.draft && <p>{sample.draft}</p>}
-          </div>
-        )}
-      </details>
-    </section>
+      </Group>
+    </div>
   );
 }

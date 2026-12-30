@@ -29,11 +29,10 @@
 @media (max-width: 1180px) {
   .guide-dock { width: 356px; }
   .guide-card.docked { width: 344px; }
-  .main.with-guide .main-view { padding-inline: 20px; }
 }
 @media (max-width: 900px) {
   .main.with-guide .guide-dock { display: none; }
-  .main.with-guide .main-view { padding-bottom: 48vh; }
+  .main.with-guide .settings-pane { padding-bottom: 48vh; }
   .guide-card.docked { width: calc(100vw - 24px); max-height: 45vh; top: auto !important; bottom: 10px; }
   .guide-card.docked::before { display: none; }
 }

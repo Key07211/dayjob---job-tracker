@@ -112,7 +112,7 @@ In **Today** and **Saved**, the header and filters stay in place while the list 
 
 | Option | Notes |
 | --- | --- |
-| Claude Code on this computer (default) | Runs `claude -p` on your Claude plan; no API key. If `claude` is not found, enter its full path under Settings → AI → Accounts & spending and click **Save paths**. A score runs with no tools and starts none of the MCP servers set up in Claude Code. |
+| Claude Code on this computer (default) | Runs `claude -p` on your Claude plan; no API key. If `claude` is not found, enter its full path under Settings → AI → Accounts & spending. A score runs with no tools and starts none of the MCP servers set up in Claude Code. |
 | Claude API | Your own Anthropic API key, default model `claude-opus-5-6`, billed by usage. Server-side fallback is on for models that have it, such as Opus, Fable and Sonnet 5.6 / 5.5: if the chosen model declines a request, Anthropic retries it once with a fallback model. |
 | Codex on this computer (ChatGPT) | Runs `codex exec` on the Codex allowance of your ChatGPT plan; no API key. Install Codex, run `codex` in a terminal and choose Sign in with ChatGPT. Codex runs in a read-only sandbox from an empty folder, without your Codex config or MCP servers. |
 | OpenAI API | Uses the Responses API with your own key and defaults to `gpt-6.2-sol`. |
@@ -152,9 +152,9 @@ Each scored job is one AI call and uses your Claude Code or Codex allowance (or 
 | Only jobs I save | A job is scored when you save it; searches only catch up on saved jobs that are still unscored. |
 | Only when I ask | Click **Score with AI** on a job, or tick a few in Today and click **Score N picked jobs** at the top right. |
 
-Under **Settings → AI → Scoring**, set the limit and how many jobs run at once. Click **Save** to apply these together with the timing, analysis language, formula and model reading for skills. **Score unscored jobs** uses the saved limit unless you enter another number or select **No limit** for this run.
+Under **Settings → AI → Scoring**, set the limit, how many jobs run at once, the timing, the analysis language, the formula and model reading for skills. Each change takes effect at once. **Score unscored jobs** uses the limit set here.
 
-- **Scores per run** defaults to 40 and keeps your saved value on upgrade. Choose 1–1,000 or tick **No limit**. The button in Today shows how many jobs will be scored this time. Hover over it to see how many in this list will be left. Every job you tick by hand is scored regardless of the limit.
+- **Scores per run** defaults to 40 and keeps your saved value on upgrade. Choose 1–1,000 or turn on **No limit**. The button in Today shows how many jobs will be scored this time. Hover over it to see how many in this list will be left. Every job you tick by hand is scored regardless of the limit.
 - **At the same time** defaults to 4 and accepts 1–8. Each batch sends one job first. The rest can start once it answers, even if that one reply was unreadable. If your sign-in expires, your key is rejected or the command-line tool is missing, the batch stops sending new requests and keeps scores from calls already running. A single job you ask to score gets the next free slot.
 
 If you had turned off "Score after each search" in 0.2.0 or earlier, you get "Only when I ask" after updating.
@@ -180,7 +180,7 @@ total = min(total, cap)                  when a hard requirement is unmet
 | Education | Degree, field of study, licences or certificates | 10 |
 | Location & authorization | Location, onsite or remote rules, start date, work authorization | 10 |
 
-- **Where to change it**: open **Settings → AI → Scoring** and find **Score formula**. Each weight is a whole number from 0 to 100, and they need not add up to 100. The formula line above and the percentage beside each box both show what the part comes to once the weights are shared out (with Location & authorization changed from 10 to 5, the line reads 31.6% × Skills + 26.3% × Experience + …), so changing one box moves the whole line. Saved with the card's **Save** button. **Restore the default weights** puts the table above back.
+- **Where to change it**: open **Settings → AI → Scoring** and find **Score formula**. Each part has a slider; its weight is a whole number from 0 to 100, and they need not add up to 100. The percentage at the right is what the part comes to once the weights are shared out (with Location & authorization changed from 10 to 5, Skills becomes 31.6% and Experience 26.3%), so moving one slider changes the other percentages too. Changes take effect at once. **Restore the default weights** puts the table above back.
 - **A weight set to 0 goes to the other parts**: a part weighted 0 is left out, and the others share what it had in proportion to their own weights (with Education at 0, Skills goes from 30% to 33% and Experience from 25% to 28%). A part the posting says nothing about is treated the same way: when a posting names no degree, Education is not rated, and the other parts share its weight.
 - **The formula is a reference**: when the posting says something the weights cannot show (which requirement matters most, a stated preference or bonus, an unusual kind of role such as a rotation programme or one open to career changers), the AI adds or takes away a few points from what the formula gives and names the statement of the posting it rests on. Without such a statement it changes nothing, and an adjustment with no reason does not count. How far it may go is set below the formula: 15 points by default, 30 at most, and 0 keeps to the formula. A job's page says "The formula gives 82; the AI adds 6: …".
 - **Degrees in progress** use today's local date. If your resume shows graduation within the next 12 months, Education counts the degree as complete, with no degree gap or cap. If you must already hold it when applying or the job starts before graduation, the timing lowers only Location & authorization and is listed under gaps. A degree further away counts as in progress. A current student meets a requirement to be a current student.
@@ -323,7 +323,7 @@ The **Skills in demand** card on Home opens a page that counts, for each resume 
 
 The **Skills model** picker under **Settings → AI → Scoring** shares its selection with scoring. Changing it updates scoring immediately. For Claude it shows the Claude helper, which you can change in **Models**.
 
-**Reading with the model (optional, off by default)**: under **Settings → AI → Scoring**, enable **Skills in demand: let the model read the descriptions** and click **Save**. You can also switch the source to **Read by the model** on the skills page and turn it on there. Once on, each newly scored posting is read once; the earlier ones only after the page shows how many there are, about how many tokens and what they cost (on a Claude Code or Codex subscription the dollars are a reference only), and you press **Start reading**. A run shows its progress and can be stopped at any time, keeping what was read. Only the description goes out, never your resume; it uses the AI scoring service (with Claude, the helper model, Haiku by default), its use is logged like scoring (kind "skills") and counts against the key's allowance. With the model as the source, the shares count only the postings it has read (the page says "read by the model: k of n"); skills it finds that are not in the word list are listed there to merge or hide.
+**Reading with the model (optional, off by default)**: under **Settings → AI → Scoring**, turn on **Read descriptions with the model**. You can also switch the source to **Read by the model** on the skills page and turn it on there. Once on, each newly scored posting is read once; the earlier ones only after the page shows how many there are, about how many tokens and what they cost (on a Claude Code or Codex subscription the dollars are a reference only), and you press **Start reading**. A run shows its progress and can be stopped at any time, keeping what was read. Only the description goes out, never your resume; it uses the AI scoring service (with Claude, the helper model, Haiku by default), its use is logged like scoring (kind "skills") and counts against the key's allowance. With the model as the source, the shares count only the postings it has read (the page says "read by the model: k of n"); skills it finds that are not in the word list are listed there to merge or hide.
 
 ## Monthly goals
 
@@ -432,7 +432,7 @@ Things to know:
 - At most 12 jobs at a time, with a pause of a second or two between pages; it does not walk a whole site in one go. For a longer list the assistant scrolls on or goes to the next page and adds again.
 - The tab that reads the job pages shows in the tab strip while it reads, and closes by itself.
 - In the Source filter, Handshake, Wellfound, WayUp, Simplify, Built In, Work at a Startup, Dice and USAJOBS have their own names; jobs from other sites are under "Added by hand".
-- The daily search never looks at these sites again, so a job you neither saved nor applied to is cleared after "Keep jobs (days)" like other old jobs. Save the ones you want to keep.
+- The daily search never looks at these sites again, so a job you neither saved nor applied to is cleared after the days set under "Keep jobs", like other old jobs. Save the ones you want to keep.
 - It needs the Dayjob browser of the desktop app. Without it the assistant can only add a job from the link, title and company you give, with no description.
 - Not yet tried with a real model. Handshake's job links are recognised by their usual shapes; when one is not recognised the job is told apart by its address and can still be added.
 
@@ -669,20 +669,22 @@ Use **Next** / **Back** or the → / ← keys; Esc or the cross at the top right
 
 ### Explain settings
 
-Desktop Settings has 13 screens in four groups. It opens on Models the first time and remembers the last screen until you quit. Choose a screen on the left, or move with the up and down arrows and press Enter. In a narrow window, use the grouped picker at the top.
+Desktop Settings has 14 pages in four groups. It opens on Models the first time and remembers the last page until you quit. Choose a page on the left, move with the up and down arrows and press Enter, or search for a setting by name above the menu. In a narrow window, use the picker at the top. While Settings is open the main navigation shrinks to a column of icons; the button beside the Settings title brings it back.
+
+Changes take effect at once, and **Saved** shows for a moment at the top right. API keys, passwords and mailbox access wait for you to confirm them.
 
 - **AI** includes Models, Scoring (including the rare skills line, source, model reading and word list), Accounts & spending (API key, Paths & status and API spending) and Connect Claude (MCP).
-- **Search & alerts** includes Daily search (including Results per source and JobSpy), Application tracking (including Status check) and Notifications. **Save settings** applies only to the current screen. The three status check switches save immediately.
+- **Search & alerts** includes Daily search (including Results per source and JobSpy), Application tracking (including Status check) and Notifications.
 - **Assistant & applications** includes Assistant (including memory), Passwords and Browser. Browser lets you control automatic recording, auto-submit and Claude access, clear sign-ins and cache, and manage application page records.
-- **App** includes Language, look and data, Sound and Background & updates.
+- **App** includes Language, look and data, Performance & review, Sound and Background & updates.
 
-A dot marks unsaved changes. Ordinary edits stay in place when you switch screens. Leaving Accounts & spending clears typed and revealed keys. Leaving Passwords closes the password editor and hides revealed passwords.
+A dot marks a page with something not saved yet, such as a half-typed number. It stays in place when you switch pages. Leaving Accounts & spending clears typed and revealed keys. Leaving Passwords closes the password editor and hides revealed passwords.
 
-Click **Explain settings** at the top right for the 19-step tour or the **question mark** beside a heading to start there. **Next**, **Back** and the → and ← keys switch screens and highlight the setting being explained. You can scroll within that screen. Press Esc or click the cross to finish. The guide changes no settings, calls no model and needs no network.
+Click **Explain settings** at the top right for the 20-step tour. Some headings, such as API key and JobSpy, have a **question mark** that starts it there. **Next**, **Back** and the → and ← keys switch screens and highlight the setting being explained. You can scroll within that screen. Press Esc or click the cross to finish. The guide changes no settings, calls no model and needs no network.
 
 ## Connect Claude (MCP)
 
-Desktop installer: **Settings → AI → Connect Claude (MCP)** adds Dayjob to Claude Code (`~/.claude.json`) and Claude Desktop, backing up each file first and touching only the `dayjob` entry.
+Desktop installer: **Settings → AI → Connect Claude** adds Dayjob to Claude Code (`~/.claude.json`) and Claude Desktop, backing up each file first and touching only the `dayjob` entry.
 
 From source, run this in a terminal (with your Dayjob folder):
 
@@ -783,7 +785,7 @@ It goes by the words on the page, so some sites will not be recognized (no confi
 
 ### Profile sync and review modes
 
-Choose **Settings → App → Performance & local models**. Performance tier and review mode are independent. **Current combination** shows which channel will review answers and how it is billed. Changing either setting never submits an application.
+Choose **Settings → App → Performance & review**. Performance tier and review mode are independent. The rows at the right show the assistant model, the review model, and whether an extra API key or pay-as-you-go billing is needed. Changing either setting never submits an application.
 
 - **Basic review** is the default for new installations and upgrades. A previously enabled cloud reviewer becomes **Independent advanced review** with the saved model and limits. Basic review runs locally without a model or API charge. It checks the question against your profile, reads back what the form kept and stops a definite contradiction. Unclear answers stay with you. A scheduled application that cannot verify a required fact needs your input.
 - **Smart review (recommended)** uses the current assistant service and model to recheck important questions once per page. The verdict is reused for the same page and profile revision. A subscription can cover this check. An API channel charges the assistant’s account.
@@ -794,15 +796,15 @@ Choose **Settings → App → Performance & local models**. Performance tier and
 
 ### Performance and local models
 
-Open **Settings → App → Performance & local models**. Ultra is selected initially. The needle shows Low until you download and verify the model. Tiers only change local processing. Switching tiers never downloads weights, changes the review mode or submits an application.
+Open **Settings → App → Performance & review** and choose a tier: Casual, Business or Sport. Business is selected initially. The needle shows Casual until you download and verify the model. Tiers only change local processing. Switching tiers never downloads weights, changes the review mode or submits an application.
 
-The briefcase turntable starts still. Click a tier, or move focus with the arrow keys and press Space or Enter, to play the transition. Select it again to replay. Low closes the case and shows an acoustic guitar. Ultra reveals two sheets and an electric guitar. Persistent expands the back to the right, showing more files and a drum kit. Your system’s reduced motion setting switches between still views.
+The briefcase turntable starts still. Click a tier, or move focus with the arrow keys and press Space or Enter, to play the transition. Select it again to replay. Casual closes the case and shows an acoustic guitar. Business reveals two sheets and an electric guitar. Sport expands the back to the right, showing more files and a drum kit. Your system’s reduced motion setting switches between still views.
 
 | Tier | Capability | Installation and removal |
 |---|---|---|
-| Low | Rules and keywords | Built in, no downloads |
-| Ultra | Multilingual experience retrieval | Download about 135 MB for multilingual E5 Small. A CPU worker runs the verified model. Removal also clears the rebuildable index |
-| Persistent | Ultra plus local drafting | Install Ultra first. Connect a trusted local Ollama running the supported Qwen3 4B or use an existing Windows Ollama installation for a separate model download of about 2.5 GB. Shared models are only disconnected |
+| Casual | Rules and keywords | Built in, no downloads |
+| Business | Multilingual experience retrieval | Download about 135 MB for multilingual E5 Small. A CPU worker runs the verified model. Removal also clears the rebuildable index |
+| Sport | Business plus local drafting | Install Business first. Connect a trusted local Ollama running the supported Qwen3 4B or use an existing Windows Ollama installation for a separate model download of about 2.5 GB. Shared models are only disconnected |
 
 Pause, resume or cancel a download. Check the running tier after a failed self-test or memory pressure. Try experience search locally to find relevant work history and draft ideas. Neither suggestions nor local models can approve an application or decide your eligibility. Quitting or downgrading leaves external Ollama services running.
 

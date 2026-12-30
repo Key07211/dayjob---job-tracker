@@ -64,9 +64,8 @@ test('only compatible accounts show context size and small contexts warn about a
   assert.doesNotMatch(row('compatible', 64000).text, /Filling in applications/);
 });
 
-test('the four groups lead to all thirteen screens, with the settings guide in actual page order', () => {
+test('the four groups lead to all fourteen screens, with the settings guide in actual page order', () => {
   const page = render(SettingsView);
-  // Keep all thirteen existing destinations and test the fourteenth alongside them.
   const groups = page.querySelectorAll('.settings-menu section');
   const ids = [['models', 'scoring', 'accounts', 'mcp'], ['daily', 'tracking', 'notify'], ['assistant', 'vault', 'browser'], ['look', 'performance', 'sound', 'background']];
   assert.deepEqual(groups.map(group => group.querySelector('h2').id), ['group-ai', 'group-search', 'group-applying', 'group-app']);
@@ -76,7 +75,8 @@ test('the four groups lead to all thirteen screens, with the settings guide in a
   for (const row of page.querySelectorAll('.settings-menu button')) {
     const screen = page.querySelector('#' + row.getAttribute('aria-controls'));
     assert.equal(screen.querySelector('h2').text, row.text);
-    assert.ok(row.querySelector('svg'));
+    assert.equal(screen.childNodes[0].tagName, 'H2', 'the page title comes before its rows');
+    assert.ok(row.querySelector('.set-tile svg'));
   }
   assert.equal(page.querySelector('.settings-menu [aria-current=page]').getAttribute('aria-controls'), 'screen-models');
   assert.equal(page.querySelectorAll('.settings-screen:not([hidden])').length, 1);
@@ -87,16 +87,19 @@ test('the four groups lead to all thirteen screens, with the settings guide in a
     assert.equal(page.querySelector(step.target[0]).closest('.settings-screen').getAttribute('data-screen'), guideScreen(step.id));
   }
   assert.deepEqual(settingsSteps().map(step => step.id), order.flat());
+  // A group is on one page only. The question mark is kept for the groups whose names do not explain themselves.
+  const asked = ['keys', 'accounts', 'spend', 'jobspy', 'memory', 'close', 'updates'];
   for (const id of order.flat()) {
-    const hosts = page.querySelectorAll(`[data-guide="${id}"]`).map(node => node.closest('.card-section'));
-    assert.ok(hosts[0] && new Set(hosts).size === 1, `one card for ${id}`);
-    assert.equal(hosts[0].querySelectorAll(`[data-guide="${id}"] .guide-help`).length +
-      (hosts[0].getAttribute('data-guide') === id ? hosts[0].querySelectorAll('.guide-help').length : 0),
-      id === 'sources' ? 0 : 1, id);
+    const parts = page.querySelectorAll(`[data-guide="${id}"]`);
+    assert.equal(new Set(parts.map(node => node.closest('.settings-screen'))).size, 1, `one page for ${id}`);
+    const helps = new Set(parts.flatMap(node => node.querySelectorAll('.guide-help')));
+    if (id === 'memory') for (const help of page.querySelectorAll('.set-fold .guide-help')) helps.add(help);
+    assert.equal(helps.size, asked.includes(id) ? 1 : 0, id);
   }
+  assert.equal(page.querySelectorAll('.guide-help').length, asked.length);
 });
 
-test('all model choices, scoring rules and paths have one home each, with a single scoring submit', () => {
+test('all model choices, scoring rules and paths have one home each, and nothing waits for a Save button', () => {
   const page = render(SettingsView, { model: 'example-custom', maxPerRun: 0, parallel: 7 });
   const resume = render(ResumeView, { model: 'example-custom', maxPerRun: 0 });
   function only(card, selector, count = 1) {
@@ -105,7 +108,6 @@ test('all model choices, scoring rules and paths have one home each, with a sing
     assert.equal(resume.querySelectorAll(selector).length, 0, 'absent from Resume & profile: ' + selector);
   }
   only('#models', '.model-row', 3);
-  only('#models', '.model-saved', 3);
   only('#models', '.model-row [role=combobox]', 6);
   for (const name of ['Provider', 'Scoring model', 'Reasoning effort', 'Assistant engine', 'Assistant model', 'Helper model']) {
     only('#models', `[role=combobox][aria-label="${name}"]`);
@@ -126,8 +128,10 @@ test('all model choices, scoring rules and paths have one home each, with a sing
   only('#accounts', '[name=claudeCommand]');
   only('#accounts', '[name=codexCommand]');
   only('#accounts', '[data-claude-sign-in]');
-  assert.equal(page.querySelector('#scoring').querySelectorAll('button[type=submit]').length, 1);
-  assert.equal(page.querySelector('#models').querySelectorAll('button[type=submit]').length, 0);
+  for (const id of ['models', 'scoring', 'daily', 'tracking', 'notify', 'look', 'sound', 'performance']) {
+    assert.equal(page.querySelector('#screen-' + id).querySelectorAll('button[type=submit]').length, 0, id);
+  }
+  assert.equal(page.querySelectorAll('.settings-tools [role=status]').length, 1, 'one place says Saved');
   assert.equal(page.querySelector('[name=parallel]').getAttribute('value'), '7');
   assert.ok(page.querySelector('.score-limit [type=checkbox]').hasAttribute('checked'));
   assert.match(resume.querySelector('.resume-scoring').text, /example-custom.*No limit per run.*Settings → AI/);
@@ -150,7 +154,7 @@ test('existing settings links have unique destinations and the memory link opens
     const page = render(SettingsView, {}, id);
     const targets = page.querySelectorAll('#' + id);
     assert.equal(targets.length, 1, id);
-    assert.equal(targets[0].closest('.card-section').id, owner, id);
+    assert.equal(targets[0].closest('.settings-screen').getAttribute('data-screen'), owner, id);
     assert.equal(page.querySelectorAll('.memory-add').length, id === 'assistant-memory' ? 1 : 0, id);
   }
   const source = fs.readFileSync('src/dayjob/SettingsView.jsx', 'utf8');
@@ -387,15 +391,17 @@ test('a saved tier is not a click, and each explicit case has a fixed instrument
     const idle = deck(tier);
     assert.ok(idle.querySelector('[data-case=low][data-engaged=false]'));
     assert.equal(idle.querySelector('[data-case-pulse]'), null);
-    assert.ok(idle.querySelector('[data-instrument=acoustic]'));
+    assert.ok(idle.querySelector('.dj-vm [data-instrument=acoustic]'));
     assert.equal(idle.querySelector('[aria-checked=true]').getAttribute('data-tier'), tier);
 
     const click = { id: 'demo-1', tier, previous: 'low' };
     const clicked = deck(tier, click);
     assert.ok(clicked.querySelector('[data-case=' + tier + '][data-engaged=true]'));
     assert.equal(clicked.querySelectorAll('[data-case-pulse]').length, 1);
-    assert.equal(clicked.querySelectorAll('[data-instrument]').length, 1);
-    assert.ok(clicked.querySelector('[data-instrument=' + instrument + ']'));
+    // The turntable shows the one chosen; the three tiles always show their own.
+    assert.equal(clicked.querySelectorAll('.dj-vm [data-instrument]').length, 1);
+    assert.ok(clicked.querySelector('.dj-vm [data-instrument=' + instrument + ']'));
+    assert.ok(clicked.querySelector('[data-tier=' + tier + '] [data-instrument=' + instrument + ']'));
     assert.ok(clicked.querySelector('[data-case-front] [data-vm=disc]'));
     assert.equal(clicked.querySelector('[data-vm=arm]').getAttribute('transform'), 'rotate(97)');
     const downgraded = deck(tier === 'low' ? 'ultra' : 'low', click);

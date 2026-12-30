@@ -36,6 +36,8 @@
   --on-lo: #4A5868;
   --track: #E6EDF3;
   --side: #DCEBF7;
+  /* How wide the sidebar stands (groove/rail.css). */
+  --side-w: 216px;
   --side-text: #1E2B38;
   --side-muted: #4A5868;
   --side-hover: #CBE0F1;
@@ -113,7 +115,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 /* ---------- shell ---------- */
 .app-shell { display: flex; height: 100vh; }
 .sidebar {
-  width: 216px; flex-shrink: 0; background: var(--soft); border-right: 1px solid var(--line);
+  width: var(--side-w); flex-shrink: 0; background: var(--soft); border-right: 1px solid var(--line);
   padding: 24px 14px 14px; display: flex; flex-direction: column; position: fixed; inset: 0 auto 0 0; z-index: 20;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 22px; }
@@ -136,7 +138,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .run-message { color: var(--text) !important; }
 .run-paused { display: flex; align-items: flex-start; gap: 6px; color: var(--orange) !important; line-height: 1.45; }
 .run-paused svg { flex: none; margin-top: 2px; }
-.main { margin-left: 216px; flex: 1; min-width: 0; }
+.main { margin-left: var(--side-w); flex: 1; min-width: 0; }
 
 /* ---------- common ---------- */
 .button {
@@ -380,73 +382,13 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 /* These pages take the width the window gives them: one column of cards, then two once there is room. */
 .settings-page { display: flex; flex-direction: column; gap: 16px; }
 .settings-page > .view-header { margin-bottom: 0; }
-/* Keep the header band within the view, even beside another pane. */
-.main-view:has(> .settings-hub) { overflow: clip; scrollbar-gutter: auto; padding-inline: 0; }
-.settings-hub { height: 100%; --settings-inset: 28px; }
-.settings-hub > .view-header { padding-inline: var(--settings-inset); }
-.settings-hub > .view-header::before { left: 0; right: 0; }
-.settings-hub > .settings-layout { margin-inline: var(--settings-inset); }
-.settings-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 20px; flex: 1; min-height: 0; }
-.settings-menu, .settings-pane { overflow-y: auto; min-width: 0; overscroll-behavior: contain; scrollbar-width: thin; }
-.settings-menu { padding: 0 10px 8px 0; border-right: 1px solid var(--line); }
-.settings-menu section + section { margin-top: 14px; }
-.settings-menu h2, .picker-group { padding: 4px 10px; font-size: 12px; font-weight: 700; color: var(--muted); }
-.settings-menu button, .settings-picker .picker-value, .picker-list:has(.picker-group) .picker-option > span { display: flex; align-items: center; gap: 9px; }
-.settings-menu button { width: 100%; min-height: 34px; border-radius: 9px; padding: 6px 10px; text-align: left; font-size: 14px; }
-.settings-menu button:hover { background: var(--soft); }
-.settings-menu button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
-.settings-menu button[aria-current] { background: var(--green-soft); color: var(--green); font-weight: 700; }
-.settings-menu svg { flex: none; }
 .settings-dot { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--green); }
 .settings-dot > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.settings-layout .settings-picker { display: none; }
-.settings-pane { container: view / inline-size; overflow-wrap: anywhere; scrollbar-gutter: stable; padding-right: 4px; }
-.settings-screen:not([hidden]) { display: flex; flex-direction: column; gap: 14px; }
-.settings-screen h2:focus { outline: none; }
-.settings-screen h2:focus-visible { color: var(--green); }
-.settings-screen .background-heading { font-size: 16px; }
-.settings-screen .segmented { flex-wrap: wrap; }
-.settings-screen .status-check-options, .browser-switches { display: flex; flex-direction: column; gap: 10px; }
-.settings-screen .status-check-options { margin-top: 10px; }
-.settings-screen .skills-model-setting { display: grid; gap: 10px; margin: 0; }
-@container view (max-width: 896px) {
-  .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
-  .settings-menu { display: none; }
-  .settings-layout .settings-picker { display: flex; }
-}
-@container view (max-width: 488px) {
-  .settings-hub, .settings-hub .view-header { gap: 10px; }
-  .settings-hub { --settings-inset: 14px; }
-  .settings-hub .header-actions .button { font-size: 13px; padding-inline: 9px; }
-  .settings-pane { scrollbar-gutter: auto; padding: 0; }
-  .settings-screen .check-line { align-items: flex-start; }
-  .settings-screen .segmented button { padding-inline: 9px; }
-}
-.settings-screen .status-line { overflow-wrap: anywhere; flex-wrap: wrap; }
-.settings-screen .scoring-status { flex-wrap: nowrap; }
-.scoring-status .icon-button { flex: none; }
-.account-section { display: flex; flex-direction: column; gap: 12px; min-width: 0; border-top: 1px solid var(--line); padding-top: 16px; }
-.account-section + .account-section { margin-top: 4px; }
-.accounts .account-section h2 { font-size: 14px; font-weight: 600; }
-.form-grid.command-paths { grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); }
-#models > .link { align-self: flex-start; margin-left: 0; text-align: left; }
-.model-row { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 16px; align-items: start; }
-.model-row + .model-row { border-top: 1px solid var(--line); padding-top: 12px; }
-.model-row .choice-title { margin-top: 2px; }
-.model-saved { display: block; color: var(--green); font-size: 12px; }
-.model-saved .fx-roll { display: inline-flex; align-items: center; gap: 4px; }
-.model-row .notice { grid-column: 1 / -1; }
-.model-row .form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.settings-screen .form-grid > *, .settings-screen .form-grid input { min-width: 0; }
-.model-row .picker-value { white-space: normal; overflow-wrap: anywhere; }
-.skills-reader { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
-.skills-reader label { display: grid; gap: 4px; max-width: 100%; min-width: 0; }
-.skills-reader .picker-value { white-space: normal; overflow-wrap: anywhere; }
-.model-id input { margin-top: 6px; width: 100%; }
+.picker-group { padding: 4px 10px; font-size: 12px; font-weight: 700; color: var(--muted); }
 .resume-scoring { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
 .resume-scoring > span { overflow-wrap: anywhere; }
 .resume-scoring > svg { color: var(--green); }
-.resume-scoring .link, .usage-spend.link { margin-left: 0; align-self: flex-start; }
+.resume-scoring .link { margin-left: 0; align-self: flex-start; }
 .searches-columns, .page-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .searches-column, .page-column { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 @container view (min-width: 1240px) {
@@ -518,42 +460,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .dropzone.dragging { border-color: var(--green); background: var(--green-soft); }
 .resume-preview summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .resume-preview pre, pre.code { white-space: pre-wrap; background: var(--soft); border-radius: 8px; padding: 12px; margin: 8px 0 0; max-height: 260px; overflow: auto; color: var(--text); }
-.status-line { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
-.status-line.ok { color: var(--green); }
-.status-line.off { color: var(--orange); }
-.choice-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 10px; }
-.choice-row label { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; cursor: pointer; }
-.choice-row label.selected { border-color: var(--green); background: color-mix(in srgb, var(--green-soft) 40%, var(--card)); }
-.choice-row.three { grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
-.choice-title { font-size: 14px; font-weight: 600; }
-.usage-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: 13.5px; line-height: 1.5; }
-.usage-list dt { color: var(--muted); }
-.usage-list dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.scoring-settings { grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); }
-@container view (max-width: 800px) {
-  .scoring-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-.score-limit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
-.score-limit input:disabled { background: var(--soft); }
-.score-limit .check { flex-direction: row; align-items: center; min-height: 36px; cursor: pointer; }
-@container view (max-width: 860px) {
-  .model-row { grid-template-columns: minmax(0, 1fr); }
-  .model-row .choice-title { display: flex; align-items: center; gap: 12px; }
-}
-@container view (max-width: 650px) {
-  .model-row .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .model-row .form-grid:has(.model-id) > :first-child { grid-column: 1 / -1; }
-  .settings-screen .choice-row.three { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .settings-screen .choice-row label { padding: 9px 12px; }
-}
-@container view (max-width: 488px) {
-  .settings-screen .card-section { padding: 16px 14px; }
-  .model-row .form-grid, .scoring-settings { grid-template-columns: minmax(0, 1fr); }
-  .settings-screen .button { white-space: normal; }
-  .resume-scoring > span { flex: 1 1 75%; }
-  .settings-screen .formula-row { grid-template-columns: minmax(0, 1fr) 68px minmax(22px, .6fr) 42px; gap: 6px; }
-  .settings-screen .formula-row input { width: 100%; }
-}
+@container view (max-width: 488px) { .resume-scoring > span { flex: 1 1 75%; } }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; padding: 2px; align-self: flex-start; }
 .segmented button { padding: 5px 14px; border-radius: 7px; font-size: 13.5px; color: var(--muted); }
 .segmented button.active { background: var(--green-soft); color: var(--green); font-weight: 600; }
@@ -777,22 +684,6 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .option-row > small { flex-basis: 100%; font-size: 12px; color: var(--muted); }
 /* The assistant's ask-first / takeover switch sits in a row here too, and gives way like the others. */
 .option-row > .asst-mode { flex: 0 1 auto; min-width: 0; margin: 0; }
-/* Settings: how many results each job board is asked for in a run. */
-.source-quota { container: sourcequota / inline-size; display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
-.source-quota .option-row > span { font-weight: 600; }
-.source-total { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
-.source-total input, .source-list input { width: 92px; min-width: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
-.source-total span { color: var(--muted); font-size: 13px; }
-.source-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; }
-.source-list > li { display: grid; grid-template-columns: minmax(96px, 150px) 92px minmax(0, 1fr); align-items: center; gap: 4px 12px; padding: 5px 12px; }
-.source-list > li + li { border-top: 1px solid var(--line); }
-.source-list label { font-size: 14px; color: var(--text); }
-.source-list span { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.source-list > li.idle label { color: var(--muted); }
-@container sourcequota (max-width: 440px) {
-  .source-list > li { grid-template-columns: minmax(0, 1fr) 92px; }
-  .source-list span { grid-column: 1 / -1; }
-}
 .memory-add { display: flex; flex-wrap: wrap; gap: 8px; }
 .memory-add > input { flex: 1 1 220px; min-width: 0; }
 .memory-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -1043,8 +934,6 @@ button.skill-row:hover { background: var(--soft); }
 .skills-model-switch { margin-top: 0; }
 .skills-model-switch > span { display: flex; flex-direction: column; gap: 2px; }
 .skills-model-switch small { color: var(--muted); font-size: 12px; line-height: 1.45; }
-.skills-model-setting { margin: 10px 0 4px; }
-.skills-model-setting .check-line { display: flex; margin-top: 0; align-items: flex-start; }
 .skill-postings { position: sticky; top: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column;
   gap: 10px; max-height: calc(100vh - 40px); overflow: auto; min-width: 0; }
 .skill-postings > header { display: flex; align-items: center; gap: 8px; }
@@ -1116,8 +1005,7 @@ button.skill-row:hover { background: var(--soft); }
 .vault-list small { font-size: 12px; }
 .vault-form { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
 .vault-secret { display: flex; gap: 6px; align-items: center; }
-.key-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; }
-.key-row { display: grid; grid-template-columns: 124px minmax(110px, 1fr) minmax(200px, 2fr) auto auto; align-items: center; gap: 8px 10px; padding: 10px 10px 10px 14px; }
+.key-row { display: grid; grid-template-columns: 168px minmax(110px, 1fr) minmax(170px, 2fr) auto auto; align-items: center; gap: 8px 10px; padding: 10px 10px 10px 14px; }
 .key-row + .key-row { border-top: 1px solid var(--line); }
 .key-row .notice { grid-column: 1 / -1; margin: 0; }
 /* A Claude key that works in every workspace: the workspace it runs in, and what the API said about the key. */
@@ -1136,7 +1024,7 @@ button.skill-row:hover { background: var(--soft); }
 .key-use.on { color: var(--text); }
 .key-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 92px; }
 /* A list too narrow for one line (a small window, a page beside the browser or the chat, one of two columns). */
-.key-list { container: keylist / inline-size; }
+#api-keys .set-sheet { container: keylist / inline-size; }
 @container keylist (max-width: 700px) {
   .key-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .key-row .vault-secret { grid-column: 1 / -1; }
@@ -1209,8 +1097,6 @@ button.skill-row:hover { background: var(--soft); }
 .vault-unlock > p > svg { color: var(--step-hi); }
 .vault-unlock .vault-secret input { flex: 1; min-width: 0; max-width: 260px; }
 .vault-unlock > .link { align-self: flex-start; margin-left: 0; font-size: 12.5px; }
-.vault-actions { justify-content: flex-start; align-items: center; }
-.vault-actions .link { font-size: 13px; }
 .vault-note { display: flex; align-items: center; gap: 6px; color: var(--green); font-size: 13px; animation: notice-in 234ms cubic-bezier(.2, .8, .2, 1); }
 .vault-secret input { flex: 1; min-width: 0; }
 .vault-search { display: flex !important; flex-direction: row !important; align-items: center; gap: 8px !important; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); }
@@ -1247,9 +1133,6 @@ button.skill-row:hover { background: var(--soft); }
 .vault-how summary { cursor: pointer; width: fit-content; color: var(--step-hi); }
 .vault-how ol { margin: 8px 0 6px; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; line-height: 1.55; color: var(--text); }
 .vault-how small { font-size: 12px; }
-.vault-auto-login, .opening-line { display: flex; margin-top: 0 !important; }
-.vault-google-way { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 34px; font-size: 14px; }
-.vault-google-way > span { color: var(--text); }
 .assist-auto-login { display: flex; margin-top: 2px !important; min-height: 0; font-size: 12.5px !important; line-height: 1.4; }
 .browser-login { animation: notice-in 234ms cubic-bezier(.2, .8, .2, 1); }
 .browser-login.failed { background: var(--amber-soft); }
@@ -1306,7 +1189,7 @@ button.skill-row:hover { background: var(--soft); }
 .notifications { border-radius: 20px; border-color: transparent; box-shadow: var(--float-shadow); }
 .language-toggle { border-radius: 999px; border: 1.5px solid var(--side-hover); background: transparent; color: var(--side-muted); }
 .language-toggle:hover { color: var(--side-text); border-color: var(--side-text); }
-.site-picker label, .choice-row label { border-radius: 14px; border-width: 1.5px; }
+.site-picker label { border-radius: 14px; border-width: 1.5px; }
 .status-chip { border-width: 1.5px; }
 /* New jobs come in one after another, an eighth note (78 ms) apart. */
 .posting-item.enter { animation: beat-in 312ms cubic-bezier(.2, .8, .2, 1) both; }
@@ -1321,41 +1204,14 @@ button.skill-row:hover { background: var(--soft); }
   .button { transition: none; }
 }
 /* Settings → Assistant: the switch for codes from the mail, in a row of its own like the ones around it. */
-.mailbox-settings {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-  border-block: 1px solid var(--line);
-  padding-block: 16px;
-  margin-block: 14px;
-}
-.mailbox-settings .choice-title, .mailbox-settings .link { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-.mailbox-settings .option-row > small { flex: 1 1 190px; }
-.mailbox-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
-.mailbox-controls > :first-child { flex: 1 1 220px; min-width: 0; max-width: 320px; }
-.mailbox-settings .form-grid label:only-child { grid-column: 1 / -1; max-width: 440px; }
-.mailbox-settings p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.mailbox-settings .link { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .mailbox-settings .notice.error { color: var(--red); }
 .option-row .check-line.mail-codes { display: flex; margin-top: 0; }
 
-/* 评分公式: the weights in the AI scoring card, and one score's parts on the job's page (ScoreFormula.jsx). */
-.score-formula { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.formula-line { font-family: var(--mono); font-size: 12.5px; line-height: 1.7; background: var(--soft); border-radius: 10px; padding: 9px 12px; color: var(--muted); overflow-wrap: anywhere; }
-.formula-line b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
-.formula-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 8px 22px; }
-.formula-row { display: grid; grid-template-columns: minmax(84px, 1fr) 76px minmax(40px, 1.4fr) 46px; align-items: center; gap: 10px; font-size: 13.5px; min-width: 0; }
-.formula-name { min-width: 0; overflow-wrap: anywhere; }
-.formula-row input, .formula-cap input { width: 76px; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.formula-bar, .part-bar { height: 8px; border-radius: 999px; background: var(--lo); overflow: hidden; min-width: 0; }
-.formula-bar i, .part-bar i { display: block; height: 100%; border-radius: inherit; background: var(--green); transition: width 180ms ease; }
-.formula-share, .part-share { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
-.formula-cap { display: flex; align-items: center; gap: 8px; font-size: 13.5px; line-height: 1.45; min-width: 0; }
-.formula-cap svg { color: var(--orange); flex: none; }
-.formula-cap > span { min-width: 0; overflow-wrap: anywhere; }
-.formula-cap input, .formula-cap .formula-unit { flex: none; }
-.formula-bands { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
-.score-formula .notice { margin: 0; }
-.formula-reset { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; margin-left: 0; font-size: 12.5px; }
+/* 评分公式: one score's parts on the job's page (the weights are rows of the Scoring screen) (ScoreFormula.jsx). */
+.part-bar { height: 8px; border-radius: 999px; background: var(--lo); overflow: hidden; min-width: 0; }
+.part-bar i { display: block; height: 100%; border-radius: inherit; background: var(--green); transition: width 180ms ease; }
+.part-share { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .score-parts ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 6px 22px; }
 .score-parts li { display: grid; grid-template-columns: minmax(64px, 1fr) minmax(40px, 1.3fr) 30px 58px; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
 .score-parts .part-name { min-width: 0; overflow-wrap: anywhere; }
@@ -1366,11 +1222,10 @@ button.skill-row:hover { background: var(--soft); }
 .score-parts li.unrated .part-bar { background: transparent; border: 1px dashed var(--line-strong); }
 .part-blocker { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--orange); }
 .part-blocker svg { flex: none; margin-top: 2px; }
-.formula-adjust svg { color: var(--muted); }
 .part-adjust { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
 .part-adjust svg { flex: none; margin-top: 2px; }
 .part-adjust span { min-width: 0; }
-@media (prefers-reduced-motion: reduce) { .formula-bar i, .part-bar i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .part-bar i { transition: none; } }
 
 /* 定时: the switch between 搜索与公司 and 定时 keeps to one line, and the schedules are rows like the searches. */
 .page-switch { flex: none; white-space: nowrap; }
@@ -1443,5 +1298,5 @@ button.skill-row:hover { background: var(--soft); }
 .claude-sign-in-copy code { flex: 1; overflow-x: auto; white-space: nowrap; font-size: 12.5px; }
 .claude-sign-in-error { color: var(--red, #C0392B) !important; }
 .claude-sign-in-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-.claude-sign-in-line { margin: -4px 0 12px; }
+.claude-sign-in-line:not(.set-row) { margin: -4px 0 12px; }
 .notification-action { margin: 0 14px 8px 42px; }
