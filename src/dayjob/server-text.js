@@ -2,6 +2,54 @@ import { currentLanguage } from '../i18n.jsx';
 
 // The local API, the scrapers and the MCP server speak English, since Claude
 // reads the same messages. The interface shows the ones a user meets in Chinese.
+const reasons={
+  REVIEW_UNAVAILABLE:['请先授权并配置独立云端审核，或手动完成。','Enable and configure independent review, or finish manually.'],
+  REVIEW_UNKNOWN:['上一次调用结果未知，已暂停以避免重复扣费。','The previous request is unresolved. Paused to avoid another charge.'],
+  REVIEW_RATE:['审核服务限流，未重试。','Review rate limited. No retry.'],
+  REVIEW_AUTH:['审核密钥已失效。','Check the review API key.'],
+  REVIEW_TIMEOUT:['审核超时，未自动重试。','Review timed out. No automatic retry.'],
+  REVIEW_INVALID:['审核结果不完整，不能继续。','The review was incomplete.'],
+  REVIEW_PRIVATE:['发现敏感信息，请手动处理。','Sensitive information needs your attention.'],
+  REVIEW_REFUSED:['审核服务未返回有效结论。','The reviewer returned no decision.'],
+  REVIEW_TOO_LARGE:['问题内容过长，已转人工核对。','The question is too long to verify.'],
+  REVIEW_BUDGET:['审核预算不足，请核对花费。','The review would exceed the remaining budget.'],
+  REVIEW_CANCELLED:['审核已停止。','Review stopped.'],
+  REVIEW_MISMATCH:['答案与独立复核不一致，已暂停。','The answer and the independent review disagree.'],
+  REVIEW_INCOMPLETE:['仍有未核实的项目，请在页面上核对。','Review the remaining items on the page.'],
+  REVIEW_SEPARATE:['请使用具体字段或提交按钮，不能用坐标或按键替代。','Use the specific field or submit button instead of coordinates or keystrokes.'],
+  REVIEW_PENDING:['该页正在审核。','A review of this page is in progress.'],
+  REVIEW_NOT_KEPT:['网站没有保留答案，请手动核对。','The site did not keep the answer.'],
+  REVIEW_NO_SEND:['此操作没有发送权限。','This action cannot send an application.'],
+  PROFILE_STALE:['资料已变化，请刷新后核对。','Your profile changed. Refresh and check it again.'],
+  FIELD_EDITED:['检测到已有答案，未覆盖。','An existing answer was preserved.'],
+  FRAME_CHANGED:['页面、选项或资料已变化，请重新核对。','The page, options or profile changed. Check again.'],
+  FACT_SCOPE:['请先核对岗位所在国家，不能从居住地址推断。','Verify the job country. Home addresses are not evidence.'],
+  FACT_MANUAL:['这项声明需要你本人决定。','Make this declaration yourself.'],
+  FACT_CONFLICT:['资料有冲突或待确认，请先核对。','Check conflicting or pending profile facts.'],
+  FACT_MISSING:['缺少已确认且适用的资料。','No confirmed fact covers this question.'],
+  RULE_QUARANTINED:['相关填写规则已暂停，其他申请也不会继续套用。','This rule is paused across applications.'],
+  ATTACHMENT_UNCONFIRMED:['文件未获确认，请先核对，避免重复上传。','Verify the attachment before retrying.'],
+  SEND_UNKNOWN:['上次提交结果待核实，已禁止重投。','The last submission is unresolved. Another send is blocked.'],
+  ALREADY_SENT:['已确认投递，不会重复发送。','A confirmed application cannot be sent again.'],
+  TARGET_UNKNOWN:['无法确认岗位身份，请手动核对。','The application target could not be verified.'],
+  MODEL_BUSY:['模型正在处理其他任务。','The model is busy.'],
+  MODEL_DISK:['空间不足，请清理磁盘后重试。','Free up disk space first.'],
+  MODEL_ORIGIN:['安装位置或下载来源不受信任。','The installation path or download origin was refused.'],
+  MODEL_NETWORK:['下载中断，重新点击下载可继续。','Download interrupted. Download again to resume.'],
+  MODEL_INTEGRITY:['模型校验失败，未启用。','Model integrity check failed.'],
+  MODEL_PRESSURE:['设备资源紧张，暂用本机规则。','Resources are low. Using rules for now.'],
+  MODEL_INSTALL_OLLAMA:['请先安装 Windows 版 Ollama。','Install Ollama for Windows first.'],
+  MODEL_OFFLINE:['本机服务未响应，请检查 Ollama。','The local service is unavailable. Check Ollama.'],
+  MODEL_INFERENCE:['模型自检或推理未通过，已退回可用档位。','Local inference failed. Using the available tier.'],
+  MODEL_VERSION:['本机模型版本不符或为云端模型，未启用。','This model is remote or has an unexpected version.'],
+  MODEL_DEPENDENCY:['请先卸载依赖它的本地大模型。','Remove the dependent model first.'],
+  'Application details changed. Review the latest version.':['资料已更新。请重新加载并核对差异。','Application details changed. Review the latest version.'],
+};
+export function reasonText(code,t) {
+  const key=Object.keys(reasons).find(key=>String(code).includes(key));
+  return key?t(...reasons[key]):t('无法完成核对，请刷新后重试。','Cannot verify this action. Refresh and try again.');
+}
+
 const EXACT = {
   'The list lost focus. Read the form again.': '下拉框已失去焦点，请重新读取表单。',
   'This contact selection is invalid or stale. Read the form again.': '这份联系信息填写计划已失效，请重新读取表单。',
@@ -312,6 +360,8 @@ const PATTERNS = [
 
 export function serverText(message) {
   const text = String(message ?? '');
+  if (/^(?:REVIEW|FACT|FIELD|MODEL|RULE|SEND|TARGET|ATTACHMENT|PROFILE|FRAME|ALREADY)_[A-Z_]+$/.test(text)
+    || text==='Application details changed. Review the latest version.') return reasonText(text,(zh,en)=>currentLanguage()==='zh'?zh:en);
   if (currentLanguage() !== 'zh' || !text) return text;
   if (EXACT[text]) return EXACT[text];
   for (const [pattern, render] of PATTERNS) {

@@ -7,13 +7,14 @@ const { PICK_SOURCE } = require('./page-pick.cjs');
 const { OVERLAYS_SOURCE } = require('./page-overlays.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const { CODE_SOURCE } = require('./page-code.cjs');
+const { INVENTORY_SOURCE } = require('./review-page.cjs');
 const { DATE_SOURCE } = require('./page-date.cjs');
 
 // makeHidden: page-hidden.cjs, which says what a page keeps away from the person looking at it.
 // pickOption: page-pick.cjs, which says which row of a list some words mean.
 // makeOverlays: page-overlays.cjs, which says what lies over a spot and how it is cleared.
 // makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
-function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dateSegment, prefix = 'e') {
+function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dateSegment, makeInventory, prefix = 'e') {
   if (globalThis.dayjobPage && globalThis.dayjobPrefix === prefix) return globalThis.dayjobPage;
   globalThis.dayjobPrefix = prefix;
   const hidden = makeHidden();
@@ -1196,7 +1197,18 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
     return owners.get(form);
   }
 
+  const inventory=makeInventory({roots, controls, refFor, factOf, ownerOfField, name, role, shown, secret, editable, value, answerOf, disabled, around});
+  function stillApproved(proof) {
+    const live=inventory();
+    if (live.incomplete || live.alerts.length) return false;
+    const observed=live.fields.find(f=>f.ref===proof.ref);
+    // CDP serializes object keys in a different order. Arrays, particularly
+    // select options, must still be identical in their original order.
+    return !!observed && !observed.disabled && Object.keys(observed).length===Object.keys(proof).length
+      && Object.keys(observed).every(key=>JSON.stringify(observed[key])===JSON.stringify(proof[key]));
+  }
   return (globalThis.dayjobPage = {
+    reviewRef: refFor, inventory, stillApproved,
     snapshot({ query = '', maxChars = 15000, maxElements = 250, formOnly = false } = {}) {
       const { found, frames } = roots();
       const wanted = clean(query, 200).toLowerCase();
@@ -2171,6 +2183,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       if (!editable(element)) return { error: 'not-editable', role: role(element) };
       if (secret(element)) return { error: 'secret', name: name(element) };
       if (disabled(element) || element.readOnly) return { error: 'disabled' };
+      if (expected?.proof && !stillApproved(expected.proof)) return {error:'FRAME_CHANGED'};
       if (keepEdits && (answerOf(element) || !shown(element) || (expected && (expected.name !== name(element)
           || expected.role !== role(element) || (expected.owner && expected.owner !== ownerOfField(element)))))) {
         return { error: 'The form changed. Read it again before filling.' };
@@ -2185,7 +2198,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
 
     // exact: only the option that is the answer as written, tidied (case, spaces, accents, punctuation), as the
     // helper model of a fill plan chooses (see browser.cjs).
-    choose({ ref, option, exact = false }) {
+    choose({ ref, option, exact = false, proof }) {
       const element = find(ref);
       if (!element) return { error: 'missing' };
       const subject = /\bfield of study\b|^major(?:\s*\*|\s*\(.*\))?$|^academic discipline$|^专业/i.test(name(element))
@@ -2201,6 +2214,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
         || options.find(item => clean(item.text).toLowerCase().includes(wanted));
       if (!match) return { error: 'no-option', name: name(element), options: options.slice(0, 40).map(item => clean(item.text, 80)), all: options.slice(0, 1000).map(item => clean(item.text, 80)), count: options.length };
       element.focus();
+      if (proof && (!element.isConnected || !stillApproved(proof))) return {error:'FRAME_CHANGED'};
       element.value = match.value;
       element.dispatchEvent(new Event('input', { bubbles: true }));
       element.dispatchEvent(new Event('change', { bubbles: true }));
@@ -2239,7 +2253,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       const buttonLike = ['button', 'link', 'menuitem'].includes(role(element));
       const field = element.tagName === 'INPUT' && editable(element);
       const risk = (key === 'Enter' || key === 'Space') && buttonLike ? risky(element) : key === 'Enter' && field ? heavyForm(element.form) : false;
-      return { risky: risk, name: name(element) };
+      return { risky: risk, name: name(element), ...(risk ? {ref:refFor(element)} : {}) };
     },
 
     // 上传按钮: the places of the page a file is given to without a file field (see uploadButton and dropZones).
@@ -2539,6 +2553,6 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
   });
 }
 
-const source = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE}, ${DATE_SOURCE}`;
+const source = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE}, ${DATE_SOURCE}, ${INVENTORY_SOURCE}`;
 exports.PAGE_SOURCE = source + ')';
 exports.pageInFrame = prefix => source + ', ' + JSON.stringify(prefix) + ')';

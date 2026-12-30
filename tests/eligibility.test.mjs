@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fill from '../desktop/autofill.cjs';
+
+const base = { country: 'US', authorized: 'yes', now: 'no', future: 'yes' };
+const plan = (label, scope = {}, options = ['No', 'Yes']) => {
+  const field = { label, required: true, kind: 'select', type: 'select', options, frame: 0, index: 0 };
+  const profile = { eligibility: { ...base, ...scope }, workAuthorized: 'yes', needsSponsorship: 'yes' };
+  const entry = fill.planFill([field], profile).fills[0];
+  if (entry) assert.ok(fill.factVerdict(field, options[entry.option], profile).ok);
+  return options[entry?.option];
+};
+
+test('current and future sponsorship stay independent, with three-valued OR', () => {
+  const both = 'Will you now or at any time in the future require employment visa sponsorship?';
+  for (const now of ['no', 'yes', ''])
+    for (const future of ['no', 'yes', '']) {
+      assert.equal(plan(both, { now, future }), now === 'yes' || future === 'yes' ? 'Yes' : now && future ? 'No' : undefined);
+    }
+  assert.equal(plan('Do you require sponsorship today?'), 'No');
+  assert.equal(plan('Will you require employment visa sponsorship in the future?'), 'Yes');
+  assert.equal(plan('Will you need employer sponsorship in the future?'), 'Yes');
+  assert.equal(plan('Are you legally authorized to work in the U.S. without requiring employment visa sponsorship?'), 'Yes');
+  assert.equal(plan('目前在美国是否需要公司担保？', {}, ['是', '否']), '否');
+  assert.equal(plan('未来是否需要雇主担保？', {}, ['是', '否']), '是');
+  assert.equal(
+    plan('Do you require sponsorship?', {}, ['I require sponsorship', "I don't require sponsorship"]),
+    "I don't require sponsorship"
+  );
+});
+
+test('a condition, ambiguous polarity, unconfirmed scope or missing evidence never becomes a flat yes/no', () => {
+  for (const q of [
+    'Do you not need sponsorship?',
+    'Will you ever not require sponsorship?',
+    'I understand this company cannot offer sponsorship',
+    'Do you need sponsorship unless you have a permit?',
+    'Do you require sponsorship in Canada?',
+    'Are you authorized to work in Japan?',
+    'Are you authorized to work in the US or Canada?',
+    'Can you work indefinitely without sponsorship?',
+    'Do you have sponsorship?',
+    'Can you work without not needing sponsorship?',
+    'Can you work without sponsorship now and in the future?',
+    'Will you require sponsorship after your visa expires?',
+    'Are you authorized to work in the US and will you require sponsorship?',
+    '是否不需要担保？',
+  ])
+    assert.equal(plan(q), undefined, q);
+  const question = 'Can you work without requiring employer sponsorship?';
+  assert.equal(plan(question, { authorized: '' }), undefined);
+  assert.equal(plan(question, { now: 'yes', authorized: '' }), undefined);
+  assert.equal(plan(question, { country: '' }), undefined);
+  assert.equal(plan(question, { blocked: true }), undefined);
+  assert.equal(plan(question, {}, ['No', 'Yes with sponsorship']), undefined);
+  assert.equal(plan('Do you need sponsorship?', {}, ['Yes', 'No', 'No']), undefined);
+  assert.equal(plan('Do you require sponsorship?', {}, ['Yes', 'No, I require sponsorship']), undefined);
+  assert.equal(
+    fill.planFill([{ label: 'Do you require sponsorship?', type: 'radio', kind: 'radio', options: ['Yes', 'No'] }], {
+      needsSponsorship: 'no',
+    }).fills.length,
+    0
+  );
+});
+
+test('current compensation, place names and month-only inputs stay distinct', () => {
+  const fields = [
+    { label: 'Current compensation', kind: 'text', type: 'text' },
+    { label: 'Desired base salary (USD)', kind: 'text', type: 'text' },
+    {
+      label: 'Current work location (city, state)',
+      kind: 'select',
+      type: 'select',
+      options: ['Cambridge, UK', 'Cambridge, MD', 'Cambridge, MA'],
+    },
+    { label: 'Education from (MM)', kind: 'text', type: 'text' },
+    { label: 'Education from (YYYY)', kind: 'text', type: 'text' },
+  ].map((field, index) => ({ ...field, frame: 0, index }));
+  const profile = {
+    salary: '89000',
+    city: 'Cambridge',
+    state: 'MA',
+    country: 'United States',
+    education: [{ start: '2024-09' }],
+  };
+  const result = fill.planFill(fields, profile);
+  assert.deepEqual(
+    result.fills.map(x => [x.index, x.value ?? x.option]),
+    [
+      [1, '89000'],
+      [2, 2],
+      [3, '09'],
+      [4, '2024'],
+    ]
+  );
+});
+
+test('unqualified legacy fields and ambiguous countries cannot authorize automation', () => {
+  for (const text of [
+    'Will you require sponsorship in Japan?',
+    'Will you require sponsorship in the US or Japan?',
+    'Can you work without employer sponsorship if your visa is extended?',
+    'Do you need us to sponsor your visa in France?',
+    'Will you need sponsorship starting in 2027?',
+    'Are you legally allowed to work without visa sponsorship for 3 years?',
+    'Do you require sponsorship now but not in the future?',
+    'I certify I can work without visa sponsorship',
+    'You do not require sponsorship, correct?',
+    'Are you authorized to work without sponsorship upon graduation?',
+  ]) {
+    assert.equal(plan(text), undefined, text);
+  }
+});
+
+test('an explicit country selects its own scope regardless of edit order. No personal pronoun grants US authority', () => {
+  const scopes = [base, { ...base, country: 'CA', authorized: 'no' }];
+  const profile = { eligibility: base, scopes };
+  const answer = (label, p = profile) =>
+    fill.planFill([{ label, required: true, kind: 'select', type: 'select', options: ['Yes', 'No'], frame: 0, index: 0 }], p)
+      .fills[0]?.option;
+  assert.equal(answer('Are you authorized to work in Canada?'), 1);
+  assert.equal(answer('Are you authorized to work in the US?'), 0);
+  assert.equal(answer('Do you require sponsorship?'), undefined);
+  assert.equal(answer('Do you require sponsorship?', { ...profile, jobCountry: 'US' }), 1);
+  assert.equal(answer('Do you need sponsorship from us?'), undefined);
+  assert.equal(answer('Are you authorized to work in Canada?', { ...profile, blocked: true }), undefined);
+});

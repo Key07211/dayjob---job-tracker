@@ -15,7 +15,7 @@ export function createMemory(repo, now = () => new Date()) {
     const saved = repo.getMeta('assistantMemory');
     return Array.isArray(saved) ? saved.filter(item => item && typeof item.id === 'string' && typeof item.text === 'string') : [];
   };
-  const write = items => { repo.setMeta('assistantMemory', items); };
+  const write = (items, event) => repo.facts ? repo.facts.memory(items, event) : repo.setMeta('assistantMemory', items);
   function clean(value) {
     if (typeof value !== 'string') throw new HttpError(400, 'A note is a line of text.');
     const text = value.replace(/\s+/g, ' ').trim();
@@ -26,43 +26,48 @@ export function createMemory(repo, now = () => new Date()) {
   }
   return {
     list: read,
-    add(value, by = 'user') {
+    add(value, by = 'user', event) {
       const text = clean(value);
       const items = read();
       const same = items.find(item => item.text.toLowerCase() === text.toLowerCase());
       if (same) return same;
       if (items.length >= MEMORY_MAX) throw new HttpError(409, `The assistant's memory holds up to ${MEMORY_MAX} notes. Remove one first.`);
       const item = { id: randomUUID().slice(0, 8), text, by: by === 'assistant' ? 'assistant' : 'user', at: now().toISOString() };
-      write([...items, item]);
+      write([...items, item], event);
       return item;
     },
-    update(id, value) {
+    update(id, value, event) {
       const text = clean(value);
       const items = read();
       const item = items.find(entry => entry.id === id);
       if (!item) throw new HttpError(404, 'Note not found.');
       item.text = text;
       item.at = now().toISOString();
-      write(items);
+      write(items, event);
       return item;
     },
     // Takes a note out; gives back the note and where it was, for putting it back.
-    remove(id) {
+    remove(id, event) {
       const items = read();
       const index = items.findIndex(entry => entry.id === id);
       if (index < 0) return null;
       const [item] = items.splice(index, 1);
-      write(items);
+      write(items, event);
       return { item, index };
     },
-    restore({ item, index }) {
+    restore({ item, index }, event) {
       const items = read();
       if (items.some(entry => entry.id === item.id)) return;
       items.splice(Math.min(index, items.length), 0, item);
-      write(items);
+      write(items, event);
     },
     // The list as the model reads it, at the head of a message; nothing when there are no notes.
-    note() {
+    note({ applying = false } = {}) {
+      if (applying && repo.facts) {
+        const state = repo.facts.current();
+        return 'Use only current confirmed application facts. Profile revision ' + state.revision
+          + (state.blocked ? '. Confirmation required before automated actions.' : '. Review unknowns with the user.');
+      }
       const items = read();
       if (!items.length) return '';
       return ['Your memory: what the user asked you to keep in mind (standing answers for application forms, preferences). Use these without asking again; the id in brackets is for forget.',

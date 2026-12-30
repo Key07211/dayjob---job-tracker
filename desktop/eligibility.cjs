@@ -1,0 +1,171 @@
+// Pure interpretation. A work permit and a need for employer sponsorship
+// are different facts. No nationality, home address or resume inference.
+const text = s =>
+  String(s ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/\bu\.s\.(?:a\.)?/g, 'us')
+    .replace(/[-_]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+const binary = value => (['yes', 'no'].includes(value) ? value : '');
+const invert = value => (value === 'yes' ? 'no' : value === 'no' ? 'yes' : '');
+const deny = { key: 'eligibilityReview', meaning: 'uncertain' };
+
+function question(raw) {
+  const q = text(raw);
+  const sponsor = /sponsor|担保|工签支持/.test(q);
+  const permit =
+    /\bauthori[sz](?:ed|ation)\b.{0,35}\b(?:work|employ)|work authori[sz]ation|eligible to work|right to work|legally (?:able|permitted|allowed) to work|工作许可|合法工作|合法就业/.test(
+      q
+    );
+  if (!sponsor && !permit) return null;
+  if (
+    /acknowledge|understand|certif|agree|declare|accept|confirm that|company (?:does|can)|not (?:offer|provide)|unless|except|only if|\bif\b|citizen|permanent resident|是否理解|知悉|声明|同意|承诺/.test(
+      q
+    )
+  )
+    return deny;
+  // An employer saying "us" is not a country reference.
+  if (/\b(?:from|by|with|join|for|ask|require|need|employ|work with) us\b|\bus to (?:apply|sponsor|file|provide)\b/.test(q))
+    return deny;
+  const regions = [
+    ['US', /\bunited states\b|\busa?\b|美国/],
+    ['CA', /\bcanad(?:a|ian)\b|加拿大/],
+    ['GB', /\b(?:uk|united kingdom|britain)\b|英国/],
+    ['AU', /\baustralia\b|澳大利亚|澳洲/],
+    ['IN', /\bindia\b|印度/],
+    ['DE', /\bgermany\b|德国/],
+    ['CN', /\bchina\b|中国/],
+    ['FR', /\bfrance\b|法国/],
+    ['SG', /\bsingapore\b|新加坡/],
+  ].filter(([, rx]) => rx.test(q));
+  if (
+    regions.length > 1 ||
+    /\b(?:japan|ireland|netherlands|spain|switzerland|mexico|brazil|europe|eu|uae|korea|italy|new zealand)\b|日本|欧洲|爱尔兰|德国和/.test(
+      q
+    )
+  )
+    return deny;
+  if (
+    /\b(?:starting|upon|during|until|before|after|if|unless|except|expires?|provided|will graduate)\b|\b\d+\s*(?:months?|years?)\b|\b(?:19|20)\d\d\b/.test(
+      q
+    )
+  )
+    return deny;
+  if (/\b(?:need|want|require|ask|expect) us (?:to|for)\b/.test(q)) return deny;
+  if (/\bsponsorship in (?!the future|the country|the united states|canada|the us|the uk)/.test(q) && !regions.length)
+    return deny;
+  const country = regions[0]?.[0] || '';
+  if (
+    !country &&
+    /\b(?:work|employed|employment|visa sponsorship|authorization) (?:in|for) (?!the future\b|the country\b|this (?:country|role|position)|a visa|employment visa|our company|any employer)|(?:在|为).{1,6}(?:国|境内)/.test(
+      q
+    )
+  )
+    return deny;
+  if (
+    /\b(?:before|after|until|conditional|depending|provided|expire[sd]?|expiration|renewal|but|except)\b|到期|除非|如果|是否不|不需要.*不/.test(
+      q
+    )
+  )
+    return deny;
+  const now = /\b(?:now|current(?:ly)?|today|present(?:ly)?|at this time)\b|目前|现在|当前/.test(q);
+  const future = /\b(?:future|later|ever|subsequently|eventually)\b|未来|将来|以后/.test(q);
+  const either = now && future && /\bor\b|或/.test(q);
+  const unlimited = /indefinit|permanently|unrestricted|without restriction|永久|无限期/.test(q);
+  const without =
+    /\bwithout (?:the need (?:for|of) |requiring |needing |having to obtain )?(?:an? )?(?:(?:employment|work|visa|employer|company|any|immigration) ){0,4}sponsor|无需.{0,12}担保|不需要.{0,12}担保/.test(
+      q
+    );
+  if (/\b(?:not|never|cannot|unable|unable to|ineligible|unauthori[sz]ed)\b|n't\b|不(?:是|能|具备|确定)|并非|无需不/.test(q))
+    return deny;
+  if (now && future && !either) return deny;
+  if (without) {
+    if (
+      !permit &&
+      !/\b(?:can|could|able to|may) (?:you |i )?(?:legally )?work\b|可以工作|能否.{0,14}工作|能.{0,12}工作/.test(q)
+    )
+      return deny;
+    if (future && !unlimited) return deny;
+    return { key: 'authorizedWithoutSponsorship', meaning: unlimited ? 'indefinite' : 'without', country };
+  }
+  if (/\bwithout\b|无需|不需要/.test(q) || unlimited) return deny;
+  if (sponsor) {
+    if (permit || !/\b(?:require|need|requires|needs|requiring|needing|request|seeking)\b|需要|要求/.test(q)) return deny;
+    return { key: 'needsSponsorship', meaning: either ? 'either' : future ? 'future' : 'now', country };
+  }
+  if (future) return deny;
+  return { key: 'workAuthorized', meaning: 'authorized', country };
+}
+
+function resolve(q, facts, jobCountry) {
+  if (
+    !q ||
+    !facts ||
+    !facts.country ||
+    q === deny ||
+    facts.blocked ||
+    (q.country && q.country !== facts.country) ||
+    (jobCountry && jobCountry !== facts.country)
+  )
+    return '';
+  const authorized = binary(facts.authorized),
+    now = binary(facts.now),
+    future = binary(facts.future);
+  switch (q.meaning) {
+    case 'authorized':
+      return authorized;
+    case 'now':
+      return now;
+    case 'future':
+      return future;
+    case 'either':
+      return now === 'yes' || future === 'yes' ? 'yes' : now === 'no' && future === 'no' ? 'no' : '';
+    case 'without':
+      return authorized && now ? (authorized === 'yes' && now === 'no' ? 'yes' : 'no') : '';
+    case 'indefinite':
+      return authorized && now && future && binary(facts.indefinite)
+        ? authorized === 'yes' && now === 'no' && future === 'no'
+          ? facts.indefinite
+          : 'no'
+        : '';
+    default:
+      return '';
+  }
+}
+
+function answer(field, profile) {
+  const q = question(field.label || field.name || field.placeholder);
+  // Old flat records can be displayed, but never infer a time range for
+  // sponsorship. Desktop snapshots always include an explicit scope.
+  if (q?.meaning === 'authorized' && !Object.hasOwn(profile, 'eligibility')) return binary(profile.workAuthorized);
+  if (profile.blocked) return '';
+  const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
+  const region = q?.country || profile.jobCountry;
+  const candidates = region ? scopes.filter(scope => scope.country === region) : scopes;
+  return candidates.length === 1 ? resolve(q, candidates[0], profile.jobCountry) : '';
+}
+
+function optionValue(option, key) {
+  const value = text(option)
+    .replace(/[.!。*]+$/g, '')
+    .trim();
+  if (/^(yes|是|有|是的)$/.test(value)) return 'yes';
+  if (/^(no|否|没有)$/.test(value)) return 'no';
+  const match = /^(?:(yes|no)[,:， ]+)?i (do not |don't |do )?(need|require) (?:visa |employer )?sponsorship$/.exec(value);
+  if (key === 'needsSponsorship' && match) {
+    const stated = match[2]?.includes('n') ? 'no' : 'yes';
+    if (!match[1] || match[1] === stated) return stated;
+  }
+  return '';
+}
+function optionIndex(key, wanted, options) {
+  if (!binary(wanted)) return -1;
+  const values = options.map(option => optionValue(option, key));
+  const index = values.indexOf(wanted);
+  return index >= 0 && index === values.lastIndexOf(wanted) && values.includes(invert(wanted)) ? index : -1;
+}
+const keys = ['workAuthorized', 'needsSponsorship', 'authorizedWithoutSponsorship', 'eligibilityReview'];
+module.exports = { question, resolve, answer, optionIndex, optionValue, keys };
