@@ -112,6 +112,31 @@ test('basic detects definite contradictions and changed readback, leaving unread
   assert.equal(h.calls.length, 0);
 });
 
+for (const mode of modes) test(mode + ' leaves ordinary batch facts to the browser on local fallback', async t => {
+  let calls = 0;
+  const h = setup(t, { reviewTransport: async () => {
+    calls++;
+    throw Object.assign(new Error('rate limit'), { status: 429 });
+  } });
+  await h.permit();
+  await h.manage('policy', { mode });
+  const data = { ...h.page([{ ...field, label: 'Were you referred by an employee?' }]), batch: true };
+  const edits = [{ ref: 'a', value: 'No' }];
+  const before = await h.service.review({ op: 'before', data, edits });
+  assert.ok(before.local);
+  assert.equal(!!before.failure, mode !== 'basic');
+  const after = await h.service.review({ op: 'after', local: true, data, edits });
+  assert.ok(after.local);
+  assert.deepEqual(after.issues, []);
+  const send = await h.service.review({ op: 'before', data: { ...data, operation: 'send' } });
+  assert.ok(send.local);
+  for (const label of ['Do you not require sponsorship?', 'Are you authorized to work in Canada?']) {
+    const odd = { ...h.page([{ ...field, label }]), batch: true };
+    await assert.rejects(h.service.review({ op: 'before', data: odd }), /FACT_MISSING/);
+  }
+  assert.equal(calls, mode === 'basic' ? 0 : 1);
+});
+
 for (const mode of modes) test(mode + ' limits calls to important questions and reuses the page verdict', async t => {
   const h = setup(t);
   await h.permit();

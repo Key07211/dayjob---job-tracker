@@ -63,12 +63,21 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     const unattended = data.batch || data.scheduled;
     const basic = { ...profile, jobCountry: data.country, reviewEnabled: false, reviewMode: 'basic', blocked: false };
     const important = [];
+    let notKept;
     for (const field of data.fields) {
       const { ref, value, required } = field;
       const targeted = targets.has(ref);
-      if (after && targeted && !same(value, targets.get(ref))) refuse('REVIEW_NOT_KEPT', field);
       const type = scope.category(field);
-      if (!type) continue;
+      // In a batch the browser already runs factGate on writes and factCheck
+      // before sending. Only work authorization and sponsorship need an
+      // additional local check. Still consult a working reviewer as usual.
+      const browserOnly = data.batch && type !== 'sponsorship';
+      if (after && targeted && !same(value, targets.get(ref))) {
+        if (!browserOnly) refuse('REVIEW_NOT_KEPT', field);
+        notKept ??= field;
+      }
+      if (type && type !== 'local' && type !== 'voluntary') important.push({ field });
+      if (!type || browserOnly) continue;
       const proposed = targeted && !after ? targets.get(ref) : value;
       const result = fill.factVerdict(field, proposed, basic);
       const binary = ['sponsorship', 'willingToRelocate'].includes(type);
@@ -79,7 +88,6 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       }
       if (unattended && (targeted || !targets.size) && type !== 'legal' && (required || targeted || present(proposed)) &&
           (!result || result.missing || (present(proposed) && !result.ok))) refuse('FACT_MISSING', field);
-      if (type !== 'local' && type !== 'voluntary') important.push({ field });
     }
 
     let failure = pre?.failure || failures.get(page);
@@ -95,6 +103,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     }
     // A failed consultation contributes no verdict, including at readback.
     if (mode === 'basic' || failure) return { local: true, failure, ready: true, issues: [], deferred: [], warnings: [] };
+    if (notKept) refuse('REVIEW_NOT_KEPT', notKept);
     for (const field of data.fields) {
       if (field.kind === 'file' && present(field.value) && !(field.verified || field.planned))
         refuse('ATTACHMENT_UNCONFIRMED', field);
@@ -105,6 +114,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     for (const [index, code] of (codes || []).entries()) {
       const { field } = important[index];
       if (!code) continue;
+      if (data.batch && targets.has(field.ref) && code === 'FACT_MISSING') refuse(code, field);
       issues.push({ ref: field.ref, label: field.label, code, required: !!field.required || present(field.value), defer: true });
     }
     return { issues, ready: !data.validation, warnings: issues.map(i => i.label), deferred: issues.map(i => i.ref) };

@@ -2108,11 +2108,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     factHolds(field, value ?? field.value ?? '', ref);
     return field;
   }
+  // The batch gate runs before a reviewer is consulted. Use basic field
+  // matching in every mode, retaining reviewMode for scoped eligibility.
+  function batchProfile() {
+    const profile = getProfile() || {};
+    return profile.reviewMode ? { ...profile, reviewEnabled: false } : profile;
+  }
   // The same judgement for a field and the answer that would go into it: nothing when it is no fact of the user or the
   // answer is the profile's; else the application ends (a required one the profile does not answer) or the step is
   // refused.
   function factHolds(field, value, ref = '') {
-    const verdict = factVerdict(field, value, getProfile() || {});
+    const verdict = factVerdict(field, value, batchProfile());
     if (!verdict || verdict.ok) return;
     const label = factLabel(field, ref);
     if (verdict.missing && field.required) {
@@ -2135,15 +2141,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (!context.batch) return;
     const fields = await page(tab, 'answers').catch(() => null);
     if (!Array.isArray(fields)) endsHere('Dayjob could not read the form fields. The scheduled application was not sent.');
-    const profile = getProfile() || {};
+    const profile = batchProfile();
     for (const field of fields) {
-      const key = keyFor(field, !!profile.reviewMode || profile.reviewEnabled !== false);
-      if (key !== 'eligibilityReview' && !SEND_FACT_KEYS.includes(key)) continue;
-      // A box to tick is read for the yes / no questions only (work authorisation, sponsorship, relocation).
-      if (field.box && !YES_NO_FACTS.includes(key)) continue;
       const answer = String(field.answer || '').trim();
       const verdict = factVerdict(field, answer, profile);
       if (!verdict) continue;
+      const { key } = verdict;
+      if (key !== 'eligibilityReview' && !SEND_FACT_KEYS.includes(key)) continue;
+      // A box to tick is read for the yes / no questions only (work authorisation, sponsorship, relocation).
+      if (field.box && !YES_NO_FACTS.includes(key)) continue;
       const label = factLabel(field);
       if (!answer) {
         if (verdict.missing && field.required) {
@@ -4481,7 +4487,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         // Enter or Space on a control that is itself an answer (a button of a row, a choice, a row of a list) is
         // taken as a click on it, with its own words.
         if (field && !field.error && (key === 'Enter' || key === 'Space') && field.value !== undefined) factHolds(field, field.value);
-        const verdict = field && !field.error && field.value === undefined && (key !== 'Enter' || field.open) ? factVerdict(field, '', getProfile() || {}) : null;
+        const verdict = field && !field.error && field.value === undefined && (key !== 'Enter' || field.open) ? factVerdict(field, '', batchProfile()) : null;
         if (verdict) {
           const label = factLabel(field);
           if (verdict.missing && field.required) {
