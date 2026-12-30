@@ -731,22 +731,27 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
   // The cost is worked out here, once, at the prices of the day, and the call is put down to the API key in use
   // for its service. Returns what it cost and, when this call took a key's allowance under the line, an alert.
-  function logUsage({ kind, postingId = null, provider, model = null, usage = null, turns = null, chars = null, durationMs = null }) {
+  function logUsage({ kind, postingId = null, provider, model = null, usage = null, turns = null, chars = null, durationMs = null, chargedKeyId }) {
     const service = KEY_SERVICE[provider];
-    const payer = service ? inUse(getSettings().apiKeys, service) : null;
+    // A review can finish after a different key was selected or the original was removed.
+    const keys = service ? getSettings().apiKeys : [];
+    const payer = chargedKeyId !== undefined ? keys.find(item => item.id === chargedKeyId && item.service === service)
+      : service ? inUse(keys, service) : null;
+    const keyId = chargedKeyId === undefined ? payer?.id ?? null : chargedKeyId;
     const before = allowanceState(payer);
     const at = iso();
     const cost = costOf(model, usage, turns, at, provider);
     q(`INSERT INTO ai_usage (at, kind, posting_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns, chars, duration_ms, key_id, cost_usd)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(at, String(kind || 'ask'), postingId, String(provider || 'unknown'), model || null,
       usage ? whole(usage.inputTokens) : null, usage ? whole(usage.outputTokens) : null, usage ? whole(usage.cacheReadTokens) : null,
-      usage ? whole(usage.cacheWriteTokens) : null, whole(turns), whole(chars), whole(durationMs), payer?.id ?? null, cost);
+      usage ? whole(usage.cacheWriteTokens) : null, whole(turns), whole(chars), whole(durationMs), keyId, cost);
     const after = before ? allowanceState(payer) : null;
     const level = !after ? null : before.left > 0 && after.left <= 0 ? 'empty' : before.percent > LOW_PERCENT && after.percent <= LOW_PERCENT ? 'low' : null;
-    return { cost, keyId: payer?.id ?? null, alert: level ? { level, id: payer.id, service: payer.service, name: payer.name, kind: after.kind, left: after.left, percent: after.percent } : null };
+    return { cost, keyId, alert: level ? { level, id: payer.id, service: payer.service, name: payer.name, kind: after.kind, left: after.left, percent: after.percent } : null };
   }
   // One step of an assistant reply (see assistant_steps in db.mjs). The cost is what index.mjs worked out for it.
   function logStep({ at, conversationId, replyAt, step, kind = 'reply', postingId = null, provider, model = null, tools = [], usage = null, cost = null }) {
+    if (kind.startsWith('review-')) provider = model?.startsWith('claude-') ? 'anthropic-api' : 'openai-api';
     q(`INSERT INTO assistant_steps (at, conversation_id, reply_at, step, kind, posting_id, provider, model, tools, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(at || iso(), String(conversationId), String(replyAt), whole(step), String(kind), postingId, String(provider || 'unknown'), model || null,
       tools.join(',') || null, usage ? whole(usage.inputTokens) : null, usage ? whole(usage.outputTokens) : null, usage ? whole(usage.cacheReadTokens) : null,
@@ -978,6 +983,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
 
   return {
     getSettings, updateSettings, saveSettings, languageChosen, getMeta, setMeta, getApiKey, addApiKey, updateApiKey, deleteApiKey,
+    reviewAllowance: service => {
+      const active = inUse(getSettings().apiKeys, service);
+      return { key: active?.id || null, remaining: allowanceState(active)?.left ?? Infinity };
+    },
     listSearches, getSearch, saveSearch, deleteSearch, touchSearch,
     listCompanies, addCompany, setCompanyEnabled, deleteCompany,
     upsertPosting, upsertPostingWithSearches, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, ...postingBatches(db), duePostingPage, stillCurrent, markChecked, reopenPosting, markUnseenCompanyJobsClosed, purgeOldPostings,

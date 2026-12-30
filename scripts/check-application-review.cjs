@@ -1,0 +1,345 @@
+// Real Electron DOM and private review service. All requests are intercepted
+// in a fresh, temporary partition. No model or employer is contacted.
+const { app, BrowserWindow, session, webContents } = require('electron');
+const { createBrowser } = require('../desktop/browser.cjs');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const assert = require('node:assert/strict');
+const { setTimeout: wait } = require('node:timers/promises');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-application-review-'));
+app.setPath('userData', dir);
+app.commandLine.appendSwitch('disable-background-networking');
+const question = 'Are you authorized to work in the US without employer sponsorship?';
+const pages = new Map(),
+  requests = [],
+  cards = [],
+  received = [];
+let observe = () => {};
+const origin = 'https://jobs.example.test';
+let browser,
+  service,
+  sent = 0;
+const probe = ({ packet }) => {
+  requests.push(packet);
+  observe(packet);
+  const { facts, questions } = packet;
+  const byKey = name => facts.find(f => f.key === name)?.id;
+  const fields = questions.map(q => {
+    if (q.kind === 'file') {
+      const item = byKey('attachment:resume');
+      return { id: q.id, meaning: 'attachment', answer: item, evidence: [item], status: 'SUPPORTED' };
+    }
+    if (q.label === question)
+      return {
+        id: q.id,
+        meaning: 'without',
+        answer: q.options.find(o => o.text === 'Yes')?.id,
+        evidence: [byKey('authorized'), byKey('now')],
+        status: 'SUPPORTED',
+      };
+    const key = q.label === 'First name' ? 'firstName' : 'email';
+    const answer = byKey(key);
+    return { id: q.id, meaning: key, answer, evidence: [answer], status: 'SUPPORTED' };
+  });
+  return { text: JSON.stringify({ fields }), usage: { inputTokens: 180, outputTokens: 70 } };
+};
+async function main() {
+  const { createApp } = await import('../server/app.mjs');
+  await app.whenReady();
+  const network = session.fromPartition('persist:dayjob-browser');
+  for (const protocol of ['http', 'https'])
+    network.protocol.handle(protocol, async req => {
+      if (req.url === origin + '/submitted' && req.method === 'POST') {
+        sent++;
+        received.push(await req.text());
+        return new Response('OK');
+      }
+      return new Response(pages.get(req.url) || '', {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
+    });
+  const win = new BrowserWindow({ show: false, width: 1100, height: 810 });
+  service = await createApp({
+    dataDir: ':memory:',
+    startScheduler: false,
+    distDir: dir,
+    notify() {},
+    log() {},
+    detectJobspy: async () => ({ available: false }),
+    reviewTransport: probe,
+  });
+  const { protection } = service;
+  service.repo.updateSettings({ applicant: { firstName: 'Pat', email: 'applicant@example.invalid' } });
+  const manage = async input => {
+    const state = await protection.manage({ type: 'view' });
+    return protection.manage({
+      ...input,
+      nonce: state.nonce,
+      baseRevision: state.profile.revision,
+      changeId: crypto.randomUUID(),
+    });
+  };
+  const prefs = (await protection.manage({ type: 'view' })).review;
+  await manage({
+    type: 'decision',
+    choice: 'save',
+    value: { country: 'US', authorized: 'yes', now: 'no', future: 'yes', indefinite: '' },
+  });
+  browser = createBrowser({
+    window: win,
+    appOrigin: 'http://127.0.0.1:4318',
+    settingsFile: path.join(dir, 'browser.json'),
+    copy: () => ({}),
+    resumes: {
+      pick: () => ({ resume: { id: 'r1', name: 'candidate.txt' } }),
+      file: () => ({ id: 'r1', name: 'candidate.txt', mime: 'text/plain', data: Buffer.from('Test file') }),
+    },
+    getProfile: protection.profile,
+    review: protection.review,
+    onApproval: card => cards.push(card),
+  });
+  browser.setBounds({ x: 0, y: 0, width: 1050, height: 720 });
+  const ctx = { by: 'assistant', run: { own: true, key: 'trial', job: 'Sample job' } };
+  const agent = (action, input = {}, context = ctx) => browser.agent(action, input, context);
+  const visit = async (id, content) => {
+    const url = origin + '/jobs/' + id;
+    pages.set(url, content);
+    await agent('open', { url });
+    return webContents.getAllWebContents().find(w => w.getURL() === url);
+  };
+  const fields =
+    '<label>First name<input name="firstName" required></label><label>' +
+    question +
+    '<select required><option value="">Choose</option><option>No</option><option>Yes</option></select></label>';
+  const form =
+    "<form onsubmit=\"event.preventDefault();fetch('/submitted',{method:'POST'})\">" +
+    fields +
+    '<button>Submit application</button></form>';
+  if (process.argv.includes('--matrix')) {
+    await manage({ type: 'policy', settings: { ...prefs, review: true, daily: 100 } });
+    await require('./review-matrix.cjs').matrix({ browser, agent, pages, origin, question, requests, received });
+    browser.dispose();
+    win.destroy();
+    await service.close();
+    return;
+  }
+  const page = await visit(1000, form);
+  await assert.rejects(agent('autofill', { resume: false }), /REVIEW_UNAVAILABLE/);
+  assert.equal(await page.executeJavaScript('document.querySelector("select").value'), '');
+  assert.equal(await page.executeJavaScript('document.querySelector("input").value'), '');
+  assert.equal(requests.length, 0);
+  console.log('No consent: no writes and zero cloud calls');
+  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  const result = await agent('autofill', { resume: false });
+  assert.equal(result.filled.length, 2);
+  assert.equal(await page.executeJavaScript('document.querySelector("select").value'), 'Yes');
+  assert.equal(await page.executeJavaScript('document.querySelector("input").value'), 'Pat');
+  assert.deepEqual(
+    requests.map(r => r.phase),
+    ['before', 'after']
+  );
+  assert.ok(!JSON.stringify(requests).includes('Pat'));
+  assert.ok(!JSON.stringify(requests).includes('applicant@example.invalid'));
+  console.log('One blind pre-check and one independent readback for the whole page');
+  const button = (await agent('read')).elements.find(e => e.name === 'Submit application');
+  const attempt = agent('click', { ref: button.ref });
+  for (let i = 0; i < 80 && !cards.length; i++) await wait(50);
+  assert.equal(sent, 0);
+  assert.equal(cards.length, 1);
+  browser.answer(cards[0].id, true);
+  await attempt;
+  assert.equal(sent, 1);
+  await assert.rejects(agent('click', { ref: button.ref }, { ...ctx, takeover: true }), /SEND_UNKNOWN/);
+  assert.equal(sent, 1);
+  console.log('Approval retained; a missing receipt cannot cause a second POST');
+  const files = await visit(
+    2000,
+    '<form><label>Resume<input type="file" accept=".txt"></label><button>Submit application</button></form>'
+  );
+  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  await assert.rejects(agent('upload', { resumeId: 'r1' }), /REVIEW_UNAVAILABLE/);
+  assert.equal(await files.executeJavaScript('document.querySelector("input").files.length'), 0);
+  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  const uploaded = await agent('upload', { resumeId: 'r1' });
+  assert.equal(uploaded.uploaded.resume, 'candidate.txt');
+  assert.deepEqual(
+    requests.slice(-2).map(q => q.phase),
+    ['before', 'after']
+  );
+  assert.ok(!JSON.stringify(requests).includes('candidate.txt'));
+  assert.ok(!JSON.stringify(requests).includes('Test file'));
+  await files.executeJavaScript('document.querySelector("input").value="";true');
+  await assert.rejects(agent('upload', { resumeId: 'r1' }), /ATTACHMENT_UNCONFIRMED/);
+  console.log('A missing or lost attachment cannot silently upload twice');
+  // Cross-site application behind a same-origin wrapper and an open
+  // shadow tree. A manual edit while the model is pending survives.
+  const inner = 'https://job-boards.greenhouse.io/embed/job_app?for=synthetic';
+  pages.set(
+    inner,
+    '<div id="host"></div><script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML=' +
+      JSON.stringify(form) +
+      '</script>'
+  );
+  pages.set(origin + '/wrap', '<iframe width="760" height="420" src="' + inner + '"></iframe>');
+  const outer = await visit(3000, '<iframe width="860" height="540" src="/wrap"></iframe>');
+  const child = outer.mainFrame.frames[0].frames[0];
+  const embedded = await agent('read');
+  const ref = embedded.elements.find(item => item.name === 'First name').ref;
+  const readInput = 'document.getElementById("host").shadowRoot.querySelector("input")';
+  await agent('type', { ref, text: 'Pat' });
+  assert.equal(await child.executeJavaScript(readInput + '.value'), 'Pat');
+  assert.equal(sent, 1);
+  console.log('Cross-origin frame behind a same-origin wrapper with open shadow controls');
+
+  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  const inactive = await visit(4000, form);
+  const list = await agent('read');
+  const name = list.elements.find(e => e.name === 'First name').ref;
+  const submit = list.elements.find(e => e.name === 'Submit application').ref;
+  const select = list.elements.find(e => e.role === 'select').ref;
+  browser.setAutoSubmit(true);
+  for (const mode of [
+    { ...ctx, takeover: true },
+    { ...ctx, batch: { home: 'jobs.example.test', access: 'full' } },
+    { ...ctx, helper: true, noSend: true },
+    { by: 'claude' },
+  ]) {
+    for (const [act, input] of [
+      ['type', { ref: name, text: 'Pat' }],
+      ['answers', { answers: [{ ref: name, value: 'Pat' }] }],
+      ['select', { ref: select, option: 'No' }],
+      ['click', { ref: submit }],
+      ['click', { x: 20, y: 20 }],
+    ]) {
+      await assert.rejects(agent(act, input, mode));
+    }
+    await inactive.executeJavaScript('document.querySelector("button").focus();true');
+    for (const key of ['Enter', 'Space']) await assert.rejects(agent('key', { key }, mode));
+  }
+  await assert.rejects(browser.autofill({ resume: 'none', submit: true }));
+  assert.equal(sent, 1);
+  assert.equal(await inactive.executeJavaScript('document.querySelector("input").value'), '');
+  assert.equal(await inactive.executeJavaScript('document.querySelector("select").value'), '');
+  assert.equal(cards.length, 1);
+  console.log('Takeover, batch, helper, MCP, pointer, keyboard and automatic submit stay closed without review');
+  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  const edited = await visit(
+    5000,
+    '<label>First name<input name="firstName" onfocus="this.value=String.fromCharCode(85,115,101,114)"></label>'
+  );
+  await agent('autofill', { resume: false }).catch(() => {});
+  assert.equal(
+    await edited.executeJavaScript('document.querySelector("input").value'),
+    'User',
+    'a focus handler must not overwrite an intervening edit'
+  );
+  const moved = await visit(
+    5001,
+    form +
+      '<script>window.changes=0;const s=document.querySelector("select");s.onchange=()=>window.changes++;document.querySelector("input").oninput=()=>s.append(s.options[1]);</script>'
+  );
+  await assert.rejects(agent('autofill', { resume: false }));
+  assert.equal(await moved.executeJavaScript('window.changes'), 0, 'option reordering between two writes stops before change');
+  assert.equal(sent, 1);
+  console.log('A late edit and reordered options block before any stale DOM write');
+  const submissions = async (id, html, name, action = 'click') => {
+    await visit(id, html);
+    const ref = (await agent('read')).elements.find(e => e.name === name)?.ref;
+    assert.ok(ref, 'Fixture control: ' + name);
+    const before = sent;
+    for (let repeat = 0; repeat < 2; repeat++) {
+      try {
+        if (action === 'click') await agent('click', { ref }, { ...ctx, takeover: true });
+        else await agent('options', { refs: [ref] }, { ...ctx, helper: true, noSend: true });
+      } catch (error) {
+        assert.ok([403, 409].includes(error.status), error.message);
+      }
+    }
+    await wait(130);
+    return sent - before;
+  };
+  const submitJS = "event.preventDefault();fetch('/submitted',{method:'POST'})";
+  const primary =
+    '<form onsubmit="' + submitJS + '"><label>Email<input type="email" value="applicant@example.invalid"></label>';
+  const cases = {};
+  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  cases.disguised = await submissions(
+    6000,
+    primary + '<button aria-haspopup="listbox" type="submit">Submit application</button></form>',
+    'Submit application',
+    'options'
+  );
+  cases.link = await submissions(
+    6001,
+    '<a href="/finish" onclick="' + submitJS + '">Submit application</a>',
+    'Submit application'
+  );
+  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  cases.dual = await submissions(
+    6002,
+    primary + '<button type="button" onclick="' + submitJS + '">Review and apply now</button></form>',
+    'Review and apply now'
+  );
+  cases.next = await submissions(6003, primary + '<button>Confirm and continue</button></form>', 'Confirm and continue');
+  cases.implicit = await submissions(6004, primary + '<button type="submit">Continue</button></form>', 'Continue');
+  cases.hidden = await submissions(
+    6005,
+    primary +
+      '<select hidden name="sponsorship"><option selected>No</option></select><button>Submit application</button></form>',
+    'Submit application'
+  );
+  cases.concealed = await submissions(
+    6006,
+    primary + '<input type="hidden" name="needs_sponsorship" value="no"><button>Submit application</button></form>',
+    'Submit application'
+  );
+  const shadowForm = primary + '<button>Submit application</button></form>';
+  cases.shadowDuplicate = await submissions(
+    6008,
+    '<div id="host"><form><input required name="other"></form></div><script>document.querySelector("#host").attachShadow({mode:"open"}).innerHTML=' +
+      JSON.stringify(shadowForm) +
+      ';</script>',
+    'Submit application'
+  );
+  console.log('Endpoint counts', JSON.stringify(cases));
+  assert.deepEqual(cases, {
+    disguised: 0,
+    link: 0,
+    dual: 1,
+    next: 1,
+    implicit: 1,
+    hidden: 0,
+    concealed: 0,
+    shadowDuplicate: 0,
+  });
+  const pageNext = await visit(6007, primary + '<button type="button" onclick="window.advanced=true">Next</button></form>');
+  const next = (await agent('read')).elements.find(e => e.name === 'Next');
+  await agent('click', { ref: next.ref }, { ...ctx, noSend: true });
+  assert.equal(await pageNext.executeJavaScript('!!window.advanced'), true);
+  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  const searchUrl = origin + '/search';
+  pages.set(
+    searchUrl,
+    '<form role="search" action="/search" method="get"><label>Search jobs<input type="search" name="q"></label><button type="button" onclick="window.filtered=true">Filter</button></form>'
+  );
+  await agent('open', { url: searchUrl, newTab: true }, { by: 'assistant' });
+  const query = webContents.getAllWebContents().find(w => w.getURL() === searchUrl);
+  const search = await agent('read', {}, { by: 'assistant' });
+  await agent('type', { ref: search.elements.find(e => e.name === 'Search jobs').ref, text: 'Designer' }, { by: 'assistant' });
+  await agent('click', { ref: search.elements.find(e => e.name === 'Filter').ref }, { by: 'assistant' });
+  assert.equal(await query.executeJavaScript('!!window.filtered && document.querySelector("input").value'), 'Designer');
+  console.log('Non-submitting Next and an isolated GET job search still work');
+  browser.dispose();
+  win.destroy();
+  await service.close();
+}
+main().then(
+  () => app.exit(0),
+  async e => {
+    console.error(e.stack);
+    browser?.dispose();
+    await service?.close();
+    app.exit(1);
+  }
+);

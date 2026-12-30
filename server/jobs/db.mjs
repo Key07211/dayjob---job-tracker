@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -407,6 +408,39 @@ const migrations = [
   ALTER TABLE applications ADD COLUMN to_check_at TEXT;
   `,
   `CREATE INDEX postings_duplicate_of ON postings(duplicate_of);`,
+  // Application safety. No page contents, answers or source text in audit rows.
+  `
+  CREATE TABLE IF NOT EXISTS profile_changes (
+    revision INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL, origin TEXT NOT NULL, created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS profile_facts (
+    id TEXT PRIMARY KEY, source TEXT NOT NULL UNIQUE, scope TEXT, status TEXT NOT NULL,
+    payload TEXT NOT NULL, updated_at TEXT NOT NULL, revision INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS active_scope ON profile_facts(scope) WHERE status='confirmed';
+  CREATE TABLE IF NOT EXISTS review_usage (
+    id TEXT PRIMARY KEY, task TEXT NOT NULL, phase TEXT NOT NULL, model TEXT NOT NULL,
+    status TEXT NOT NULL, reserved REAL NOT NULL, cost REAL, tokens INTEGER, key_id TEXT, created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS review_receipts (
+    id TEXT PRIMARY KEY, revision INTEGER NOT NULL, phase TEXT NOT NULL, result TEXT NOT NULL, expires INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS rule_incidents (
+    rule TEXT PRIMARY KEY, reason TEXT NOT NULL, hits INTEGER NOT NULL, blocked INTEGER NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS submission_attempts (
+    id TEXT PRIMARY KEY, target TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    posting_id TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS application_target ON submission_attempts(target) WHERE state!='cleared';
+  CREATE TABLE IF NOT EXISTS submission_aliases (
+    alias TEXT PRIMARY KEY, intent TEXT NOT NULL REFERENCES submission_attempts(id)
+  );
+  CREATE TABLE IF NOT EXISTS semantic_vectors (
+    source TEXT NOT NULL, revision INTEGER NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL,
+    PRIMARY KEY(source,model)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;
@@ -425,6 +459,26 @@ export function openDatabase(directory) {
     throw new Error(`This database was created by a newer Dayjob (schema ${current}). Update Dayjob before opening it.`);
   }
   try {
+    if (current > 0 && current < 22 && filename !== ':memory:') {
+      // SQLite snapshots include committed WAL pages. Fail before migration
+      // if the disk cannot hold a consistent copy of the existing database.
+      const base = filename + '.before-22-v' + current;
+      // A leftover file might be stale, damaged or from an earlier restore.
+      const backup = fs.existsSync(base) ? base + '.' + randomUUID().slice(0, 8) : base;
+      const staging = path.join(directory, '.dj-' + randomUUID().slice(0, 12) + '.tmp');
+      try {
+        db.prepare('VACUUM INTO ?').run(staging);
+        const snapshot = new DatabaseSync(staging, { readOnly: true });
+        try {
+          if (snapshot.prepare('PRAGMA quick_check(1)').get().quick_check !== 'ok'
+            || snapshot.prepare('PRAGMA user_version').get().user_version !== current) throw new Error('Database backup failed verification.');
+        } finally { snapshot.close(); }
+        fs.renameSync(staging, backup);
+      } catch (error) {
+        fs.rmSync(staging, { force: true });
+        throw error;
+      }
+    }
     for (let version = current; version < migrations.length; version += 1) {
       transaction(db, () => {
         db.exec(migrations[version]);

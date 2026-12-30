@@ -1,0 +1,187 @@
+import { randomUUID } from 'node:crypto';
+import { HttpError } from '../http.mjs';
+import eligibility from '../../desktop/eligibility.cjs';
+
+const refuse = code => {
+  throw new HttpError(409, code);
+};
+const normalize = s =>
+  String(s || '')
+    .normalize('NFKC')
+    .replace(/[\s*:✱]+$/u, '')
+    .trim()
+    .toLowerCase();
+const id = () => randomUUID().slice(0, 12);
+const words = {
+  firstName: /^(?:first name|given name|名)$/,
+  lastName: /^(?:last name|surname|family name|姓)$/,
+  fullName: /^(?:full name|姓名)$/,
+  preferredName: /^preferred (?:first )?name$/,
+  email: /^(?:(?:confirm|re-enter) (?:your )?)?(?:e-?mail(?: address)?|邮箱|电子邮箱)$/,
+  phone: /^(?:(?:mobile |cell |contact )?phone(?: number)?|mobile(?: number)?|电话|手机号码?)$/,
+  address: /^(?:(?:home |street )?address(?: line ?1)?|街道地址)$/,
+  city: /^(?:city|city of residence|城市)$/,
+  postalCode: /^(?:zip(?: or postal)?(?: code)?|postal code|邮编)$/,
+  state: /^(?:state|province|state\/province)$/,
+  country: /^(?:country of residence|home country|居住国)$/,
+  linkedin: /^linkedin(?: profile)?(?: url| link)?$/,
+  github: /^github(?: profile)?(?: url| link)?$/,
+  website: /^(?:(?:personal )?website|portfolio url)$/,
+  heardFrom: /^how did you hear about this (?:job|position)\??$/,
+  currentCompany: /^current (?:employer|company)$/,
+  salary: /^(?:desired|expected|target|minimum|annual) (?:annual |base )?(?:salary|compensation)(?: \(usd\))?$/,
+  startDate: /^(?:available start date|start date|earliest start date)$/,
+  yearsExperience: /^(?:total )?years (?:of )?experience$/,
+  willingToRelocate: /^(?:are you )?willing to relocate\??$/,
+  school: /^(?:school|university|college)$/,
+  major: /^(?:field of study|major|academic discipline)$/,
+  degree: /^(?:highest )?degree$/,
+  gpa: /^gpa$/,
+};
+const privateKey = new Set([
+  'email',
+  'firstName',
+  'lastName',
+  'fullName',
+  'preferredName',
+  'phone',
+  'address',
+  'postalCode',
+  'linkedin',
+  'github',
+  'website',
+  'city',
+  'state',
+]);
+const personOnly =
+  /i (?:agree|declare|certify|consent|acknowledge|attest)|terms (?:and|of)|signature|marketing|privacy|disability|veteran|gender|ethnic|citizenship|social security|fair credit|optional disclosure|自愿|同意|声明|承诺|签名|授权书/i;
+const secret =
+  /password|passcode|password reset|验证码|密码|verification (?:code|link)|信用卡|card number|银行|captcha|one.time (?:password|code)|\botp\b/i;
+function profileValue(key, profile) {
+  if (key === 'fullName') return profile.firstName && profile.lastName ? profile.firstName + ' ' + profile.lastName : '';
+  if (key === 'currentCompany') {
+    const current = (profile.experience || []).filter(x => x.current);
+    return current.length === 1 ? current[0].company : '';
+  }
+  if (['degree', 'school', 'major', 'gpa'].includes(key))
+    return profile.education?.length === 1 ? profile.education[0][key] : '';
+  return profile[key];
+}
+function sanitize(value, profile) {
+  let s = String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (s.length > 900 || secret.test(s)) refuse('REVIEW_PRIVATE');
+  if (/https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]*){7,}/i.test(s)) refuse('REVIEW_PRIVATE');
+  for (const key of privateKey) {
+    const personal = String(profile[key] || '').trim();
+    if (personal.length < 3) continue;
+    s = s.replace(new RegExp(personal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[private]');
+  }
+  return s;
+}
+const hasValue = field => !['', null, undefined, false].includes(field.value);
+const yesNo = s => /^(?:yes|no|是|否)$/i.test(s);
+function sameValue(value, target, key) {
+  if (typeof target !== 'string' || !target.trim()) return false;
+  if (key === 'phone') return String(value).replace(/\D/g, '') === target.replace(/\D/g, '');
+  if (['github', 'website', 'linkedin'].includes(key)) return String(value).replace(/\/$/, '') === target.replace(/\/$/, '');
+  return String(value).trim() === target.trim();
+}
+
+export function questions(data, profile) {
+  if (!data.fields?.length || data.incomplete || data.fields.length > 100) refuse('FRAME_CHANGED');
+  const evidence = new Map(),
+    all = [],
+    refs = new Set();
+  function fact(key, value, scope = '') {
+    if (!value) return;
+    const identity = scope + ':' + key;
+    if (!evidence.has(identity))
+      evidence.set(identity, {
+        id: id(),
+        key,
+        ...(scope ? { scope } : {}),
+        ...(privateKey.has(key) ? { available: true } : { value }),
+      });
+    return evidence.get(identity);
+  }
+  for (const f of data.fields) {
+    if (!f.ref || refs.has(f.ref) || f.overflow || f.kind === 'secret') refuse('REVIEW_PRIVATE');
+    refs.add(f.ref);
+    const raw = f.label || '';
+    const q = {
+      id: id(),
+      label: sanitize(raw, profile),
+      kind: f.kind,
+      required: !!f.required,
+      ...(f.section ? { section: sanitize(f.section, profile) } : {}),
+      ...(f.instruction ? { instruction: sanitize(f.instruction, profile) } : {}),
+    };
+    if (!q.label || (f.options?.length || 0) > 180) refuse('FRAME_CHANGED');
+    q.options = (f.options || []).map(option => ({ id: id(), text: sanitize(option, profile) }));
+    const info = { f, q, meaning: 'unknown', proof: [], rule: 'unknown', matches: () => false, actual: hasValue(f) };
+    const subject = eligibility.question(raw);
+    if (personOnly.test(raw) || f.kind === 'check') {
+      info.meaning = 'manual';
+    } else if (subject) {
+      info.rule = 'sponsorship';
+      const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
+      const region = subject.country || data.country || '';
+      if (!region) info.missingScope = true;
+      const scope = scopes.find(x => x.country === region);
+      if (scope && data.country && data.country !== scope.country) refuse('FACT_CONFLICT');
+      const answer = eligibility.resolve(subject, scope, region);
+      info.meaning = subject.meaning;
+      if (scope) {
+        const keys = {
+          without: ['authorized', 'now'],
+          either: ['now', 'future'],
+          indefinite: ['authorized', 'indefinite', 'now', 'future'],
+        }[subject.meaning] || [subject.meaning];
+        for (const key of keys)
+          if (['yes', 'no'].includes(scope[key])) info.proof.push(fact(key, scope[key], scope.country).id);
+      }
+      const index = eligibility.optionIndex(subject.key, answer, f.options || []);
+      if (index >= 0) {
+        info.answer = q.options[index].id;
+        info.matches = v => v === f.options[index];
+      }
+    } else if (f.kind === 'file') {
+      info.meaning = 'attachment';
+      info.rule = 'attachment';
+      if (f.verified || f.planned) {
+        const item = fact('attachment:' + f.fileKind, f.fileKind);
+        info.proof = [item.id];
+        info.answer = item.id;
+        info.matches = v => v === true;
+      }
+    } else {
+      const name = normalize(raw);
+      const key = Object.keys(words).find(k => words[k].test(name));
+      if (key) {
+        info.rule = key;
+        info.meaning = key;
+        const value = profileValue(key, profile);
+        if (typeof value === 'string' && value.trim()) {
+          const item = fact(key, privateKey.has(key) ? value : sanitize(value, profile));
+          info.proof = [item.id];
+          if (q.options.length) {
+            const choices = q.options.filter(o =>
+              yesNo(value) ? o.text.toLowerCase() === value.toLowerCase() : sameValue(o.text, value, key)
+            );
+            if (choices.length === 1) {
+              info.answer = choices[0].id;
+              info.matches = v => v === choices[0].text;
+            }
+          } else {
+            info.answer = item.id;
+            info.matches = v => sameValue(v, value, key);
+          }
+        }
+      }
+    }
+    all.push(info);
+  }
+  return { all, facts: [...evidence.values()] };
+}

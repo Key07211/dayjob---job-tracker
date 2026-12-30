@@ -3,7 +3,7 @@ const path = require('node:path');
 
 // Runs in the app window. Keep reports to step names and geometry only.
 async function checkScreens(narrow) {
-  const ids = ['models', 'scoring', 'accounts', 'mcp', 'daily', 'tracking', 'notify', 'assistant', 'vault', 'browser', 'look', 'sound', 'background'];
+  const ids = ['models', 'scoring', 'accounts', 'mcp', 'daily', 'tracking', 'notify', 'assistant', 'vault', 'browser', 'look', 'performance', 'sound', 'background'];
   const one = selector => document.querySelector(selector);
   const all = selector => [...document.querySelectorAll(selector)];
   const visible = node => Boolean(node?.getClientRects().length);
@@ -128,6 +128,24 @@ async function checkScreens(narrow) {
       if (!await wait(() => one('.browser-switches [role=alertdialog]') && !submit.checked)) missed.push('confirmation');
       one('.browser-switches .assist-confirm button')?.click();
     }
+    if (id === 'performance') {
+      // Re-select the default in the fresh smoke profile. No download or
+      // model change is needed to exercise the packaged turntable.
+      const selected = () => one('#screen-performance [data-tier=ultra][aria-checked=true]:enabled');
+      const pulse = () => one('#screen-performance [data-case-pulse]');
+      if (!await wait(selected)) { missed.push('tier-default'); continue; }
+      selected().focus({ preventScroll: true });
+      if (pulse() || !one('#screen-performance [data-case=low][data-engaged=false]')) missed.push('tier-idle');
+      selected().click();
+      if (!await wait(pulse) || !one('#screen-performance [data-running=low] [data-case=ultra] [data-instrument=electric]')) {
+        missed.push('tier-preview');
+      } else {
+        const first = pulse();
+        selected().click();
+        if (!await wait(() => pulse() && pulse() !== first)) missed.push('tier-replay');
+      }
+    }
+    if (id === 'sound' && one('#screen-performance [data-case-pulse]')) missed.push('tier-leave');
   }
   // The number and the accessible indicator survive a neighbouring save.
   // The fixture is restored before leaving the screen.
@@ -168,7 +186,7 @@ async function checkScreens(narrow) {
   }
   if (!narrow) {
     const parts = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'jobspy', 'tracking', 'notify',
-      'assistant', 'memory', 'vault', 'browser', 'look', 'sound', 'close', 'updates'];
+      'assistant', 'memory', 'vault', 'browser', 'look', 'performance', 'sound', 'close', 'updates'];
     one('.settings-hub .header-actions button').click();
     for (const part of parts) {
       if (!await wait(() => {
@@ -186,7 +204,7 @@ async function checkScreens(narrow) {
     await choose('daily');
     one('[data-guide=jobspy] .guide-help').click();
     const explained = id => visible(one('.guide-card.placed')) && visible(one('.settings-screen:not([hidden]) [data-guide=' + id + ']')) &&
-      one('.guide-title small')?.textContent.includes(id === 'jobspy' ? '9 of 19' : '10 of 19');
+      one('.guide-title small')?.textContent.includes(id === 'jobspy' ? '9 of 20' : '10 of 20');
     if (!await wait(() => explained('jobspy'))) missed.push('help');
     one('.guide-foot .primary')?.click();
     if (!await wait(() => explained('tracking'))) missed.push('guide-next');

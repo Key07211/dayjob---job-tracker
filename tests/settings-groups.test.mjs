@@ -66,8 +66,9 @@ test('only compatible accounts show context size and small contexts warn about a
 
 test('the four groups lead to all thirteen screens, with the settings guide in actual page order', () => {
   const page = render(SettingsView);
+  // Keep all thirteen existing destinations and test the fourteenth alongside them.
   const groups = page.querySelectorAll('.settings-menu section');
-  const ids = [['models', 'scoring', 'accounts', 'mcp'], ['daily', 'tracking', 'notify'], ['assistant', 'vault', 'browser'], ['look', 'sound', 'background']];
+  const ids = [['models', 'scoring', 'accounts', 'mcp'], ['daily', 'tracking', 'notify'], ['assistant', 'vault', 'browser'], ['look', 'performance', 'sound', 'background']];
   assert.deepEqual(groups.map(group => group.querySelector('h2').id), ['group-ai', 'group-search', 'group-applying', 'group-app']);
   assert.deepEqual(groups.map(group => group.querySelector('h2').text), ['AI', 'Search & alerts', 'Assistant & applications', 'App']);
   assert.deepEqual(groups.map(group => group.querySelectorAll('button').map(button => button.getAttribute('aria-controls'))), ids.map(row => row.map(id => 'screen-' + id)));
@@ -80,7 +81,7 @@ test('the four groups lead to all thirteen screens, with the settings guide in a
   assert.equal(page.querySelector('.settings-menu [aria-current=page]').getAttribute('aria-controls'), 'screen-models');
   assert.equal(page.querySelectorAll('.settings-screen:not([hidden])').length, 1);
   const order = [['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp'], ['daily', 'sources', 'jobspy', 'tracking', 'notify'],
-    ['assistant', 'memory', 'vault', 'browser'], ['look', 'sound', 'close', 'updates']];
+    ['assistant', 'memory', 'vault', 'browser'], ['look', 'performance', 'sound', 'close', 'updates']];
   assert.deepEqual(ids.map(row => row.flatMap(id => [...new Set(page.querySelector('#screen-' + id).querySelectorAll('[data-guide]').map(node => node.getAttribute('data-guide')))])), order);
   for (const step of settingsSteps()) {
     assert.equal(page.querySelector(step.target[0]).closest('.settings-screen').getAttribute('data-screen'), guideScreen(step.id));
@@ -218,7 +219,7 @@ test('every group, screen and deep link opens exactly one screen and selects its
     models: ['ai'], scoring: [], accounts: ['api-keys', 'ai-status', 'api-spend'], mcp: [],
     daily: ['search', 'source-quota', 'jobspy'], tracking: [], notify: [],
     assistant: ['applying', 'assistant-memory'], vault: [], browser: ['form-records'],
-    look: ['app'], sound: [], background: ['close', 'updates'],
+    look: ['app'], performance: [], sound: [], background: ['close', 'updates'],
   };
   for (const [id, aliases] of Object.entries(links)) {
     for (const link of [id, ...aliases]) {
@@ -326,5 +327,71 @@ test('Today offers one named low-score filter even if the line coincides with a 
       assert.equal(matches[0].value, String(score));
       assert.ok(matches[0].label.includes(String(score)));
     }
+  }
+});
+
+test('three tiers start with Ultra selected while the actual runtime stays on rules until installed', () => {
+  const view=render(SettingsView,{},'performance');
+  const controls=view.querySelectorAll('#screen-performance [data-tier]');
+  assert.deepEqual(controls.map(button=>button.getAttribute('data-tier')),['low','ultra','persistent']);
+  assert.equal(view.querySelector('#screen-performance [aria-checked=true]').getAttribute('data-tier'),'ultra');
+  assert.equal(view.querySelector('#screen-performance [data-running]').getAttribute('data-running'),'low');
+});
+
+test('the selected groove, running arm and download indicator reflect three independent states', async () => {
+  const { TierDeck } = await import('../src/dayjob/application/Tiers.jsx');
+  const deck = patch => {
+    const state = { selected: 'persistent', active: 'low', semantic: false, large: false, bytes: 135390915,
+      progress: { bytes: 67695458, total: 135390915 }, ...patch };
+    return parse(renderToStaticMarkup(createElement(I18nProvider, null, createElement(TierDeck, { state }))));
+  };
+  const request = deck({ progress: null });
+  assert.equal(request.querySelector('[aria-checked=true]').getAttribute('data-tier'), 'persistent');
+  assert.equal(request.querySelector('[data-vm=arm]').getAttribute('transform'), 'rotate(97)');
+  assert.equal(request.querySelector('.dj-vm-arc'), null);
+
+  const downloading = deck({ busy: true, stage: 'embedding' });
+  const paused = deck({ paused: true, stage: '' });
+  for (const view of [downloading, paused]) {
+    const progress = view.querySelector('.dj-vm-arc');
+    assert.equal(progress.getAttribute('r'), '65', 'the E5 download stays on the middle groove');
+    assert.equal(progress.getAttribute('stroke-dasharray'), '50 100');
+    assert.equal(view.querySelector('[data-vm=arm]').getAttribute('transform'), 'rotate(97)');
+  }
+  const high = deck({ paused: true, semantic: true, active: 'ultra', progress: { bytes: 750, total: 2500 } });
+  assert.equal(high.querySelector('.dj-vm-arc').getAttribute('r'), '40');
+  assert.equal(high.querySelector('[data-vm=arm]').getAttribute('transform'), 'rotate(107.3)');
+  assert.equal(deck({ active: 'persistent', semantic: true, large: true, progress: null })
+    .querySelector('[data-vm=arm]').getAttribute('transform'), 'rotate(118.3)');
+});
+
+test('a saved tier is not a click, and each explicit case has a fixed instrument badge', async () => {
+  const { TierDeck } = await import('../src/dayjob/application/Tiers.jsx');
+  const deck = (selected, demoTier = '', active = true) => {
+    const state = { selected, active: 'low', semantic: false, large: false };
+    return parse(renderToStaticMarkup(createElement(I18nProvider, null,
+      createElement(TierDeck, { state, demoTier, active }))));
+  };
+  for (const [tier, instrument] of [['low', 'acoustic'], ['ultra', 'electric'], ['persistent', 'drums']]) {
+    const idle = deck(tier);
+    assert.ok(idle.querySelector('[data-case=low][data-engaged=false]'));
+    assert.equal(idle.querySelector('[data-case-pulse]'), null);
+    assert.ok(idle.querySelector('[data-instrument=acoustic]'));
+    assert.equal(idle.querySelector('[aria-checked=true]').getAttribute('data-tier'), tier);
+
+    const click = { id: 'demo-1', tier, previous: 'low' };
+    const clicked = deck(tier, click);
+    assert.ok(clicked.querySelector('[data-case=' + tier + '][data-engaged=true]'));
+    assert.equal(clicked.querySelectorAll('[data-case-pulse]').length, 1);
+    assert.equal(clicked.querySelectorAll('[data-instrument]').length, 1);
+    assert.ok(clicked.querySelector('[data-instrument=' + instrument + ']'));
+    assert.ok(clicked.querySelector('[data-case-front] [data-vm=disc]'));
+    assert.equal(clicked.querySelector('[data-vm=arm]').getAttribute('transform'), 'rotate(97)');
+    const downgraded = deck(tier === 'low' ? 'ultra' : 'low', click);
+    assert.ok(downgraded.querySelector('[data-case=low][data-engaged=false]'));
+    assert.equal(downgraded.querySelector('[data-case-pulse]'), null);
+    const inactive = deck(tier, click, false);
+    assert.ok(inactive.querySelector('[data-engaged=false]'));
+    assert.equal(inactive.querySelector('[data-case-pulse]'), null);
   }
 });

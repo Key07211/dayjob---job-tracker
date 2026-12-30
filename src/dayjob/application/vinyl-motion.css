@@ -1,0 +1,119 @@
+.dj-vm {
+  width: 100%;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dj-vm-deck {
+  display: block;
+  width: 100%;
+  max-width: 286px;
+  height: auto;
+  aspect-ratio: 320 / 310;
+  overflow: visible;
+}
+.dj-vm-touch {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.dj-vm-touch:active {
+  cursor: grabbing;
+}
+.dj-vm-pass,
+.dj-vm-cut {
+  pointer-events: none;
+}
+.dj-vm-groove {
+  transition: opacity 0.35s ease;
+}
+.dj-vm-mark {
+  transition: r 0.5s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+.dj-vm-pip {
+  transition: fill 0.25s ease;
+}
+.dj-vm-arc {
+  transition: stroke-dasharray 0.35s linear;
+}
+.dj-vm-head {
+  transition: transform 0.35s linear;
+}
+.dj-vm-head circle {
+  animation: dj-vm-cutting 1.1s ease-in-out infinite;
+}
+.dj-vm[data-mode='paused'] .dj-vm-arc {
+  stroke-opacity: 0.6;
+}
+.dj-vm[data-mode='paused'] .dj-vm-head circle {
+  animation: none;
+}
+.dj-vm-wave {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 86%;
+  max-width: 236px;
+  height: 44px;
+  transition: opacity 0.3s ease;
+}
+.dj-vm-wave i {
+  flex: none;
+  width: clamp(3px, 2.1%, 5px);
+  height: 40px;
+  border-radius: 99px;
+  background: var(--green);
+  transform: scaleY(0.12);
+}
+.dj-vm[data-show='ultra'] .dj-vm-wave i:nth-child(even) {
+  background: color-mix(in srgb, var(--green) 60%, var(--card));
+}
+.dj-vm[data-show='persistent'] .dj-vm-wave i {
+  background: linear-gradient(
+    var(--green) 8%,
+    color-mix(in srgb, var(--good) 72%, var(--dj-spark)) 50%,
+    var(--green) 92%
+  );
+}
+.dj-vm[data-mode='preview'] .dj-vm-wave {
+  opacity: 0.68;
+}
+.dj-vm[data-mode='paused'] .dj-vm-wave {
+  opacity: 0.5;
+}
+@keyframes dj-vm-cutting {
+  50% {
+    stroke-width: 5px;
+    stroke: var(--good);
+  }
+}
+@container (max-width: 540px) {
+  .dj-vm {
+    gap: 10px;
+  }
+  .dj-vm-deck {
+    width: 155px;
+  }
+  .dj-vm-wave {
+    width: 164px;
+    height: 38px;
+  }
+  .dj-vm-wave i {
+    width: 4px;
+    height: 34px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dj-vm *,
+  .dj-vm-head circle {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* Only a confirmed tier selection starts the animation, even if an installed model loads in the background. */
+.dj-vm[data-engaged='false'] * {
+  animation: none !important;
+  transition: none !important;
+}
+.dj-vm[data-engaged='false'] .dj-vm-touch {
+  cursor: default;
+}
