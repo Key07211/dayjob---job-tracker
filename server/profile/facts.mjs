@@ -100,10 +100,13 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     if (other) q("UPDATE profile_facts SET status='confirmed' WHERE id=?").run(other.id);
   }
   function flatAnswers(status) {
-    const facts = !status.blocked && status.scopes.length === 1 ? status.eligibility : null;
+    const shared = key => {
+      const answer = status.eligibility?.[key];
+      return !status.blocked && ['yes', 'no'].includes(answer) && status.scopes.every(x => x[key] === answer) ? answer : '';
+    };
     return {
-      workAuthorized: ['yes', 'no'].includes(facts?.authorized) ? facts.authorized : '',
-      needsSponsorship: facts && facts.future === facts.now && ['yes', 'no'].includes(facts.now) ? facts.now : '',
+      workAuthorized: shared('authorized'),
+      needsSponsorship: shared('now') === shared('future') ? shared('now') : '',
     };
   }
   const projection = () => repo.updateSettings({ applicant: flatAnswers(current()) });
@@ -160,23 +163,23 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     const permit = entries.includes('workAuthorized');
     const sponsor = entries.includes('needsSponsorship');
     const active = rows().filter(activeAnswer);
-    const changed = active.filter(({ proposal: x }) =>
-      (permit && x.authorized !== after.workAuthorized) ||
-      (sponsor && (x.now !== after.needsSponsorship || x.future !== after.needsSponsorship)));
-    for (const row of changed) {
+    function corrected(prior) {
+      const next = { ...prior, indefinite: '' };
+      if (permit) next.authorized = after.workAuthorized || '';
+      if (sponsor) next.now = next.future = after.needsSponsorship || '';
+      return next;
+    }
+    for (const { proposal, scope } of active) {
+      const next = corrected(proposal);
+      if (next.authorized === proposal.authorized && next.now === proposal.now && next.future === proposal.future) continue;
       // Retire corroborating notes too, so deleting a note cannot restore the old answer.
       q(`UPDATE profile_facts SET status='superseded', source='superseded:' || id
-         WHERE scope=? AND status IN ('confirmed','support','updated')`).run(row.scope);
+         WHERE scope=? AND status IN ('confirmed','support','updated')`).run(scope);
+      // Keep the existing country and date boundaries on each correction.
+      put('applicant:' + scope, next, 'updated', rev);
     }
-    // An ordinary edit can correct a single existing scope. Keep its dates
-    // and show the correction for confirmation, without extending it to
-    // another country or converting a legacy flat profile to a scoped one.
-    const prior = active.length === 1 && changed[0]?.proposal;
-    const next = { ...(prior || blankFacts()) };
-    if (permit || !prior) next.authorized = after.workAuthorized || '';
-    if (sponsor) next.now = next.future = after.needsSponsorship || '';
-    if (permit || sponsor) next.indefinite = '';
-    put('applicant', next, prior ? 'updated' : 'pending', rev);
+    // A flat legacy profile alone cannot establish a country.
+    if (!active.length) put('applicant', corrected({ ...blankFacts(), authorized: after.workAuthorized || '' }), 'pending', rev);
   }
   function saveSettings(patch, event = {}, trusted = false) {
     if (!patch.applicant) return repo.updateSettings(patch);

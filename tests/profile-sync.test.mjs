@@ -65,6 +65,24 @@ function setup(t, extra = {}) {
 const line = '我目前在美国有工作许可，现在不需要公司担保，以后还不确定';
 const expected = { country: 'US', authorized: 'yes', now: 'no', future: '', indefinite: '' };
 
+test('a profile correction retires conflicting corroboration and preserves each country and validity period', t => {
+  const { facts, notes, repo } = setup(t);
+  const decide = action => facts.confirm({ ...action, baseRevision: facts.revision(), changeId: crypto.randomUUID() });
+  const prior = { ...expected, future: 'no' };
+  decide({ choice: 'save', value: prior });
+  const note = notes.add(line);
+  decide({ choice: 'accept', id: facts.view().pending[0].id, value: prior });
+  decide({ choice: 'save', value: { ...prior, country: 'CA', validThrough: '2020-01-01' } });
+  decide({ choice: 'save', value: { ...prior, country: 'GB', authorized: 'no' } });
+  facts.saveSettings({ applicant: { needsSponsorship: 'yes' } });
+  notes.remove(note.id);
+  assert.deepEqual(facts.current().scopes.map(x => x.country).sort(), ['GB', 'US']);
+  assert.ok(facts.current().scopes.every(x => x.now === 'yes' && x.future === 'yes'));
+  assert.ok(repo.facts.forAssistant().profile.needsSponsorship === 'yes');
+  assert.equal(repo.facts.forAssistant().profile.workAuthorized, '');
+  assert.ok(facts.view().pending.some(x => x.expired && x.proposal.country === 'CA'));
+});
+
 test('an edited memory invalidates its prior projection and requires an explicit desktop decision', t => {
   const { facts, notes } = setup(t);
   const item = notes.add(line);
