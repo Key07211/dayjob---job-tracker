@@ -63,6 +63,7 @@ test('ordinary and severe incidents are recorded without blocking any rule', asy
       ledger.incident(rule, 'REVIEW_MISMATCH');
       const view = await service.manage({ type: 'view' });
       assert.deepEqual(view.issues.blocked, []);
+      assert.ok(view.last.issues.some(x => x.code === 'REVIEW_INCIDENT' && x.label.startsWith(rule)));
       assert.deepEqual({ ...view.issues.incidents.find(item => item.rule === rule) },
         { rule, hits: i, reason: 'REVIEW_MISMATCH' });
     }

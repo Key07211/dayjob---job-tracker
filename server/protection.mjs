@@ -78,6 +78,15 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     const { revision, pending, acknowledged } = facts.view();
     return { revision, pending: pending.length + facts.current().unverified.length, acknowledged };
   }
+  // The existing status view renders these lines next to the latest check.
+  // Past refusals are informational and never become approval warnings.
+  function statusWithIncidents(incidents) {
+    if (!incidents.length) return last;
+    const lines = last?.issues?.length ? last.issues : last
+      ? [{ label: last.label, code: last.code === 'PASS' ? 'REVIEW_PASS' : last.code }] : [];
+    return { ...last, issues: [...lines, ...incidents.map(({ rule, hits }) =>
+      ({ label: rule + ' × ' + hits, code: 'REVIEW_INCIDENT' }))] };
+  }
   function view() {
     const nonce = randomUUID();
     const snapshot = facts.view();
@@ -98,7 +107,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       compatibleModel: ai.compatibleModel || '',
       keys: { anthropic: !!ai.apiKey, openai: !!ai.openaiApiKey },
       issues,
-      last,
+      last: statusWithIncidents(issues.incidents),
       usage: reviewer.spend(),
     };
   }
