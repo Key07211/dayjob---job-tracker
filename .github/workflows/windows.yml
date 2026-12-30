@@ -31,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -52,6 +53,9 @@ jobs:
         run: |
           npm test
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+      - name: Check offline forms against the reference browser
+        timeout-minutes: 15
+        run: npm run test:forms
       - name: Build the installer and the portable app
         run: |
           npm run package:win -- --publish never
