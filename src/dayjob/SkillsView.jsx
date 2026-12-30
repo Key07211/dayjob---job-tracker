@@ -6,6 +6,7 @@ import { useI18n } from '../i18n.jsx';
 import { Select } from './groove/Picker.jsx';
 import { useDirty } from './settings-draft.js';
 import { Fold } from './Fold.jsx';
+import { Row } from './settings/controls.jsx';
 import { Tip } from './Tip.jsx';
 import { ScoreBadge } from './ScoreBadge.jsx';
 import { PostingDetail } from './PostingDetail.jsx';
@@ -208,17 +209,21 @@ function SkillPostings({ skill, groups, filters, version, boot, browser, setView
   );
 }
 
-export function SkillsChoices({ line, source, setLine, setSource, saving }) {
+// rows: as two rows of a settings group; otherwise the two dropdowns alone, for the page's own bar.
+export function SkillsChoices({ line, source, setLine, setSource, saving, rows = false }) {
   const { t } = useI18n();
+  const place = (label, control) => (rows ? <Row label={label}>{control}</Row> : control);
   return (
     <>
-      <Select value={String(line)} onChange={event => setLine(Number(event.target.value))} aria-label={t('少见技能的分界', 'Line for rare skills')} data-pick="line" disabled={saving}>
-        {LINES.map(value => <option key={value} value={value}>{t(`低于 ${value}% 算少见`, `Rare under ${value}%`)}</option>)}
-      </Select>
-      <Select value={source} onChange={event => setSource(event.target.value)} aria-label={t('统计来源', 'Source')} data-pick="source" disabled={saving}>
-        <option value="words">{t('来源：词表', 'Source: word list')}</option>
-        <option value="model">{t('来源：模型读取', 'Source: read by the model')}</option>
-      </Select>
+      {place(t('少见技能', 'Rare skills'),
+        <Select value={String(line)} onChange={event => setLine(Number(event.target.value))} aria-label={t('少见技能的分界', 'Line for rare skills')} data-pick="line" disabled={saving}>
+          {LINES.map(value => <option key={value} value={value}>{rows ? t(`低于 ${value}%`, `Under ${value}%`) : t(`低于 ${value}% 算少见`, `Rare under ${value}%`)}</option>)}
+        </Select>)}
+      {place(t('来源', 'Source'),
+        <Select value={source} onChange={event => setSource(event.target.value)} aria-label={t('统计来源', 'Source')} data-pick="source" disabled={saving}>
+          <option value="words">{rows ? t('词表', 'Word list') : t('来源：词表', 'Source: word list')}</option>
+          <option value="model">{rows ? t('模型读取', 'Read by the model') : t('来源：模型读取', 'Source: read by the model')}</option>
+        </Select>)}
     </>
   );
 }
@@ -248,7 +253,7 @@ export function SkillWordsSettings({ active, reload }) {
   }
   if (!words && !error) return null;
   return (
-    <section className="card-section">
+    <section className="set-sheet set-fold">
       {words ? <Words words={words} onSave={save} saving={saving} /> : null}
       {error ? <p className="notice error">{error}</p> : null}
     </section>
@@ -342,7 +347,7 @@ const tokens = value => (value >= 10000 ? `${Math.round(value / 1000)}k` : Strin
 const dollars = value => (value === null || value === undefined ? '' : `$${value.toFixed(2)}`);
 
 // What reading costs, in one line: tokens, and dollars where a price is known (a reference only on a subscription).
-function costLine(estimate, t) {
+export function costLine(estimate, t) {
   const usd = dollars(estimate.usd);
   const tiny = estimate.usd !== null && estimate.usd !== undefined && estimate.usd < 0.01;
   const amount = tiny ? t('不到 $0.01', 'under $0.01') : t(`约 ${usd}`, `about ${usd}`);

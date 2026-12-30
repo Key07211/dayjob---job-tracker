@@ -72,7 +72,7 @@ if (TITLE_BAR) {
   // file is kept by the window for an hour, so just after an update an old copy of it would still be the one run.
   document.documentElement.style.setProperty('--titlebar', `${TITLE_BAR}px`);
   document.documentElement.classList.add('framed');
-  new MutationObserver(themeTurned).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  new MutationObserver(themeTurned).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-settings'] });
   window.addEventListener('load', paintTitleBar);
   paintTitleBar();
 }

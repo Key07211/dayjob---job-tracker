@@ -42,7 +42,8 @@ export function withEdits(stored, edits) {
   return form;
 }
 
-export function useSettingsDraft(stored) {
+// quiet: the form saves by itself (settings/autosave.js) and says when something waits.
+export function useSettingsDraft(stored, { quiet = false } = {}) {
   const [edits, setEdits] = useState({});
   const form = withEdits(stored, edits);
   const edit = values => setEdits(current => {
@@ -53,7 +54,7 @@ export function useSettingsDraft(stored) {
   // A save can finish after the next keystroke. Only retire the edits it sent.
   const saved = () => setEdits(current => changes(edits, current));
   const dirty = Object.keys(changes(stored, edits)).length > 0;
-  useDirty(dirty);
+  useDirty(dirty && !quiet);
   return { form, edit, set, saved, dirty };
 }
 

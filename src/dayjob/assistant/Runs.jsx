@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, CircleCheck, CircleSlash, FileText, FolderOpen, Globe, Hourglass, RotateCcw, ShieldAlert, Square, TriangleAlert, Undo2, X } from 'lucide-react';
+import { ChevronRight, CircleCheck, CircleSlash, FolderOpen, Globe, Hourglass, RotateCcw, ShieldAlert, Square, TriangleAlert, Undo2, X } from 'lucide-react';
 import { api } from '../../api.js';
 import { useI18n } from '../../i18n.jsx';
-import { Select } from '../groove/Picker.jsx';
+import { LinkRow, Row, Segments } from '../settings/controls.jsx';
+import { useFlashSaved } from '../settings/autosave.js';
 import { assistant, useAssistant } from './store.js';
 import { pageOf } from './pages.js';
 import { Gramophone } from './Gramophone.jsx';
-import { Tip } from '../Tip.jsx';
 import { billLine, estimatedBill } from './bill.js';
 import { RUN_STATUSES, STATUS_WORDS, runStatus as statusOf } from '../../../server/assistant/run-status.mjs';
 
@@ -251,6 +251,7 @@ export function ApplyingSettings() {
   const [feedback, setFeedback] = useState(null);
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
+  const flashSaved = useFlashSaved();
   const load = () => api('/api/assistant/feedback').then(setFeedback).catch(failure => setError(failure.message));
   useEffect(() => { void load(); }, []);
   if (!info?.browser) return null;
@@ -258,37 +259,24 @@ export function ApplyingSettings() {
   const choices = Array.from({ length: max - min + 1 }, (_, index) => min + index);
   return (
     <>
-      <div className="option-row" data-guide="assistant">
-        <span>{t('同时申请', 'At the same time')}</span>
-        <Select value={String(info.settings.parallel)} onChange={event => assistant.saveSettings({ parallel: Number(event.target.value) })} aria-label={t('助手同时进行几个申请', 'How many applications the assistant works on at once')}>
-          {choices.map(count => <option key={count} value={count}>{t(`${count} 个`, String(count))}</option>)}
-        </Select>
-        <Tip>{t('岗位详情右上角的“让助手申请”各开一个自己的对话和浏览器标签页。同时进行的不超过这个数，多出来的排队。每个申请都在单独花 token，数越大花得越快。',
-          '“Apply for me” at the top of a job’s details gives it a conversation and a browser tab of its own. No more than this many run at once; the rest wait in line. Each application spends tokens of its own, so a higher number spends them faster.')}</Tip>
-      </div>
-      <div className="option-row feedback-row" data-guide="assistant">
-        <span>{t('问题反馈文件', 'Feedback file')}</span>
-        <div className="form-actions">
-          <button type="button" className="button" aria-expanded={reading} onClick={() => { if (!reading) void load(); setReading(value => !value); }}><FileText size={15} />{reading ? t('收起', 'Hide') : feedback ? t(`查看（${feedback.entries} 条）`, `Read (${feedback.entries})`) : t('查看', 'Read')}</button>
-          {desktop?.openDataFolder && feedback?.folder ? <button type="button" className="button" data-fx="folder" onClick={() => desktop.openDataFolder('feedback').catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开文件夹', 'Open folder')}</button> : null}
-        </div>
-        <Tip>{t('助手每做完一次申请，Dayjob 自动在这个文件里记一条：结果、停在哪一步、为什么没投成、过程中遇到的问题、用了多少 token。不记密码，也不记表单里填的内容。',
-          'After each application the assistant works on, Dayjob adds an entry to this file: how it ended, where it stopped, why it was not sent, the problems on the way, and the tokens it used. No passwords, and nothing that was typed into a form.')}</Tip>
-        {error ? <p className="notice error" onClick={() => setError('')}>{error}</p> : null}
-        {reading && feedback ? (feedback.text
-          ? <pre className="feedback-text" tabIndex={0} aria-label={t('问题反馈文件的内容', 'What the feedback file says')}>{feedback.cut ? t('（文件很长，这里是最后一部分）\n\n', '(The file is long; this is its last part.)\n\n') : ''}{feedback.text}</pre>
-          : <p className="hint"><Check size={14} />{t('还没有记录。助手做完第一次申请后，这里就会有内容。', 'Nothing yet. There will be an entry after the first application the assistant works on.')}</p>) : null}
-      </div>
-      {desktop?.openDataFolder && info.usage?.folder ? (
-        <div className="option-row" data-guide="assistant">
-          <span>{t('申请账单', 'Token bills')}</span>
-          <div className="form-actions">
-            <button type="button" className="button" data-fx="folder" onClick={() => desktop.openDataFolder('usage').catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开文件夹', 'Open folder')}</button>
-          </div>
-          <Tip>{t('助手每做完一次申请，Dayjob 自动记一份 token 账单（CSV，Excel 可以打开）：applications.csv 是总表，一行一次申请，有公司、总花费和最费的三个工具；runs 文件夹里每次申请一个文件夹，steps.csv 是每一步，tools.csv 是每个工具。工具的花费是估算。',
-            'After each application the assistant works on, Dayjob writes a token bill (CSV files that Excel opens): applications.csv is the summary, one row per application with the company, the total and the three dearest tools; in runs, each application has a folder with steps.csv (each step) and tools.csv (each tool). What a tool cost is an estimate.')}</Tip>
+      <Row label={t('同时申请', 'At the same time')} tip={t('岗位详情右上角的“让助手申请”各开一个自己的对话和浏览器标签页。同时进行的不超过这个数，多出来的排队。每个申请都在单独花 token，数越大花得越快。',
+          '“Apply for me” at the top of a job’s details gives it a conversation and a browser tab of its own. No more than this many run at once; the rest wait in line. Each application spends tokens of its own, so a higher number spends them faster.')}>
+        <Segments label={t('助手同时进行几个申请', 'How many applications the assistant works on at once')} value={info.settings.parallel}
+          onChange={parallel => void Promise.resolve(assistant.saveSettings({ parallel })).then(ok => { if (ok !== false) flashSaved(); })} options={choices.map(count => [count, String(count)])} />
+      </Row>
+      {desktop?.openDataFolder && info.usage?.folder ? <LinkRow label={t('申请账单', 'Token bills')} tip={t('助手每做完一次申请，Dayjob 自动记一份 token 账单（CSV，Excel 可以打开）：applications.csv 是总表，一行一次申请，有公司、总花费和最费的三个工具；runs 文件夹里每次申请一个文件夹，steps.csv 是每一步，tools.csv 是每个工具。工具的花费是估算。',
+            'After each application the assistant works on, Dayjob writes a token bill (CSV files that Excel opens): applications.csv is the summary, one row per application with the company, the total and the three dearest tools; in runs, each application has a folder with steps.csv (each step) and tools.csv (each tool). What a tool cost is an estimate.')} data-fx="folder" onClick={() => desktop.openDataFolder('usage').catch(failure => setError(failure.message))} /> : null}
+      <LinkRow className="feedback-row" label={t('问题反馈', 'Feedback')} value={feedback ? t(`${feedback.entries} 条`, `${feedback.entries} ${feedback.entries === 1 ? 'entry' : 'entries'}`) : null} aria-expanded={reading} tip={t('助手每做完一次申请，Dayjob 自动在这个文件里记一条：结果、停在哪一步、为什么没投成、过程中遇到的问题、用了多少 token。不记密码，也不记表单里填的内容。',
+          'After each application the assistant works on, Dayjob adds an entry to this file: how it ended, where it stopped, why it was not sent, the problems on the way, and the tokens it used. No passwords, and nothing that was typed into a form.')}
+        onClick={() => { if (!reading) void load(); setReading(value => !value); }} />
+      {reading && feedback ? (
+        <div className="set-inset">
+          {feedback.text ? <pre className="feedback-text" tabIndex={0} aria-label={t('问题反馈文件的内容', 'What the feedback file says')}>{feedback.cut ? t('（文件很长，这里是最后一部分）\n\n', '(The file is long; this is its last part.)\n\n') : ''}{feedback.text}</pre>
+            : <span className="set-empty">{t('还没有记录。', 'Nothing yet.')}</span>}
+          {desktop?.openDataFolder && feedback.folder ? <button type="button" className="button small" data-fx="folder" onClick={() => desktop.openDataFolder('feedback').catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开文件夹', 'Open folder')}</button> : null}
         </div>
       ) : null}
+      {error ? <p className="notice error" onClick={() => setError('')}>{error}</p> : null}
     </>
   );
 }

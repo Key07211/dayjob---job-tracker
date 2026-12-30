@@ -135,8 +135,8 @@
 /* A search's result is a line or two; an error may be longer and is cut at three (its title has all of it). */
 .run-extra .run-message { color: var(--side-text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
 .run-extra .button { min-height: 32px; }
-.main { margin-left: 216px; }
-.notifications { left: 228px; }
+.main { margin-left: var(--side-w); }
+.notifications { left: calc(var(--side-w) + 12px); }
 
 /* 06 · the pages are white keys coming out of the left wall; the right end is each key's front lip. Down in ⅛ beat, up in ¼. */
 .keys { position: relative; display: flex; flex-direction: column; gap: 1px; margin-right: 12px; border-radius: 0 10px 10px 0; overflow: hidden; background: var(--key-gap); flex: none; }
@@ -230,7 +230,7 @@
 .sidebar.h599 .pkey { flex: 1 1 32px; height: auto; min-height: 24px; }
 
 /* 05 · while a batch is scored, the sidebar's edge becomes a line that charges, dashes forward and settles with each score. */
-.metronome { position: fixed; left: 202px; top: 0; width: 28px; height: 100vh; overflow: visible; color: var(--green); pointer-events: none; z-index: 21; }
+.metronome { position: fixed; left: calc(var(--side-w) - 14px); top: 0; width: 28px; height: 100vh; overflow: visible; color: var(--green); pointer-events: none; z-index: 21; }
 .mw-rail { stroke: var(--line); stroke-width: 2; opacity: 0; transition: opacity 312ms; }
 .metronome.live .mw-rail { opacity: 1; }
 
@@ -301,8 +301,4 @@
 @keyframes dawn { to { filter: brightness(1.12) saturate(.9); } }
 
 /* Settings: when the theme follows the clock, the two times it turns at. */
-.theme-hours { display: flex; flex-wrap: wrap; gap: 8px 18px; flex-basis: 100%; }
-.theme-hours label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.theme-hours label > svg { color: var(--step-hi); }
-.theme-hours .picker { padding: 4px 8px; min-height: 0; }
 .theme-hold { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; color: var(--muted); }

@@ -35,25 +35,26 @@ const { ASSISTANT_ENGINES } = await import('../server/jobs/scoring/models.mjs');
 test('summary distinguishes all assistant channels, confirmed plans, unknown CLI sign-ins and separate API accounts', () => {
   for (const service of ASSISTANT_ENGINES) {
     const assistant = { service, model: '' };
-    const rows = (mode, billing) => combination((zh, en) => en, 'ultra', { ...assistant, mode },
+    // Assistant model, review model, extra API key, extra pay-as-you-go: never the tier, which is chosen on its own.
+    const rows = (mode, billing) => combination((zh, en) => en, { ...assistant, mode },
       assistant, { [service]: { billing } }).map(pair => pair[1]);
     const basic = rows('basic', 'unknown');
-    assert.equal(basic[0], 'Ultra');
-    assert.equal(basic[3], 'Not used');
-    assert.equal(basic[5], 'None');
+    assert.equal(basic.length, 4);
+    assert.equal(basic[1], 'Not used');
+    assert.equal(basic[3], 'None');
     const smart = rows('smart', 'unknown');
-    assert.equal(smart[4], 'Not needed');
+    assert.equal(smart[2], 'Not needed');
     if (service.endsWith('-api')) {
-      assert.match(smart[3], /assistant’s API/);
-      assert.match(smart[5], /charged to the assistant/);
+      assert.match(smart[1], /assistant’s API/);
+      assert.match(smart[3], /charged to the assistant/);
     } else {
-      assert.match(smart[5], /Depends/);
-      assert.equal(rows('smart', 'subscription')[5], 'Not needed');
-      assert.match(rows('smart', 'api')[5], /CLI/);
+      assert.match(smart[3], /Depends/);
+      assert.equal(rows('smart', 'subscription')[3], 'Not needed');
+      assert.match(rows('smart', 'api')[3], /CLI/);
     }
-    const other = combination((zh, en) => zh, 'low', { service: 'openai-api', mode: 'independent', model: '' }, assistant);
-    if (service !== 'openai-api') assert.match(other[4][1], /需要/);
-    assert.match(other[5][1], /计入/);
+    const other = combination((zh, en) => zh, { service: 'openai-api', mode: 'independent', model: '' }, assistant);
+    if (service !== 'openai-api') assert.match(other[2][1], /需要/);
+    assert.match(other[3][1], /计入/);
   }
 });
 function render(View, review = false) {
@@ -70,8 +71,10 @@ function render(View, review = false) {
 }
 
 test('the local tier screen describes optional review and never requires a paid check', () => {
-  const text = render(TierDeck).querySelector('.dj-tier-note').text;
-  assert.ok(/optional/i.test(text) && /off by default/i.test(text) && /never submits/i.test(text));
+  const deck = render(TierDeck);
+  const text = deck.text;
+  assert.deepEqual(deck.querySelectorAll('[data-tier] strong').map(node => node.text), ['Casual', 'Business', 'Sport']);
+  assert.doesNotMatch(text, /Low|Ultra|Persistent|review/, 'the saved names are not shown, and a tier says nothing about the review');
   assert.ok(!/required|applies to every tier|API charges/i.test(text));
 });
 
@@ -81,7 +84,8 @@ test('review-off settings hide stale failures, pauses, payment prompts and manda
   assert.equal(render(ReviewSettings).querySelectorAll('input[type=number]').length, 0);
   assert.equal(render(ReviewSettings, true).querySelectorAll('input[type=number]').length, 2);
   const status = render(ReviewStatus).text;
-  assert.ok(/off by default/i.test(settings));
+  assert.equal(render(ReviewSettings).querySelector('[name=review-mode][checked]').getAttribute('value'), 'basic');
+  assert.match(settings, /Basic review.*No cost/);
   assert.ok(!/paused|review required|all tiers|enable and configure|API charges apply|add the matching|unresolved charges/i.test(settings + status));
   assert.ok(/rule to check/i.test(render(ReviewStatus, true).text));
 });

@@ -21,7 +21,7 @@ export function PianoNav({ items, theme, label }) {
     <nav className="keys" aria-label={label} style={{ '--keys': items.length }}>
       {items.map((item, index) => (
         <button key={item.id} type="button" data-view={item.id} className={`pkey${item.active ? ' on' : ''}${down === item.id ? ' down' : ''}`}
-          aria-current={item.active ? 'page' : undefined} onClick={() => press(item)}>
+          aria-current={item.active ? 'page' : undefined} title={item.label} onClick={() => press(item)}>
           {BLACK_AFTER.includes(index - 1) ? <i className="bkey" aria-hidden="true" /> : null}
           <item.icon size={18} />
           <span>{item.label}</span>

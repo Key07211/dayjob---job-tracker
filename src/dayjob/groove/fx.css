@@ -155,8 +155,8 @@ mark.fx-hit { background: transparent; color: inherit; border-radius: 3px; anima
 .segmented button:has(> svg) { display: inline-flex; align-items: center; gap: 6px; }
 
 /* What can be undone rises from the bottom of the page and waits there. */
-.undo-bar { position: fixed; z-index: 30; bottom: 22px; left: calc(216px + (100vw - 216px) / 2); transform: translateX(-50%);
-  display: flex; align-items: center; gap: 12px; max-width: min(640px, calc(100vw - 216px - 48px)); padding: 8px 8px 8px 18px; border-radius: 16px;
+.undo-bar { position: fixed; z-index: 30; bottom: 22px; left: calc(var(--side-w) + (100vw - var(--side-w)) / 2); transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px; max-width: min(640px, calc(100vw - var(--side-w) - 48px)); padding: 8px 8px 8px 18px; border-radius: 16px;
   background: var(--card); color: var(--text); font-size: 13.5px; box-shadow: inset 0 -4px 0 var(--key-lip), 0 10px 30px rgb(0 0 0 / 16%);
   animation: undo-up 312ms cubic-bezier(.2, .9, .3, 1.2); }
 .undo-bar > span { flex: 1; min-width: 0; }

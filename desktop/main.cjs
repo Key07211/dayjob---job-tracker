@@ -5005,7 +5005,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
           await until(() => ui(`Boolean(document.querySelector('#screen-${id}:not([hidden])'))`), 5000);
         };
         await settingsScreen('scoring');
-        const scoreButton = "document.querySelector('#scoring .button[data-fx=sparkle]')";
+        const scoreButton = "document.querySelector('#scoring .set-action[data-fx=sparkle]')";
         await until(() => ui(`Boolean(${scoreButton})`), 5000);
         // Pick up the newly planted resume before the first call. The stand-in's session expires on that call.
         if (await ui(`${scoreButton}.disabled`)) await look();
@@ -5017,8 +5017,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         steps.signInShows = await until(async () => (await ui(phase)) === 'ask', 8000);
         steps.signInOneNotice = notices('claude-signed-out') === 1 && notices('error') === errorsBefore || `${notices('claude-signed-out')} / ${notices('error') - errorsBefore}`;
         await settingsScreen('accounts');
-        await ui("document.querySelector('#ai-status .scoring-status .icon-button').click(); true");
-        steps.signInStatusLine = await until(() => ui("document.querySelector('#ai-status .scoring-status')?.classList.contains('off') && !document.querySelector('#ai-status .scoring-status .icon-button').disabled && Boolean(document.querySelector('#ai-status .claude-sign-in-line [data-claude-sign-in]'))"), 8000)
+        await ui("document.querySelector('#ai-status .check-status').click(); true");
+        steps.signInStatusLine = await until(() => ui("Boolean(document.querySelector('#ai-status .scoring-status .set-lamp.off')) && !document.querySelector('#ai-status .check-status').disabled && Boolean(document.querySelector('#ai-status .claude-sign-in-line [data-claude-sign-in]'))"), 8000)
           || JSON.stringify(service.claudeSignIn.view());
         // 稍后: a background run that meets it again does not bring the popup back; the user's own press does.
         await ui("[...document.querySelectorAll('.claude-sign-in-actions .button')].at(-1).click(); true");

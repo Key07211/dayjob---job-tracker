@@ -2,7 +2,7 @@
 // and controls; each is the tooltip of the thing it explains (Tip.jsx writes them in the page, unseen). That thing
 // is the label or the row the sentence is written in, or else what stands just before it (a heading, a switch), or
 // else what it is written in. It must have no tooltip of its own: this one would take its place.
-const HOSTS = 'label, .option-row, .check-line';
+const HOSTS = 'label, .option-row, .check-line, .set-row, .set-head';
 const told = new WeakMap(); // host -> the tips written on it
 
 export function hostOf(tip) {
