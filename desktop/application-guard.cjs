@@ -5,6 +5,7 @@ const block = code => {
 };
 const { randomUUID } = require('node:crypto');
 const { explanation } = require('./review-errors.cjs');
+const { category } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function applicationForm(page) {
@@ -248,8 +249,11 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const snapshot = await read(tab, ctx);
     if (!snapshot) return perform();
     const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
-    const result = await perform(start);
-    const checked = await finish(tab, ctx, start, start.selected);
+    // A failed consultation leaves an ordinary batch write to the original
+    // browser action, including its own handling of append and Enter.
+    const localBatch = ctx.batch && start.before.local && !start.data.fields.some(field => category(field) === 'sponsorship');
+    const result = await perform(localBatch ? undefined : start);
+    const checked = localBatch ? start.before : await finish(tab, ctx, start, start.selected);
     if (result && typeof result === 'object') {
       if (checked.issues?.length) result.reviewIssues = checked.issues;
       if (checked.failure) result.reviewNote = checked.failure;

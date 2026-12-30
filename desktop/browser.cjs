@@ -1692,12 +1692,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   });
   const reviewing = () => applicationGuard?.enabled();
   const { category } = require('./review-fields.cjs');
-  function fieldForReview(state, ref) {
+  function fieldForReview(state, ref, ctx) {
     const field = state.fields.find(f => f.ref === ref || f.refs?.includes(ref));
     // Ordinary text and list controls already read back their selected row
     // or formatted text. Only profile questions need the extra local gate.
     if (reviewing()) return field;
-    return field && category(field) && category(field) !== 'local' ? field : null;
+    const type = field && category(field);
+    if (ctx?.batch) return type === 'sponsorship' ? field : null;
+    return type && type !== 'local' ? field : null;
   }
   const reviewedPage = state => applicationForm(state) && applicationGuard?.enabled(getProfile(), state);
   async function checkForm(tab) {
@@ -1738,7 +1740,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       changes.push({ref,value:item.value ?? field.options?.[item.option] ?? item.check});
     }
     for (const pick of picks) changes.push({ref:pick.ref,value:pick.text||pick.answer});
-    const relevant = changes.filter(item => fieldForReview(data, item.ref));
+    const relevant = changes.filter(item => fieldForReview(data, item.ref, ctx));
     if (!relevant.length && !reviewing()) return;
     const checked=await applicationGuard.begin(tab,ctx,applicationGuard.mapEdits(data,relevant),data);
     return {...checked,refs};
@@ -1752,7 +1754,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const changes = action === 'answers' ? input.answers : [{ ref: input.ref, value: action === 'type' ? input.text : input.option }];
       const edits = changes.filter(change => {
         if (read.browse.includes(change.ref)) return false;
-        const field = fieldForReview(read, change.ref);
+        const field = fieldForReview(read, change.ref, ctx);
         if (!reviewing() && field?.kind === 'choice' && !field.optionState &&
             (action === 'type' || category(field) === 'voluntary')) return false;
         return !!field;
@@ -1761,9 +1763,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // Keep the scheduled gate's question-specific needs-user reason and
       // do not start a model check for a write this gate already refuses.
       if (ctx.batch) for (const edit of edits) await factGate(tab, edit.ref, edit.value, ctx);
-      if (input.pressEnter || input.append || (reviewing() && edits.length !== changes.length)) fail(409, 'REVIEW_SEPARATE');
+      const separate = input.pressEnter || input.append || (reviewing() && edits.length !== changes.length);
+      if (separate && !ctx.batch) fail(409, 'REVIEW_SEPARATE');
       return applicationGuard.write(tab,ctx,edits,async start=>{
         if (!start) return run();
+        if (separate) fail(409, 'REVIEW_SEPARATE');
         const issue = action !== 'answers' && applicationGuard.deferred(start, input.ref);
         if (issue) refuseAnswer(issue);
         await applicationGuard.live(tab,ctx,start);
@@ -3871,7 +3875,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         const state = await page(tab, 'inventory');
         if (input.x != null && reviewedPage(state) && !ref) fail(409, 'REVIEW_SEPARATE');
         const operation = (reviewing() || reviewedPage(state)) && reviewAction(state, target);
-        if (operation === 'choice' && fieldForReview(state, ref)) {
+        if (operation === 'choice' && fieldForReview(state, ref, context)) {
           const data = await applicationGuard.read(tab, context);
           const edits = applicationGuard.mapEdits(data, [{ ref, checked: true }]);
           choiceCheck = await applicationGuard.begin(tab, context, edits, data);

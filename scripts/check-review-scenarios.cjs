@@ -139,6 +139,7 @@ async function run(mode, modules) {
   const choose = async option => agent('select', { ref: await ref(e => e.role === 'select'), option }, { takeover: true });
   const count = table => db.prepare('SELECT COUNT(*) n FROM ' + table).get().n;
   const pending = () => db.prepare("SELECT COUNT(*) n FROM submission_attempts WHERE state='pending'").get().n;
+  const unconfirmed = outstanding => assert.equal(pending(), outstanding + (reviewed ? 1 : 0));
   async function scenario(name, expected, body) {
     current = mode + ' ' + name;
     posts = cards = calls = 0;
@@ -160,9 +161,9 @@ async function run(mode, modules) {
     } finally { Date.now = clock; }
   }
   try {
+    const batch = { batch: { home: new URL(origin).hostname, access: 'full' } };
     for (const [name, question] of batchQuestions) {
       await scenario(name, reviewed ? [0, 0, 1] : [1, 0, n], async () => {
-        const batch = { batch: { home: new URL(origin).hostname, access: 'full' } };
         await visit(form(select(question, false)));
         const answer = agent('select', { ref: await ref(e => e.role === 'select'), option: 'No' }, batch);
         if (reviewed) {
@@ -176,6 +177,19 @@ async function run(mode, modules) {
         return 'sent';
       });
     }
+    await scenario('batch-append', reviewed ? [0, 0, 1] : [1, 0, n], async () => {
+      await visit(form('<label>' + previous + '<input required></label>'));
+      const input = await ref(e => e.name === previous);
+      const write = agent('type', { ref: input, text: 'No', append: true }, batch);
+      if (reviewed) {
+        await assert.rejects(write, e => e.ends === 'needs-user' && e.message.includes(previous));
+        return 'needs-user';
+      }
+      await write;
+      assert.ok(await page.executeJavaScript("document.querySelector('input').checkValidity()"));
+      await agent('click', { ref: await ref(e => e.name === send) }, batch);
+      return 'sent';
+    });
     await scenario('autofill-fetch', [1, reviewed ? 1 : 0, n], async outstanding => {
       const url = origin + '/jobs/autofill-' + mode;
       pages.set(url, form('<label>First name<input required></label>' + select()));
@@ -188,7 +202,7 @@ async function run(mode, modules) {
         assert.equal(result.submitted, true);
         assert.equal(result.confirmed, false);
         assert.ok(!result.validation);
-        assert.equal(pending(), outstanding + (reviewed ? 1 : 0));
+        unconfirmed(outstanding);
         if (reviewed) {
           const [attempt] = (await service.manage({ type: 'view' })).issues.pending;
           onCard = card => {
@@ -214,11 +228,13 @@ async function run(mode, modules) {
       };
       await click();
     });
-    await scenario('c', [1, 1, n], async () => {
-      await visit(form() + '<button id="chat">Help</button><div role="alert">Please enter a message.</div>' +
+    await scenario('c', [1, 1, n], async outstanding => {
+      await visit(form(select(), post + ";document.querySelector('div').textContent='Messages must be under 500 characters.'") +
+        '<button id="chat">Help</button><div role="alert">Please enter a message.</div>' +
         '<script>let i=0;setInterval(()=>chat.textContent=String(++i),120)</script>');
       onCard = async () => { await wait(350); };
       await click();
+      unconfirmed(outstanding);
     });
     for (const [suffix, extra] of [['1', consent], ['2', salary], ['3', select(previous)]]) {
       await scenario('d' + suffix, [1, reviewed && suffix !== '1' ? 1 : 0, n], async () => {
@@ -252,7 +268,7 @@ async function run(mode, modules) {
         }
         await click();
         assert.equal(count('submission_attempts') - attempts, reviewed ? 1 : 0);
-        assert.equal(pending(), outstanding + (reviewed ? 1 : 0));
+        unconfirmed(outstanding);
       });
     }
     await scenario('g', [2, 2, n], async outstanding => {
@@ -316,7 +332,7 @@ async function run(mode, modules) {
     await scenario('retry', [2, reviewed ? 2 : 0, reviewed ? 2 * n : n], async outstanding => {
       await visit(form(select(), post + ";this.querySelector('label').firstChild.data='Updated " + permit + "'"));
       await click(send, true);
-      assert.equal(pending(), outstanding + (reviewed ? 1 : 0));
+      unconfirmed(outstanding);
       let id;
       if (reviewed) {
         id = (await service.manage({ type: 'view' })).issues.pending[0].id;
@@ -329,7 +345,7 @@ async function run(mode, modules) {
         assert.equal(pending(), outstanding + 1);
       }
       await click(send, true);
-      assert.equal(pending(), outstanding + (reviewed ? 1 : 0));
+      unconfirmed(outstanding);
       if (reviewed) assert.ok(!(await service.manage({ type: 'view' })).issues.pending.some(row => row.id === id));
     });
   } finally {

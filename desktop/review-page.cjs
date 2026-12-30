@@ -83,10 +83,11 @@ function makeInventory({
         if (!message) continue;
         // An external validation summary can state a field constraint.
         // Ignore generic chat and navigation prompts outside the form.
+        const inForm = around(node, 'form,[role=form]');
+        const error = node.matches('.field-error,.validation-error,.invalid-feedback');
         const constraint = /\b(?:must|should) (?:have|contain|be)\b.{0,60}\b(?:digits?|characters?|letters?|numbers?)\b/i.test(message);
-        const error = node.matches('.field-error,.validation-error,.invalid-feedback') || constraint;
-        if (!error && !around(node, 'form,[role=form]')) continue;
-        if (error ||
+        if (!inForm && !error && !(constraint && /\b(?:phone|mobile|postal|zip)\b/i.test(message))) continue;
+        if (error || constraint ||
             /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message))
           validation = true;
         else alerts.push(message.slice(0, 500));
