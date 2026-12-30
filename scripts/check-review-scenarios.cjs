@@ -163,7 +163,7 @@ async function run(mode, modules) {
       await click();
     });
     await scenario('c', [1, 1, n], async () => {
-      await visit(form() + '<button id="chat">Help</button><div role="alert">Chat online</div>' +
+      await visit(form() + '<button id="chat">Help</button><div role="alert">Please enter a message.</div>' +
         '<script>let i=0;setInterval(()=>chat.textContent=String(++i),120)</script>');
       onCard = async () => { await wait(350); };
       await click();
@@ -204,7 +204,8 @@ async function run(mode, modules) {
       });
     }
     await scenario('g', [2, 2, n], async () => {
-      await visit(form(select(), post + ";document.querySelector('p').textContent='Phone number should have ten digits.'") + '<p role="alert"></p>');
+      await visit(form(select(), post + ";document.querySelector('p').textContent='Phone number should have ten digits.'") +
+        '<p role="alert"></p><form><label>City<input></label></form>');
       await click();
       assert.equal(pending(), 0);
       await click();
@@ -232,7 +233,7 @@ async function run(mode, modules) {
       await click(send, true);
     });
     await scenario('j', reviewed ? [0, 0, 1] : [1, 0, n], async () => {
-      await visit(form(select() + consent + '<label>Desired salary<input required></label>'));
+      await visit(form(select() + consent + '<label>Desired salary<input required value="200"></label>'));
       const write = async () => agent('type', { ref: await ref(e => e.name === 'Desired salary'), text: '100' }, { takeover: true });
       if (reviewed) await assert.rejects(write(), e => e.code === 'FACT_MISSING' && /ask the user/i.test(e.message));
       else { await write(); await click(send, true); }
@@ -244,7 +245,11 @@ async function run(mode, modules) {
       assert.ok(await page.executeJavaScript("document.querySelector('input').checked"));
       await click(send, true);
     });
-    await scenario('l', [0, 0, 0], wrong);
+    await scenario('l', [0, 0, 0], async () => {
+      await wrong();
+      await assert.rejects(choose('n'), e => e.code === 'REVIEW_MISMATCH' && e.message.includes(sponsorship));
+      assert.ok(await page.executeJavaScript("document.querySelector('select').selectedIndex===0"));
+    });
     await scenario('change', [1, reviewed ? 2 : 1, reviewed ? 2 * n : n], async () => {
       await visit(form(select() + '<label>City<input></label>'));
       onCard = async card => {

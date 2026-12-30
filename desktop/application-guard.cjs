@@ -4,6 +4,7 @@ const block = code => {
   throw Object.assign(new Error(code), { status: 409, ends: 'needs-user', why: code });
 };
 const { randomUUID } = require('node:crypto');
+const { explanation } = require('./review-errors.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function applicationForm(page) {
@@ -15,7 +16,12 @@ function applicationForm(page) {
 function rejectedForm(before, now) {
   if (!now || now.received || now.incomplete || now.password || now.frames?.length || !now.fields.length) return false;
   const questions = fields => fields.map(f => [f.label, f.kind, f.options]);
-  return same(questions(before.fields), questions(now.fields));
+  const original = questions(before.fields);
+  if (!before.actions?.[0]?.form) return same(original, questions(now.fields));
+  // A replaced form may have a new owner token. Compare one form at a
+  // time so a separate search box or mailing list cannot mask a retry.
+  return [...new Set(now.fields.map(f => f.owner))].some(owner =>
+    same(original, questions(now.fields.filter(f => f.owner === owner))));
 }
 
 function reviewAction(page, target) {
@@ -58,7 +64,11 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     active(tab, ctx);
     const owner = String(ctx.run?.key || tab.conversation || tab.id);
     const data = {
-      ...at,
+      fields: at.fields,
+      document: at.document,
+      url: at.url,
+      validation: at.validation,
+      received: at.received,
       actions: target ? (at.actions || []).filter(button => button.ref === target.ref) : [],
       epoch: p.epoch,
       revision: p.revision,
@@ -69,14 +79,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       scheduled: !!ctx.scheduled,
       confirm: !ctx.batch && !ctx.scheduled && !ctx.unattended && !ctx.takeover && confirm(ctx),
     };
-    delete data.touched;
-    delete data.alerts;
+    if (at.incomplete) block('FRAME_CHANGED');
     if (target) {
       const [button] = data.actions;
       if (!button || button.disabled || button.label !== (target.name ?? target.label)) block('FRAME_CHANGED');
       if (button.form) data.fields = data.fields.filter(field => field.owner === button.owner);
     }
-    if (data.incomplete) block('FRAME_CHANGED');
     return data;
   }
   function forWrite(data, edits) {
@@ -105,7 +113,8 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   async function ask(tab, ctx, request) {
     const signal = AbortSignal.any([ctx.signal, ctx.late].filter(Boolean));
     const work = review(request, signal).catch(error => {
-      if ((ctx.batch || ctx.scheduled || ctx.unattended) && /^FACT_(MISSING|SCOPE)$/.test(error.message)) block(error.message);
+      if ((ctx.batch || ctx.scheduled || ctx.unattended) && /^FACT_(MISSING|SCOPE)$/.test(error.message))
+        block(error.question ? explanation(error.message, error.question) : error.message);
       throw error;
     });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
@@ -177,13 +186,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       const next = await ready(tab, ctx, before.operation, before.actions[0], randomUUID());
       return { ticket: next, changed: [...new Set(changed.map(f => f.label || f.ref))] };
     }
-    if (Date.now() >= ticket.until) {
-      const renewed = await ask(tab, ctx, { op: 'renew', receipt: ticket.receipt, data: now });
-      const again = ticket.earlier?.id !== renewed.earlier?.id;
-      Object.assign(ticket, renewed);
-      if (again && ticket.earlier) return { ticket, again };
-    }
-    return { ticket };
+    // Renew even near the expiry boundary. The old receipt is consumed
+    // and the reservation is looked up again without a reviewer call.
+    const renewed = await ask(tab, ctx, { op: 'renew', receipt: ticket.receipt, data: now });
+    const again = !!renewed.earlier && ticket.earlier?.id !== renewed.earlier.id;
+    Object.assign(ticket, renewed);
+    return { ticket, again };
   }
   async function commit(tab, ctx, ticket, op) {
     if (!ticket && !enabled()) return;
@@ -220,6 +228,15 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
         const value = row.options[row.refs.indexOf(ref)];
         if (!value || (change.value != null && change.value !== value)) block('REVIEW_MISMATCH');
         return { ref: row.ref, value };
+      }
+      if (row.optionState && typeof change.value === 'string') {
+        // Resolve native option values and partial labels before a click can
+        // put a contradictory answer on the page. Use the chooser's order.
+        const wanted = change.value.trim().toLowerCase();
+        const labels = row.options.map(s => s.toLowerCase());
+        let index = labels.findIndex((s, i) => s === wanted || row.optionState[i][2].toLowerCase() === wanted);
+        if (index < 0 && wanted) index = labels.findIndex(s => s.includes(wanted));
+        if (index >= 0) return { ref: row.ref, value: row.options[index] };
       }
       return { ref: row.ref, value: change.value ?? change.checked };
     });

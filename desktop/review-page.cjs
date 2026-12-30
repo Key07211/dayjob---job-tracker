@@ -79,6 +79,8 @@ function makeInventory({
         if (!picker.disabled && !picker.closest('[inert]')) nodes.add(picker);
       for (const node of root.querySelectorAll('[role=alert],[aria-live=assertive],.field-error,.validation-error,.invalid-feedback,form .error')) {
         if (!shown(node)) continue;
+        // Chat and navigation announcements outside a form are not field errors.
+        if (!around(node, 'form,[role=form]') && !node.matches('.field-error,.validation-error,.invalid-feedback')) continue;
         const message = compact(node.innerText);
         if (!message) continue;
         if (node.matches('.field-error,.validation-error,.invalid-feedback') ||

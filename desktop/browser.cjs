@@ -1687,8 +1687,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const at = contents.getURL();
       if (formVersion(tab) !== version || !read || (reviewing() && read.frames.length)) fail(409,'FRAME_CHANGED');
       return { fields:read.fields, actions:read.actions, incomplete:reviewing() && read.incomplete, validation:read.validation, received:read.received, url:at,
-        document:version, generation:tab.generation, owner:tab.conversation, fileVersion:fileVersion(),
-        postingId:tab.applying?.postingId || tab.job?.postingId || '', group:tab.group || '', reader:readerEpoch };
+        document:version, postingId:tab.applying?.postingId || tab.job?.postingId || '' };
     },
   });
   const reviewing = () => applicationGuard?.enabled();
@@ -2180,7 +2179,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     // since the user allowed that in Settings or gave the schedule full access (with neither, the tool is not
     // reached, and the application ends there). Nobody is there to answer a card: a batch shows none.
     if (context.batch) {
-      if (ticket?.issues?.some(item => item.defer && item.required)) endsHere('FACT_MISSING', 'FACT_MISSING');
+      const issue = ticket?.issues?.find(item => item.defer && item.required);
+      if (issue) endsHere(explanation(issue.code, issue));
       // (The once-a-day count is resetask's, which knows the employer's part of a portal.)
       if (action === 'reset' && context.batch.access !== 'full') endsHere('Nothing happened: this schedule has limited access, so it never resets a sign-in. It ends here, for the user to finish.', 'The site wants its sign-in reset.');
       if (action === 'maillink' && !context.batch.signUp) {
@@ -2252,7 +2252,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (ticket) ticket.changed = next.changed;
         continue;
       }
-      ticket.retry = retry;
+      ticket.retry = ticket.earlier?.id === retry ? retry : undefined;
       return { auto, ticket };
     }
   }
@@ -3264,7 +3264,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (!items.length) continue;
         if (reviewStart) {
           await applicationGuard.live(tab,contextOf(),reviewStart);
-          if (reviewing()) for (const item of items) {
+          if (!reviewStart.before.local) for (const item of items) {
             const ref=reviewStart.refs[frame].fields[item.index][0];
             item.proof=reviewStart.data.fields.find(f=>f.ref===ref || f.refs?.includes(ref));
             if (!item.proof) fail(409,'FRAME_CHANGED');
@@ -3334,17 +3334,27 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     let ticket, destination;
     if (reviewing() && await checkForm(tab)) {
       const state = await page(tab, 'inventory');
+      const candidates = state.actions.map(button => ({ ...button,
+        advance: reviewAction(state, { ref: button.ref, name: button.label }) === 'advance' }));
       for (const { root } of order) {
-        const candidate = await inFrame(tab, root, name, 'submit', { reviewed: state.actions, inspect: true });
+        const candidate = await inFrame(tab, root, name, 'submit', { reviewed: candidates, inspect: true });
         if (candidate?.ref) {
-          const button = state.actions.find(action => action.ref === candidate.ref);
-          const op = reviewAction(state, { ref: button.ref, name: button.label });
+          const button = candidates.find(action => action.ref === candidate.ref);
+          const op = button.advance ? 'advance' : 'send';
           ticket = await applicationGuard.ready(tab, contextOf(), op, button);
           destination = { root, reviewed: [button] };
           break;
         }
       }
       if (!destination) return { ...outcome, noButton: true, page: info(tab) };
+      if (ticket?.data.operation === 'advance') {
+        if (!autoSubmit) fail(409, 'REVIEW_CANCELLED');
+        await applicationGuard.commit(tab, contextOf(), ticket, 'advance');
+        const result = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
+        if (!result?.clicked) fail(409, 'FRAME_CHANGED');
+        await settle(tab, 800);
+        return { ...outcome, advanced: true, button: result.clicked, page: info(tab) };
+      }
       if (ticket?.deferred?.length && !ticket.earlier) return { ...outcome, reviewIssues: ticket.issues, page: info(tab) };
       if (ticket?.earlier) ({ ticket } = await approveForm(tab, 'click', destination.reviewed[0].label, contextOf(), ticket));
     }
@@ -3992,7 +4002,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // A dropdown is chosen from, not typed in: whatever tool the answer came through, it is taken as the option
       // meant, so that no text is left in a box that only keeps a row of its list.
       const kind = checked(await page(tab, 'kind', { ref }), ref);
-      if (reviewing() && context.writing && fieldForReview(context.writing.data, ref)) {
+      if (context.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref)) {
         const proof=context.writing.data.fields.find(f=>f.ref===ref);
         if (!proof) fail(409,'FRAME_CHANGED');
         expected={name:kind.name,role:kind.role,owner:proof.owner,...expected,proof};
@@ -4222,8 +4232,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!within && context.batch) await factGate(tab, ref, option, context);
       // 跑腿: the helper's choice is only an option that is its answer as written (tidied: case, spaces, accents,
       // punctuation); anything else comes back with the closest options, for the assistant to settle.
-      const proof=reviewing() && context?.writing && fieldForReview(context.writing.data, ref);
-      const exact = Boolean(context?.helper || (reviewing() && proof));
+      const proof = context?.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref);
+      const exact = Boolean(context?.helper || proof);
       const real = await page(tab, 'choose', { ref, option, exact, proof });
       if (real?.error === 'no-option') {
         failChoices(409, `No option like that in ${ref}. Options: ${(real.options || []).join(' | ')}`, { option, options: real.all || real.options || [], count: real.count || 0,

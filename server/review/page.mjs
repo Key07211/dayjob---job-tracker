@@ -8,7 +8,8 @@ import eligibility from '../../desktop/eligibility.cjs';
 const hash = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const present = v => v !== undefined && v !== null && v !== '' && v !== false;
 const refuse = (code, field, result) => {
-  throw new HttpError(409, code, { label: field?.label, key: result?.key, expected: result?.expected });
+  throw new HttpError(409, code, { label: field?.label, key: result?.key,
+    expected: eligibility.optionValue(result?.expected, result?.key) });
 };
 const same = (a, b) => typeof a === 'string' && typeof b === 'string'
   ? a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim() : a === b;
@@ -40,7 +41,8 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         const row = result.data.fields.find(r => r.id === item.q.id);
         if (row.status === 'CONFLICT') return 'REVIEW_MISMATCH';
         if (row.status !== 'SUPPORTED') return 'FACT_MISSING';
-        if (item.personal && row.meaning === 'manual' && !row.answer && !row.evidence.length) return '';
+        if (!item.answer && !row.evidence.length &&
+            (!row.answer || item.q.options.some(option => option.id === row.answer))) return '';
         if (item.answer && (row.answer !== item.answer || row.meaning !== item.meaning ||
             row.evidence.length !== item.proof.length || !item.proof.every(id => row.evidence.includes(id))))
           return 'REVIEW_MISMATCH';
@@ -75,7 +77,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         if (mode !== 'basic') ledger.incident(type, 'REVIEW_MISMATCH');
         refuse('REVIEW_MISMATCH', field, result);
       }
-      if (unattended && type !== 'legal' && (required || targeted || present(proposed)) &&
+      if (unattended && (targeted || !targets.size) && type !== 'legal' && (required || targeted || present(proposed)) &&
           (!result || result.missing || (present(proposed) && !result.ok))) refuse('FACT_MISSING', field);
       if (type !== 'local' && type !== 'voluntary') important.push({ field });
     }

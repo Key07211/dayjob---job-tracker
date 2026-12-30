@@ -279,8 +279,9 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
   }
   function submit({ reviewed, inspect } = {}) {
     const found = submitButton();
-    if (reviewed && found && (!SUBMIT.test(found.name) || WAY_OUT.test(found.name)
-        || !reviewed.some(x=>x.ref===globalThis.dayjobPage?.reviewRef(found.button) && x.label===found.name && !x.disabled))) return {error:'changed'};
+    if (reviewed && found && (WAY_OUT.test(found.name) || !reviewed.some(x =>
+      x.ref === globalThis.dayjobPage?.reviewRef(found.button) && x.label === found.name &&
+      !x.disabled && (x.advance || SUBMIT.test(found.name))))) return { error: 'changed' };
     if (!found) return { error: 'no-button' };
     if (inspect) return { ref: globalThis.dayjobPage.reviewRef(found.button) };
     found.button.scrollIntoView({ block: 'center', behavior: 'instant' });

@@ -408,6 +408,13 @@ async function main() {
   const previous = await pending();
   assert.ok((await submitForm()).noButton);
   assert.equal(await pending(), previous);
+  for (const [index, type] of ['button', 'submit'].entries()) {
+    await active(6300 + index, primary + '<button type="' + type + '" onclick="event.preventDefault();this.textContent=\'Next page\'">Save and continue</button></form>');
+    const step = await submitForm();
+    assert.ok(step.advanced && !step.submitted);
+    assert.equal(await pending(), previous);
+    assert.equal(sent, prior + 1);
+  }
   await active(6202, primary + '<button>Submit application</button></form>');
   assert.ok((await submitForm()).submitted);
   await assert.rejects(submitForm(), /ALREADY_SENT/);
