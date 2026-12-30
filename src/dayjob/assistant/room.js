@@ -46,7 +46,15 @@ export function widthFor({ windowWidth, room = null, sideOpen = false, hopeful =
 export function roomClass(room) {
   if (!room) return '';
   const how = room.extra === null ? 'pending' : room.extra > 0 ? 'grow' : 'inside';
-  return ` ${room.phase} ${how}`;
+  return ` ${room.phase} ${how}${room.pinStop && room.extra !== 0 ? ' pin-stop' : ''}`;
+}
+
+// Keep the same placement through both the opening move and the original
+// reply. Removing just the pin preserves the entrance counter and geometry.
+export function roomForReply(room, sameReply) {
+  if (!room?.pinStop || sameReply || room.phase !== 'on') return room;
+  const { pinStop, ...settled } = room;
+  return settled;
 }
 
 // The room a change of the chat starts from. It is what the first commit that sees the chat open or close lays out:
@@ -58,8 +66,9 @@ export function roomClass(room) {
 //   width    the window's inner width now
 //   grows    the window can be asked to grow (the desktop app)
 //   still    nothing is animated (a chat open already when the window loaded, or motion reduced)
-export function roomFrom(before, sideOpen, { width, grows, still }) {
-  if (sideOpen) return { phase: 'in', extra: null, base: before && before.extra ? before.base : width, came: before?.came || 0 };
+export function roomFrom(before, sideOpen, { width, grows, still, busy }) {
+  if (sideOpen) return { phase: 'in', extra: null, base: before && before.extra ? before.base : width, came: before?.came || 0,
+    ...(busy && grows && !still ? { pinStop: true } : {}) };
   if (!before) return null;
   if (!grows || before.extra === 0) return still ? null : { phase: 'out', extra: 0, came: before.came };
   return { phase: 'out', extra: before.extra, base: before.phase === 'on' ? width - (before.extra || 0) : before.base, came: before.came };
@@ -94,16 +103,17 @@ function setComing(on) {
 // sideOpen: the side chat is open. measured(): called when the window has stopped moving, to read its width again.
 // Gives back the room (null without one) and whether the window is being moved for it right now (a ref: window
 // resizes during the move are the room's own and are not the page's business).
-export function useAssistantRoom(sideOpen, measured) {
+export function useAssistantRoom(sideOpen, measured, busy) {
   const [room, setRoom] = useState(null);
   const moving = useRef(false);
   const state = useRef({ was: false, first: true, turn: 0, came: 0, timer: 0, room: null, wait: () => {} });
   const settle = useRef(measured);
   settle.current = measured;
   state.current.room = room;
+  state.current.busy = busy;
   // Rendered with the chat just opened or closed, before the effect below has run: the room it starts from.
   const shown = sideOpen === state.current.was ? room
-    : roomFrom(room, sideOpen, { width: window.innerWidth, grows: Boolean(bridge()), still: state.current.first || reducedMotion() });
+    : roomFrom(room, sideOpen, { width: window.innerWidth, grows: Boolean(bridge()), still: state.current.first || reducedMotion(), busy });
   moving.current = Boolean(shown && shown.extra !== 0 && shown.phase !== 'on');
 
   useLayoutEffect(() => {
@@ -126,7 +136,7 @@ export function useAssistantRoom(sideOpen, measured) {
     };
     const before = s.room;
 
-    const from = roomFrom(before, sideOpen, { width: window.innerWidth, grows: Boolean(ask), still });
+    const from = roomFrom(before, sideOpen, { width: window.innerWidth, grows: Boolean(ask), still, busy: s.busy });
 
     if (sideOpen) {
       // The entrance is counted when the move starts, so what is on the card rises in step with it.
@@ -142,13 +152,17 @@ export function useAssistantRoom(sideOpen, measured) {
           if (!mine()) return;
           const extra = Number(reply?.extra) || 0;
           if (!(extra > 0)) { inside(); return; }
-          const grown = { extra, base: window.innerWidth + (Number(reply.delta) || 0) - extra, came: arrive() };
+          // A reversed close can leave innerWidth several resize events
+          // behind the native window. Keep the original page edge instead.
+          const base = reply.base ?? (reply.ms > 0 ? from.base : window.innerWidth + (Number(reply.delta) || 0) - extra);
+          const grown = { extra, base, came: arrive(), pinStop: from.pinStop };
           if (reply.ms > 0) { setRoom({ phase: 'in', ...grown }); rest({ phase: 'on', ...grown }, reply.ms + SETTLE_MS); } else rest({ phase: 'on', ...grown }, 0);
         }).catch(() => { if (mine()) inside(); });
       };
-      // The card goes into its place first, with no width yet; the window is asked once it is drawn.
+      // A running reply already has a live Stop control. Start making room
+      // for it at commit, without waiting two frames for the decorative entrance.
       setRoom(from);
-      if (still) start(); else s.wait = onceDrawn(start);
+      if (still || s.busy) start(); else s.wait = onceDrawn(start);
       return;
     }
 
@@ -165,6 +179,16 @@ export function useAssistantRoom(sideOpen, measured) {
       if (reply.ms > 0) { setRoom(leaving); rest(null, reply.ms + SETTLE_MS); } else rest(null, 0);
     }).catch(() => { if (mine()) inside(); });
   }, [sideOpen]);
+
+  useLayoutEffect(() => {
+    if (!sideOpen || !room?.pinStop) return;
+    const s = state.current;
+    // Remember an idle interval even if the next reply begins before landing.
+    if (!busy) s.replyEndedAt = s.turn;
+    const next = roomForReply(room, s.replyEndedAt !== s.turn);
+    if (next !== room) setRoom(next);
+  }, [sideOpen, room, busy]);
+
   useEffect(() => () => { clearTimeout(state.current.timer); state.current.wait(); }, []);
   const coming = Boolean(shown && shown.phase === 'in' && shown.extra !== 0);
   useLayoutEffect(() => {

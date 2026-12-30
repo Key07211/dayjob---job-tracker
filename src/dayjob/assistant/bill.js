@@ -12,7 +12,7 @@ export function billLine(bill, t) {
   return [
     t(`这次申请：${name}`, `This application: ${name}`),
     t(`${bill.steps} 步`, `${bill.steps} ${bill.steps === 1 ? 'step' : 'steps'}`),
-    ...(money(bill.cost) ? [`${about}${money(bill.cost)}`] : []),
+    ...(money(bill.cost) ? [`${about}${money(bill.cost)}`] : [t('费用未知', 'Cost unknown')]),
     ...(tools.length ? [t(`最费的工具：${tools.join('、')}`, `dearest tools: ${tools.join(', ')}`)] : []),
   ].join(' · ');
 }

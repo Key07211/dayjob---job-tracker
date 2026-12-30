@@ -344,13 +344,13 @@ test('old stored choices survive opening and saving unrelated settings', () => {
   }
 });
 
-test('only Claude engines run the assistant and the Claude skills reader shares its helper choices', () => {
-  assert.deepEqual(ENGINES, ['claude-cli', 'anthropic-api']);
+test('assistant services exclude Codex and Claude skills keep the Claude helper choices', () => {
+  assert.deepEqual(ENGINES, ['claude-cli', 'anthropic-api', 'openai-api', 'gemini-api', 'compatible-api']);
   assert.deepEqual(HELPER_MODELS, ['off', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5']);
   assert.deepEqual(CLAUDE_HELPERS, HELPER_MODELS.slice(1));
   assert.equal(HELPER_DEFAULT, 'claude-haiku-5-5');
   assert.equal(FALLBACK_MODEL, 'claude-sonnet-5-6');
-  for (const provider of ENGINES) {
+  for (const provider of ENGINES.filter(id => PROVIDERS[id].family === 'claude')) {
     for (const helper of HELPER_MODELS) assert.equal(readModel({ provider }, helper), helper === 'off' ? HELPER_DEFAULT : helper);
   }
   assert.equal(readModel({ provider: 'gemini-api', model: 'gemini-4-carbon' }, FALLBACK_MODEL), 'gemini-4-carbon');

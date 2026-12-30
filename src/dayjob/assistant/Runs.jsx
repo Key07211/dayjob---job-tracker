@@ -161,7 +161,7 @@ export function RunsStrip({ browser, showPages, approvals = [], currentId = null
       {folded ? null : (
         <ul>
           {looks.map(({ run, status, look, words }) => {
-            const used = run.steps ? t(`${run.steps} 步 · ${compact(run.tokens)}`, `${run.steps} ${run.steps === 1 ? 'step' : 'steps'} · ${compact(run.tokens)}`) + (dollars(run.cost) ? ` · ${dollars(run.cost)}` : '') : '';
+            const used = run.steps ? t(`${run.steps} 步 · ${compact(run.tokens)}`, `${run.steps} ${run.steps === 1 ? 'step' : 'steps'} · ${compact(run.tokens)}`) + (' · ' + (dollars(run.cost) || t('费用未知', 'Cost unknown'))) : '';
             const over = run.state === 'done';
             const short = shortOf(run, status);
             const small = status === 'working' ? `${t(...STATUS_WORDS.working)} · ${t(...words)}` : short ? `${t(...words)} · ${t(...short)}` : t(...words);
@@ -201,9 +201,9 @@ export function StepUsage({ turn }) {
   const sum = key => steps.reduce((total, step) => total + (step[key] || 0), 0);
   const input = sum('inputTokens') + sum('cacheReadTokens') + sum('cacheWriteTokens');
   const priced = steps.filter(step => typeof step.cost === 'number');
-  const cost = priced.length ? priced.reduce((total, step) => total + step.cost, 0) : null;
-  const plan = turn.engine === 'claude-cli';
-  const money = value => (dollars(value) ? `${plan ? '≈ ' : ''}${dollars(value)}` : '');
+  const cost = priced.length && priced.length === steps.length ? priced.reduce((total, step) => total + step.cost, 0) : null;
+  const plan = turn.engine === 'claude-cli' || steps.some(step => step.provider === 'claude-cli');
+  const money = (value, subscription = plan) => (dollars(value) ? `${subscription ? '≈ ' : ''}${dollars(value)}` : t('费用未知', 'Cost unknown'));
   return (
     <div className="asst-usage">
       <button type="button" className={open ? 'open' : ''} aria-expanded={open} onClick={() => setOpen(value => !value)}
@@ -219,7 +219,7 @@ export function StepUsage({ turn }) {
               <b>{step.n}</b>
               <span>{step.kind === 'compact' ? t('压缩上文', 'Compacting') : step.kind === 'helper' ? `${t('跑腿', 'Helper')} · ${modelName(step.model)}${step.tools?.length ? ` · ${step.tools.join(', ')}` : ''}`
                 : (step.tools || []).join(', ') || t('只回答', 'Answer only')}</span>
-              <i>{money(step.cost)}</i>
+              <i>{money(step.cost, (step.provider || turn.engine) === 'claude-cli')}</i>
               <small>{t(`输入 ${grouped(step.inputTokens)} · 读缓存 ${grouped(step.cacheReadTokens)} · 写缓存 ${grouped(step.cacheWriteTokens)} · 输出 ${grouped(step.outputTokens)}`,
                 `in ${grouped(step.inputTokens)} · cache read ${grouped(step.cacheReadTokens)} · cache write ${grouped(step.cacheWriteTokens)} · out ${grouped(step.outputTokens)}`)}</small>
             </li>

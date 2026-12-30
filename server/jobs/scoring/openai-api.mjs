@@ -4,7 +4,7 @@ import { formulaOf } from './formula.mjs';
 import { openAiUsage } from './usage.mjs';
 import { checkModelAndCredit } from './api-error.mjs';
 
-const ENDPOINT = 'https://api.openai.com/v1/responses';
+export const ENDPOINT = 'https://api.openai.com/v1/responses';
 
 // One Responses API request. Strict structured outputs keep the reply
 // schema-valid; nothing is stored on OpenAI's side.

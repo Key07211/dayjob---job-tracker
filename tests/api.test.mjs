@@ -192,6 +192,42 @@ test('new keys stay masked, change of host loses authorization, and MCP cannot s
   }
 });
 
+test('compatible context size belongs to one key, resets to the default and cannot be edited by MCP', async t => {
+  const { app, call } = await start();
+  t.after(() => app.close());
+  const add = (service, fields = {}) => call('/api/keys', { method: 'POST', body: { service, key: randomUUID(),
+    ...(service === 'compatible' ? { baseUrl: 'https://example.invalid/v1', model: 'example/model' } : {}), ...fields } });
+  const change = (id, body, headers = {}) => call('/api/keys/' + id, { method: 'PATCH', body, headers });
+  const size = () => app.repo.getSettings().ai.compatibleContextSize;
+  const first = (await add('compatible')).body.id;
+  assert.equal(size(), 128000);
+  assert.equal(Object.hasOwn(app.repo.getApiKey(first), 'contextSize'), false);
+  const second = (await add('compatible', { contextSize: 2000000 })).body.id;
+  assert.equal(size(), 128000);
+  const changed = await change(first, { contextSize: 32000 });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.keys.find(item => item.id === first).contextSize, 32000);
+  for (const contextSize of [31999, 2000001, 64000.5, '64000', true, {}]) {
+    assert.equal((await add('compatible', { contextSize })).status, 400);
+    assert.equal((await change(first, { contextSize })).status, 400);
+  }
+  const headers = { 'x-dayjob-client': 'mcp' };
+  assert.equal((await change(first, { contextSize: 64000 }, headers)).status, 403);
+  assert.equal((await call('/api/settings', { method: 'PATCH', body: { ai: { compatibleContextSize: 64000 } }, headers })).status, 403);
+  assert.equal(size(), 32000);
+  await change(second, { active: true });
+  assert.equal(size(), 2000000);
+  await change(second, { contextSize: '' });
+  assert.equal(size(), 128000);
+  await change(first, { active: true });
+  assert.equal(size(), 32000);
+  await change(first, { contextSize: null });
+  assert.equal(size(), 128000);
+  const other = (await add('gemini')).body.id;
+  assert.equal((await add('gemini', { contextSize: 64000 })).status, 400);
+  assert.equal((await change(other, { contextSize: 64000 })).status, 400);
+});
+
 test('scoring uses the selected Gemini model and attributes each request to its key exactly once', async t => {
   const requests = [];
   const fetchReply = async (url, init) => {
@@ -221,13 +257,20 @@ test('scoring uses the selected Gemini model and attributes each request to its 
   assert.deepEqual([spend.keys[0].id, spend.keys[0].monthUsd], [account.id, 0.0084]);
 });
 
-test('assistant and helper settings refuse scoring-only routes and model lists', async t => {
+test('assistant and helper settings accept API services and refuse Codex and unqualified foreign helper IDs', async t => {
   const { app, call } = await start();
   t.after(() => app.close());
   const save = body => call('/api/assistant/settings', { method: 'PATCH', body });
   for (const [engine, id] of [['gemini-api', 'gemini-helium'], ['compatible-api', 'example/model'], ['codex-cli', 'gpt-6.1-terra'], ['openai-api', 'gpt-6.2-sol']]) {
-    assert.equal((await save({ engine })).status, 400);
-    assert.equal((await save({ models: { [engine]: id } })).status, 400);
+    const allowed = engine === 'codex-cli' ? 400 : 200;
+    assert.equal((await save({ engine })).status, allowed);
+    assert.equal((await save({ models: { [engine]: id } })).status, allowed);
+    assert.equal((await save({ helper: engine + '|' + id })).status, allowed);
+    if (allowed === 200) {
+      const current = app.assistant.settings();
+      assert.deepEqual([current.engine, current.models[engine], current.helper], [engine, id, engine + '|' + id]);
+      assert.equal((await save({ engine: 'claude-cli', helper: 'claude-haiku-5-5' })).status, 200);
+    }
     assert.equal((await save({ helper: id })).status, 400);
   }
   for (const engine of ['claude-cli', 'anthropic-api']) {

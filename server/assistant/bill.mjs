@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ASSISTANT_NAMES as ENGINE_NAMES } from '../jobs/scoring/models.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PRICES_AS_OF, priceOf } from '../jobs/scoring/prices.mjs';
@@ -38,7 +39,6 @@ export const OUTCOME_WORDS = {
   error: ['出错', 'Error'], failed: ['出错', 'Error'], skipped: ['已跳过', 'Skipped'], unclear: ['未说明', 'Unclear'],
   limit: ['到了上限', 'Limit'], window: ['窗口没显示', 'Window not shown'], interrupted: ['被关闭打断', 'Interrupted'], gone: ['工作已不在', 'Job gone'],
 };
-const ENGINE_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API' };
 
 // ---------- CSV ----------
 // One field. Text that Excel would take for a formula (= + - @ at its start) gets a ' in front, so a job title
@@ -59,7 +59,7 @@ export const localTime = date => `${localDay(date)} ${pad(date.getHours())}:${pa
 const timeOf = value => { const date = value instanceof Date ? value : new Date(value); return Number.isNaN(date.getTime()) ? '' : localTime(date); };
 export const usd = value => (typeof value === 'number' && Number.isFinite(value) ? value.toFixed(4) : '');
 // A tool's or a model's name as the files show it: a name, or nothing.
-const nameOf = value => (/^[\w.:[\]-]{1,80}$/.test(String(value || '')) ? String(value) : '');
+const nameOf = value => (/^[\w.:/\[\]-]{1,100}$/.test(String(value || '')) ? String(value) : '');
 const plain = (value, max) => { const line = String(value ?? '').replace(/\s+/g, ' ').trim(); return line.length > max ? line.slice(0, max) : line; };
 
 // A part of a folder name Windows takes: none of \ / : * ? " < > | or control characters, no dot or space at the end,
@@ -78,7 +78,7 @@ export const runFolderName = ({ startedAt, company, runId }) => `${localDay(star
 const mainStep = step => !step.kind || step.kind === 'reply' || step.kind === 'compact';
 // The prices a step paid: a model with long-prompt prices pays those when the step's whole prompt is over the line.
 function pricesAt(step) {
-  const price = priceOf(step.model);
+  const price = priceOf(step.model, step.at, step.provider);
   if (!price) return null;
   const prompt = (step.inputTokens || 0) + (step.cacheReadTokens || 0) + (step.cacheWriteTokens || 0);
   return price.long && prompt > price.long.over ? price.long : price;
@@ -89,7 +89,7 @@ function pricesAt(step) {
 //   that step wrote to the cache (which is how an engine that caches the conversation sends a fresh result);
 // - every later step of that same model reads it again from the cache: tokens × that step's cache-read price, until
 //   the conversation is compacted (the compacting step reads it once more; the steps after it work from the summary).
-// Within one reply nothing else takes a result out: the lean-context rule (engine-api.mjs prune) cuts old page readings
+// Within one reply nothing else takes a result out: the lean-context rule (engine-loop.mjs prune) cuts old page readings
 // only when a new message comes after the cache ran out, never in the middle of a reply.
 // 跑腿 (helper.mjs): a call the helper model asked for (its step is of kind 'helper') is read by that helper's own next
 // step and carried by its later steps of the same run (step.run; without one, the helper steps that follow on one
@@ -168,15 +168,16 @@ export function buildBill(input) {
   const steps = [...(input.steps || [])].sort((a, b) => a.n - b.n);
   const sum = key => steps.reduce((total, step) => total + (Number(step[key]) || 0), 0);
   const priced = steps.filter(step => typeof step.cost === 'number');
-  const cost = priced.length ? priced.reduce((total, step) => total + step.cost, 0) : null;
+  const cost = priced.length && priced.length === steps.length ? priced.reduce((total, step) => total + step.cost, 0) : null;
   const models = [...new Set(steps.map(step => nameOf(step.model)).filter(Boolean))];
+  const engines = [...new Set([input.engine, ...steps.map(step => step.provider)].filter(Boolean))];
   const tools = toolRows(steps, input.calls || []);
   const top = tools.filter(row => typeof row.cost === 'number' && row.cost > 0).slice(0, 3);
   const outcome = OUTCOME_WORDS[input.outcome] ? OUTCOME_WORDS[input.outcome][input.english ? 1 : 0] : '';
   const company = plain(input.company, 160);
   const application = {
     run_id: input.runId, started_at: timeOf(input.startedAt), finished_at: timeOf(input.finishedAt), company, job_title: plain(input.title, 240), site: plain(input.site, 120),
-    outcome, engine: ENGINE_NAMES[input.engine] || nameOf(input.engine), models: models.join(';'), steps: steps.length,
+    outcome, engine: engines.map(id => ENGINE_NAMES[id] || nameOf(id)).join(';'), models: models.join(';'), steps: steps.length,
     input_tokens: sum('inputTokens'), cache_read_tokens: sum('cacheReadTokens'), cache_write_tokens: sum('cacheWriteTokens'), output_tokens: sum('outputTokens'), cost_usd: usd(cost),
     prices_as_of: PRICES_AS_OF,
   };
@@ -184,9 +185,9 @@ export function buildBill(input) {
     application[`top_tool_${index + 1}`] = top[index]?.tool || '';
     application[`top_tool_${index + 1}_usd`] = usd(top[index]?.cost);
   }
-  let running = null;
+  let running = 0;
   const stepRows = steps.map(step => {
-    if (typeof step.cost === 'number') running = (running || 0) + step.cost;
+    running = running == null || step.cost == null ? null : running + step.cost;
     return { step: step.n, at: timeOf(step.at), model: nameOf(step.model), tools: (step.tools || []).map(nameOf).filter(Boolean).join(';'),
       input_tokens: Number(step.inputTokens) || 0, cache_read_tokens: Number(step.cacheReadTokens) || 0, cache_write_tokens: Number(step.cacheWriteTokens) || 0,
       output_tokens: Number(step.outputTokens) || 0, cost_usd: usd(step.cost), cumulative_usd: usd(running) };
@@ -367,7 +368,7 @@ export function createBills({ dir = null, english = () => false, now = () => new
         group = { conversationId: row.conversation_id, replyAt: row.reply_at, postingId: null, provider: row.provider, steps: [] };
       }
       if (row.posting_id) group.postingId = row.posting_id;
-      group.steps.push({ n: row.step, at: row.at, ...(row.kind && row.kind !== 'reply' ? { kind: row.kind } : {}), model: row.model, tools: row.tools ? row.tools.split(',') : [],
+      group.steps.push({ n: row.step, provider: row.provider, at: row.at, ...(row.kind && row.kind !== 'reply' ? { kind: row.kind } : {}), model: row.model, tools: row.tools ? row.tools.split(',') : [],
         inputTokens: row.input_tokens || 0, outputTokens: row.output_tokens || 0, cacheReadTokens: row.cache_read_tokens || 0, cacheWriteTokens: row.cache_write_tokens || 0,
         cost: typeof row.cost_usd === 'number' ? row.cost_usd : null });
     }

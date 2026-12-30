@@ -1,3 +1,4 @@
+import { ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
 // 定时投递's access, limited or full (plan: batch-access A1 to A9). No model is called and no site or mailbox is
 // reached: the engines, the Dayjob browser and the mail reader are stand-ins, and where a fence lives in the desktop
 // browser (desktop/browser.cjs) its rule is read from the source here and driven in the smoke test.
@@ -77,14 +78,17 @@ function standIn(id) {
   return engine;
 }
 
+for (const engineId of ASSISTANT_ENGINES) {
+const gate = (name, work) => test(engineId + ' ' + name, work);
+
 async function start(t, { browser = fakeBrowser() } = {}) {
-  const engine = standIn('claude-cli');
+  const engine = standIn(engineId);
   const notes = [];
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), log: () => {},
     notify: item => notes.push(item), detectJobspy: async () => ({ available: false }),
     fetch: async () => new Response('<h1>Data Analyst</h1>', { status: 200, headers: { 'content-type': 'text/html' } }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
-    assistantEngines: { 'claude-cli': engine, 'anthropic-api': standIn('anthropic-api') }, browser });
+    assistantEngines: { 'claude-cli': standIn('claude-cli'), [engineId]: engine }, browser });
   t.after(() => app.close());
   const url = await app.listen(0);
   const boot = await (await fetch(`${url}/api/bootstrap`)).json();
@@ -94,7 +98,7 @@ async function start(t, { browser = fakeBrowser() } = {}) {
       body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
     return { status: response.status, body: await response.json().catch(() => null) };
   };
-  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'claude-cli', helper: 'off' } });
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: engineId, helper: 'off' } });
   const add = (key, company) => {
     const item = app.repo.upsertPosting(posting({ site: 'company', externalId: key, title: `Data Analyst ${key}`, company, jobUrl: `https://careers.${key}.test/jobs/${key}`, description: 'SQL.' }));
     app.repo.setPostingStatus(item.id, 'saved');
@@ -104,7 +108,7 @@ async function start(t, { browser = fakeBrowser() } = {}) {
 }
 const batchBody = (options = {}) => ({ kind: 'apply_batch', name: 'Apply every morning', rule: { kind: 'daily', time: '09:00' }, options: { ...BATCH_DEFAULTS, count: 1, ...options } });
 
-test('making a batch full, or a limited one full, asks again; full to limited does not; over MCP neither is made or changed', async t => {
+gate('making a batch full, or a limited one full, asks again; full to limited does not; over MCP neither is made or changed', async t => {
   const { app, call } = await start(t);
   const asked = await call('/api/schedules', { method: 'POST', body: batchBody({ access: 'full' }) });
   assert.equal(asked.status, 409);
@@ -124,7 +128,7 @@ test('making a batch full, or a limited one full, asks again; full to limited do
 });
 
 // ---------- A2, A3 (offered), A6 (refused in both), A7: what each access gives an application ----------
-test('full access offers the sign-in reset and says so; limited does neither; everything else refused stays refused, and access comes from the schedule alone', async t => {
+gate('full access offers the sign-in reset and says so; limited does neither; everything else refused stays refused, and access comes from the schedule alone', async t => {
   const browser = fakeBrowser({ open: input => ({ opened: true, url: input.url }) });
   const { app, engine, call, add } = await start(t, { browser });
   const jobs = { limited: add('lima', 'Lima Labs'), full: add('foxtrot', 'Foxtrot Labs'), old: add('oscar', 'Oscar Labs') };
@@ -182,7 +186,7 @@ test('full access offers the sign-in reset and says so; limited does neither; ev
   assert.equal(app.assistant.conversations.get(mine.id).run.batch, undefined);
 });
 
-test('the lists name every tool once, and the reset is offered only to a full schedule\'s application', () => {
+gate('the lists name every tool once, and the reset is offered only to a full schedule\'s application', () => {
   assert.deepEqual([...BATCH_FULL_ONLY], ['browser_reset_sign_in']);
   for (const name of BATCH_FULL_ONLY) assert.ok(BATCH_OFFERED.has(name) && !BATCH_REFUSED.has(name), name);
   for (const name of ['remember', 'forget', 'update_profile', 'set_score_formula', 'start_applications', 'propose_schedule', 'change_schedule', 'run_schedule_now', 'mark_applied', 'run_search', 'set_posting_status']) {
@@ -211,7 +215,7 @@ const pageBrowser = () => fakeBrowser({
   resetset: { status: 'set', site: 'careers.example.test', boxes: 2, length: 20 },
 });
 
-test('with reading mail off, a full schedule\'s application reads codes, links and the reset mail; a limited one ends needs-user; with it on, both read as before', async t => {
+gate('with reading mail off, a full schedule\'s application reads codes, links and the reset mail; a limited one ends needs-user; with it on, both read as before', async t => {
   const { app } = await start(t);
   for (const enabled of [false, true]) {
     for (const access of ['limited', 'full']) {
@@ -242,7 +246,7 @@ test('with reading mail off, a full schedule\'s application reads codes, links a
 });
 
 // ---------- A3, A5, A6 in the desktop browser (its rule, read from the source; the smoke drives it) ----------
-test('the desktop browser resets a sign-in only for a full schedule, once a site a day, opens any address only for full, and holds the rest in both', () => {
+gate('the desktop browser resets a sign-in only for a full schedule, once a site a day, opens any address only for full, and holds the rest in both', () => {
   const approve = BROWSER.slice(BROWSER.indexOf('async function approve('), BROWSER.indexOf('function answer(id, allowed)'));
   const batch = approve.slice(approve.indexOf('if (context.batch) {'), approve.indexOf('if (!context.scheduled && (autoSubmit || context.takeover)) return true;'));
   assert.match(batch, /if \(action === 'reset' && context\.batch\.access !== 'full'\) endsHere\(/);
@@ -275,7 +279,7 @@ test('the desktop browser resets a sign-in only for a full schedule, once a site
 });
 
 // ---------- review of #103 (S1, S2): the once a day, and what "any address" takes ----------
-test('a schedule resets a sign-in once a day by the site and the employer\'s part of a portal, and only once the form was filled', () => {
+gate('a schedule resets a sign-in once a day by the site and the employer\'s part of a portal, and only once the form was filled', () => {
   let now = new Date(2026, 11, 12, 9, 0);
   const days = createResetDays({ now: () => now });
   assert.equal(days.usedToday('portal.example.com', 'acme'), false);
@@ -293,7 +297,7 @@ test('a schedule resets a sign-in once a day by the site and the employer\'s par
   assert.equal(days.usedToday('portal.example.com', 'acme'), false);
 });
 
-test('full access opens an address off the sites it has been on only as an https page on a public host; limited keeps the fence', () => {
+gate('full access opens an address off the sites it has been on only as an https page on a public host; limited keeps the fence', () => {
   const known = new Set(['jobs.example.com']);
   assert.deepEqual(batchOpen('https://jobs.example.com/apply', { known, access: 'limited' }), { ok: true, newSite: false, host: 'jobs.example.com' });
   assert.equal(batchOpen('https://careers.othercorp.com/job/1', { known, access: 'limited' }).why, 'fence');
@@ -308,7 +312,7 @@ test('full access opens an address off the sites it has been on only as an https
 });
 
 // ---------- A8: what each try did ----------
-test('what a try did is read from the tools\' own results, kept as closed words, shown, and the resets counted in the notification', async () => {
+gate('what a try did is read from the tools\' own results, kept as closed words, shown, and the resets counted in the notification', async () => {
   assert.deepEqual(DID, ['account', 'reset', 'code', 'link', 'opened']);
   assert.equal(didOf('browser_sign_up', { status: 'set' }), 'account');
   assert.equal(didOf('browser_sign_up', { status: 'google' }), 'account');
@@ -364,7 +368,7 @@ test('what a try did is read from the tools\' own results, kept as closed words,
 });
 
 // ---------- A9: the words ----------
-test('the schedule\'s line and the confirmation say which access, in both languages', () => {
+gate('the schedule\'s line and the confirmation say which access, in both languages', () => {
   const base = { ...BATCH_DEFAULTS, count: 5, scope: ['saved'] };
   assert.match(batchText({ ...base, access: 'full' }, 'zh'), /全部权限$/);
   assert.match(batchText({ ...base, access: 'full' }, 'en'), /full access$/);
@@ -382,3 +386,4 @@ test('the schedule\'s line and the confirmation say which access, in both langua
   assert.match(tools, /access: z\.enum\(BATCH_ACCESS\)/);
   assert.doesNotMatch(tools.match(/access: z\.enum\(BATCH_ACCESS\)\.describe\('[^']*/)[0].split('describe')[0], /vault|password|secret|delete|key|script/i);
 });
+}

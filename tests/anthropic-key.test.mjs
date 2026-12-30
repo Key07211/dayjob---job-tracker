@@ -119,7 +119,9 @@ test('the assistant sends the workspace too, and its error says what the key nee
   assert.deepEqual(await code(unscoped()), ['needs-workspace', NEEDS_WORKSPACE]);
   assert.deepEqual(await code(notAnId()), ['bad-workspace', BAD_WORKSPACE]);
   assert.deepEqual(await code(apiError(401, 'expired', 'authentication_error')), ['bad-key', BAD_KEY]);
-  assert.deepEqual(await code(apiError(400, 'messages: too long')), ['api', 'Claude API error 400: messages: too long']);
+  for (const [status, detail] of [[400, 'messages: too long'], [400, 'Example validation issue'], [529, 'Example overload']]) {
+    assert.deepEqual(await code(apiError(status, detail)), ['api', `Claude API error ${status}: ${detail}`]);
+  }
 });
 
 test('a key keeps its workspace in Settings, and a check fills in the only one there is', async () => {

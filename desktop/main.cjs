@@ -398,7 +398,7 @@ async function createWindow() {
     fs.writeFileSync(path.join(profileDir, 'browser.json'), JSON.stringify({ activeTab: 1, tabs: [{ url: `http://127.0.0.1:${KEPT_PORT}/kept`, title: 'Kept one' },
       { url: 'https://kept.invalid/two', title: 'Kept two' }, { url: 'file:///etc/hosts', title: 'Not a page' }, { url: `${origin}/`, title: 'Dayjob itself' }] }));
   }
-  browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke,
+  browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke, hidePopups: smoke,
     getProfile: backend.profile, vault, onView: backend.publish, fileVersion: backend.fileVersion,
     resumes: backend.resumes, transcripts: backend.transcripts, track: backend.track,
     // Only the isolated fixture process uses seeded decisions. Production
@@ -6668,7 +6668,7 @@ function smokeAssistantEngines() {
       return { usage: used(1300, 6900), model: 'claude-opus-5-5', rounds: 3 };
     },
   });
-  return { 'claude-cli': stand('claude-cli'), 'anthropic-api': stand('anthropic-api') };
+  return Object.fromEntries(['claude-cli', 'anthropic-api', 'openai-api', 'gemini-api', 'compatible-api'].map(id => [id, stand(id)]));
 }
 
 // The first time Dayjob opens on a computer, the assistant steps out once the opening has gone, greets the user and

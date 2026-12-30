@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { gateTest } from './engine-gates.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -475,17 +476,17 @@ function scripted() {
     },
   };
 }
-async function start(answers) {
+async function start(answers, engineId) {
   const calls = [];
   const browser = { calls, answers, async run(action, input, context) {
     calls.push({ action, input, context });
     return { ...(answers[action] || {}), page: { ...PAGE } };
   } };
-  const engine = scripted();
+  const engine = { ...scripted(), id: engineId };
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {},
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring here.'); } } },
-    assistantEngines: { 'claude-cli': engine, 'anthropic-api': scripted() }, browser });
+    assistantEngines: { 'claude-cli': scripted(), [engineId]: engine }, browser });
   const url = await app.listen(0);
   const boot = await (await fetch(`${url}/api/bootstrap`)).json();
   const headers = { 'content-type': 'application/json', 'x-dayjob-token': boot.csrfToken };
@@ -498,14 +499,15 @@ async function start(answers) {
     const response = await fetch(`${url}${pathname}`, { method, headers, body: JSON.stringify(body) });
     return { status: response.status, body: await response.json().catch(() => null) };
   };
+  assert.equal((await post('/api/assistant/settings', { engine: engineId }, 'PATCH')).body.engine, engineId);
   return { app, chat, post, engine, calls };
 }
 
-test('T5 signing up with Google: every status has its "what" and both labels, and the model learns the status only', async t => {
+gateTest('T5 signing up with Google: every status has its "what" and both labels, and the model learns the status only', async (t, engineId) => {
   // Even a browser layer that said too much would not get Google's address or its accounts through.
   const leaky = { url: 'https://accounts.google.com/v3/signin/accountchooser?client_id=1', accounts: ['mei.lin@school.example.edu', 'mei.personal@gmail.com'], username: 'mei.lin@school.example.edu' };
   const browserAnswers = { signup: { status: 'google', site: 'careers.northwind.example.com', allowed: 'user', ...leaky } };
-  const { app, chat, engine, calls } = await start(browserAnswers);
+  const { app, chat, engine, calls } = await start(browserAnswers, engineId);
   t.after(() => app.close());
   const done = await chat('call:browser_sign_up {"with":"google"}');
   assert.deepEqual(calls[0].input, { with: 'google' });
@@ -542,10 +544,10 @@ test('T5 signing up with Google: every status has its "what" and both labels, an
   }
 });
 
-test('T5 signing in to an account made with Google, and a reset of one, say so in their own words', async t => {
+gateTest('T5 signing in to an account made with Google, and a reset of one, say so in their own words', async (t, engineId) => {
   const browserAnswers = { signin: { status: 'signed-in', google: true, site: 'careers.northwind.example.com', url: 'https://accounts.google.com/x', accounts: ['mei.lin@school.example.edu'] },
     resetask: { status: 'google', site: 'careers.northwind.example.com' } };
-  const { app, chat, engine, post } = await start(browserAnswers);
+  const { app, chat, engine, post } = await start(browserAnswers, engineId);
   t.after(() => app.close());
   // A reset is only offered with reading mail switched on.
   assert.equal((await post('/api/assistant/settings', { mailCodes: true }, 'PATCH')).status, 200);
@@ -571,8 +573,8 @@ test('T5 signing in to an account made with Google, and a reset of one, say so i
   assert.match(reset.what, /no password to reset/);
 });
 
-test('T5 signing up with Google belongs to the assistant in the window: not on the browser API, not on MCP', async t => {
-  const { app, post, calls } = await start({});
+gateTest('T5 signing up with Google belongs to the assistant in the window: not on the browser API, not on MCP', async (t, engineId) => {
+  const { app, post, calls } = await start({}, engineId);
   t.after(() => app.close());
   assert.equal(BROWSER_ACTIONS.includes('signup'), false);
   const refused = await post('/api/browser', { action: 'signup', input: { with: 'google' } });

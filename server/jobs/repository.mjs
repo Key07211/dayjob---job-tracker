@@ -8,6 +8,7 @@ import { ambiguousResume, pickResume, rankResumes, resumeTerms } from './keyword
 import { splitCompanyId } from './scrapers/company-boards.mjs';
 import { DEFAULT_APPLICANT, migrateApplicant } from './applicant.mjs';
 import { costOf, KEY_SERVICE, METERED, PRICES_AS_OF } from './scoring/prices.mjs';
+import { COMPATIBLE_CONTEXT } from './scoring/models.mjs';
 import { DEFAULT_ADJUST_MAX, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, cleanAdjust, cleanParts, formulaOf, totalScore, verdictFor } from './scoring/formula.mjs';
 import { DEFAULT_SOURCES } from './source-quota.mjs';
 import { webJob } from './web-jobs.mjs';
@@ -119,11 +120,12 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     settings.ai.compatibleApiKey = compatible?.key || '';
     settings.ai.compatibleBaseUrl = compatible?.baseUrl || '';
     settings.ai.compatibleModel = compatible?.model || '';
+    settings.ai.compatibleContextSize = compatible?.contextSize ?? COMPATIBLE_CONTEXT.default;
     return settings;
   }
   // Only apiKeys stores the credentials and the endpoint paired with each key.
   function saveSettings(settings, { keepLanguage = true } = {}) {
-    const { apiKey, openaiApiKey, geminiApiKey, compatibleApiKey, compatibleBaseUrl, compatibleModel, workspace, ...ai } = settings.ai || {};
+    const { apiKey, openaiApiKey, geminiApiKey, compatibleApiKey, compatibleBaseUrl, compatibleModel, compatibleContextSize, workspace, ...ai } = settings.ai || {};
     const { language, ...rest } = settings;
     q("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
       .run(JSON.stringify({ ...(keepLanguage ? { language } : {}), ...rest, ai }));
@@ -145,15 +147,16 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   // ---------- API keys ----------
   const getApiKey = id => getSettings().apiKeys.find(item => item.id === id) ?? null;
   // The first key for a service is the one in use.
-  function addApiKey({ service, name = '', key, workspace = '', baseUrl, model }) {
+  function addApiKey({ service, name = '', key, workspace = '', baseUrl, model, contextSize }) {
     const items = getSettings().apiKeys;
     const entry = { id: randomUUID(), service, name, key, ...(service === 'compatible' ? { baseUrl, model } : {}), active: !items.some(item => item.service === service), ...(workspace && service === 'anthropic' ? { workspace } : {}) };
+    if (service === 'compatible' && contextSize != null) entry.contextSize = contextSize;
     return { entry, settings: updateSettings({ apiKeys: [...items, entry] }) };
   }
   // active: true moves "in use" to this key; the other keys of its service give it up.
   // allowance: an amount starts the count again from now; null stops counting.
   // workspace: the ID a key that works in every workspace runs in; '' takes it off.
-  function updateApiKey(id, { name, key, active, allowance, workspace, baseUrl, model }) {
+  function updateApiKey(id, { name, key, active, allowance, workspace, baseUrl, model, contextSize }) {
     const target = getApiKey(id);
     if (!target) return null;
     return updateSettings({ apiKeys: getSettings().apiKeys.map(item => {
@@ -161,6 +164,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       const next = { ...item, ...(name === undefined ? {} : { name }), ...(key === undefined ? {} : { key }), ...(active ? { active: true } : {}) };
       if (item.service === 'compatible') {
         if (model !== undefined) next.model = model;
+        if (contextSize === null) delete next.contextSize;
+        else if (contextSize !== undefined) next.contextSize = contextSize;
         if (baseUrl !== undefined) {
           if (new URL(baseUrl).origin !== new URL(item.baseUrl).origin) next.key = key || '';
           next.baseUrl = baseUrl;

@@ -171,7 +171,7 @@ function App() {
   // it, everything else is laid out as in the window without it, so nothing folds or changes size as it comes and goes.
   const layout = across => panesFor({ windowWidth: across, browserOpen, browserDocked, browserFolded, chatOpen: chat.open, chatForm: chat.form, paneWidth });
   const sideOpen = layout(windowWidth).assistantOpen;
-  const { room, moving } = useAssistantRoom(sideOpen, () => setWindowWidth(window.innerWidth));
+  const { room, moving } = useAssistantRoom(sideOpen, () => setWindowWidth(window.innerWidth), chat.busy);
   const { assistantFull, assistantOpen, beside, canSide, docked, tight, folded, wide, width, minPane, maxPane } = layout(widthFor({ windowWidth, room, sideOpen, hopeful: canGrow() }));
   // Going away, the chat stays in its place until it is out of sight; not when it only moved to the whole page.
   const chatLeaving = room?.phase === 'out' && !chat.open;

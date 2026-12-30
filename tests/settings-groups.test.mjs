@@ -42,13 +42,27 @@ const { ResumeView } = await import('../src/dayjob/ResumeView.jsx');
 const { formulaForm, formulaFrom } = await import('../src/dayjob/ScoreFormula.jsx');
 await assistant.refresh();
 
-function render(View, ai = {}, focus = null) {
-  const settings = { ...DEFAULT_SETTINGS, ai: { ...DEFAULT_SETTINGS.ai, ...ai } };
+function render(View, ai = {}, focus = null, apiKeys = []) {
+  const settings = { ...DEFAULT_SETTINGS, apiKeys, ai: { ...DEFAULT_SETTINGS.ai, ...ai } };
   const scoring = { provider: settings.ai.provider, available: false, signedOut: true, detail: 'Test' };
   const boot = { settings, scoring, sites: [], searches: [], resumes: [], transcripts: [] };
   const props = { boot, focus, focusAt: 2, update: { status: 'idle', version: 'test' } };
   return parse(renderToStaticMarkup(createElement(I18nProvider, null, createElement(View, props))));
 }
+
+test('only compatible accounts show context size and small contexts warn about application forms', () => {
+  const row = (service, contextSize) => render(SettingsView, {}, 'api-keys', [{ service, contextSize, id: 'example', hint: '…' }]).querySelector('.key-row');
+  const input = account => account.querySelector('[name=contextSize]');
+  assert.equal(input(row('gemini', 32000)), null);
+  const blank = input(row('compatible'));
+  assert.deepEqual(['type', 'min', 'max', 'step', 'placeholder'].map(key => blank.getAttribute(key)), ['number', '32000', '2000000', '1', '128000']);
+  assert.equal(blank.hasAttribute('required'), false);
+  const small = row('compatible', 63999);
+  assert.equal(input(small).getAttribute('value'), '63999');
+  assert.match(small.text, /Context size/);
+  assert.match(small.text, /Filling in applications.*64,000/);
+  assert.doesNotMatch(row('compatible', 64000).text, /Filling in applications/);
+});
 
 test('the four groups lead to all thirteen screens, with the settings guide in actual page order', () => {
   const page = render(SettingsView);

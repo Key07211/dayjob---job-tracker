@@ -89,3 +89,11 @@ test('every step the browser smoke sets is required or only informs', () => {
   assert.deepEqual(loose, [], 'a new step goes into its family in SMOKE_REQUIRED');
   assert.deepEqual(INFORM.filter(name => required.has(name)), [], 'a step that only informs is not also required');
 });
+
+test('smoke failure reports keep the renderer and popup diagnostics used in CI', () => {
+  assert.ok(source.includes('smokeLog.push(`${event.message} (${event.sourceId}:${event.lineNumber})`)'));
+  assert.match(source, /JSON\.stringify\(\{ byRun, byHand, clicked: clicked\.page, .*handText, note: clicked\.note/);
+  assert.match(source, /JSON\.stringify\(\{ page: clicked\.page, text \}\)/);
+  assert.match(source, /content: document\.body\.innerText\.slice\(0, 2000\)/);
+  assert.doesNotMatch(source, /delete renderer\.content/);
+});

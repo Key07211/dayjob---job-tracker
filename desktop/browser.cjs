@@ -227,7 +227,7 @@ async function letterPdf(text, title) {
 // transcripts: { pick({ label, section, ids }), file(id) } from the service: which transcript goes into a form's
 // transcript field, and its file.
 // track: { applied({ urls, draft, by }) } from the service, which records an application the browser saw go through.
-function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVersion = () => 0, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, newTabMs = NEW_TAB_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, localLinks = false, linkFetch = globalThis.fetch }) {
+function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVersion = () => 0, getProfile = () => ({}), onApproval = () => {}, vault = null, resumes = null, transcripts = null, track = null, recordsDir = null, formRecordsDir = null, storedFiles = () => [], devTools = false, sendingMs = SENDING_MS, newTabMs = NEW_TAB_MS, handshakeHosts = HANDSHAKE_HOSTS, googleHosts = GOOGLE_HOSTS, googleMail = createGoogleMail(), trace = false, hidePopups = false, localLinks = false, linkFetch = globalThis.fetch }) {
   const browserSession = session.fromPartition(PARTITION);
   const navigation = navigationBudget();
   const traffic = process.env.DAYJOB_TRAFFIC === '1' ? require('./browser-traffic.cjs').measureTraffic(browserSession) : null;
@@ -907,7 +907,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (!pageUrl(url)) return { action: 'deny' };
     // Sign-in popups need their opener, so they stay real windows.
     if (disposition === 'new-window') {
-      return { action: 'allow', overrideBrowserWindowOptions: { width: 560, height: 720, parent: window, autoHideMenuBar: true,
+      // Smoke uses a hidden parent. Draw its fixture popups the same way
+      // so the desktop cannot intercept their synthetic mouse events.
+      return { action: 'allow', overrideBrowserWindowOptions: { ...(hidePopups ? { show: false, paintWhenInitiallyHidden: true } : {}), width: 560, height: 720, parent: window, autoHideMenuBar: true,
         webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, devTools } } };
     }
     adopt(disposition, opener, from => openTab(url, from).tab);

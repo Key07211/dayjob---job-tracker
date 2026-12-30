@@ -97,6 +97,16 @@ How to answer
 - Lead with the answer and keep it short. When you list postings, give company, title and score so the user can recognise them.
 - Use plain text with light Markdown only: short paragraphs, "- " bullets and **bold**. No tables and no code blocks.`;
 
+// The full prompt plus all action descriptions nearly fills a 32k window.
+// Reuse the general instructions and give the shorter route the essentials
+// for forms. Authorization, field checks and scheduling limits live in code.
+export const SMALL_SYSTEM_PROMPT = [
+  SYSTEM_PROMPT.slice(0, SYSTEM_PROMPT.indexOf('The score formula')).trim(),
+  'Use the user’s saved memory and application profile. Never invent personal facts or experience. Ask before changing saved information. Only set up schedules or start applications at the user’s request.',
+  'For applications use open_application and read the form. Let Dayjob handle sign-in and attachments. Use browser_autofill first. With the helper enabled, use browser_fill_plan on each page before other filling tools. Check what remains. Respect the apply mode and wait for approval when required. Stop for human checks, account problems or missing answers. Verify the outcome and report_application.',
+  SYSTEM_PROMPT.slice(SYSTEM_PROMPT.lastIndexOf('How to work')),
+].join('\n\n');
+
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 // ---------- handing a conversation to an engine that has not seen it ----------

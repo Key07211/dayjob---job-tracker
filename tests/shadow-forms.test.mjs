@@ -2,7 +2,7 @@
 // here") and differ only by the part of the form each is in. One is the form's resume field; the other only reads a
 // resume to fill the form in (预填框), and Dayjob never puts a file there. The page side (reading through shadow
 // roots, choosing a suggestion with the keyboard) is in the smoke run: see shadowResume and the steps after it.
-import test from 'node:test';
+import { gateTest as test } from './engine-gates.mjs';
 import assert from 'node:assert/strict';
 import autofill from '../desktop/autofill.cjs';
 
