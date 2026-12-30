@@ -1,4 +1,3 @@
-import { ProfileSync } from '../application/ReviewSettings.jsx';
 import { useDirty } from '../settings-draft.js';
 import { useState } from 'react';
 import { Check, NotebookPen, Pencil, Plus, Speaker as SpeakerIcon, Trash2, X } from 'lucide-react';
@@ -72,7 +71,7 @@ function Memory({ notes, pointed }) {
   );
 }
 
-export function AssistantSettings({ focus, focusAt = 0, active, reload }) {
+export function AssistantSettings({ focus, focusAt = 0 }) {
   const { t } = useI18n();
   const { info } = useAssistant();
   if (!info) return null;
@@ -106,7 +105,6 @@ export function AssistantSettings({ focus, focusAt = 0, active, reload }) {
       ) : null}
       {info.browser ? <h3 className="choice-title" data-guide="assistant">{t('投递设置', 'Application settings')}</h3> : null}
       <ApplyingSettings />
-      <ProfileSync active={active} after={()=>{void assistant.refresh();void reload?.();}}/>
       <Memory notes={info.memory || []} pointed={focus === 'assistant-memory' ? focusAt || 1 : 0} />
     </section>
   );

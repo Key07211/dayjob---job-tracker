@@ -1666,76 +1666,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return info(openTab(target, { manual: true }).tab);
   }
 
-  // The inventory and confirmation port are private to the two trusted
-  // desktop processes. No assistant, web page or MCP call can supply them.
-  const { review } = arguments[0];
-  const applicationGuard = review && require('./application-guard.cjs').createGuard({
-    review, profile:getProfile,
-    current: (tab, ctx) => connected && !disposed && agentControl && tabs.includes(tab)
-      && !tab.asleep && !tab.view.webContents.isDestroyed() && !tab.view.webContents.isLoadingMainFrame()
-      && (ctx.run?.own ? standing(ctx) === tab : active === tab),
-    async inventory(tab, ctx) {
-      const contents = tab.view.webContents;
-      const version = formVersion(tab);
-      const read = await page(tab,'inventory');
-      await attachmentCheck.inspect(tab,read);
-      const at = contents.getURL();
-      if (formVersion(tab)!==version || !read || read.frames.length || read.alerts.length) fail(409,'FRAME_CHANGED');
-      return { fields:read.fields, actions:read.actions, incomplete:read.incomplete, url:at,
-        document:version, generation:tab.generation, owner:tab.conversation, touched:tab.touchedAt || 0, fileVersion:fileVersion(),
-        postingId:tab.applying?.postingId || tab.job?.postingId || '', group:tab.group || '', reader:readerEpoch };
-    },
-  });
-  const contextOf = () => acting.getStore() || {};
-  const attachmentCheck = applicationGuard && require('./review-attachments.cjs').reviewAttachments({
-    guard:applicationGuard, fileVersion, formVersion, fileShown, fail, context:contextOf,
-  });
-  async function beforeBatch(tab,ctx,roots,name,fields,plan,picks) {
-    if (!applicationGuard) return;
-    const data=await applicationGuard.read(tab,ctx);
-    const refs=await Promise.all(roots.map(root=>inFrame(tab,root,name,'references')));
-    const changes = plan.fills.map(item=>{
-      const field=fields.find(f=>f.index===item.index && f.frame===item.frame);
-      const group=refs[item.frame]?.fields?.[item.index];
-      const radio=field?.kind==='radio';
-      const ref=group?.[radio ? item.option : 0];
-      if (!ref) fail(409,'FRAME_CHANGED');
-      return {ref,value:item.value ?? field.options?.[item.option] ?? item.check};
-    });
-    for (const pick of picks) changes.push({ref:pick.ref,value:pick.text||pick.answer});
-    const checked=await applicationGuard.begin(tab,ctx,applicationGuard.mapEdits(data,changes),data);
-    return {...checked,refs};
-  }
-  async function controlledAction(tab,action,input,ctx) {
-    const run=()=>actions[action](input,ctx);
-    if (!applicationGuard || !tab) return run();
-    if (['answers','type','select'].includes(action)) {
-      const read=await page(tab,'inventory');
-      if (action!=='answers' && !ctx.helper && !ctx.run?.own && !read.frames.length && !read.incomplete && read.browse.includes(input.ref)
-          && read.fields.every(item=>read.browse.includes(item.ref))) return run();
-      if (input.pressEnter || input.append) fail(409,'REVIEW_SEPARATE');
-      const changes=action==='answers' ? input.answers : [{ref:input.ref,value:action==='type'?input.text:input.option}];
-      return applicationGuard.write(tab,ctx,changes,async start=>{
-        await applicationGuard.live(tab,ctx,start);
-        ctx.writing = start;
-        try { return await run(); } finally { ctx.writing=false; }
-      });
-    }
-    if (action==='key' && !['Escape'].includes(input.key)) {
-      const read=await page(tab,'inventory');
-      const risk=await page(tab,'keyRisk',{key:input.key});
-      if (risk.risky && risk.ref && read.actions.some(x=>x.ref===risk.ref && x.label===risk.name && !x.disabled)) {
-        ctx.submitKey={key:input.key,ref:risk.ref,ticket:await applicationGuard.ready(tab,ctx)};
-      } else if (read.fields.length || risk.risky || read.incomplete || read.frames.length) {
-        // A key can submit from the wrong field or implicitly change a
-        // choice. Require an explicit field or a reviewed button instead.
-        fail(409,'REVIEW_SEPARATE');
-      }
-    }
-    if (action==='click' && input.x!=null) fail(409,'REVIEW_SEPARATE');
-    return run();
-  }
-
   async function page(tab, method, args = {}) {
     if (CHANGES.has(method)) halt();
     const contents = tab.view.webContents;
@@ -2100,7 +2030,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const profile = getProfile() || {};
     for (const field of fields) {
       const key = keyFor(field);
-      if (key !== 'eligibilityReview' && !SEND_FACT_KEYS.includes(key)) continue;
+      if (!SEND_FACT_KEYS.includes(key)) continue;
       // A box to tick is read for the yes / no questions only (work authorisation, sponsorship, relocation).
       if (field.box && !YES_NO_FACTS.includes(key)) continue;
       const answer = String(field.answer || '').trim();
@@ -2219,7 +2149,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // that had to be scrolled to the spot is given a moment first: what the scroll set off (a header coming back,
   // say) is not what the click brought.
   const SCROLL_REST = 400;
-  async function mouse(tab, target, { press = true, verify } = {}) {
+  async function mouse(tab, target, { press = true } = {}) {
     const contents = tab.view.webContents;
     let shown = null;
     try { shown = await page(tab, 'pointer', { x: target.x, y: target.y, press }); } catch { /* the click matters, not the picture of it */ }
@@ -2257,7 +2187,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           || last.role !== target.role || Math.abs(last.x - point.x) >= 2 || Math.abs(last.y - point.y) >= 2) {
         fail(409, 'The embedded target moved or changed. Read the form again.');
       }
-      if (verify) await verify();
       synthesizing.add(contents);
       try {
         await deliver('mousePressed', 1);
@@ -2274,7 +2203,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     // Where the mouse went, in the page's own measure (see pressedOff).
     const went = { x: target.x, y: target.y };
     if (!press) return went;
-    if (verify) await verify();
     sendInput(contents, { type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
     sendInput(contents, { type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
     return went;
@@ -2930,12 +2858,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   }
   // A chooser can announce the file at once, then discard it while processing.
   // Verify every filename after taken() has waited. Never retry a hand-off.
-  async function attachAtSpot(upload, tab, spot, files, kind) {
-    if (attachmentCheck && kind) {
-      const ref=spot.ref || spot.zone;
-      return attachmentCheck.send(tab,kind,ref,spot.name,files.map(f=>({name:f.name,size:f.data.length})),
-        ()=>attachAtSpot(upload,tab,spot,files),true);
-    }
+  async function attachAtSpot(upload, tab, spot, files) {
     const done = await upload(() => giveFile(tab, spot, files));
     // A source menu can hold a file in a detached input until the user
     // confirms it. Preserve both existing prompts and leave the menu open.
@@ -2945,14 +2868,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     }
     return { ...done, shown: true };
   }
-  async function attachField(upload, tab, root, name, args, kind) {
-    if (attachmentCheck && kind) {
-      await page(tab,'inventory');
-      const inputs=await inFrame(tab,root,name,'references');
-      const ref=inputs?.uploads?.[args.index];
-      const names=[args,...(args.more||[])].map(f=>({name:f.name,size:Buffer.byteLength(f.data,'base64')}));
-      return attachmentCheck.send(tab,kind,ref,null,names,()=>attachField(upload,tab,root,name,args));
-    }
+  async function attachField(upload, tab, root, name, args) {
     const done = await upload(() => inFrame(tab, root, name, 'attach', args), {
       session: root.doc?.session,
       receipt: probe => inFrame(tab, root, name, 'fileKept', { index: args.index, probe }),
@@ -2979,7 +2895,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!picked.transcripts.length) return { attached: false, reason: picked.reason === 'unknown' ? 'unknown' : 'no-transcript', field, others: picked.others || [] };
       const files = (await Promise.all(picked.transcripts.map(item => transcripts.file(item.id)))).filter(Boolean);
       if (files.length !== picked.transcripts.length) return { attached: false, reason: 'no-transcript', field, others: picked.others || [] };
-      const done = await attachAtSpot(upload, tab, spot, files, 'transcript');
+      const done = await attachAtSpot(upload, tab, spot, files);
       if (done.reason === 'unverified') return { ...done, field };
       if (!done.attached) return { attached: false, reason: done.reason, field, button: spot.ref ? spot.name : '', needed: neededFile(spot, 'transcript'), ...menuOf(done), transcripts: picked.transcripts, others: picked.others || [] };
       return { attached: true, field, via: done.via, shown: done.shown, ...(done.leftOpen ? { leftOpen: done.leftOpen } : {}), transcripts: picked.transcripts, by: picked.reason, others: picked.others || [] };
@@ -2994,7 +2910,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const refused = files.find(file => !acceptsFile(target.accept, file));
     if (refused) return { attached: false, reason: 'type', field, accept: target.accept, transcript: { id: refused.id, name: refused.name } };
     const [first, ...more] = files.map(file => ({ name: file.name, mime: file.mime, data: file.data.toString('base64') }));
-    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, ...first, more }, 'transcript');
+    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, ...first, more });
     if (!done.attached) return { ...done, field };
     return { attached: true, field, transcripts: picked.transcripts, by: picked.reason, others: picked.others || [] };
   }
@@ -3018,7 +2934,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!picked.resume) return resumeMissing(picked, field);
       const file = await resumes.file(picked.resume.id);
       if (!file) return { attached: false, reason: 'no-file', field };
-      const done = await attachAtSpot(upload, tab, spot, [file], 'resume');
+      const done = await attachAtSpot(upload, tab, spot, [file]);
       if (done.reason === 'unverified') return { ...done, field };
       const told = { field, resume: { id: file.id, name: file.name }, ...(picked.better ? { better: picked.better } : {}) };
       if (!done.attached) return { attached: false, reason: done.reason, button: spot.ref ? spot.name : '', needed: neededFile(spot, 'resume'), ...menuOf(done), ...told };
@@ -3031,7 +2947,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const file = await resumes.file(picked.resume.id);
     if (!file) return { attached: false, reason: 'no-file', field };
     if (!acceptsFile(target.accept, file)) return { attached: false, reason: 'type', field, accept: target.accept, resume: { id: file.id, name: file.name } };
-    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, name: file.name, mime: file.mime.split(';')[0], data: file.data.toString('base64') }, 'resume');
+    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, name: file.name, mime: file.mime.split(';')[0], data: file.data.toString('base64') });
     if (!done.attached) return { ...done, field };
     return { attached: true, field, resume: { id: file.id, name: file.name }, by: picked.reason, ...(picked.posting ? { posting: picked.posting } : {}),
       ...(picked.better ? { better: picked.better } : {}) };
@@ -3191,20 +3107,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const plan = planFill(fields, profile);
       const picks = plan.picks.filter(pick => !tried.has(pick.ref));
       if (!plan.fills.length && !picks.length) break;
-      const reviewStart=await beforeBatch(tab,contextOf(),roots,name,fields,plan,picks);
       for (const [frame, root] of roots.entries()) {
         const items = plan.fills.filter(item => item.frame === frame && !refused.has(fieldKey(frame, item.index))).map(({ index, value, option, check }) => ({ index, value, option, check }));
         if (!items.length) continue;
-        if (reviewStart) {
-          await applicationGuard.live(tab,contextOf(),reviewStart);
-          for (const item of items) {
-            const ref=reviewStart.refs[frame].fields[item.index][0];
-            item.proof=reviewStart.data.fields.find(f=>f.ref===ref || f.refs?.includes(ref));
-            if (!item.proof) fail(409,'FRAME_CHANGED');
-          }
-        }
         const result = await inFrame(tab, root, name, 'fill', items);
-        if (reviewStart && (!result || result.refused?.length || result.filled!==items.length)) fail(409,'FIELD_EDITED');
         for (const item of items) {
           const ok = Boolean(result) && !result.refused?.includes(item.index);
           if (!ok) refused.add(fieldKey(frame, item.index));
@@ -3216,7 +3122,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (picks.length) engage(tab);
       for (const pick of picks) {
         if (!tabs.includes(tab)) break;
-        if (reviewStart) await applicationGuard.live(tab,contextOf(),reviewStart);
         tried.add(pick.ref);
         if (await pickFor(tab, pick)) { chosen.push(pick); recordDid(tab, recorded, pick.frame, pick.index, 'chose a row', true); }
         // No row for it. A box that suggests but also keeps what is typed (a place, a school) gets the answer as
@@ -3229,7 +3134,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       await delay(250);
       fields = await scanFilled(tab, roots, name);
-      if (reviewStart) await applicationGuard.finish(tab,contextOf(),reviewStart);
       // What was typed into a box that suggests counts only when the box kept it.
       const rejected = new Set(fields.filter(field => field.invalid).map(field => fieldKey(field.frame, field.index)));
       const accepted = item => !refused.has(fieldKey(item.frame, item.index)) && !rejected.has(fieldKey(item.frame, item.index));
@@ -3264,11 +3168,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (formSeen?.url) keepLook(tab, formSeen);
     tab.sendingFrom = tab.view.webContents.getURL();
     sending = { tab, by: 'user', until: Date.now() + 20000 };
-    const ticket=applicationGuard && await applicationGuard.ready(tab,contextOf());
-    if (ticket && !autoSubmit) fail(409,'REVIEW_CANCELLED');
-    if (ticket) await applicationGuard.commit(tab,contextOf(),ticket,'send');
     for (const { root } of order) {
-      button = (await inFrame(tab, root, name, 'submit',ticket?{reviewed:ticket.data.actions}:undefined))?.clicked ?? null;
+      button = (await inFrame(tab, root, name, 'submit'))?.clicked ?? null;
       if (button !== null) break;
     }
     if (button === null) { sending = null; return { ...outcome, noButton: true, page: info(tab) }; }
@@ -3276,7 +3177,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     let confirmed = false;
     for (const root of formRoots(tab)) if (await inFrame(tab, root, name, 'confirmation')) { confirmed = true; break; }
     const tracked = await afterSend(tab, 'user');
-    if (ticket) await applicationGuard.outcome(tab,Boolean(tracked.recorded));
     return { ...outcome, submitted: true, button, confirmed, ...tracked, page: info(tab) };
   }
 
@@ -3750,26 +3650,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // 跑腿: the helper stays on the page it fills in.
       if (context.helper && target.role === 'link') fail(403, `${ref} (“${target.name}”) is a link, and the helper does not leave the page it fills in. Leave it to the assistant.`);
       let auto = false;
-      const advancing = !target.choice && /\b(next|continue|proceed|forward|review)\b|下一步|下一页|继续/i.test(target.name);
-      const asksToSend = !target.choice && /\b(submit|send|finish|apply now|apply for this job|confirm|complete)\b|提交|发送|投递|确认|完成/i.test(target.name);
-      let ticket, choiceCheck, finalAction=false;
-      if (applicationGuard && !context.writing) {
-        const state=await page(tab,'inventory');
-        const button=state.actions.find(item=>item.ref===ref);
-        const search=!context.helper && !context.run?.own && state.browse.includes(ref) && !state.incomplete &&
-          !state.frames.length && state.fields.every(item=>state.browse.includes(item.ref));
-        const changing=!search && (state.fields.length || state.frames.length || state.incomplete || tab.form);
-        finalAction=!target.choice && (target.risky || asksToSend || (button?.submits && !search));
-        if (target.choice || ['checkbox','radio','switch','option'].includes(target.role)) {
-          const data=await applicationGuard.read(tab,context);
-          choiceCheck=await applicationGuard.begin(tab,context,applicationGuard.mapEdits(data,[{ref,checked:true}]),data);
-        } else if (changing && (finalAction || advancing)) {
-          ticket=await applicationGuard.ready(tab,context,finalAction?'send':'advance');
-          if (!ticket.data.actions.some(button=>button.ref===ref && button.label===target.name && !button.disabled)) fail(409,'FRAME_CHANGED');
-        } else if (changing && !['textbox','searchbox','link'].includes(target.role)) fail(409,'REVIEW_SEPARATE');
-        else if (finalAction) fail(409,'REVIEW_INCOMPLETE');
-      }
-      const asked = Boolean(target.risky || finalAction);
+      const asked = Boolean(target.risky);
       // A real checkbox or radio button sends nothing by itself. One that reads like a button that does ("I confirm
       // that…") is still asked about, but nothing is waited for after it and the form does not count as sent.
       const sends = asked && !target.choice;
@@ -3797,17 +3678,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         const dialog = await noDialog(tab);
         let asked = false;
         try {
-          const went = await mouse(tab, target, {verify:ticket ? async()=>{
-            const last=await aim(tab,{ref});
-            if (last.name!==target.name || last.role!==target.role || last.disabled || last.coveredBy ||
-              Math.abs(last.x-target.x)>2 || Math.abs(last.y-target.y)>2) fail(409,'FRAME_CHANGED');
-            await applicationGuard.commit(tab,context,ticket,sends?'send':'advance');
-          } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data) : null});
+          const went = await mouse(tab, target);
           await settle(tab);
           const fresh = tabs.filter(item => !had.has(item)).at(-1);
           if (fresh) empty = await arrived(fresh);
           // A link the page moved from under the press is pressed once more (see pressedOff).
-          if (!sends && !applicationGuard && tabs.length === others) twice = await pressedOff(tab, target, went, { documents, address });
+          if (!sends && tabs.length === others) twice = await pressedOff(tab, target, went, { documents, address });
         } finally { asked = await dialog(); }
         if (asked) fail(409, `${ref} (“${target.name}”) asked for the computer's file dialog, which nobody but the user can answer; it was not opened. ${FILE_BY_HAND}`);
       }
@@ -3825,7 +3701,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (typeof now.checked === 'boolean') set = now.checked;
         else if (target.coveredBy) checked(now, ref);
       }
-      if (choiceCheck) await applicationGuard.finish(tab,context,choiceCheck);
       // How it stands now, and what the click brought: the rows of a list that dropped down come back with refs.
       const { state, ...after } = target.coveredBy ? {} : await brought(tab, documents, ref);
       // human: the check that the visitor is a person the page is waiting on, if it is: a box for its answer that
@@ -3851,7 +3726,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       still.human = () => human;
       let tracked = {};
       try { tracked = sends ? await afterSend(standing(context) || tab, sender(context), tab.documents === documents && !target.coveredBy ? still : null, context) : {}; } finally { net?.stop(); }
-      if (ticket && sends) await applicationGuard.outcome(tab,Boolean(tracked.recorded));
       if (tracked.sending?.still) {
         tracked.sending.note = (tracked.sending.humanCheck
           ? `After the click the page went on sending and is waiting on a check that the visitor is a person (${tracked.sending.humanCheck}), which has not been answered. Dayjob cannot see into such a check or click it: `
@@ -3895,11 +3769,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // A dropdown is chosen from, not typed in: whatever tool the answer came through, it is taken as the option
       // meant, so that no text is left in a box that only keeps a row of its list.
       const kind = checked(await page(tab, 'kind', { ref }), ref);
-      if (applicationGuard && context.writing) {
-        const proof=context.writing.data.fields.find(f=>f.ref===ref);
-        if (!proof) fail(409,'FRAME_CHANGED');
-        expected={name:kind.name,role:kind.role,owner:proof.owner,...expected,proof};
-      }
       if (kind.trap && text) fail(409, `${ref} (“${kind.name}”) is a box the page put there to catch robots: its label says to leave it empty. Nothing was typed. Leave it as it is and go on with the other fields.`);
       if (kind.select || kind.opens === 'list' || kind.search) {
         if (!text.trim()) fail(409, `${ref} (“${kind.name}”) is a dropdown, not a text field. Choose one of its options with dayjob_browser_select.`);
@@ -3986,11 +3855,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         dropdowns.push(entry);
         if (kind.options) { entry.options = kind.options; if (all && kind.count > kind.options.length) entry.more = kind.count - kind.options.length; continue; }
         if (!kind.opens) { entry.note = `Not a dropdown (${kind.role}).`; continue; }
-        if (applicationGuard) {
-          const pageState=await page(tab,'inventory');
-          if (kind.risky || kind.picksFile || GOES_ON.test(kind.name||'') || pageState.incomplete || pageState.frames.length ||
-              pageState.actions.some(button=>button.ref===ref && button.submits)) fail(409,'REVIEW_SEPARATE');
-        }
         if (kind.disabled) { entry.note = 'Disabled right now.'; continue; }
         let target = await page(tab, 'target', { ref });
         if (!target.error && target.coveredBy) target = await uncover(tab, target, context, cleared);
@@ -4002,7 +3866,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           found = await rows(tab, ref, '', same, 2500, false, true, Boolean(all));
         }
         // A control that does not say whether it is open was open already, and that click closed it.
-        if (!applicationGuard && !found.count && kind.opens === 'list' && target.expanded === undefined && same()) {
+        if (!found.count && kind.opens === 'list' && target.expanded === undefined && same()) {
           await mouse(tab, target);
           found = await rows(tab, ref, '', same, 2500, false, true, Boolean(all));
         }
@@ -4041,7 +3905,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       for (const { ref, value, checked: tick } of answers.slice(0, ANSWERS_MAX)) {
         if (context.signal?.aborted || (guard && context.unread?.())) break;
         if (!same()) { stopped = 'The page changed while Dayjob was answering, so it stopped there. Read the page again, then give the answers that are left.'; break; }
-        if (applicationGuard && context.writing) await applicationGuard.live(tab,context,context.writing);
         const entry = { ref };
         done.push(entry);
         try {
@@ -4124,9 +3987,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!within && context.batch) await factGate(tab, ref, option, context);
       // 跑腿: the helper's choice is only an option that is its answer as written (tidied: case, spaces, accents,
       // punctuation); anything else comes back with the closest options, for the assistant to settle.
-      const proof=context?.writing?.data?.fields.find(f=>f.ref===ref);
-      const exact = Boolean(context?.helper || proof);
-      const real = await page(tab, 'choose', { ref, option, exact, proof });
+      const exact = Boolean(context?.helper);
+      const real = await page(tab, 'choose', { ref, option, exact });
       if (real?.error === 'no-option') {
         failChoices(409, `No option like that in ${ref}. Options: ${(real.options || []).join(' | ')}`, { option, options: real.all || real.options || [], count: real.count || 0,
           short: `No option like “${option}” in ${ref} (“${real.name || ''}”), which has ${real.count} options.` });
@@ -4387,19 +4249,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const risk = await page(tab, 'keyRisk', { key });
       const auto = risk.risky && await approve(tab, key === 'Enter' ? 'enter' : 'click', risk.name, context);
       if (risk.risky) await beforeSend(tab, sender(context), context);
-      if (applicationGuard && risk.risky && !context.submitKey) fail(409,'REVIEW_SEPARATE');
-      if (context.submitKey) {
-        const now=await page(tab,'keyRisk',{key});
-        if (!risk.risky || !now.risky || now.ref!==context.submitKey.ref || risk.name!==now.name) fail(409,'FRAME_CHANGED');
-        await applicationGuard.commit(tab,context,context.submitKey.ticket,'send');
-        const last=await page(tab,'keyRisk',{key});
-        if (!last.risky || last.ref!==now.ref || last.name!==now.name) fail(409,'FRAME_CHANGED');
-      }
       checkKeyTarget(tab.view.webContents);
       press(tab.view.webContents, key);
       await settle(tab, 200);
       const tracked = risk.risky ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
-      if (context.submitKey) await applicationGuard.outcome(tab,Boolean(tracked.recorded));
       return result(tab, before, { pressed: key, ...(risk.risky ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked, ...(auto ? { note: autoNote(context) } : {}) }, context);
     },
     async scroll({ direction, ref }, context) {
@@ -5026,7 +4879,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (kind) {
           let data;
           try { data = await kind.make(); } catch (error) { fail(502, `The letter could not be made into a file: ${error.message}`); }
-          const done = await attachField(sendFile, tab, roots[upload.frame], name, { index: upload.index, name: kind.name, mime: kind.mime, data: Buffer.from(data).toString('base64') }, 'coverLetter');
+          const done = await attachField(sendFile, tab, roots[upload.frame], name, { index: upload.index, name: kind.name, mime: kind.mime, data: Buffer.from(data).toString('base64') });
           if (done.reason === 'unverified') fail(409, NOT_SHOWN);
           if (!done?.attached) fail(409, `The page did not take the file in “${fieldName(upload) || 'Cover letter'}”. Ask the user to attach the letter in the Dayjob window.`);
           return { notice, letter: { as: 'file', file: kind.name, field: fieldName(upload) || 'Cover letter' }, page: info(tab) };
@@ -5040,7 +4893,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         try { data = await letterPdf(text, base); } catch (error) { fail(502, `The letter could not be made into a file: ${error.message}`); }
         const file = { name: `${base}.pdf`, mime: 'application/pdf', data: Buffer.from(data) };
         const field = spot.name || 'Cover letter';
-        const done = await attachAtSpot(sendFile, tab, spot, [file], 'coverLetter');
+        const done = await attachAtSpot(sendFile, tab, spot, [file]);
         if (done.reason === 'unverified') fail(409, NOT_SHOWN);
         if (done.attached) return { notice, letter: { as: 'file', file: file.name, field, ...viaOf(done) }, ...checkOf(done), page: info(tab) };
         if (done.reason === 'already') fail(409, `The page already shows “${file.name}”. Ask the user to remove it in the Dayjob window if another letter should go there.`);
@@ -5049,19 +4902,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       if (box) {
         if (expectedPage && !onPage(tab, expectedPage)) fail(409, 'The form changed. Read it again before filling.');
-        let checked;
-        if (applicationGuard) {
-          await page(tab,'inventory');
-          const refs=await inFrame(tab,roots[box.frame],name,'references');
-          const ref=refs?.fields?.[box.index]?.[0];
-          if (!ref || box.filled) fail(409,'FIELD_EDITED');
-          checked=await applicationGuard.begin(tab,context,[{ref,value:text}]);
-        }
         const write = await inFrame(tab, roots[box.frame], name, 'fill', [{ index: box.index, value: text }]);
         if (write?.filled !== 1 || !(await inFrame(tab, roots[box.frame], name, 'textKept', { index: box.index, text }))) {
           fail(409, 'The form did not keep the cover letter. Check the current page.');
         }
-        if (checked) await applicationGuard.finish(tab,context,checked);
         return { notice, letter: { as: 'text', field: fieldName(box) || 'Cover letter', replaced: Boolean(box.filled) }, page: info(tab) };
       }
       if (upload?.filled) fail(409, `“${fieldName(upload) || 'Cover letter'}” already has a file. Ask the user to remove it in the Dayjob window if another letter should go there.`);
@@ -5319,7 +5163,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       const writing = action === 'autofill' && context.by === 'assistant' && acted;
       const version = writing ? formVersion(acted) : null;
-      const result = await hold.race(() => own(() => acting.run(call, () => controlledAction(acted,action,input,call))));
+      const result = await hold.race(() => own(() => acting.run(call, () => actions[action](input, call))));
       if (result === 'late') failSilent(`the browser did not finish ${action} in ${Math.round(allowed / 1000)} seconds; it was stopped.`);
       if (context.batch) await stopSigns(standing(call));
       // 重设登录, 邮件里的验证链接: the address of the page a link from a mail led to goes back without its secret.

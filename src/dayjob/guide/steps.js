@@ -415,15 +415,6 @@ export function settingsSteps({ browser = true } = {}) {
         { name: ['数据库', 'Database'], means: ['你的岗位、投递和设置都存在这台电脑上的这个文件里。', 'Your jobs, applications and settings are kept in this file, on this computer.'] },
       ],
     },
-    ...(browser ? [{
-      id: 'performance', target: group('performance'),
-      title: ['性能与本地模型','Performance & local models'],
-      say: [{text:['默认选中 Ultra。点击下载后才会启用本地语义模型，唱针显示当前可用档位。','Ultra is selected initially. Download to enable semantic search. The needle shows the active tier.']}],
-      terms: [
-        {name:['卸载并降级','Uninstall & downgrade'],means:['移除专用模型时保留资料和共享模型。','Removing managed models preserves your profile and shared models.']},
-        {name:['独立云端审核','Independent cloud review'],means:['所有档位的审核与审批要求相同。','Every tier has the same review and approval rules.']},
-      ],
-    }] : []),
     {
       id: 'sound', target: group('sound'),
       title: ['声音', 'Sound'],

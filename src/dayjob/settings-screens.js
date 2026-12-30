@@ -3,7 +3,7 @@ export const groups = [
   ['ai', ['AI', 'AI'], ['models', 'scoring', 'accounts', 'mcp']],
   ['search', ['抓取与提醒', 'Search & alerts'], ['daily', 'tracking', 'notify']],
   ['applying', ['助手与投递', 'Assistant & applications'], ['assistant', 'vault', 'browser']],
-  ['app', ['应用', 'App'], ['look', 'performance', 'sound', 'background']],
+  ['app', ['应用', 'App'], ['look', 'sound', 'background']],
 ];
 
 const screens = groups.flatMap(([, , ids]) => ids);

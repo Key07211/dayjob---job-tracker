@@ -348,20 +348,13 @@ function applicationFrames(contents, beforeAction = () => {}) {
       const matches = found.flatMap(hit => hit.matches || (hit.ref ? [hit] : []));
       return matches.length > 1 ? { error: 'ambiguous', matches: matches.slice(0, 8) } : matches[0] || main;
     }
-    if (!['snapshot', 'inventory', 'values', 'dropdowns', 'answers', 'uploaders', 'cardHere', 'unhide', 'fileShown'].includes(method)) return main;
+    if (!['snapshot', 'values', 'dropdowns', 'answers', 'uploaders', 'cardHere', 'unhide', 'fileShown'].includes(method)) return main;
     const frames = await collect();
     for (const doc of frames) {
       const embedded = await read(doc, method, args);
       if (method === 'unhide') continue;
       if (method === 'cardHere' || method === 'fileShown') {
         if (embedded?.card || embedded?.shown) return embedded;
-        continue;
-      }
-      if (method === 'inventory') {
-        main.incomplete ||= embedded.incomplete;
-        for (const key of ['fields','actions','alerts']) main[key].push(...embedded[key]);
-        main.frames = main.frames.filter(src => src.split('#')[0] !== doc.href);
-        main.frames.push(...embedded.frames);
         continue;
       }
       if (method === 'values') {
