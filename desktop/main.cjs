@@ -36,6 +36,7 @@ if (smokePartArg >= 0 && !['app', 'backend', ...SMOKE_FAMILIES].includes(smokePa
   console.error(`--smoke-part takes one of: app, backend, ${SMOKE_FAMILIES.join(', ')}.`);
   app.exit(1);
 }
+let mailbox;
 const profileDir = smoke ? path.join(path.dirname(smokeOutput), 'dayjob-smoke-profile') : path.join(app.getPath('appData'), 'Dayjob');
 app.setPath('userData', profileDir);
 const dataDir = path.join(profileDir, 'data');
@@ -192,6 +193,7 @@ function setupIpc() {
     return claude.ensure();
   });
   const handle = (channel, work) => ipcMain.handle(channel, (event, ...args) => { verifiedSender(event); return work(...args); });
+  handle('dayjob:mailbox', input => mailbox.control(input));
   // Claude Code 登录过期 -> 去终端登录: a terminal of its own on `claude auth login`, built here from the Claude Code
   // Dayjob found (the page sends nothing). Then Dayjob asks Claude Code every few seconds, with no model, whether the
   // sign-in is back. In the smoke nothing opens: the plan is recorded instead.
@@ -6916,6 +6918,13 @@ function applyLoginItem(settings) {
 
 async function boot() {
   await app.whenReady();
+  mailbox = require('./mail/mailbox.cjs').createMailbox({
+    safeStorage, file: path.join(profileDir, 'mailbox.json'),
+    open: url => {
+      if (smoke) throw new Error('No external authorization during a smoke test.');
+      return shell.openExternal(url);
+    },
+  });
   const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
   const desktop = { notify: desktopNotification, letterPdf,
@@ -6935,6 +6944,7 @@ async function boot() {
       runAddress: key => browser?.runAddress(key) || '',
       // The browser's size and the factor its pages are shown at, for the feedback file.
       view: () => browser?.view() || null },
+    mailbox: mailbox.read,
     // 定时投递: while a batch runs, Windows is asked not to suspend Dayjob; the returned function lets go of that.
     keepAwake: () => { const id = powerSaveBlocker.start('prevent-app-suspension'); return () => { if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id); }; } };
   // All desktop consumers retain the same port. Only an exited process
@@ -7039,6 +7049,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   if (shutdownStarted) return;
   shutdownStarted = true;
+  mailbox?.close();
   logApp('quitting');
   browser?.holdTabs();
   if (shellTraffic) {

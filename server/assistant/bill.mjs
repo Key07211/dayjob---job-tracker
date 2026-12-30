@@ -195,6 +195,7 @@ export function buildBill(input) {
   const toolLines = tools.map(row => ({ tool: row.tool, calls: row.calls, result_tokens: row.tokens ?? '', est_cost_usd: usd(row.cost), share: usd(row.share), basis: row.basis }));
   const folder = runFolderName({ startedAt: input.startedAt, company, runId: input.runId });
   const summary = { runId: input.runId, company, job: application.job_title, steps: steps.length, cost, engine: input.engine || null, folder,
+    ...(!input.engine?.endsWith('-cli') && engines.some(id => id.endsWith('-cli')) ? { estimated: true } : {}),
     top: top.map(row => ({ tool: row.tool, cost: row.cost })) };
   return { application, steps: stepRows, tools: toolLines, folder, summary };
 }

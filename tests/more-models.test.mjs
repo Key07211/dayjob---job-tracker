@@ -9,7 +9,7 @@ import { compatibleBase } from '../server/jobs/scoring/base-url.mjs';
 import { createChatProvider, GEMINI_BASE } from '../server/jobs/scoring/chat-api.mjs';
 import { createOpenAiProvider } from '../server/jobs/scoring/openai-api.mjs';
 import { SCORE_SCHEMA } from '../server/jobs/scoring/prompt.mjs';
-import { FAMILIES, PROVIDERS, CODEX_MODELS, GEMINI_MODELS, effortFor, CLAUDE_HELPERS, modelFor, modelInfo, scoringChoice } from '../server/jobs/scoring/models.mjs';
+import { FAMILIES, PROVIDERS, ASSISTANT_PROVIDERS, CODEX_MODELS, GEMINI_MODELS, effortFor, CLAUDE_HELPERS, modelFor, modelInfo, scoringChoice } from '../server/jobs/scoring/models.mjs';
 import { costOf, priceOf } from '../server/jobs/scoring/prices.mjs';
 import { openAiUsage } from '../server/jobs/scoring/usage.mjs';
 import { ENGINES, HELPER_DEFAULT, HELPER_MODELS } from '../server/assistant/index.mjs';
@@ -344,13 +344,14 @@ test('old stored choices survive opening and saving unrelated settings', () => {
   }
 });
 
-test('assistant services exclude Codex and Claude skills keep the Claude helper choices', () => {
-  assert.deepEqual(ENGINES, ['claude-cli', 'anthropic-api', 'openai-api', 'gemini-api', 'compatible-api']);
+test('assistant sign-ins are independent of scoring and Claude skills keep the Claude helper choices', () => {
+  assert.deepEqual(ENGINES, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-cli', 'gemini-api', 'compatible-api']);
+  assert.equal(PROVIDERS['gemini-cli'], undefined);
   assert.deepEqual(HELPER_MODELS, ['off', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5']);
   assert.deepEqual(CLAUDE_HELPERS, HELPER_MODELS.slice(1));
   assert.equal(HELPER_DEFAULT, 'claude-haiku-5-5');
   assert.equal(FALLBACK_MODEL, 'claude-sonnet-5-6');
-  for (const provider of ENGINES.filter(id => PROVIDERS[id].family === 'claude')) {
+  for (const provider of ENGINES.filter(id => ASSISTANT_PROVIDERS[id].family === 'claude')) {
     for (const helper of HELPER_MODELS) assert.equal(readModel({ provider }, helper), helper === 'off' ? HELPER_DEFAULT : helper);
   }
   assert.equal(readModel({ provider: 'gemini-api', model: 'gemini-4-carbon' }, FALLBACK_MODEL), 'gemini-4-carbon');

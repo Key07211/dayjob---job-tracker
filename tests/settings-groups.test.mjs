@@ -24,7 +24,7 @@ registerHooks({
     return { format: 'module', source, shortCircuit: true };
   },
 });
-globalThis.window = { dayjobDesktop: { vault: {}, browser: {}, updates: {} } };
+globalThis.window = { dayjobDesktop: { vault: {}, browser: {}, updates: {}, mailboxSettings: async () => ({source:'claude'}) } };
 Object.defineProperty(globalThis, 'localStorage', { value: { getItem: key => key === 'dayjob-language' ? 'en' : null } });
 globalThis.fetch = async (url, { method }) => {
   assert.equal(url, '/api/assistant');
@@ -131,6 +131,17 @@ test('all model choices, scoring rules and paths have one home each, with a sing
   assert.ok(page.querySelector('.score-limit [type=checkbox]').hasAttribute('checked'));
   assert.match(resume.querySelector('.resume-scoring').text, /example-custom.*No limit per run.*Settings → AI/);
   assert.match(render(ResumeView, { provider: 'openai-api', maxPerRun: 19 }).querySelector('.resume-scoring').text, /GPT-6\.2 Sol.*19 per run/);
+});
+
+test('the desktop exposes mailbox authorization separately from the code switch and model settings', () => {
+  const ui = render(SettingsView, {}, 'assistant');
+  const link = ui.querySelector('#screen-assistant [data-mailbox]');
+  assert.ok(link);
+  assert.ok(link.querySelector('[role=combobox][aria-label="Mailbox connection"]'));
+  assert.ok(ui.querySelector('#screen-assistant .mail-codes input[type=checkbox]'));
+  assert.equal(ui.querySelector('#screen-models [data-mailbox]'), null);
+  assert.doesNotMatch(ui.querySelector('#models').text, /Codex sign-in cannot run|require the Gmail connector/);
+  assert.match(ui.querySelector('#models').text, /Gemini CLI/);
 });
 
 test('existing settings links have unique destinations and the memory link opens its folded editor', () => {

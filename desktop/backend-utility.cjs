@@ -78,6 +78,7 @@ const link = channel(epoch, message => parent.postMessage(message), {
     const { createApp } = await import('../server/app.mjs');
     const service = await createApp({
       dataDir, distDir, jobspyDir, startScheduler, recovery, allowedOrigins: [], browser,
+      mailbox: (input, { signal } = {}) => link.call('mailbox', input, { signal, timeout: 25000 }),
       notify: ({ kind, title, body }) => push('notify', { kind, title, body }),
       onSettings: () => changed(), onFiles: () => changed(true),
       letterPdf: async (text, title) => Buffer.from(await link.call('pdf', { text, title })),

@@ -213,12 +213,28 @@ function awaitBill(id, tries = 6) {
   }, 2000);
 }
 
+let agentCheck = 0;
+function checkSelectedAgents(settings) {
+  const token = ++agentCheck;
+  const helper = settings.helper?.split('|')[0];
+  if (![settings.engine, helper].some(id => id === 'gemini-cli' || id === 'codex-cli')) return;
+  // Discovery can take longer than the next save. Do not replace settings,
+  // conversation state or a newer provider selection with its snapshot.
+  void api('/api/assistant').then(({ engines }) => {
+    const active = state.info?.settings;
+    if (token === agentCheck && active?.engine === settings.engine && active.helper === settings.helper) {
+      set({ info: { ...state.info, engines } });
+    }
+  }).catch(() => { /* A later settings refresh can retry detection. */ });
+}
+
 export const assistant = {
   get: () => state,
   // A new service cannot honor an old approval, an undo closure or an
   // unkept chat id. Keep text on screen and return unheard input to the
   // composer. Only a new user action may start another reply.
   backendLost() {
+    agentCheck++;
     runsVersion++;
     checkVersion++;
     clearTimeout(poll);
@@ -497,6 +513,7 @@ export const assistant = {
     try {
       const settings = await api('/api/assistant/settings', { method: 'PATCH', body: patch });
       set({ info: state.info && { ...state.info, settings } });
+      if (patch.engine || patch.helper || patch.models) checkSelectedAgents(settings);
       return true;
     } catch (failure) { set({ failure: failure.message }); return false; }
   }),

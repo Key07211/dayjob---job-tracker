@@ -216,7 +216,8 @@ test('model windows, unknown pricing and legacy helper routes', () => {
   assert.equal(limits('compatible-api', 'example/model').compact, 102000);
   assert.ok(limits('compatible-api', 'example/model', 32000).compact < 22000);
   assert.equal(helperChoice('claude-haiku-5-5', 'anthropic-api').engine, 'anthropic-api');
-  assert.equal(helperChoice('codex-cli|gpt-6.2-sol', 'claude-cli'), null);
+  assert.deepEqual(helperChoice('codex-cli|gpt-6.2-sol', 'claude-cli'), { engine: 'codex-cli', model: 'gpt-6.2-sol' });
+  assert.equal(helperChoice('codex-cli|gemini-helium', 'claude-cli'), null);
   assert.equal(claudeReader({ helper: 'gemini-api|gemini-helium', claudeHelper: 'claude-sonnet-5-6' }), 'claude-sonnet-5-6');
   const steps = [{ n: 1, provider: 'openai-api', cost: 0.2 }, { n: 2, kind: 'helper', provider: 'compatible-api', model: 'example/model', cost: null }];
   const bill = buildBill({ engine: 'openai-api', startedAt: new Date(), runId: 'a', steps });

@@ -10,7 +10,7 @@ import { pop, shake } from './groove/fx.js';
 import { SavedLabel, useSaved } from './groove/Fx.jsx';
 import { ScoreFormula, formulaForm, formulaFrom } from './ScoreFormula.jsx';
 import { Select } from './groove/Picker.jsx';
-import { ASSISTANT_ENGINES, CLAUDE_HELPERS, claudeReader, helperChoice, FAMILIES, PROVIDERS, PROVIDER_IDS, effortFor, effortsFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
+import { ASSISTANT_ENGINES, CLAUDE_HELPERS, claudeReader, helperChoice, FAMILIES, ASSISTANT_PROVIDERS as PROVIDERS, PROVIDER_IDS, effortFor, effortsFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
 import { Tip } from './Tip.jsx';
 import { SkillsChoices, SkillsModelSwitch } from './SkillsView.jsx';
 import { assistant, useAssistant } from './assistant/store.js';
@@ -27,11 +27,11 @@ const SCORE_MODES = [
 ];
 
 const FAMILY_NAMES = { claude: ['Claude', 'Claude'], openai: ['ChatGPT', 'ChatGPT'], gemini: ['Gemini', 'Gemini'], compatible: ['其他模型', 'Other models'] };
-const ROUTES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API' };
+const ROUTES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'gemini-cli': 'Gemini CLI', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API' };
 const MODEL_TAGS = { recommended: ['推荐', 'recommended'], top: ['最强', 'most capable'], fast: ['快、省', 'fast, cheap'], older: ['旧版', 'older'] };
 const EFFORT_LABELS = { minimal: ['最低', 'Minimal'], low: ['低（更快更省）', 'Low (faster, cheaper)'], medium: ['中', 'Medium'], high: ['高（更细致）', 'High (more thorough)'],
   xhigh: ['很高', 'Extra high'], max: ['最高（最慢、用量最多）', 'Max (slowest, uses the most)'] };
-const CLI_DEFAULT = { 'claude-cli': ['跟随 Claude Code 的设置', 'Claude Code\'s own setting'], 'codex-cli': ['跟随 Codex 的设置', 'Codex\'s own setting'] };
+const CLI_DEFAULT = { 'claude-cli': ['跟随 Claude Code 的设置', 'Claude Code\'s own setting'], 'codex-cli': ['Codex 默认模型', 'Codex default'], 'gemini-cli': ['Gemini CLI 默认模型', 'Gemini CLI default'] };
 const CUSTOM = 'custom';
 const listed = (provider, model) => PROVIDERS[provider].models.some(item => item.id === model);
 
@@ -63,15 +63,16 @@ function ModelRow({ title, children }) {
 function choices(ai, info, signedOut, codex, t) {
   const ready = {
     'claude-cli': !signedOut && info?.engines['claude-cli']?.available,
-    'codex-cli': codex?.available,
+    'codex-cli': info?.engines['codex-cli'] && !info.engines['codex-cli'].unchecked ? info.engines['codex-cli'].available : codex?.available,
+    'gemini-cli': info?.engines['gemini-cli']?.authenticated,
     'anthropic-api': ai.hasApiKey || ai.apiKeyFromEnv,
     'openai-api': ai.hasOpenaiApiKey || ai.openaiKeyFromEnv,
     'gemini-api': ai.hasGeminiApiKey || ai.geminiKeyFromEnv,
     'compatible-api': ai.hasCompatibleApiKey && ai.compatibleModel,
   };
   const name = id => ROUTES[id] || t(...FAMILY_NAMES.compatible);
-  const need = id => ready[id] ? '' : id.endsWith('-cli')
-    ? ((id === 'claude-cli' ? signedOut || info?.engines[id]?.signedOut : codex?.signedOut) ? t('需登录', 'Sign in') : t('需安装并登录', 'Install and sign in'))
+  const need = id => ready[id] ? '' : info?.engines[id]?.authenticated === null ? t('首次使用时验证登录', 'Sign-in not yet verified') : info?.engines[id]?.unchecked ? t('选中后检测', 'Check on selection') : id.endsWith('-cli')
+    ? ((id === 'claude-cli' ? signedOut || info?.engines[id]?.signedOut : id === 'codex-cli' && (info?.engines[id]?.signedOut || codex?.signedOut)) ? t('需登录', 'Sign in') : t('需安装并登录', 'Install and sign in'))
     : id === 'compatible-api' && !ai.compatibleModel ? t('需地址、密钥和模型 ID', 'Set URL, key and model ID') : t('缺少 API key', 'API key needed');
   const label = id => [name(id), need(id)].filter(Boolean).join(' · ');
   function groups(options, ids = PROVIDER_IDS) {
@@ -206,10 +207,10 @@ export function ModelSettings({ ai, codex, reload, openItem, signedOut }) {
                 {options.assistantRoutes}
               </Select>
               <SetupLink id={engine} choices={options} openItem={openItem} />
-              <Tip>{t('Codex 登录不能运行助手，因为它自带的文件和命令工具无法关闭。请使用 OpenAI API。',
-                'Codex sign-in cannot run the assistant because its built-in file and command tools cannot be switched off. Use the OpenAI API instead.')}</Tip>
-              <Tip>{t('申请状态检查、读取邮件验证码和链接只能通过 Claude Code 的 Gmail 连接器进行。',
-                'Status checks, emailed codes and links require the Gmail connector in Claude Code.')}</Tip>
+              <Tip>{t('Codex 和 Gemini CLI 使用本机客户端。请先在终端登录。助手请求的网页操作由 Dayjob 核对和执行。',
+                'Sign in to Codex or Gemini CLI in your terminal first. Dayjob checks and performs the requested browser actions.')}</Tip>
+              <Tip>{t('在助手设置里连接 Gmail 或 Outlook，可独立读取验证邮件和查询申请状态。',
+                'Connect Gmail or Outlook in Assistant settings for independent verification and status checks.')}</Tip>
             </label>
             <label>{t('模型', 'Model')}
               <Select name="assistantModel" aria-label={t('助手模型', 'Assistant model')} value={engine + '|' + (models[engine] || '')} disabled={busy}
@@ -308,14 +309,15 @@ export function AccountStatus({ ai, status, reload }) {
           {busy ? <span className="dots" aria-hidden="true"><i /><i /><i /></span> : <RefreshCw size={14} />}
         </button>
       </p>
-      {state ? (
-        <p className={`status-line ${state.available && !(engine === 'claude-cli' && signedOut) ? 'ok' : 'off'}`}>
+      {state && !state.unchecked ? (
+        <p className={`status-line ${state.available && state.authenticated !== null && !(engine === 'claude-cli' && signedOut) ? 'ok' : 'off'}`}>
           {t('助手', 'Assistant')} · {engine === 'claude-cli' && signedOut ? t('Claude Code 登录已过期', "Claude Code's sign-in has expired")
-            : state.available ? (engine === 'claude-cli' ? t(`已找到 ${state.detail}`, `Found ${state.detail}`) : serverText(state.detail) + t(' · 已就绪', ' · Ready'))
+            : state.authenticated === null ? serverText(state.detail)
+              : state.available ? (engine === 'claude-cli' ? t(`已找到 ${state.detail}`, `Found ${state.detail}`) : serverText(state.detail) + t(' · 已就绪', ' · Ready'))
               : serverText(state.detail)}
         </p>
       ) : null}
-      {helperState ? <p className={`status-line ${helperState.available ? 'ok' : 'off'}`}>
+      {helperState && !helperState.unchecked ? <p className={`status-line ${helperState.available && helperState.authenticated !== null ? 'ok' : 'off'}`}>
         {t('跑腿', 'Helper')} · {serverText(helperState.detail)}
       </p> : null}
       {error ? <p className="notice error">{error}</p> : null}

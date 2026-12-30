@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n.jsx';
 import { ApplySwitch } from './AssistantPane.jsx';
 import { GuideHelp } from '../guide/GuideHelp.jsx';
 import { ApplyingSettings } from './Runs.jsx';
+import { MailboxSettings } from './MailboxSettings.jsx';
 import { assistant, useAssistant } from './store.js';
 import { Tip } from '../Tip.jsx';
 import { Fold } from '../Fold.jsx';
@@ -92,6 +93,7 @@ export function AssistantSettings({ focus, focusAt = 0 }) {
             : t('手动确认：提交之前，对话里会出现一张卡片，按住“投递”才会发出去。这个开关也在对话框旁边。', 'Ask me first: before anything is sent, a card appears in the chat and it goes out only when you hold “Send”. The same switch sits beside the chat box.')}</Tip>
         </div>
       ) : null}
+      {info.browser ? <MailboxSettings /> : null}
       {info.browser ? (
         <div className="option-row" data-guide="assistant">
           <span>{t('邮箱验证码', 'Codes by mail')}</span>
@@ -99,8 +101,8 @@ export function AssistantSettings({ focus, focusAt = 0 }) {
             <input type="checkbox" checked={Boolean(info.settings.mailCodes)} onChange={event => assistant.saveSettings({ mailCodes: event.target.checked })} />
             {t('替我读取验证码和验证链接', 'Fetch codes and links for me')}
           </label>
-          <Tip>{t('网站把验证码发到邮箱、网页上又有填验证码的框时，Dayjob 用这台电脑上 Claude Code 里的 Gmail 连接器，找最近 15 分钟内的那封邮件，把验证码填进网页。只读，不发信、不删信、不改标签；和你对话的助手看不到验证码，也看不到邮件。手动确认时每次都会先问你。读的是 Gmail 连接器登录的那个邮箱；短信和验证器 App 的验证码仍然由你来填。开着它，网站拒绝了保存的登录、而账号确实存在时，助手还可以让网站重设密码：Dayjob 读重置邮件，自己打开里面的链接（只认这个网站自己的链接），设一个新密码并存进密码保管。网站发来的是一封要你点链接确认邮箱或激活账户的邮件时，Dayjob 读这封邮件，只在链接通向同一个网站时在新标签页打开它（跳转链接先只解析地址、不打开页面），原来的标签页保持不动；助手看不到链接。',
-            'When a site sends a verification code by email and the page shows a box for it, Dayjob uses the Gmail connector of Claude Code on this computer to find that mail among the last 15 minutes and types the code into the page. It only reads: nothing is sent, deleted or labelled, and the assistant you talk to sees neither the code nor the mail. In Ask me first mode you are asked each time. The mailbox is the one the Gmail connector is signed in to; codes from a text message or an authenticator app stay with you. With this on, when a site refuses a saved sign-in of an account that is there, the assistant can also have the site reset the password: Dayjob reads the reset mail, opens its link itself (only a link of that same site), sets a new password and keeps it in the vault. When the site instead mails a link to confirm your email or activate the account, Dayjob reads that mail and opens the link in a new tab only when it leads to the same site (a tracking link is only resolved, never opened); the tab you were on stays as it is, and the assistant never sees the link.')}</Tip>
+          <Tip>{t('开启后，Dayjob 可读取最近 15 分钟内的邮箱验证码，或打开本站的验证和重置密码链接。手动确认模式每次先询问。遇到不确定的邮件、短信或验证器验证码时请自行处理。',
+            'Dayjob can retrieve codes received in the last 15 minutes and open verification or reset links for this site. Ask me first mode requests approval each time. Enter ambiguous, SMS and authenticator codes yourself.')}</Tip>
         </div>
       ) : null}
       {info.browser ? <h3 className="choice-title" data-guide="assistant">{t('投递设置', 'Application settings')}</h3> : null}
