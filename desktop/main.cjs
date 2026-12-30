@@ -32,8 +32,8 @@ const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
 const backendSmoke = smoke && smokePart === 'backend';
 let smokeOwner;
-if (smokePartArg >= 0 && !['app', 'backend', ...SMOKE_FAMILIES].includes(smokePart)) {
-  console.error(`--smoke-part takes one of: app, backend, ${SMOKE_FAMILIES.join(', ')}.`);
+if (smokePartArg >= 0 && !['app', 'backend', 'settings', 'application-review', ...SMOKE_FAMILIES].includes(smokePart)) {
+  console.error(`--smoke-part takes one of: app, backend, settings, application-review, ${SMOKE_FAMILIES.join(', ')}.`);
   app.exit(1);
 }
 const profileDir = smoke ? path.join(path.dirname(smokeOutput), 'dayjob-smoke-profile') : path.join(app.getPath('appData'), 'Dayjob');
@@ -401,9 +401,7 @@ async function createWindow() {
   browser = createBrowser({ window, appOrigin: origin, settingsFile: path.join(profileDir, 'browser.json'), copy: () => text().browser, trace: smoke, hidePopups: smoke,
     getProfile: backend.profile, vault, onView: backend.publish, fileVersion: backend.fileVersion,
     resumes: backend.resumes, transcripts: backend.transcripts, track: backend.track,
-    // Only the isolated fixture process uses seeded decisions. Production
-    // has no user setting to remove the reviewer or bypass a refusal.
-    review: smoke ? undefined : (input,signal) => backend.review(input,signal).finally(applicationChanged),
+    review: (input, signal) => backend.review(input, signal).finally(applicationChanged),
     // 投递留档: the PDFs of a sent application's pages (records/<date>_<company>_<id>/).
     recordsDir,
     // 申请页面记录: what application pages are made of (form-records/<date>_<site>_<id>/record.json), with the names
@@ -6872,6 +6870,12 @@ async function smokeClosing(started, timings) {
   return { update: updateCheck, music: musicCheck, jobspy, closeKeepsRunning };
 }
 
+async function smokeSettings() {
+  const ui = code => window.webContents.executeJavaScript(code);
+  const settingsScreens = await require('./smoke/settings.cjs').settingsScreens({ window, ui, until, output: smokeOutput });
+  return { settingsScreens, ok: settingsScreens === true };
+}
+
 async function runSmoke() {
   const started = Date.now();
   const timings = {};
@@ -6899,6 +6903,9 @@ async function runSmoke() {
   const opening = appSteps ? await smokeOpening(startedIn, shows, started, timings) : await smokeSettle(startedIn, shows);
   const browserCheck = backendSmoke
     ? await require('./smoke/backend.cjs').checkBackend({ backend, origin, window, browser, until, crash: () => smokeOwner.kill() })
+    : smokePart === 'settings' ? await smokeSettings()
+    : smokePart === 'application-review' ? await require('./smoke/application-review.cjs').check({
+        browser, protection: service.protection, enabled: process.argv.includes('--smoke-review-on'), until })
     : families.length ? await smokeBrowser(state.csrfToken, families, timings) : null;
   if (browserCheck) timings.browser = Date.now() - started;
   const closing = appSteps ? await smokeClosing(started, timings) : {};
@@ -6970,7 +6977,9 @@ async function boot() {
     local: async ({ recovery }) => {
       const { createApp } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'app.mjs')).href);
       service = await createApp({ ...config, ...desktop, recovery, allowedOrigins: [],
-        ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk, detectCodex: async () => ({ available: false }) } : {}) });
+        ...(smoke ? { assistantEngines: smokeAssistantEngines(), skillsAsk: smokeSkillsAsk,
+          reviewTransport: require('./smoke/application-review.cjs').reviewTransport,
+          detectCodex: async () => ({ available: false }) } : {}) });
       return require('./backend-client.cjs').backendClient(service);
     },
     utility: ({ onExit, recovery, signal }) => require('./backend-host.cjs').startBackend({

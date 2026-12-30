@@ -31,7 +31,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     nonces = new Map();
   let last = null,
     policy;
-  const settings = () => config.parse(repo.getMeta('applicationReview') || initial);
+  const settings = () => config.parse({ ...initial, ...repo.getMeta('applicationReview') });
+  const reviewEnabled = () => settings().review;
   const ledger = createLedger(db, now);
   const reviewer = createReviewer({
     db,
@@ -55,9 +56,11 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   });
   const local = createLocalModels({ db, repo, directory: options.dataDir });
   repo.facts.suggest = local.suggest;
+  repo.facts.reviewEnabled = reviewEnabled;
   const profile = () => {
     const { revision, eligibility, blocked, scopes } = facts.current();
-    return { ...repo.getSettings().applicant, eligibility: blocked ? null : eligibility, revision, epoch, blocked, scopes };
+    return { ...repo.getSettings().applicant, reviewEnabled: reviewEnabled(),
+      eligibility: blocked ? null : eligibility, revision, epoch, blocked, scopes };
   };
   const remaining = data => {
     const used = repo.facts?.spent?.(data.task);
@@ -117,7 +120,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     if (input.type === 'decision') facts.confirm(input);
     else if (input.type === 'save-profile') {
       const patch = settingsPatch({ applicant: input.applicant });
-      if ('workAuthorized' in patch.applicant || 'needsSponsorship' in patch.applicant) fail('FACT_MISSING');
+      if (reviewEnabled() && ('workAuthorized' in patch.applicant || 'needsSponsorship' in patch.applicant)) fail('FACT_MISSING');
       facts.saveSettings(patch, input, true);
     } else if (input.type === 'confirm-profile') facts.acknowledgeFields(input);
     else if (input.type === 'mode') facts.setMode(input.mode, input);
@@ -145,6 +148,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   }
   async function review(input, stop) {
     if (input.op === 'confirmed') return ledger.confirmed(input.intent);
+    if (input.op === 'validation') return ledger.reconcile(input.intent, 'not-sent');
+    if (!reviewEnabled()) return { disabled: true };
     if (input.op === 'live' && !input.data) {
       if (profile().revision !== input.revision || input.epoch !== epoch) fail('PROFILE_STALE');
       ledger.check(input.rules || []);

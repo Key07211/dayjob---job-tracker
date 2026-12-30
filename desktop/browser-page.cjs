@@ -2184,7 +2184,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       if (secret(element)) return { error: 'secret', name: name(element) };
       if (disabled(element) || element.readOnly) return { error: 'disabled' };
       if (expected?.proof && !stillApproved(expected.proof)) return {error:'FRAME_CHANGED'};
-      if (keepEdits && (answerOf(element) || !shown(element) || (expected && (expected.name !== name(element)
+      if (keepEdits && ((!expected?.proof?.invalid && answerOf(element)) || !shown(element) || (expected && (expected.name !== name(element)
           || expected.role !== role(element) || (expected.owner && expected.owner !== ownerOfField(element)))))) {
         return { error: 'The form changed. Read it again before filling.' };
       }
@@ -2253,7 +2253,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       const buttonLike = ['button', 'link', 'menuitem'].includes(role(element));
       const field = element.tagName === 'INPUT' && editable(element);
       const risk = (key === 'Enter' || key === 'Space') && buttonLike ? risky(element) : key === 'Enter' && field ? heavyForm(element.form) : false;
-      return { risky: risk, name: name(element), ...(risk ? {ref:refFor(element)} : {}) };
+      return { risky: risk, name: name(element), ref: refFor(element) };
     },
 
     // 上传按钮: the places of the page a file is given to without a file field (see uploadButton and dropZones).

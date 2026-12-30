@@ -589,7 +589,7 @@ Some answers are the same every time and have no field in the application profil
 - Gender and ethnicity questions: decline to answer
 - How did you hear about us: LinkedIn
 
-Notes can help organize a profile. Eligibility and sponsorship require current facts you confirmed on the desktop. Missing or conflicting answers pause automatic changes. Review declarations, signatures and voluntary disclosures yourself.
+Notes can help organize a profile. With review on, eligibility and sponsorship use the facts you confirmed on the desktop. In confirm mode, check any answers flagged on the approval card. An unattended application stops if a fact is missing. Review declarations, signatures and voluntary disclosures yourself.
 
 - Say "remember: …" in the chat, or answer a question that will come up again, and it adds a note itself. That line in the chat has **Undo**, and **All notes** opens the list in Settings.
 - Every note in the list can be reworded or removed; the ones the assistant added are marked. Up to 60 notes of 400 characters each.
@@ -770,7 +770,7 @@ It goes by the words on the page, so some sites will not be recognized (no confi
 - Confirm your job country, current authorization, present and future sponsorship separately under **Resume & profile** or **Settings → Assistant & applications → Assistant → Profile sync and conflicts**. Dates are optional. A combined answer from an earlier version needs a scope.
 - Choose sync on save, grouped review or manual sync. Review the original note and its English interpretation. Changes or deletions invalidate affected confirmations. Verify important changes from other entry points. Ordinary chats can still use notes, so keep passwords and codes out of memory.
 - Under **Settings → AI → Models → Independent cloud review**, opt into application review and memory organization separately. Both start off. Configure an Anthropic or OpenAI API key in Accounts & spending. These requests can cost extra. Review does not inherit the assistant's subscription, tools or login privileges.
-- Pre-checks send the original questions, options and relevant facts. Readback checks use actual choices and local comparisons. Review requests omit original files, contact values, passwords and codes. Take over manually when a page changes, a receipt is missing, or a review is unavailable. You can still browse and apply by hand.
+- With review off, autofill, scheduled applications and approval cards work as usual. When enabled, review checks application fields and the final send. It shares questions, options and relevant facts, plus drafts of open answers to check for contradictions. Readback checks use actual choices and local comparisons. Review requests omit original files, contact values, passwords and codes. Take over manually when a page changes, a receipt is missing, or a review is unavailable. You can still browse and apply by hand.
 - Submission approvals still apply after review. Check the employer's site and your inbox before resolving an uncertain send under **Accounts & spending → Application checks**. Clearing a block never sends the form.
 - Upgrades keep a snapshot beside the local database. Treat the snapshot as private. Never lower the SQLite schema version or overwrite unresolved sends.
 

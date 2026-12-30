@@ -55,6 +55,7 @@ const privateKey = new Set([
 ]);
 const personOnly =
   /i (?:agree|declare|certify|consent|acknowledge|attest)|terms (?:and|of)|signature|marketing|privacy|disability|veteran|gender|ethnic|citizenship|social security|fair credit|optional disclosure|自愿|同意|声明|承诺|签名|授权书/i;
+const personalChoice = /\b(?:agree|consent|acknowledge|certify|attest|terms|marketing|privacy|voluntary|self.identification|disability|veteran|gender|sex|sexual orientation|race|racial|hispanic|latin[ox]|ethnic\w*|optional disclosure)\b|自愿|同意|性别|性取向|种族|退伍|残疾/i;
 const secret =
   /password|passcode|password reset|验证码|密码|verification (?:code|link)|信用卡|card number|银行|captcha|one.time (?:password|code)|\botp\b/i;
 function profileValue(key, profile) {
@@ -73,6 +74,9 @@ function sanitize(value, profile) {
     .trim();
   if (s.length > 900 || secret.test(s)) refuse('REVIEW_PRIVATE');
   if (/https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]*){7,}/i.test(s)) refuse('REVIEW_PRIVATE');
+  return redact(s, profile);
+}
+function redact(s, profile) {
   for (const key of privateKey) {
     const personal = String(profile[key] || '').trim();
     if (personal.length < 3) continue;
@@ -80,6 +84,14 @@ function sanitize(value, profile) {
   }
   return s;
 }
+// Only narrative answers are sent as prose. Contact fields and ordinary
+// factual answers still use opaque IDs and a local comparison.
+export function narrative(value, profile) {
+  const text = String(value ?? '');
+  if (text.length > 5000 || secret.test(text)) refuse('REVIEW_PRIVATE');
+  return redact(text.replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+|(?:\d[ -]*){7,}/gi, '[private]'), profile);
+}
+const openQuestion = /^(?:please )?(?:why\b|describe\b|tell us\b|explain\b|how (?:would|did|do) you\b|what (?:interests|motivates|attracts|excites|makes|draws|are your goals)\b|cover letter|additional (?:information|comments)|为什么|请描述|请介绍|求职信)/i;
 const hasValue = field => !['', null, undefined, false].includes(field.value);
 const yesNo = s => /^(?:yes|no|是|否)$/i.test(s);
 function sameValue(value, target, key) {
@@ -122,7 +134,11 @@ export function questions(data, profile) {
     q.options = (f.options || []).map(option => ({ id: id(), text: sanitize(option, profile) }));
     const info = { f, q, meaning: 'unknown', proof: [], rule: 'unknown', matches: () => false, actual: hasValue(f) };
     const subject = eligibility.question(raw);
-    if (personOnly.test(raw) || f.kind === 'check') {
+    if (personalChoice.test(raw)) {
+      // The existing browser consent and scheduled self-identification
+      // checks own these choices. Never ask a reviewer to choose for someone.
+      info.personal = true;
+    } else if (personOnly.test(raw) || f.kind === 'check') {
       info.meaning = 'manual';
     } else if (subject) {
       info.rule = 'sponsorship';
@@ -132,6 +148,7 @@ export function questions(data, profile) {
       const scope = scopes.find(x => x.country === region);
       if (scope && data.country && data.country !== scope.country) refuse('FACT_CONFLICT');
       const answer = eligibility.resolve(subject, scope, region);
+      info.known = !!answer;
       info.meaning = subject.meaning;
       if (scope) {
         const keys = {
@@ -159,11 +176,23 @@ export function questions(data, profile) {
     } else {
       const name = normalize(raw);
       const key = Object.keys(words).find(k => words[k].test(name));
-      if (key) {
+      const narrativeBox = f.multiline || f.kind === 'textarea' || f.type === 'textarea';
+      if (!key && !q.options.length && (narrativeBox || (f.kind === 'text' && openQuestion.test(name)))
+          && !/salary|\bpay\b|notice period|compensation|start date|relocat|how many years|referr|how did you hear|薪资|入职|年限/i.test(name)) {
+        info.meaning = 'open';
+        for (const key of ['yearsExperience', 'salary', 'startDate', 'willingToRelocate', 'degree', 'major']) {
+          const value = profileValue(key, profile);
+          if (value) fact(key, sanitize(value, profile));
+        }
+        for (const scope of profile.scopes || [profile.eligibility].filter(Boolean)) {
+          for (const key of ['authorized', 'now', 'future', 'indefinite']) fact(key, scope[key], scope.country);
+        }
+      } else if (key) {
         info.rule = key;
         info.meaning = key;
         const value = profileValue(key, profile);
         if (typeof value === 'string' && value.trim()) {
+          info.known = true;
           const item = fact(key, privateKey.has(key) ? value : sanitize(value, profile));
           info.proof = [item.id];
           if (q.options.length) {

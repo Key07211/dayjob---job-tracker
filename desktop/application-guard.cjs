@@ -5,7 +5,27 @@ const block = code => {
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-function createGuard({ review, profile, current, inventory }) {
+function applicationForm(page) {
+  return !page.password && (page.fields.length > 0 || page.incomplete);
+}
+
+function reviewAction(page, target) {
+  const { ref, name = '' } = target;
+  if (page.password || page.browse.includes(ref)) return;
+  const button = page.actions.find(action => action.ref === ref);
+  if (!applicationForm(page)) {
+    // An explicit send link with no readable form cannot be verified.
+    if (target.role === 'link' && /\b(?:submit|send) (?:my |your )?application\b|提交申请/i.test(name)) block('REVIEW_INCOMPLETE');
+    return;
+  }
+  if (target.choice || ['checkbox', 'radio', 'switch', 'option'].includes(target.role)) return 'choice';
+  if (/^(?:next(?: step| page)?|add another\b.*|menu|(?:accept|reject|manage)(?: all)? cookies|下一步|下一页|再添加.*|菜单)\s*[›»→>]?$/i.test(name.trim())) return;
+  if (/\b(?:submit|send|finish|apply(?: now| for this job)?|confirm|complete)\b|提交|发送|投递|确认|完成/i.test(name) ||
+      button?.submits) return 'send';
+}
+
+function createGuard({ review, profile, current, inventory, confirm = () => false }) {
+  const enabled = (p = profile()) => !!review && (p?.reviewEnabled ?? !!p?.epoch);
   const saved = new WeakMap(),
     history = new WeakMap(),
     sending = new WeakMap();
@@ -14,8 +34,9 @@ function createGuard({ review, profile, current, inventory }) {
     if (ctx?.signal?.aborted || ctx?.late?.aborted || ctx?.unread?.() || !current(tab, ctx)) block('REVIEW_CANCELLED');
   }
   async function read(tab, ctx = {}) {
-    active(tab, ctx);
     const p = profile();
+    if (!enabled(p)) return;
+    active(tab, ctx);
     if (!p?.epoch || p.blocked) block(p?.blocked ? 'FACT_CONFLICT' : 'PROFILE_STALE');
     const at = await inventory(tab, ctx);
     active(tab, ctx);
@@ -29,6 +50,7 @@ function createGuard({ review, profile, current, inventory }) {
       postingId: ctx.run?.postingId || at.postingId || '',
       batch: !!ctx.batch,
       scheduled: !!ctx.scheduled,
+      confirm: !ctx.batch && !ctx.scheduled && !ctx.unattended && !ctx.takeover && confirm(ctx),
       history: [...(history.get(tab) || [])],
     };
     if (data.incomplete) block('FRAME_CHANGED');
@@ -36,6 +58,7 @@ function createGuard({ review, profile, current, inventory }) {
   }
   async function unchanged(tab, ctx, before) {
     const now = await read(tab, ctx);
+    if (!now) block('REVIEW_CANCELLED');
     if (now.epoch !== before.epoch || now.revision !== before.revision) block('PROFILE_STALE');
     if (!same(now, before)) block('FRAME_CHANGED');
     await ctx.current?.();
@@ -44,13 +67,17 @@ function createGuard({ review, profile, current, inventory }) {
   }
   async function ask(tab, ctx, request) {
     const signal = AbortSignal.any([ctx.signal, ctx.late].filter(Boolean));
-    const work = review(request, signal);
+    const work = review(request, signal).catch(error => {
+      if ((ctx.batch || ctx.scheduled || ctx.unattended) && /^FACT_(MISSING|SCOPE)$/.test(error.message)) block(error.message);
+      throw error;
+    });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
     await unchanged(tab, ctx, request.data);
     if (!result?.receipt) block('REVIEW_UNAVAILABLE');
     return result;
   }
   async function begin(tab, ctx, edits, snapshot) {
+    if (!enabled()) return;
     const data = snapshot || (await read(tab, ctx));
     if (pending.has(tab)) block('REVIEW_PENDING');
     const handle = {};
@@ -64,6 +91,7 @@ function createGuard({ review, profile, current, inventory }) {
     }
   }
   async function live(tab, ctx, start) {
+    if (!start && !enabled()) return;
     active(tab, ctx);
     if (!start || start.data.revision !== profile()?.revision) block('PROFILE_STALE');
     const valid = await review({ op: 'live', data: start.data, receipt: start.before.receipt }, ctx.signal);
@@ -71,6 +99,7 @@ function createGuard({ review, profile, current, inventory }) {
     if (!valid) block('FRAME_CHANGED');
   }
   async function finish(tab, ctx, start) {
+    if (!start && !enabled()) return;
     const data = await read(tab, ctx);
     const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, data });
     const result = { data, ...value };
@@ -78,6 +107,7 @@ function createGuard({ review, profile, current, inventory }) {
     return result;
   }
   async function ready(tab, ctx, op = 'send') {
+    if (!enabled()) return;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     const data = await read(tab, ctx);
     let entry = saved.get(tab);
@@ -85,10 +115,11 @@ function createGuard({ review, profile, current, inventory }) {
       const start = await begin(tab, ctx, [], data);
       entry = await finish(tab, ctx, start);
     }
-    if (!entry.ready) block('REVIEW_INCOMPLETE');
+    if (!entry.ready || data.validation) block('REVIEW_INCOMPLETE');
     return entry;
   }
   async function commit(tab, ctx, ticket, op) {
+    if (!ticket && !enabled()) return;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     if (ticket.consumed || saved.get(tab) !== ticket) block('FRAME_CHANGED');
     ticket.consumed = true;
@@ -96,14 +127,15 @@ function createGuard({ review, profile, current, inventory }) {
     const result = await review({ op, receipt: ticket.receipt, data: ticket.data }, ctx.signal);
     await unchanged(tab, ctx, ticket.data);
     if (op === 'advance' && result?.advanced) history.set(tab, [...ticket.data.history, result.advanced]);
-    else if (op === 'send' && result?.intent) sending.set(tab, result.intent);
+    else if (op === 'send' && result?.intent) sending.set(ticket, result.intent);
     else block('REVIEW_UNAVAILABLE');
     saved.delete(tab);
   }
-  async function outcome(tab, confirmed) {
-    const intent = sending.get(tab);
-    sending.delete(tab);
-    if (intent && confirmed) await review({ op: 'confirmed', intent }).catch(() => {});
+  async function outcome(ticket, { confirmed, validation }) {
+    const intent = sending.get(ticket);
+    sending.delete(ticket);
+    if (!intent || (!confirmed && !validation)) return;
+    await review({ op: confirmed ? 'confirmed' : 'validation', intent }).catch(() => {});
   }
   function mapEdits(snapshot, changes) {
     return changes.map(change => {
@@ -120,13 +152,13 @@ function createGuard({ review, profile, current, inventory }) {
     });
   }
   async function write(tab, ctx, changes, perform) {
-    if (!changes.length) return perform();
+    if (!changes.length || !enabled()) return perform();
     const snapshot = await read(tab, ctx);
     const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
     const result = await perform(start);
     await finish(tab, ctx, start);
     return result;
   }
-  return { begin, finish, live, ready, commit, read, unchanged, write, mapEdits, outcome };
+  return { enabled, begin, finish, live, ready, commit, read, unchanged, write, mapEdits, outcome };
 }
-module.exports = { createGuard };
+module.exports = { createGuard, applicationForm, reviewAction };

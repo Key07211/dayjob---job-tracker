@@ -76,6 +76,8 @@ async function check() {
   assert.equal(client.profile().eligibility.future, '');
   assert.equal(client.profile().needsSponsorship, '');
   console.log('Memory, pending change, confirmation and desktop acknowledgement');
+  const { review } = await client.manage({ type: 'view' });
+  await manage('policy', { settings: { ...review, review: true } });
   const old = client.profile();
   await client.close();
   client = await create();

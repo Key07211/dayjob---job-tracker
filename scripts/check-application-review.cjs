@@ -86,6 +86,13 @@ async function main() {
     choice: 'save',
     value: { country: 'US', authorized: 'yes', now: 'no', future: 'yes', indefinite: '' },
   });
+  // Exercise a real refusal with review enabled, independently of the
+  // user's opt-out. No review request may escape the fixture process.
+  let unavailable = false;
+  async function availability(off) {
+    await manage({ type: 'policy', settings: { ...prefs, review: true } });
+    unavailable = off;
+  }
   browser = createBrowser({
     window: win,
     appOrigin: 'http://127.0.0.1:4318',
@@ -96,7 +103,10 @@ async function main() {
       file: () => ({ id: 'r1', name: 'candidate.txt', mime: 'text/plain', data: Buffer.from('Test file') }),
     },
     getProfile: protection.profile,
-    review: protection.review,
+    review: async (input, signal) => {
+      if (unavailable) throw Object.assign(new Error('REVIEW_UNAVAILABLE'), { status: 409 });
+      return protection.review(input, signal);
+    },
     onApproval: card => cards.push(card),
   });
   browser.setBounds({ x: 0, y: 0, width: 1050, height: 720 });
@@ -124,13 +134,20 @@ async function main() {
     await service.close();
     return;
   }
+  await visit(999, form);
+  assert.equal((await agent('autofill', { resume: false })).filled.length, 1);
+  const uploadPage = await visit(998, '<label>Resume<input type="file"></label>');
+  await agent('upload', { resumeId: 'r1' });
+  assert.equal(await uploadPage.executeJavaScript('document.querySelector("input").files.length'), 1);
+  assert.equal(requests.length, 0);
+  await availability(true);
   const page = await visit(1000, form);
   await assert.rejects(agent('autofill', { resume: false }), /REVIEW_UNAVAILABLE/);
   assert.equal(await page.executeJavaScript('document.querySelector("select").value'), '');
   assert.equal(await page.executeJavaScript('document.querySelector("input").value'), '');
   assert.equal(requests.length, 0);
-  console.log('No consent: no writes and zero cloud calls');
-  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  console.log('Reviewer unavailable, no writes and zero cloud calls');
+  await availability(false);
   const result = await agent('autofill', { resume: false });
   assert.equal(result.filled.length, 2);
   assert.equal(await page.executeJavaScript('document.querySelector("select").value'), 'Yes');
@@ -157,10 +174,10 @@ async function main() {
     2000,
     '<form><label>Resume<input type="file" accept=".txt"></label><button>Submit application</button></form>'
   );
-  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  await availability(true);
   await assert.rejects(agent('upload', { resumeId: 'r1' }), /REVIEW_UNAVAILABLE/);
   assert.equal(await files.executeJavaScript('document.querySelector("input").files.length'), 0);
-  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  await availability(false);
   const uploaded = await agent('upload', { resumeId: 'r1' });
   assert.equal(uploaded.uploaded.resume, 'candidate.txt');
   assert.deepEqual(
@@ -192,7 +209,7 @@ async function main() {
   assert.equal(sent, 1);
   console.log('Cross-origin frame behind a same-origin wrapper with open shadow controls');
 
-  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  await availability(true);
   const inactive = await visit(4000, form);
   const list = await agent('read');
   const name = list.elements.find(e => e.name === 'First name').ref;
@@ -222,8 +239,8 @@ async function main() {
   assert.equal(await inactive.executeJavaScript('document.querySelector("input").value'), '');
   assert.equal(await inactive.executeJavaScript('document.querySelector("select").value'), '');
   assert.equal(cards.length, 1);
-  console.log('Takeover, batch, helper, MCP, pointer, keyboard and automatic submit stay closed without review');
-  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  console.log('Takeover, batch, helper, MCP, pointer, keyboard and automatic submit stay closed during a reviewer outage');
+  await availability(false);
   const edited = await visit(
     5000,
     '<label>First name<input name="firstName" onfocus="this.value=String.fromCharCode(85,115,101,114)"></label>'
@@ -263,7 +280,7 @@ async function main() {
   const primary =
     '<form onsubmit="' + submitJS + '"><label>Email<input type="email" value="applicant@example.invalid"></label>';
   const cases = {};
-  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  await availability(true);
   cases.disguised = await submissions(
     6000,
     primary + '<button aria-haspopup="listbox" type="submit">Submit application</button></form>',
@@ -275,7 +292,7 @@ async function main() {
     '<a href="/finish" onclick="' + submitJS + '">Submit application</a>',
     'Submit application'
   );
-  await manage({ type: 'policy', settings: { ...prefs, review: true } });
+  await availability(false);
   cases.dual = await submissions(
     6002,
     primary + '<button type="button" onclick="' + submitJS + '">Review and apply now</button></form>',
@@ -317,7 +334,7 @@ async function main() {
   const next = (await agent('read')).elements.find(e => e.name === 'Next');
   await agent('click', { ref: next.ref }, { ...ctx, noSend: true });
   assert.equal(await pageNext.executeJavaScript('!!window.advanced'), true);
-  await manage({ type: 'policy', settings: { ...prefs, review: false } });
+  await availability(false);
   const searchUrl = origin + '/search';
   pages.set(
     searchUrl,
@@ -330,6 +347,56 @@ async function main() {
   await agent('click', { ref: search.elements.find(e => e.name === 'Filter').ref }, { by: 'assistant' });
   assert.equal(await query.executeJavaScript('!!window.filtered && document.querySelector("input").value'), 'Designer');
   console.log('Non-submitting Next and an isolated GET job search still work');
+  const count = requests.length;
+  const navigate = async (id, html, actions) => {
+    const page = await visit(id, html);
+    const elements = (await agent('read')).elements;
+    for (const [name, action = 'click'] of actions) {
+      const ref = elements.find(item => item.name === name)?.ref;
+      assert.ok(ref);
+      await agent(action, action === 'click' ? { ref } : { ref, text: 'test' });
+    }
+    assert.ok(await page.executeJavaScript('window.done === true'));
+    assert.equal(requests.length, count);
+  };
+  for (const label of ['Apply', 'Apply now']) {
+    await navigate(6100 + label.length, '<button onclick="window.done=true">' + label + '</button>', [[label]]);
+  }
+  for (const [index, title] of ['Sign in', 'Sign up'].entries()) {
+    await navigate(6120 + index, '<form onsubmit="event.preventDefault();window.done=true">' +
+      '<label>Username<input></label><input type="password"><button>' + title + '</button></form>',
+      [['Username', 'type'], [title]]);
+  }
+  await navigate(6130, '<label>Search jobs<input type="search"></label><button onclick="window.done=true">Search</button>',
+    [['Search jobs', 'type'], ['Search']]);
+  await navigate(6140, '<form><input required aria-label="City"><button type="button">Add another</button>' +
+    '<button type="button" onclick="window.done=true">Next</button></form>' +
+    '<button>Accept cookies</button><button aria-haspopup="menu">Menu</button>',
+    [['Accept cookies'], ['Menu'], ['Add another'], ['Next']]);
+  console.log('Application entry, accounts, search, banners, menus and navigation make no review requests');
+  const keyboard = await visit(6200, primary + '<button>Submit application</button></form>');
+  await agent('read');
+  await keyboard.executeJavaScript('document.querySelector("button").focus();true');
+  const prior = sent;
+  await agent('key', { key: 'Enter' });
+  await assert.rejects(agent('key', { key: 'Enter' }), /SEND_UNKNOWN/);
+  assert.equal(sent, prior + 1);
+  const active = async (id, body) => {
+    const url = origin + '/jobs/' + id;
+    pages.set(url, body);
+    await agent('open', { url, newTab: true }, { by: 'assistant' });
+  };
+  const pending = async () => (await protection.manage({ type: 'view' })).issues.pending.length;
+  const submitForm = () => browser.autofill({ resume: 'none', submit: true });
+  await active(6201, primary + '</form>');
+  const previous = await pending();
+  assert.ok((await submitForm()).noButton);
+  assert.equal(await pending(), previous);
+  await active(6202, primary + '<button>Submit application</button></form>');
+  assert.ok((await submitForm()).submitted);
+  await assert.rejects(submitForm(), /SEND_UNKNOWN/);
+  assert.equal(sent, prior + 2);
+  console.log('A key and an automatic submit each send once. No button leaves no pending send.');
   browser.dispose();
   win.destroy();
   await service.close();

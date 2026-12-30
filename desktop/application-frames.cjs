@@ -359,7 +359,9 @@ function applicationFrames(contents, beforeAction = () => {}) {
       }
       if (method === 'inventory') {
         main.incomplete ||= embedded.incomplete;
-        for (const key of ['fields','actions','alerts']) main[key].push(...embedded[key]);
+        main.password ||= embedded.password;
+        main.validation ||= embedded.validation;
+        for (const key of ['fields','actions','alerts','browse']) main[key].push(...embedded[key]);
         main.frames = main.frames.filter(src => src.split('#')[0] !== doc.href);
         main.frames.push(...embedded.frames);
         continue;

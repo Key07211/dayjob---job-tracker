@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, ShieldCheck, TriangleAlert, Trash2 } from 'lucide-react';
+import { Check, ShieldCheck, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
 import { useDirty } from '../settings-draft.js';
 import { useControl, reasonText } from './control.js';
@@ -176,9 +176,13 @@ function Decision({ item, current, state, after, close }) {
   );
 }
 
-export function ProfileSync({ active = true, after }) {
-  const { t } = useI18n();
+export function ProfileSync({ active = true, ...props }) {
   const state = useControl(active);
+  return <ProfileFields state={state} {...props} />;
+}
+
+export function ProfileFields({ state, after }) {
+  const { t } = useI18n();
   const [edit, setEdit] = useState(null);
   const data = state.data;
   const profile = data?.profile;
@@ -226,8 +230,8 @@ export function ProfileSync({ active = true, after }) {
         <div className="dj-review-card">
           <p>
             {t(
-              '以下资料已变化，确认前自动操作会暂停。',
-              'The following details changed. Automatic actions are paused until you confirm them.'
+              '以下资料已变化。使用独立复核前请先确认。',
+              'Confirm these changes before using independent review.'
             )}
           </p>
           <p>
@@ -314,8 +318,8 @@ export function ReviewSettings({ active = false }) {
           'model',
           t('允许复核申请表', 'Review application forms'),
           t(
-            '发送题目、选项和必要事实，包括工作许可和担保。联系方式只传匹配结果。',
-            'Share questions, choices and relevant facts, including authorization and sponsorship. Contact values are checked locally.'
+            '发送题目、选项、开放题草稿和相关事实，包括工作许可和担保。联系方式在本机核对。',
+            'Share questions, choices, draft responses to open questions and relevant facts, including authorization and sponsorship. Contact fields are checked locally.'
           ),
         ],
         [
@@ -408,15 +412,14 @@ export function ReviewStatus({ active = true, detail = false }) {
     <div className="dj-review">
       <h3>{t('投递核对', 'Application checks')}</h3>
       {!review.review && (
-        <p className="warn">
-          <TriangleAlert size={14} />
+        <p className="hint">
           {t(
-            '云端复核未授权，自动填写和提交已暂停。可在“AI → 模型”启用。',
-            'Automatic form actions are paused. Enable review under AI → Models.'
+            '独立复核已关闭。自动填写和投递仍按原有设置运行。',
+            'Independent review is off. Your usual autofill and submission settings apply.'
           )}
         </p>
       )}
-      {last && (
+      {review.review && last && (
         <div className="dj-review-card" role="status">
           {last.label && <strong>{last.label}</strong>}
           {last.selected && (

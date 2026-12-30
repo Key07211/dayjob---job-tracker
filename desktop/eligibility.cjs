@@ -136,7 +136,15 @@ function resolve(q, facts, jobCountry) {
   }
 }
 
-function answer(field, profile) {
+function answer(field, profile, key) {
+  // Use the same flat facts for unreviewed autofill and scheduled actions.
+  // Never project those values into the scoped review policy.
+  if (profile.reviewEnabled === false) {
+    key ??= question(field.label || field.name || field.placeholder)?.key;
+    if (key !== 'authorizedWithoutSponsorship') return String(profile[key] || '').trim();
+    if (profile.needsSponsorship === 'yes') return 'no';
+    return profile.workAuthorized === 'yes' && profile.needsSponsorship === 'no' ? 'yes' : '';
+  }
   const q = question(field.label || field.name || field.placeholder);
   // Old flat records can be displayed, but never infer a time range for
   // sponsorship. Desktop snapshots always include an explicit scope.

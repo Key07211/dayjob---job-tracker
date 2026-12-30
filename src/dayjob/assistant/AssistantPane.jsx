@@ -172,6 +172,7 @@ function ConfirmCard({ approval, run, onShow = null }) {
         : mail ? t(`${site} 把验证码发到了你的邮箱。Dayjob 用 Claude Code 里的 Gmail 连接器读最近 15 分钟内的那封邮件，把验证码填进网页；只读，助手看不到验证码。`,
           `${site} sent a verification code to your email. Dayjob reads that mail among the last 15 minutes through the Gmail connector in Claude Code and types the code into the page. It only reads, and the assistant never sees the code.`)
         : approval.action === 'enter' ? t(`在 ${site} 的“${approval.name}”里按回车。`, `Press Enter in “${approval.name}” on ${site}.`) : t(`在 ${site} 上点击“${approval.name}”。`, `Click “${approval.name}” on ${site}.`)}</p>
+      {approval.warnings?.length ? <p className="asst-confirm-facts"><strong>{t('以下问题没有已确认的资料，请在发送前核对。', 'Check these answers before sending. Your profile has no confirmed answers for them.')} {approval.warnings.join(' · ')}</strong></p> : null}
       {facts.length ? <p className="asst-confirm-facts">{facts.join(' · ')}</p> : null}
       <div className="asst-confirm-actions">
         <button type="button" className="button primary" disabled={busy} onPointerDown={startHold} onPointerUp={stopHold} onPointerLeave={stopHold} onKeyDown={startHold} onKeyUp={stopHold}>

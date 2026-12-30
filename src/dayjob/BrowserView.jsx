@@ -152,6 +152,7 @@ function Approval({ approval, elsewhere = false }) {
             ? t(`在 ${site} 的“${approval.name}”里按回车，这可能会提交表单。`, `Press Enter in “${approval.name}” on ${site}. This may submit the form.`)
             : t(`在 ${site} 上点击“${approval.name}”，这可能会提交或发送内容。`, `Click “${approval.name}” on ${site}. This may submit or send something.`)}
         {approval.job ? <span>{elsewhere ? t(`这是另一个标签页里的申请：${approval.job}。`, `This is for an application in another tab: ${approval.job}.`) : t(`申请：${approval.job}。`, `Application: ${approval.job}.`)}</span> : null}
+        {approval.warnings?.length ? <strong>{t('以下问题没有已确认的资料，请在发送前核对。', 'Check these answers before sending. Your profile has no confirmed answers for them.')} {approval.warnings.join(' · ')}</strong> : null}
         <span>{t('允许前可以先看一下页面上填写的内容。', 'You can check what is filled in on the page first.')}</span>
       </p>
       <div className="form-actions">

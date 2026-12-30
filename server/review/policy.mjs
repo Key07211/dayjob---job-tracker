@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../http.mjs';
-import { questions } from './questions.mjs';
+import { questions, narrative } from './questions.mjs';
 
 const verdict = z
   .object({
@@ -29,7 +29,7 @@ const lifetime = 5 * 60_000;
 // Effective dates can cross midnight without an event or a new revision.
 const scopeOf = p => digest(p.scopes ?? p.eligibility ?? null);
 function signature(data) {
-  const { fields, ...page } = data;
+  const { fields, validation, ...page } = data;
   return digest([page, fields.map(({ value, invalid, verified, planned, files, ...rest }) => rest)]);
 }
 
@@ -107,17 +107,23 @@ export function createReviewPolicy({
     // Consume before any asynchronous work. An uncertain readback must
     // start from a fresh check, even when two replies arrive together.
     if (after) active.delete(expected);
-    const { all, facts } = questions(data, p);
+    const { all: fields, facts } = questions(data, p);
+    const all = fields.filter(item => !item.personal);
     const rules = all.map(x => x.rule);
     ledger.check(rules);
     const targets = new Map((after ? pre.edits : edits).map(x => [x.ref, x.value]));
-    if ((!after && targets.size !== edits.length) || [...targets.keys()].some(ref => !all.some(x => x.f.ref === ref)))
+    if ((!after && targets.size !== edits.length) || [...targets.keys()].some(ref => !fields.some(x => x.f.ref === ref)))
       refuse('FRAME_CHANGED');
-    if (all.some(x => x.missingScope && (x.actual || targets.has(x.f.ref)))) refuse('FACT_SCOPE');
+    const confirm = data.confirm === true && !data.batch && !data.scheduled;
+    if (!confirm && all.some(x => x.missingScope && (x.actual || targets.has(x.f.ref)))) refuse('FACT_SCOPE');
     const packet = {
       country: data.country || '',
       facts,
-      questions: all.map(({ f, q, matches, actual }) => {
+      questions: all.map(({ f, q, matches, actual, meaning }) => {
+        if (meaning === 'open') {
+          const draft = after ? f.value : targets.get(f.ref) ?? f.value;
+          return { ...q, draft: narrative(draft, p) };
+        }
         if (!after) return q;
         const index = f.options?.indexOf(f.value) ?? -1;
         return {
@@ -131,7 +137,9 @@ export function createReviewPolicy({
         };
       }),
     };
-    const response = await reviewer.ask(op, packet, { task: data.task, signal, remaining: remaining(data) });
+    const response = all.length
+      ? await reviewer.ask(op, packet, { task: data.task, signal, remaining: remaining(data) })
+      : { fields: [] };
     if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
     ledger.check(rules);
     const parsed = verdict.safeParse(response);
@@ -143,7 +151,8 @@ export function createReviewPolicy({
       )
     )
       refuse('REVIEW_INVALID');
-    let ready = true;
+    let ready = !data.validation;
+    const warnings = [];
     for (const item of all) {
       const { f, actual, proof, meaning, answer } = item;
       const result = parsed.data.fields.find(r => r.id === item.q.id);
@@ -154,12 +163,23 @@ export function createReviewPolicy({
       )
         refuse('REVIEW_INVALID');
       if (
-        result.status === 'SUPPORTED' &&
+        result.status === 'SUPPORTED' && meaning !== 'open' &&
         (!result.answer ||
           !(item.q.options.length ? item.q.options.some(x => x.id === result.answer) : facts.some(x => x.id === result.answer)))
       )
         refuse('REVIEW_INVALID');
       if (result.status === 'CONFLICT') mismatch(item, op);
+      const correcting = !after && targeted && data.validation && f.invalid;
+      if (!after && targeted && actual && !correcting) refuse('FIELD_EDITED');
+      const flag = confirm && (actual || targeted || f.required) && !item.known &&
+        (!proof.length || !answer) && !['open', 'manual', 'attachment'].includes(meaning);
+      if (flag || (meaning === 'open' && (actual || targeted))) {
+        if (meaning === 'open' && (result.answer || result.status === 'MANUAL')) refuse('REVIEW_INVALID');
+        if (after && targeted && (!actual || f.value !== targets.get(f.ref))) refuse('REVIEW_NOT_KEPT');
+        if (f.invalid && !correcting) refuse('REVIEW_INCOMPLETE');
+        if (flag) warnings.push(item.q.label);
+        continue;
+      }
       if (!actual && !targeted) {
         if (f.required) ready = false;
         continue;
@@ -167,10 +187,9 @@ export function createReviewPolicy({
       if (meaning === 'manual' || result.status === 'MANUAL') refuse('FACT_MANUAL');
       if (!answer || !proof.length || result.status === 'UNSURE') refuse('FACT_MISSING');
       if (result.meaning !== meaning || result.answer !== answer || !sameSet(proof, result.evidence)) mismatch(item, op);
-      if (!after && targeted && actual) refuse('FIELD_EDITED');
       if (!after && targeted && !item.matches(targets.get(f.ref))) mismatch(item, op);
       if (after && targeted && !actual) refuse('REVIEW_NOT_KEPT');
-      if (actual && (!item.matches(f.value) || f.invalid)) mismatch(item, op);
+      if (actual && !correcting && (!item.matches(f.value) || f.invalid)) mismatch(item, op);
     }
     const id = randomUUID(),
       until = now() + lifetime;
@@ -187,16 +206,16 @@ export function createReviewPolicy({
     };
     active.set(id, record);
     q('INSERT INTO review_receipts VALUES(?,?,?,?,?)').run(id, data.revision, op, 'PASS', until);
-    const main = all.find(x => x.rule === 'sponsorship') || all[0];
+    const main = all.find(x => x.rule === 'sponsorship') || fields[0];
     onResult({
       phase: op,
       code: 'PASS',
       label: main.q.label,
       meaning: main.meaning,
       selected: main.rule === 'sponsorship' && after ? main.f.value : undefined,
-      fields: all.length,
+      fields: fields.length,
     });
-    return { receipt: id, ready, until };
+    return { receipt: id, ready, until, ...(warnings.length ? { warnings } : {}) };
   }
   function live(id, data, signal) {
     const r = prior(id, 'before', data, scopeOf(current(data, signal)));

@@ -29,12 +29,18 @@ function makeInventory({
       alerts = [];
     const group = new Map();
     let incomplete = false;
+    let validation = false;
     const compact = value =>
       String(value || '')
         .trim()
         .replace(/\s+/g, ' ');
     const nodes = new Set(controls(found));
     const browse = [];
+    // Sign-in and registration have their own credential and takeover
+    // checks. Do not read any account fields into an application packet.
+    if ([...nodes].some(node => node.type === 'password')) {
+      return { fields, actions, alerts, frames, browse, password: true, incomplete: false };
+    }
     const consequential =
       /sponsor|eligib|authorized|authori[sz]ation|work.?permit|visa|citizen|salary|compensation|consent|signature|担保|签证|工作许可|薪资|授权|同意/i;
     for (const root of found) {
@@ -53,13 +59,13 @@ function makeInventory({
       }
       for (const form of root.querySelectorAll('form')) {
         const inputs = Array.from(form.elements);
-        if (form.method.toLowerCase() !== 'get' || !form.action.startsWith(location.origin + '/')) continue;
-        if (!inputs.some(e => e.type === 'search') && form.getAttribute('role') !== 'search') continue;
+        if (!inputs.some(e => e.type === 'search' || e.getAttribute('role') === 'searchbox') &&
+            form.getAttribute('role') !== 'search') continue;
         if (
           !inputs.every(
             e =>
               !consequential.test([e.name, e.id, name(e)].join(' ')) &&
-              (e.type === 'search' ||
+              (e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.type === 'submit' ||
                 /^(?:filter|search|search jobs|apply filters|keywords?|find jobs|department|location|职位搜索|搜索|筛选|关键词|地点)$/i.test(
                   name(e)
                 ))
@@ -70,13 +76,26 @@ function makeInventory({
       }
       for (const picker of root.querySelectorAll('input[type="file"]'))
         if (!picker.disabled && !picker.closest('[inert]')) nodes.add(picker);
-      for (const node of root.querySelectorAll('[role=alert],[aria-live=assertive]')) {
-        if (shown(node) && compact(node.innerText)) alerts.push(compact(node.innerText).slice(0, 500));
+      for (const node of root.querySelectorAll('[role=alert],[aria-live=assertive],.field-error,.validation-error')) {
+        if (!shown(node)) continue;
+        const message = compact(node.innerText);
+        if (!message) continue;
+        if (/\b(?:required field|field is required|invalid (?:input|value|format|answer)|validation (?:failed|error)|please (?:fill|enter|select|correct|complete)|fix the errors)\b|必填|请填写|请更正|格式错误/i.test(message))
+          validation = true;
+        else alerts.push(message.slice(0, 500));
       }
     }
     for (const element of nodes) {
       const type = role(element),
         ref = refFor(element);
+      if (browse.includes(ref)) continue;
+      if (element.type === 'search' || type === 'searchbox' ||
+          (editable(element) && /^(?:search(?: jobs| positions| roles)?|keywords?|搜索|搜索职位|关键词)$/i.test(name(element))) ||
+          around(element, '[role=menu],[role=menubar],[id*="cookie" i],[class*="cookie" i]')) {
+        browse.push(ref);
+        continue;
+      }
+      if (element.getAttribute('aria-invalid') === 'true' || element.matches(':user-invalid')) validation = true;
       if (['button', 'link'].includes(type)) {
         actions.push({
           ref,
@@ -127,6 +146,7 @@ function makeInventory({
         identity: token(element),
         owner: own,
         kind: file ? 'file' : radio ? 'radio' : box ? 'check' : selector || meta.kind === 'combo' ? 'choice' : 'text',
+        ...(meta.type === 'textarea' ? { multiline: true } : {}),
         label: meta.label || label,
         required: !!meta.required,
         disabled: disabled(element),
@@ -171,7 +191,7 @@ function makeInventory({
       field.invalid = !!field.value && (element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false);
       fields.push(field);
     }
-    return { fields, actions, alerts, frames, browse, incomplete: incomplete || fields.length > 100 };
+    return { fields, actions, alerts, frames, browse, validation, incomplete: incomplete || fields.length > 100 };
   }
   return inventory;
 }

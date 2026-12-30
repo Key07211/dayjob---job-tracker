@@ -277,11 +277,12 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
     }
     return candidates.sort((a, b) => b.score - a.score)[0] || null;
   }
-  function submit({reviewed} = {}) {
+  function submit({ reviewed, inspect } = {}) {
     const found = submitButton();
     if (reviewed && found && (!SUBMIT.test(found.name) || WAY_OUT.test(found.name)
         || !reviewed.some(x=>x.ref===globalThis.dayjobPage?.reviewRef(found.button) && x.label===found.name && !x.disabled))) return {error:'changed'};
     if (!found) return { error: 'no-button' };
+    if (inspect) return { ref: globalThis.dayjobPage.reviewRef(found.button) };
     found.button.scrollIntoView({ block: 'center', behavior: 'instant' });
     found.button.click();
     return { clicked: found.name };
@@ -692,6 +693,9 @@ const RULES = [
   ['currentTitle', /current (job )?(title|role|position)|most recent (job )?(title|role)/],
   ['title', /^(job )?title$|职位|职称/],
   ['yearsExperience', /years? of (professional |relevant |work |industry )?experience|how many years|工作年限/],
+  ['authorizedWithoutSponsorship', /without (the need for |requiring |needing )?(visa )?sponsor/],
+  ['needsSponsorship', /sponsor/],
+  ['workAuthorized', /authori[sz]ed to work|work authori[sz]ation|eligible to work|right to work|legally (able|permitted|allowed) to work|工作许可/],
   ['willingToRelocate', /relocat|搬迁/],
   ['salary', /salary|compensation|pay (expectation|range|requirement)|desired pay|薪资|薪酬|期望工资/],
   ['startDate', /start date|available to start|availability|notice period|when (can|could) you (start|begin)|earliest start|入职/],
@@ -732,6 +736,7 @@ const TRAP = /robots? only|if you.?(a)?re (a )?human|leave (this|the) (field|box
 const isTrap = field => field.kind === 'text' && TRAP.test(String(field.label || '').toLowerCase());
 // Fields about someone else, or ones Dayjob should never guess.
 const SKIP = new RegExp(`emergency|reference|referee|recruiter|hiring manager|\\breferr(er|ed)\\b|referral('?s)? (name|email|phone)|employee('?s)? (name|email)|captcha|password|signature|签名|${TRAP.source}`);
+const scopedRules = RULES.filter(([key]) => !eligibility.keys.includes(key));
 const YES_NO_KEYS = ['needsSponsorship', 'workAuthorized', 'willingToRelocate', 'authorizedWithoutSponsorship'];
 // Answers that are a choice by nature. In a box that suggests (kind 'combo') they are chosen from its list; any
 // other answer is typed into such a box as before.
@@ -746,8 +751,8 @@ const words = value => String(value || '').replace(/([a-z])([A-Z])/g, '$1 $2').r
 const norm = value => words(value).replace(/[^\p{L}\p{N} ]/gu, '').trim();
 
 // The Education or Work Experience part of a form a field is in, if any.
-function partOf(field) {
-  const caption = words(field.label);
+function partOf(field, review) {
+  const caption = review ? words(field.label) : '';
   if (/^(?:education|university|school) (?:from|to|start|end)\b/.test(caption)) return 'education';
   if (/^work (?:from|to|start|end)\b/.test(caption)) return 'experience';
   const where = words(`${field.section || ''} ${field.name} ${field.id}`);
@@ -789,7 +794,8 @@ function nationalNumber(value) {
   return digits && digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : text;
 }
 
-function keyFor(field) {
+function keyFor(field, review = true) {
+  const rules = review ? scopedRules : RULES;
   const autocomplete = (field.autocomplete || '').toLowerCase().split(/\s+/).pop();
   const byAutocomplete = { 'given-name': 'firstName', 'family-name': 'lastName', name: 'fullName', nickname: 'preferredName', email: 'email', tel: 'phone',
     'tel-national': 'phone', 'street-address': 'address', 'address-line1': 'address', 'address-level2': 'city', 'address-level1': 'state',
@@ -797,9 +803,9 @@ function keyFor(field) {
   const label = words(field.label);
   const attributes = words(`${field.name} ${field.id} ${field.placeholder}`);
   if (SKIP.test(label) || (!label && SKIP.test(attributes))) return null;
-  const right = eligibility.question(field.label || field.name || field.placeholder);
+  const right = review && eligibility.question(field.label || field.name || field.placeholder);
   if (right) return right.key;
-  if (/\b(?:salary|pay|compensation|wages?|income)\b|薪资|薪酬|工资/.test(label)
+  if (review && /\b(?:salary|pay|compensation|wages?|income)\b|薪资|薪酬|工资/.test(label)
       && /current|present|last|prior|previous|history|past|earning|目前|当前|现在|上份|原先/.test(label)) return null;
   // These need a separate answer. A name is not its pronunciation and
   // a second website or alternate legal name cannot be inferred.
@@ -808,7 +814,7 @@ function keyFor(field) {
   // Ask the eligibility rules first, even when the question also says
   // "in the country" or "at this location".
   if (/\b(?:country|location)\b/.test(label)) {
-    const priority = RULES.find(([key, pattern]) => YES_NO_KEYS.includes(key) && pattern.test(label));
+    const priority = rules.find(([key, pattern]) => YES_NO_KEYS.includes(key) && pattern.test(label));
     if (priority) return priority[0];
   }
   // The profile has only a street line, never a unit, a second address or
@@ -818,7 +824,7 @@ function keyFor(field) {
   if (/\b(?:address|street)\b/.test(addressHint) && /\b(?:billing|shipping|previous|former|employer|emergency)\b/.test(addressHint + ' ' + words(field.section))) return null;
   const phone = phonePart(field);
   if (phone) return phone === 'country' ? 'country' : null;
-  const part = partOf(field);
+  const part = partOf(field, review);
   if (field.segment && (!part || field.segment === 'day')) return null;
   if (field.kind === 'checkbox') {
     return part === 'experience' && /current|presently|still (work|employed)|work here|至今|在职/.test(`${label} ${attributes}`) ? 'workCurrent' : null;
@@ -833,7 +839,7 @@ function keyFor(field) {
   if (byAutocomplete) return byAutocomplete;
   for (const text of [label, attributes]) {
     if (!text) continue;
-    const rule = RULES.find(([, pattern]) => pattern.test(text));
+    const rule = rules.find(([, pattern]) => pattern.test(text));
     if (rule) return rule[0];
   }
   return null;
@@ -884,10 +890,10 @@ const range = text => {
 };
 
 // Which option answers the question, or -1.
-function optionFor(key, answer, options) {
+function optionFor(key, answer, options, review = true) {
   const list = options.map(option => norm(option));
   const pick = test => list.findIndex((option, index) => option && test(option, index));
-  if (eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options);
+  if (review && eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options);
   if (YES_NO_KEYS.includes(key)) {
     if (answer === 'yes') return pick(option => /^(yes|是)\b/.test(option) || option === '是');
     if (answer === 'no') return pick(option => /^(no|否)\b/.test(option) || option === '否');
@@ -948,7 +954,13 @@ function optionFor(key, answer, options) {
 
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 // Which part of a date a field asks for, from its label and placeholder.
-function datePart(field) {
+function datePart(field, review) {
+  if (!review && !field.segment) {
+    const hint = words(`${field.label} ${field.placeholder}`);
+    const month = /\bmonth\b|^mm$|月份?$/.test(hint) || words(field.placeholder) === 'mm';
+    const year = /\byear\b|^yyyy$|年份?$/.test(hint) || words(field.placeholder) === 'yyyy';
+    return month && !year ? 'month' : year && !month ? 'year' : 'full';
+  }
   if (field.segment) return field.segment;
   const hint = words(`${field.label || ''} ${field.placeholder || ''}`);
   const month = /\b(?:month|mm)\b|月份?$/.test(hint) || words(field.placeholder) === 'mm';
@@ -958,9 +970,9 @@ function datePart(field) {
 // A profile date (2024-08 or 2024) as the field wants it: the month or the
 // year alone, YYYY-MM for a month input, or as its placeholder shows (MM/YYYY
 // when it does not say).
-function dateAnswer(value, field) {
+function dateAnswer(value, field, review) {
   const [year, month] = String(value).split('-');
-  const part = datePart(field);
+  const part = datePart(field, review);
   if (part === 'year') return year;
   if (part === 'month') return month || '';
   if (field.kind !== 'text') return value;
@@ -1007,7 +1019,7 @@ function placeOf(text) {
 const searchFor = pick => (pick.place ? pick.place.city : pick.answer);
 function rowFor(pick, options) {
   if (pick.place) return placeRow(options, pick.place);
-  const index = optionFor(pick.key, pick.answer, options);
+  const index = optionFor(pick.key, pick.answer, options, pick.reviewEnabled);
   if (index >= 0 || pick.key === 'major' || !SEARCH_KEYS.includes(pick.key)) return index;
   // A school or a subject is listed in the list's own way ("University of California - Berkeley"): the row
   // that holds every word of the answer.
@@ -1050,13 +1062,14 @@ const FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'degree', 'graduation'
 // their own words, and the gate on what goes in is enough there.
 const SEND_FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability'];
 function factVerdict(field, value, profile = {}) {
-  const key = keyFor(field);
+  const review = profile.reviewEnabled !== false;
+  const key = keyFor(field, review);
   if (key === 'eligibilityReview') return { key, ok: false, missing: true };
   if (!key || !FACT_KEYS.includes(key)) return null;
-  let answer = eligibility.keys.includes(key) ? eligibility.answer(field, profile) : String(answerFor(key, profile, 0) || '').trim();
-  if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field);
+  let answer = eligibility.keys.includes(key) ? eligibility.answer(field, profile, key) : String(answerFor(key, profile, 0) || '').trim();
+  if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field, review);
   if (!answer) return { key, ok: false, missing: true };
-  if (eligibility.keys.includes(key)) {
+  if (review && eligibility.keys.includes(key)) {
     const options = field.options || [];
     const index = options.length ? eligibility.optionIndex(key, answer, options) : -1;
     if (options.length && index < 0) return { key, ok: false, missing: true };
@@ -1066,7 +1079,7 @@ function factVerdict(field, value, profile = {}) {
   const given = norm(value);
   const options = Array.isArray(field.options) ? field.options.map(option => String(option || '')) : [];
   if (options.length) {
-    const index = optionFor(key, answer, options);
+    const index = optionFor(key, answer, options, review);
     if (index < 0) return { key, ok: false, missing: true };
     const expected = options[index];
     const want = norm(expected);
@@ -1084,6 +1097,7 @@ function factVerdict(field, value, profile = {}) {
 }
 
 function planFill(fields, profile) {
+  const review = profile.reviewEnabled !== false;
   const fills = [];
   const picks = [];
   // A form with a field for the country code takes the number without it.
@@ -1099,7 +1113,7 @@ function planFill(fields, profile) {
   let streetTaken = false;
   for (const field of fields) {
     if (field.kind === 'file') continue;
-    const key = keyFor(field);
+    const key = keyFor(field, review);
     if (!key) continue;
     if (key === 'address') {
       if (streetTaken) continue;
@@ -1107,18 +1121,18 @@ function planFill(fields, profile) {
     }
     let n = 0;
     if (ENTRY_KEYS[key]) {
-      const part = partOf(field);
+      const part = partOf(field, review);
       const group = `${ENTRY_KEYS[key]}:${part ? 'part' : 'loose'}`;
       if (!seen.has(group)) seen.set(group, new Map());
       const counts = seen.get(group);
-      const slot = DATE_KEYS.includes(key) ? `${key}:${datePart(field)}` : key;
+      const slot = DATE_KEYS.includes(key) ? `${key}:${datePart(field, review)}` : key;
       const count = counts.get(slot) || 0;
       n = part ? Math.max(count, Math.max(0, ...counts.values()) - 1) : count;
       counts.set(slot, count + 1);
     }
     if (field.filled) continue;
-    let answer = eligibility.keys.includes(key) ? eligibility.answer(field, profile) : String(answerFor(key, profile, n) || '').trim();
-    if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field);
+    let answer = eligibility.keys.includes(key) ? eligibility.answer(field, profile, key) : String(answerFor(key, profile, n) || '').trim();
+    if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field, review);
     // ADP separates the country menu from the national number. Neither
     // guess an unknown international prefix nor overwrite a different country.
     const menu = dialing.get(field.frame);
@@ -1156,8 +1170,8 @@ function planFill(fields, profile) {
       fills.push({ frame: field.frame, index: field.index, check: true });
     } else if (field.kind === 'select' || field.kind === 'radio') {
       const list = field.options || [];
-      const option = (key === 'city' || key === 'location') && list.some(row => String(row).includes(','))
-        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list);
+      const option = review && (key === 'city' || key === 'location') && list.some(row => String(row).includes(','))
+        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list, review);
       if (option < 0) continue;
       fills.push({ frame: field.frame, index: field.index, option });
     } else if (field.kind === 'combo' && PICK_KEYS.includes(key)) {
@@ -1167,7 +1181,7 @@ function planFill(fields, profile) {
       if (!field.ref) continue;
       const place = !PLACE_KEYS.includes(key) ? null : key === 'workLocation' ? placeOf(answer) : { city: profile.city || placeOf(answer).city, state: profile.state || '', country: profile.country || '' };
       const text = SEARCH_KEYS.includes(key) && typed(field, key, answer) ? answer : '';
-      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
+      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(!review && eligibility.keys.includes(key) ? { reviewEnabled: false } : {}), ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
       continue;
     } else {
       if (!typed(field, key, answer)) continue;
