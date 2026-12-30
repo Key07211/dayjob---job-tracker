@@ -86,7 +86,6 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       revision: snapshot.revision,
       expires: Date.now() + 5 * 60_000,
       intents: new Set(issues.pending.map(x => x.id)),
-      rules: new Set(issues.blocked.map(x => x.rule)),
     });
     if (nonces.size > 64) nonces.delete(nonces.keys().next().value);
     const { ai } = repo.getSettings();
@@ -133,10 +132,6 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       repo.setMeta('applicationReview', next);
       last = null;
       facts.changed('policy');
-    } else if (input.type === 'clear') {
-      if (!challenge.rules.has(input.rule)) fail('RULE_QUARANTINED');
-      ledger.clear(input.rule);
-      facts.changed('rule');
     } else if (input.type === 'reconcile') {
       if (!challenge.intents.has(input.intent)) fail('SEND_UNKNOWN');
       ledger.reconcile(input.intent, input.decision);
@@ -151,7 +146,6 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     if (!reviewEnabled() && !input.data) return { disabled: true };
     if (input.op === 'live' && !input.data) {
       if (profile().revision !== input.revision || input.epoch !== epoch) fail('PROFILE_STALE');
-      ledger.check(input.rules || []);
       return true;
     }
     const data = { ...input.data, basic: !reviewEnabled() };

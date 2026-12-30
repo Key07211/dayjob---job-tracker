@@ -56,7 +56,6 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     const { reviewMode: mode } = profile;
     const issues = new Map(pre?.issues?.map(i => [i.ref, i]));
     const important = [];
-    const rules = new Set();
     const person = { ...profile, jobCountry: data.country };
     for (const field of data.fields) {
       const { ref, value, required } = field;
@@ -84,7 +83,6 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         refuse('REVIEW_MISMATCH');
       }
       if (type === 'local') continue;
-      if (mode !== 'basic' && !uncertain && type !== 'unknown') rules.add(type);
       const certain = !uncertain && (!present(proposed) || (readable && result.ok));
       if (!certain && required && (data.batch || data.scheduled) && type !== 'legal') refuse('FACT_MISSING');
       important.push({ field, certain });
@@ -107,7 +105,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       }
     }
     const pending = [...issues.values()];
-    return { rules: [...rules], issues: pending, ready: !data.validation, failure,
+    return { issues: pending, ready: !data.validation, failure,
       warnings: pending.map(i => i.label), deferred: pending.filter(i => i.defer).map(i => i.ref) };
   }
   return { check, clear: () => cache.clear() };

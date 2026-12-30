@@ -6,8 +6,6 @@ const refuse = code => {
   throw new HttpError(409, code);
 };
 const digest = value => createHash('sha256').update(value).digest('hex');
-const ordinaryIncidentLimit = 3;
-const severeRules = new Set(['sponsorship', 'salary', 'attachment']);
 
 // Stable IDs bind aliases. Never use a company/title similarity or the
 // current task ID as an application identity.
@@ -51,22 +49,15 @@ function aliases({ postingId, url, postingUrl, applyUrl }) {
 export function createLedger(db, now = () => new Date()) {
   const q = sql => db.prepare(sql);
   const stamp = () => now().toISOString();
-  function check(rules) {
-    for (const rule of new Set(rules)) {
-      if (q('SELECT blocked FROM rule_incidents WHERE rule=?').get(rule)?.blocked) refuse('RULE_QUARANTINED');
-    }
-  }
-  function incident(rule, reason, severe = severeRules.has(rule)) {
+  function incident(rule, reason) {
     if (!/^[a-z][a-zA-Z0-9_.:-]{0,100}$/.test(rule) || !/^[A-Z_]{2,40}$/.test(reason)) refuse('BAD_RULE');
-    q(`INSERT INTO rule_incidents VALUES(?,?,1,?,?)
+    q(`INSERT INTO rule_incidents VALUES(?,?,1,0,?)
       ON CONFLICT(rule) DO UPDATE SET hits=hits+1,reason=excluded.reason,updated_at=excluded.updated_at,
-      blocked=(blocked OR excluded.blocked OR hits+1>=?)`).run(rule, reason, +severe, stamp(), ordinaryIncidentLimit);
-    // Outstanding permits check the affected rules again at dispatch.
+      blocked=0`).run(rule, reason, stamp());
   }
-  function reserve(target, rules = []) {
+  function reserve(target) {
     const keys = aliases(target);
     return transaction(db, () => {
-      check(rules);
       for (const alias of keys) {
         const match = q('SELECT state FROM submission_attempts JOIN submission_aliases ON intent=id WHERE alias=?').get(alias);
         if (match) refuse(match.state === 'confirmed' ? 'ALREADY_SENT' : 'SEND_UNKNOWN');
@@ -98,19 +89,18 @@ export function createLedger(db, now = () => new Date()) {
     });
   }
   return {
-    check,
     incident,
     reserve,
     reconcile,
     confirmed: id => reconcile(id, 'sent'),
-    clear: rule => q('DELETE FROM rule_incidents WHERE rule=?').run(rule),
     status: () => ({
       pending: q(
         `SELECT s.id, s.created_at, substr(p.title,1,140) AS title, substr(p.company,1,100) AS company
           FROM submission_attempts s LEFT JOIN postings p ON p.id=s.posting_id
           WHERE s.state='pending' ORDER BY s.created_at DESC LIMIT 100`
       ).all(),
-      blocked: q('SELECT rule,hits,reason FROM rule_incidents WHERE blocked=1 ORDER BY updated_at DESC').all(),
+      blocked: [],
+      incidents: q('SELECT rule,hits,reason FROM rule_incidents ORDER BY updated_at DESC').all(),
     }),
   };
 }

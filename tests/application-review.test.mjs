@@ -55,22 +55,17 @@ test('migration leaves the f8daefb applicant usable before any confirmation', t 
   assert.ok(profile.needsSponsorship === repo.getSettings().applicant.needsSponsorship);
 });
 
-test('three ordinary incidents or one severe incident pause a rule until cleared in Accounts', async t => {
+test('ordinary and severe incidents are recorded without blocking any rule', async t => {
   const { service, db } = setup(t);
   const ledger = createLedger(db);
-  for (const rule of ['city', 'salary']) {
-    if (rule === 'city') {
-      for (let i = 0; i < 2; i++) {
-        ledger.incident(rule, 'REVIEW_MISMATCH', false);
-        ledger.check([rule]);
-      }
+  for (const [rule, hits] of [['city', 3], ['salary', 1]]) {
+    for (let i = 1; i <= hits; i++) {
+      ledger.incident(rule, 'REVIEW_MISMATCH');
+      const view = await service.manage({ type: 'view' });
+      assert.deepEqual(view.issues.blocked, []);
+      assert.deepEqual({ ...view.issues.incidents.find(item => item.rule === rule) },
+        { rule, hits: i, reason: 'REVIEW_MISMATCH' });
     }
-    ledger.incident(rule, 'REVIEW_MISMATCH');
-    assert.throws(() => ledger.check([rule]), /RULE_QUARANTINED/);
-    const view = await service.manage({ type: 'view' });
-    assert.ok(view.issues.blocked.some(item => item.rule === rule));
-    await service.manage({ type: 'clear', rule, nonce: view.nonce, baseRevision: view.profile.revision });
-    ledger.check([rule]);
   }
 });
 

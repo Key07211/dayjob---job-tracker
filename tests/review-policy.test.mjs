@@ -73,10 +73,12 @@ test('blind review is bound to every question, real readback, versions and a one
   assert.equal(calls.length, 2);
 });
 
-test('wrong plan, wrong choice after writing, and a shared error all stop', async t => {
+test('a wrong plan or readback stops just that attempt', async t => {
   const a = setup(t);
   await assert.rejects(pre(a.policy, first(), 'No'), /REVIEW_MISMATCH/);
-  await assert.rejects(pre(a.policy), /RULE_QUARANTINED/);
+  assert.ok((await pre(a.policy)).receipt);
+  await assert.rejects(pre(a.policy, first(), 'No'), /REVIEW_MISMATCH/);
+  assert.equal(a.ledger.status().incidents[0].hits, 2);
   const b = setup(t);
   const before = await pre(b.policy);
   const data = first();
@@ -159,12 +161,12 @@ test('a stale or empty country, blank scope and direct attempts to approve inval
   await assert.rejects(pre(other.policy, data), /REVIEW_INVALID/);
 });
 
-test('a concurrent reservation loses authority if a related rule was quarantined', async t => {
+test('an incident in another application cannot invalidate a correct check', async t => {
   const { policy, ledger } = setup(t);
   const a = await pre(policy);
   assert.equal(policy.live(a.receipt, first()), true);
   ledger.incident('sponsorship', 'REVIEW_MISMATCH');
-  assert.throws(() => policy.live(a.receipt, first()), /RULE_QUARANTINED/);
+  assert.equal(policy.live(a.receipt, first()), true);
 });
 
 test('pre-review cannot use a home country as the job country or pass an absent option even on an optional question', async t => {

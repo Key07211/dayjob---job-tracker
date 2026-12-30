@@ -43,17 +43,18 @@ test('five senders, changed query, a lost reply and two restarts share one pendi
   assert.throws(() => ledger.reserve({ url: 'https://example.test/' }), /TARGET_UNKNOWN/);
 });
 
-test('a severe rule incident immediately invalidates all same-rule checks', () => {
+test('even a legacy quarantine cannot block concurrent applications', () => {
   const { db } = openDatabase(':memory:');
   try {
     const ledger = createLedger(db);
-    const lanes = Array.from({ length: 5 }, () => () => ledger.check(['sponsorship']));
-    lanes[0]();
+    db.prepare("INSERT INTO rule_incidents VALUES('sponsorship','REVIEW_MISMATCH',1,1,'')").run();
+    const lanes = Array.from({ length: 5 }, (_, i) => () => ledger.reserve({ postingId: 'position-' + i }));
+    assert.ok(lanes[0]());
     ledger.incident('sponsorship', 'REVIEW_MISMATCH');
-    for (const next of lanes) assert.throws(next, /RULE_QUARANTINED/);
-    ledger.check(['email']);
-    ledger.clear('sponsorship');
-    lanes[1]();
+    for (const next of lanes.slice(1)) assert.ok(next());
+    assert.equal(ledger.status().pending.length, lanes.length);
+    assert.equal(ledger.status().incidents[0].hits, 2);
+    assert.deepEqual(ledger.status().blocked, []);
   } finally {
     db.close();
   }

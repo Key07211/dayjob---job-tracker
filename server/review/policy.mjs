@@ -78,7 +78,6 @@ export function createReviewPolicy({
     )
       refuse('FRAME_CHANGED');
     if (scope !== r.scope) refuse('PROFILE_STALE');
-    ledger.check(r.rules);
     return r;
   }
   function mismatch(item, step) {
@@ -99,7 +98,6 @@ export function createReviewPolicy({
         if (!old?.advanced || old.actor !== digest([data.task, data.tab, data.postingId, data.revision, data.epoch]))
           refuse('FRAME_CHANGED');
         if (scope !== old.scope) refuse('PROFILE_STALE');
-        ledger.check(old.rules);
       }
       if (op === 'advance') {
         if (r.advanced) refuse('FRAME_CHANGED');
@@ -107,7 +105,7 @@ export function createReviewPolicy({
         return { advanced: receipt };
       }
       active.delete(receipt);
-      return { intent: ledger.reserve(data, r.rules) };
+      return { intent: ledger.reserve(data) };
     }
     if (!['before', 'after'].includes(op)) refuse('REVIEW_INVALID');
     const after = op === 'after';
@@ -127,13 +125,10 @@ export function createReviewPolicy({
       }
       const checked = await checks.check({ data, profile: p, targets, after, pre, signal });
       if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
-      ledger.check(checked.rules);
       return issue({ data, op, edits, scope, ...checked });
     }
     const { all: fields, facts } = questions(data, p);
     const all = fields.filter(item => !item.personal);
-    const rules = all.map(x => x.rule);
-    ledger.check(rules);
     const confirm = data.confirm === true && !data.batch && !data.scheduled;
     if (!confirm && all.some(x => x.missingScope && (x.actual || targets.has(x.f.ref)))) refuse('FACT_SCOPE');
     const packet = {
@@ -161,7 +156,6 @@ export function createReviewPolicy({
       ? await reviewer.ask(op, packet, { task: data.task, signal, remaining: remaining(data) })
       : { fields: [] };
     if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
-    ledger.check(rules);
     const parsed = verdict.safeParse(response);
     if (
       !parsed.success ||
@@ -211,9 +205,9 @@ export function createReviewPolicy({
       if (after && targeted && !actual) refuse('REVIEW_NOT_KEPT');
       if (actual && !correcting && (!item.matches(f.value) || f.invalid)) mismatch(item, op);
     }
-    return issue({ data, op, edits, scope, rules, ready, warnings, main: all.find(x => x.rule === 'sponsorship') || fields[0] });
+    return issue({ data, op, edits, scope, ready, warnings, main: all.find(x => x.rule === 'sponsorship') || fields[0] });
   }
-  function issue({ data, op, edits, scope, rules, ready, warnings, issues = [], deferred = [], main, failure }) {
+  function issue({ data, op, edits, scope, ready, warnings, issues = [], deferred = [], main, failure }) {
     const after = op === 'after';
     const id = randomUUID(),
       until = now() + lifetime;
@@ -221,7 +215,6 @@ export function createReviewPolicy({
       phase: op,
       ready,
       until,
-      rules,
       scope,
       shape: signature(data),
       actual: digest(data),
