@@ -9,7 +9,8 @@ const conflict = () => {
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const legal = ['workAuthorized', 'needsSponsorship'];
 const critical = ['salary', 'startDate', 'yearsExperience', 'willingToRelocate', 'experience', 'education', 'coverLetter'];
-const pending = row => !['confirmed', 'support'].includes(row.status);
+const pending = row => !['confirmed', 'support', 'superseded'].includes(row.status);
+const activeAnswer = row => row.status === 'confirmed' || row.status === 'updated';
 const safeId = id => typeof id === 'string' && /^[a-z0-9_-]{5,96}$/i.test(id);
 const applicable = (x, day) => (!x.validFrom || x.validFrom <= day) && (!x.validThrough || x.validThrough >= day);
 const date = now => now().toISOString();
@@ -31,7 +32,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
   const current = () => {
     const entries = rows();
     const day = date(now).slice(0, 10);
-    const selected = entries.filter(x => x.status === 'confirmed' && applicable(x.proposal, day));
+    const selected = entries.filter(x => activeAnswer(x) && applicable(x.proposal, day));
     // Keep proposals for a later opt-in without changing the working
     // profile or restricting any of the ordinary save paths.
     const reviewing = reviewEnabled();
@@ -39,7 +40,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     return {
       revision: revision(),
       unverified,
-      blocked: reviewing && (entries.some(pending) || unverified.length > 0),
+      blocked: reviewing && (entries.some(x => pending(x) && x.status !== 'updated') || unverified.length > 0),
       eligibility: selected[0]?.proposal || null,
       scopes: selected.map(x => x.proposal),
     };
@@ -155,6 +156,28 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     broadcast();
     return rev;
   }
+  function replaceLegalAnswers(entries, after, rev) {
+    const permit = entries.includes('workAuthorized');
+    const sponsor = entries.includes('needsSponsorship');
+    const active = rows().filter(activeAnswer);
+    const changed = active.filter(({ proposal: x }) =>
+      (permit && x.authorized !== after.workAuthorized) ||
+      (sponsor && (x.now !== after.needsSponsorship || x.future !== after.needsSponsorship)));
+    for (const row of changed) {
+      // Retire corroborating notes too, so deleting a note cannot restore the old answer.
+      q(`UPDATE profile_facts SET status='superseded', source='superseded:' || id
+         WHERE scope=? AND status IN ('confirmed','support','updated')`).run(row.scope);
+    }
+    // An ordinary edit can correct a single existing scope. Keep its dates
+    // and show the correction for confirmation, without extending it to
+    // another country or converting a legacy flat profile to a scoped one.
+    const prior = active.length === 1 && changed[0]?.proposal;
+    const next = { ...(prior || blankFacts()) };
+    if (permit || !prior) next.authorized = after.workAuthorized || '';
+    if (sponsor) next.now = next.future = after.needsSponsorship || '';
+    if (permit || sponsor) next.indefinite = '';
+    put('applicant', next, prior ? 'updated' : 'pending', rev);
+  }
   function saveSettings(patch, event = {}, trusted = false) {
     if (!patch.applicant) return repo.updateSettings(patch);
     const before = repo.getSettings();
@@ -171,11 +194,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
         else waiting.add(key);
       }
       repo.setMeta('pendingProfileFields', [...waiting]);
-      if (entries.some(k => legal.includes(k))) {
-        // Older clients lack the country and time scope. Never grant
-        // authority to a compatibility projection, even from a model.
-        put('applicant', { ...blankFacts(), authorized: after.workAuthorized || '' }, 'pending', rev);
-      }
+      if (entries.some(k => legal.includes(k))) replaceLegalAnswers(entries, after, rev);
     });
     return repo.getSettings();
   }
@@ -238,7 +257,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     if (!Number.isSafeInteger(baseRevision) || !safeId(changeId) || !['save', 'accept', 'reject', 'remove'].includes(choice))
       conflict();
     return change('decision', { baseRevision, changeId }, rev => {
-      const row = rows().find(x => x.id === id);
+      const row = rows().find(x => x.id === id && x.status !== 'superseded');
       if (choice !== 'save' && !row) return conflict();
       if (choice === 'reject' || choice === 'remove') {
         if ((choice === 'remove') !== (row.status === 'confirmed')) return conflict();
@@ -253,7 +272,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
       if (!parsed.success || !parsed.data.country) throw new HttpError(400, 'Confirm the applicable country and time period.');
       const x = parsed.data;
       if (x.indefinite === 'yes' && (x.authorized === 'no' || x.future === 'yes' || x.now === 'yes')) conflict();
-      const existing = rows().find(entry => entry.status === 'confirmed' && entry.scope === x.country);
+      const existing = rows().find(entry => activeAnswer(entry) && entry.scope === x.country);
       if (existing && existing.source !== row?.source && !equal(existing.proposal, x) && action.replace !== existing.id)
         conflict();
       if (existing && equal(existing.proposal, x) && row?.source.startsWith('memory:') && existing.source !== row.source) {
@@ -261,7 +280,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
         projection();
         return;
       }
-      if (existing) q("DELETE FROM profile_facts WHERE scope=? AND status IN ('confirmed','support')").run(x.country);
+      if (existing) q("DELETE FROM profile_facts WHERE scope=? AND status IN ('confirmed','support','updated')").run(x.country);
       const source = choice === 'accept' && row.source.startsWith('memory:') ? row.source : 'profile:' + x.country;
       if (row) q('DELETE FROM profile_facts WHERE id=?').run(row.id);
       put(source, x, 'confirmed', rev);

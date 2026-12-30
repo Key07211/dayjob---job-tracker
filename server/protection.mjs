@@ -119,7 +119,6 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     if (input.type === 'decision') facts.confirm(input);
     else if (input.type === 'save-profile') {
       const patch = settingsPatch({ applicant: input.applicant });
-      if (reviewEnabled() && ('workAuthorized' in patch.applicant || 'needsSponsorship' in patch.applicant)) fail('FACT_MISSING');
       facts.saveSettings(patch, input, true);
     } else if (input.type === 'confirm-profile') facts.acknowledgeFields(input);
     else if (input.type === 'mode') facts.setMode(input.mode, input);

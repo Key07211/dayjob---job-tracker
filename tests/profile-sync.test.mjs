@@ -5,6 +5,50 @@ import { createRepository } from '../server/jobs/repository.mjs';
 import { createTools } from '../server/assistant/tools.mjs';
 import { createMemory } from '../server/assistant/memory.mjs';
 import { createFacts } from '../server/profile/facts.mjs';
+import { createProtection } from '../server/protection.mjs';
+import fill from '../desktop/autofill.cjs';
+
+test('the latest ordinary answer supersedes a conflicting confirmation across every mode change', async () => {
+  const modes = ['basic', 'smart', 'independent'];
+  const edits = [
+    ['needsSponsorship', 'yes', 'Do you require visa sponsorship in the US?'],
+    ['workAuthorized', 'no', 'Are you authorized to work in the US?'],
+  ];
+  for (const from of modes) for (const to of modes) for (const [key, answer, label] of edits) {
+    const { db } = openDatabase(':memory:');
+    const repo = createRepository(db);
+    const service = createProtection({ db, repo, now: () => new Date(), options: {} });
+    try {
+      const manage = async (type, data) => {
+        const view = await service.manage({ type: 'view' });
+        return service.manage({ type, ...data, changeId: crypto.randomUUID(),
+          nonce: view.nonce, baseRevision: view.profile.revision });
+      };
+      await manage('policy', { settings: { mode: from } });
+      const saved = await manage('decision', { choice: 'save',
+        value: { country: 'US', authorized: 'yes', now: 'no', future: 'no', indefinite: '' } });
+      const id = saved.profile.confirmed[0].id;
+      const tools = createTools({ repo: { ...repo, updateSettings: service.facts.saveSettings }, memory: createMemory(repo) });
+      const applicant = { [key]: answer };
+      if (from === 'basic') service.facts.saveSettings({ applicant });
+      if (from === 'smart') await manage('save-profile', { applicant });
+      if (from === 'independent') await tools.run('update_profile', applicant, {});
+      await manage('policy', { settings: { mode: to } });
+      assert.equal(db.prepare('SELECT status FROM profile_facts WHERE id=?').get(id).status, 'superseded');
+      const read = (await tools.run('get_profile', {}, { run: { own: true } })).result;
+      const profile = service.profile();
+      const field = { label, index: 0, frame: 0, kind: 'select', options: ['No', 'Yes'] };
+      const index = answer === 'yes' ? 1 : 0;
+      assert.ok(read.profile[key] === answer && profile[key] === answer);
+      assert.ok(fill.planFill([field], profile).fills[0]?.option === index);
+      assert.ok(fill.factVerdict(field, field.options[index], profile).ok);
+      assert.ok(!fill.factVerdict(field, field.options[1 - index], profile).ok);
+    } finally {
+      await service.close();
+      db.close();
+    }
+  }
+});
 
 function setup(t, extra = {}) {
   const { db } = openDatabase(':memory:');
