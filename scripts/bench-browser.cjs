@@ -1,5 +1,6 @@
 // Run with Electron, in a new temporary profile, against loopback only.
 const { app, BrowserWindow } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');

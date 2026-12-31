@@ -1,5 +1,6 @@
 // Electron-only isolation rehearsal, never starts the desktop app or scheduler.
 const { app, utilityProcess } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const assert = require('node:assert/strict');

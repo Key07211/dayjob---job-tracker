@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { app, BrowserWindow, session } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { loginScript } = require('../desktop/login.cjs');
 const { PAGE_SOURCE } = require('../desktop/browser-page.cjs');
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-account-test-')));

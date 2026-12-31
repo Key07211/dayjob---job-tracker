@@ -2,6 +2,7 @@
 // backend and SQLite file for each invocation. Only aggregate measurements
 // leave the fixture. No model, JobSpy, credentials, autostart or real web sites.
 const { app, BrowserWindow, session, utilityProcess } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
