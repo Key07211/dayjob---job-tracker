@@ -68,14 +68,21 @@ const cases = {
   'a list with rows only while it is open': [form(list('How did you hear about us?'), listScript(['Friend', 'Job board', 'Other'])),
     ['select', 'How did you hear about us?', 'Job board'], 'Job board'],
   'the same list, filled in from the profile': [form(list('Country'), listScript(['Canada', 'United Kingdom', 'United States'])), null, 'United States'],
+  'a list with rows only while it is open asks for the work permit': [
+    form(list('Will you now or in the future require sponsorship?'), listScript(['Yes', 'No'])), null, 'No'],
+  'the assistant answers that list': [form(list('Are you legally authorized to work in the United States?'), listScript(['Yes, I am authorized', 'No, I am not authorized'])),
+    ['select', 'Are you legally authorized to work in the United States?', 'Yes, I am authorized'], 'Yes, I am authorized'],
+  'a list without a row for the answer': [form(list('Will you now or in the future require sponsorship?'), listScript(['Ask me later', 'I will explain']))],
   'a wrong value is there already': [form('', '', 'Wrong')],
 };
 
 function reviewer({ packet }) {
   return { value: { fields: packet.questions.map(q => {
-    const fact = q.label.includes('authorized') && packet.facts.find(item => item.key === 'authorized');
-    return fact
-      ? { id: q.id, meaning: 'authorized', answer: q.options.find(o => o.text === 'Yes').id, evidence: [fact.id], status: 'SUPPORTED' }
+    const keys = q.label.includes('authorized') ? ['authorized'] : q.label.includes('sponsorship') ? ['now', 'future'] : [];
+    const facts = packet.facts.filter(item => keys.includes(item.key));
+    const answer = q.options.length ? q.options.find(o => o.text === (keys.length === 1 ? 'Yes' : 'No'))?.id : facts[0]?.id;
+    return facts.length && facts.length === keys.length
+      ? { id: q.id, meaning: keys.length === 1 ? 'authorized' : 'either', answer, evidence: facts.map(item => item.id), status: 'SUPPORTED' }
       : { id: q.id, meaning: 'unknown', answer: '', evidence: [], status: 'UNSURE' };
   }) }, usage: { inputTokens: 1, outputTokens: 1 } };
 }
