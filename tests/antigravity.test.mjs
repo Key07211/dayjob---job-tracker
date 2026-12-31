@@ -129,17 +129,24 @@ test('catalog, settings, default model, helper, effort validation and unpriced s
 });
 
 test('discovery falls through in order and distinguishes a missing CLI from a missing installation', async t => {
-  const { options, state, env, root } = fixture(t);
-  env.AGY_BIN = path.join(root, 'override.exe');
-  state.command = path.join(root, 'setting.exe');
+  const { options, state, env } = fixture(t);
+  // Exercise Windows lookup with a POSIX-style home on every host. All
+  // installation paths are virtual, separate from the private probe homes.
+  const root = '/tmp/stand-in';
+  env.HOME = env.USERPROFILE = root;
+  env.LOCALAPPDATA = path.posix.join(root, 'local');
+  env.AGY_BIN = path.posix.join(root, 'override.exe');
+  state.command = path.posix.join(root, 'setting.exe');
   const local = path.win32.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
   const last = path.win32.join(root, '.local', 'bin', 'agy.exe');
   const order = [env.AGY_BIN, state.command, 'agy', 'agy.cmd', local, last];
   const present = new Set(order);
+  const directories = new Set();
   const tried = [];
   let winner = '';
   const agent = createAgentPrompt({ ...options, platform: 'win32', fsImpl: {
-    existsSync: file => present.has(file), statSync: fs.statSync,
+    existsSync: file => present.has(file),
+    statSync: file => ({ isDirectory: () => directories.has(file) }),
   }, run(cmd, args, opts, done) {
     const file = cmd.replace(/^"|"$/g, '');
     if (args[0] === '--version') tried.push(file);
@@ -154,13 +161,13 @@ test('discovery falls through in order and distinguishes a missing CLI from a mi
   present.delete(last);
   winner = '';
   assert.equal((await agent.status()).reason, 'not-installed');
-  fs.mkdirSync(path.join(env.LOCALAPPDATA, 'Programs', 'antigravity'), { recursive: true });
+  directories.add(path.win32.join(env.LOCALAPPDATA, 'Programs', 'antigravity'));
   state.time += 2999;
   assert.equal((await agent.status()).reason, 'not-installed');
   state.time++;
   assert.equal((await agent.status()).reason, 'cli-missing');
-  env.LOCALAPPDATA = path.join(root, 'another');
-  fs.mkdirSync(path.join(root, '.gemini', 'antigravity'), { recursive: true });
+  directories.clear();
+  directories.add(path.win32.join(root, '.gemini', 'antigravity'));
   state.time += 3000;
   assert.equal((await agent.status()).reason, 'cli-missing');
   state.time += 3000;
