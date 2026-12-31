@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import vm from 'node:vm';
+import autofill from '../desktop/autofill.cjs';
+import guard from '../desktop/application-guard.cjs';
 import reader from '../desktop/receipt.cjs';
 
 const cases = {
   strong: [
     'We have received your application.',
+    'We have received your application and will contact you soon.',
     "We've received your application!",
     'Your application has been submitted.',
     'Your application has been successfully submitted.',
@@ -57,6 +61,7 @@ const cases = {
     'Before your application is complete, review all answers.',
     'Wait until your application is submitted.',
     'Your application will be submitted.',
+    'You will have successfully applied by then.',
     'Application to be sent.',
     'Your application was not submitted.',
     'Your application has not been received.',
@@ -112,4 +117,27 @@ test('an application frame and its host share the remaining steps and the strong
   reader.merge(page, { proof: 'strong' });
   assert.equal(reader.accepts(page), true);
   assert.equal(reader.accepts(page, '', true), false);
+});
+
+test('a submit without a preceding click is classified by its submitter in the page and the guard', () => {
+  const listeners = {};
+  const document = {
+    body: { childNodes: [] }, querySelectorAll: () => [],
+    addEventListener(type, fn) { listeners[type] = fn; },
+  };
+  const context = vm.createContext({ document, location: new URL('https://juniper-kite.example.test/apply') });
+  const watch = () => vm.runInContext(autofill.autofillScript('testWatch', 'watch'), context);
+  watch();
+  const page = { fields: [{}], actions: [{ ref: 'submit', submits: true }], browse: [] };
+  for (const name of ['Next', 'Save and continue', 'Review', 'Preview', 'Back', 'Save', '核对', '继续', 'Submit application']) {
+    listeners.submit({ submitter: { innerText: name } });
+    const { sentAt, advancedAt } = watch();
+    const sends = name === 'Submit application';
+    assert.equal(Boolean(sentAt), sends, name);
+    assert.equal(Boolean(advancedAt), !sends, name);
+    assert.equal(guard.reviewAction(page, { name, ref: 'submit' }), sends ? 'send' : 'advance', name);
+  }
+  vm.runInContext(autofill.autofillScript('testWatch', 'watch', { forget: true }), context);
+  listeners.submit({ submitter: { innerText: 'Apply externally' } });
+  assert.equal(watch().sentAt, 0);
 });

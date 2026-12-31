@@ -46,7 +46,7 @@ test('a confirmed application is saved once after a 503, even if the page has ch
   };
   browser.show(url);
   await poll();
-  page = { url, confirmed: true, sent: 100, words: 'Application received' };
+  page = { url, proof: 'strong', sentAt: Date.now() - 100, words: 'Application received' };
   await poll();
   assert.equal(attempts.length, 1);
   assert.equal(service.repo.listApplications().length, 0);
