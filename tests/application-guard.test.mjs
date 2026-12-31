@@ -57,6 +57,53 @@ test('a reviewed replacement compares the full current value, even for a previou
   assert.ok(!fields.matchesProof({ ...choice, options: ['FL', 'CA'] }, choice));
 });
 
+test('readback follows edited questions through a re-render and still stops on another document or posting', async () => {
+  const field = { ref: 'e1', kind: 'text', label: 'Nickname', value: 'Old', identity: 1 };
+  const page = { fields: [field], document: 1, postingId: 'one' };
+  const guard = createGuard({
+    profile: () => ({ epoch: 'a', revision: 1, reviewEnabled: true }),
+    current: () => true, inventory: async () => structuredClone(page),
+    review: async ({ op }) => {
+      if (op === 'before') page.fields.push({ ref: 'extra', kind: 'text', label: 'City', value: 'Example' });
+      return { receipt: op };
+    },
+  });
+  const tab = {};
+  await guard.write(tab, {}, [{ ref: 'e1', value: 'Sam' }], async () => {
+    Object.assign(field, { identity: 5, ref: 'e5', label: 'Nickname (3/50)', value: 'Sam' });
+    page.fields[1].value = 'Elsewhere';
+  });
+  for (const key of ['postingId', 'document', 'url']) {
+    const start = await guard.begin(tab, {}, [{ ref: 'e5', value: 'Sam' }]);
+    page[key] = 'changed';
+    await assert.rejects(guard.finish(tab, {}, start), /FRAME_CHANGED/);
+  }
+});
+
+test('send renews across read-only ticks and new refs, and rechecks a changed answer', async () => {
+  const calls = [];
+  const fields = [{ ref: 'e1', kind: 'text', label: 'City', value: 'London' },
+    { ref: 'time', kind: 'text', label: 'Saved at', readOnly: true, value: 0 }];
+  const guard = createGuard({
+    profile: () => ({ epoch: 'a', revision: 1, reviewEnabled: true }),
+    current: () => true,
+    inventory: async () => {
+      fields[1].value++;
+      return { fields: structuredClone(fields), document: 1 };
+    },
+    review: async ({ op }) => { calls.push(op); return { receipt: op, ready: true }; },
+  });
+  const tab = {};
+  const ticket = await guard.ready(tab, {});
+  fields[0].ref = 'new';
+  fields.push({ ref: 'optional', kind: 'text', label: 'Extra' });
+  assert.equal((await guard.refresh(tab, {}, ticket)).changed, undefined);
+  assert.deepEqual(calls, ['before', 'after', 'renew']);
+  fields[0].value = 'Paris';
+  assert.deepEqual((await guard.refresh(tab, {}, ticket)).changed, ['City']);
+  assert.deepEqual(calls, ['before', 'after', 'renew', 'before', 'after']);
+});
+
 test('a form change after reservation but before dispatch releases just that attempt', async () => {
   const calls = [];
   const { guard, profile, tab, context } = fixture(async request => {
@@ -84,7 +131,7 @@ test('a paused review cannot continue on another version or overwrite a manual e
     if (change === 'input') field.value = 'User';
     if (change === 'stopped') cancel.abort();
     gate.resolve({ receipt: 'one' });
-    await assert.rejects(call, /PROFILE_STALE|FRAME_CHANGED|REVIEW_CANCELLED/);
+    await assert.rejects(call, /PROFILE_STALE|FIELD_EDITED|REVIEW_CANCELLED/);
     assert.equal(context.away, 1);
   }
 });
@@ -100,11 +147,11 @@ test('a reviewed form is re-read after approval and never gets a second send or 
   const approved = await guard.ready(tab, context);
   assert.deepEqual(calls, ['before', 'after', 'before', 'after']);
   field.value = 'Changed';
-  await assert.rejects(guard.commit(tab, context, approved, 'send'), /FRAME_CHANGED/);
+  await assert.rejects(guard.commit(tab, context, approved, 'send'), /REVIEW_ANSWERS_CHANGED/);
   assert.deepEqual(calls, ['before', 'after', 'before', 'after']);
   field.value = 'Test';
   const another = await guard.ready(tab, context);
   await guard.commit(tab, context, another, 'send');
-  await assert.rejects(guard.commit(tab, context, another, 'send'), /SEND_UNKNOWN|FRAME_CHANGED/);
+  await assert.rejects(guard.commit(tab, context, another, 'send'), /REVIEW_EXPIRED/);
   assert.equal(calls.filter(op => op === 'send').length, 1);
 });

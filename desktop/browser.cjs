@@ -2280,7 +2280,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   async function approveForm(tab, action, name, context, ticket) {
     for (;;) {
       const auto = await approve(tab, action, name, context, '', ticket);
-      if (!ticket || auto) return { auto, ticket };
+      if (!ticket) return { auto, ticket };
       const retry = ticket.earlier?.id;
       const next = await applicationGuard.refresh(tab, context, ticket);
       ticket = next.ticket;
@@ -3950,7 +3950,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             if (last.name!==target.name || last.role!==target.role || last.disabled || last.coveredBy ||
               Math.abs(last.x-target.x)>2 || Math.abs(last.y-target.y)>2) fail(409,'FRAME_CHANGED');
             await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
-          } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data) : null});
+          } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data,choiceCheck.edits) : null});
           await settle(tab);
           const fresh = tabs.filter(item => !had.has(item)).at(-1);
           if (fresh) empty = await arrived(fresh);
@@ -4573,7 +4573,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         };
         await verify();
         if (ticket) await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
-        else await applicationGuard.unchanged(tab, context, choice.data);
+        else await applicationGuard.unchanged(tab, context, choice.data, choice.edits);
         try {
           await verify();
           checkKeyTarget(tab.view.webContents);

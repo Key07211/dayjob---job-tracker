@@ -1,11 +1,12 @@
 // Coordinates the private desktop / backend checks. A returned model answer
 // is not a click permit. The form is read again after yielding the turn.
-const block = code => {
-  throw Object.assign(new Error(code), { status: 409, ends: 'needs-user', why: code });
+const block = (code, field) => {
+  const question = field && { label: field.label || field.name || field.ref };
+  throw Object.assign(new Error(code), { status: 409, ends: 'needs-user', why: code, code, question });
 };
 const { randomUUID } = require('node:crypto');
 const { explanation } = require('./review-errors.cjs');
-const { category } = require('./review-fields.cjs');
+const { category, questionKey, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function noteFallback(ctx, reason = 'REVIEW_UNREADABLE') {
@@ -82,6 +83,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       revision: p.revision,
       task: owner,
       tab: tab.id,
+      pagePosting: at.postingId || '',
       postingId: ctx.run?.postingId || at.postingId || '',
       batch: !!ctx.batch,
       scheduled: !!ctx.scheduled,
@@ -99,8 +101,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       return data;
     }
     if (target) {
+      if (!data.actions.length) {
+        const matches = (at.actions || []).filter(a => a.label === (target.name ?? target.label) && a.form === target.form);
+        if (matches.length === 1) data.actions = matches;
+      }
       const [button] = data.actions;
-      if (!button || button.disabled || button.label !== (target.name ?? target.label)) block('FRAME_CHANGED');
+      if (!button || button.disabled || button.label !== (target.name ?? target.label)) block('REVIEW_TARGET_CHANGED', target);
       if (button.form) data.fields = data.fields.filter(field => field.owner === button.owner);
     }
     return data;
@@ -108,9 +114,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   function forWrite(data, edits) {
     const refs = new Set(edits.map(x => x.ref));
     const fields = data.fields.filter(f => refs.has(f.ref));
-    if (fields.length !== refs.size) block('FRAME_CHANGED');
-    const { epoch, revision, task, tab, postingId, document, url, batch, scheduled } = data;
-    return { epoch, revision, task, tab, postingId, document, url, batch, scheduled, fields, localWrite: true };
+    return { ...data, fields, localWrite: true };
   }
   async function reread(tab, ctx, before) {
     const now = await read(tab, ctx, undefined, before.actions?.[0], before.operation);
@@ -118,12 +122,26 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (now.epoch !== before.epoch || now.revision !== before.revision) block('PROFILE_STALE');
     if (before.operation) now.operation = before.operation;
     if (before.recheck) now.recheck = before.recheck;
-    if (before.localWrite) return forWrite(now, before.fields);
+    if (!same(pageIdentity(now), pageIdentity(before))) block('FRAME_CHANGED');
     return now;
   }
-  async function unchanged(tab, ctx, before) {
+  function counterpart(now, field) {
+    return matchQuestion(now.fields, field.ref, questionKey(field));
+  }
+  async function unchanged(tab, ctx, before, edits = []) {
     const now = await reread(tab, ctx, before);
-    if (!same(now, before)) block('FRAME_CHANGED');
+    if (before.operation) {
+      const [label] = changedAnswers(before, now);
+      if (label !== undefined) block('REVIEW_ANSWERS_CHANGED', { label });
+      if (now.validation && !before.validation) block('REVIEW_INCOMPLETE', now.fields.find(f => f.invalid));
+    } else {
+      for (const { ref } of edits) {
+        const field = before.fields.find(f => f.ref === ref);
+        const live = counterpart(now, field);
+        if (!live || live.value !== field.value || live.disabled !== field.disabled || !same(live.files, field.files))
+          block('FIELD_EDITED', field);
+      }
+    }
     await ctx.current?.();
     active(tab, ctx);
     if (profile()?.revision !== now.revision) block('PROFILE_STALE');
@@ -136,8 +154,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       throw error;
     });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
-    const snapshot = result?.local ? forWrite(request.data, request.edits || []) : request.data;
-    await unchanged(tab, ctx, snapshot);
+    await unchanged(tab, ctx, request.data, request.edits);
     if (!result?.local && !result?.receipt) block('REVIEW_UNAVAILABLE');
     if (result.local && result.failure) noteFallback(ctx, result.failure);
     return result;
@@ -169,14 +186,37 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (start.before.local) return;
     const valid = await review({ op: 'live', data: start.data, receipt: start.before.receipt }, ctx.signal);
     active(tab, ctx);
-    if (!valid) block('FRAME_CHANGED');
+    if (!valid) block('REVIEW_EXPIRED');
   }
   async function finish(tab, ctx, start, selected = []) {
     if (!start && !enabled()) return;
     if (start.before.unreadable) return start.before;
     const data = await reread(tab, ctx, start.data);
+    if (data.unreadable) {
+      noteFallback(ctx);
+      return { local: true };
+    }
+    if (data.operation) {
+      const [label] = changedAnswers(start.data, data);
+      if (label !== undefined) block('REVIEW_ANSWERS_CHANGED', { label });
+    }
+    const edits = start.edits.filter(edit => !start.before.deferred?.includes(edit.ref));
+    // Rebind only the edited answers. All other questions belong to the
+    // next review, even if a parser or a dependent control changed them.
+    const refs = new Map();
+    for (const edit of edits) {
+      const field = start.data.fields.find(f => f.ref === edit.ref);
+      const kept = counterpart(data, field);
+      if (!kept) block('REVIEW_NOT_KEPT', field);
+      refs.set(edit.ref, kept.ref);
+    }
+    if (start.data.localWrite) {
+      const edited = new Set(refs.values());
+      data.fields = data.fields.filter(f => edited.has(f.ref));
+    }
+    const rebind = edit => ({ ...edit, ref: refs.get(edit.ref) || edit.ref });
     const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, local: start.before.local,
-      edits: start.edits.filter(edit => !start.before.deferred?.includes(edit.ref)), data, selected });
+      edits: edits.map(rebind), data, selected: selected.map(rebind) });
     const result = { data, ...value };
     if (!value.local) saved.set(tab, result);
     return result;
@@ -189,13 +229,20 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (recheck) data.recheck = recheck;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     let entry = saved.get(tab);
-    if (!entry || entry.consumed || !same(data, entry.data) || Date.now() >= entry.until) {
-      const start = await begin(tab, ctx, [], data);
-      if (start.before.local) return;
-      entry = await finish(tab, ctx, start);
-      if (entry.local) return;
+    if (!entry || entry.consumed || !same(pageIdentity(data), pageIdentity(entry.data)) || recheck ||
+        changedAnswers(data, entry.data).length || Date.now() >= entry.until) {
+      try {
+        const start = await begin(tab, ctx, [], data);
+        if (start.before.local) return;
+        entry = await finish(tab, ctx, start);
+        if (entry.local) return;
+      } catch (error) {
+        if (error.code === 'REVIEW_ANSWERS_CHANGED' && !recheck)
+          return ready(tab, ctx, op, target, randomUUID());
+        throw error;
+      }
     }
-    if (!entry.ready || data.validation) block('REVIEW_INCOMPLETE');
+    if (!entry.ready || data.validation) block('REVIEW_INCOMPLETE', data.fields.find(f => f.invalid || (f.required && !f.value)));
     if (entry.earlier && (ctx.batch || ctx.scheduled || ctx.unattended))
       block('Previous submission #' + entry.earlier.id.slice(0, 8) + ' is unconfirmed. Ask the user whether to send again. [SEND_UNKNOWN]');
     return entry;
@@ -203,25 +250,23 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   async function refresh(tab, ctx, ticket) {
     const before = ticket.data;
     const now = await reread(tab, ctx, before);
-    const { fields, ...rest } = now;
-    const { fields: old, ...previous } = before;
-    if (!same(rest, previous)) block('FRAME_CHANGED');
-    if (!same(fields, old)) {
-      const changed = [...fields, ...old].filter(f => !old.some(x => same(x, f)) || !fields.some(x => same(x, f)));
-      const next = await ready(tab, ctx, before.operation, before.actions[0], randomUUID());
-      return { ticket: next, changed: [...new Set(changed.map(f => f.label || f.ref))] };
+    const changed = changedAnswers(before, now);
+    if (changed.length) {
+      const next = await ready(tab, ctx, before.operation, now.actions[0], randomUUID());
+      return { ticket: next, changed };
     }
+    if (now.validation) block('REVIEW_INCOMPLETE', now.fields.find(f => f.invalid));
     // Renew even near the expiry boundary. The old receipt is consumed
     // and the reservation is looked up again without a reviewer call.
     const renewed = await ask(tab, ctx, { op: 'renew', receipt: ticket.receipt, data: now });
     const again = !!renewed.earlier && ticket.earlier?.id !== renewed.earlier.id;
-    Object.assign(ticket, renewed);
+    Object.assign(ticket, renewed, { data: now });
     return { ticket, again };
   }
   async function commit(tab, ctx, ticket, op) {
     if (!ticket && !enabled()) return;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
-    if (ticket.consumed || saved.get(tab) !== ticket) block('FRAME_CHANGED');
+    if (ticket.consumed || saved.get(tab) !== ticket) block('REVIEW_EXPIRED');
     ticket.consumed = true;
     await unchanged(tab, ctx, ticket.data);
     const result = await review({ op, receipt: ticket.receipt, data: ticket.data, retry: ticket.retry }, ctx.signal);

@@ -109,6 +109,22 @@ test('a large or partial inventory reviews the edited and needed questions, with
   }
 });
 
+test('edited question receipts survive changed siblings and new refs but still verify the value and document', async t => {
+  const { policy, who } = setup(t);
+  who.reviewMode = 'smart';
+  const data = first();
+  data.fields[0] = { ref: 'e1', label: 'Nickname', kind: 'text', value: 'Old' };
+  const check = await pre(policy, data, 'Sam');
+  data.fields = [{ ref: 'other', kind: 'text', label: 'City', value: 'London' },
+    { ref: 'fresh', kind: 'text', label: 'Nickname (3/50)', value: 'Sam' }];
+  const after = { op: 'after', data, expected: check.receipt };
+  await assert.rejects(policy.run({ ...after, data: { ...data, postingId: 'other' } }), /FRAME_CHANGED/);
+  assert.ok((await policy.run(after)).receipt);
+  const next = await policy.run({ op: 'before', data, edits: [{ ref: 'fresh', value: 'New' }] });
+  await assert.rejects(policy.run({ ...after, expected: next.receipt }),
+    e => e.message === 'REVIEW_NOT_KEPT' && e.extra.label === 'Nickname (3/50)');
+});
+
 test('blind review is bound to every question, real readback, versions and a one-use send', async t => {
   const { calls, policy } = setup(t);
   const check = await pre(policy);
@@ -127,7 +143,7 @@ test('blind review is bound to every question, real readback, versions and a one
   await assert.rejects(policy.run({ ...send, data: { ...data, document: 2 } }), /FRAME_CHANGED/);
   await assert.rejects(policy.run({ ...send, data: { ...data, task: 'other' } }), /FRAME_CHANGED/);
   assert.ok((await policy.run(send)).intent);
-  await assert.rejects(policy.run(send), /FRAME_CHANGED|SEND_UNKNOWN/);
+  await assert.rejects(policy.run(send), /REVIEW_EXPIRED/);
   assert.equal(calls.length, 2);
 });
 
@@ -174,7 +190,7 @@ test('a malformed or ungrounded result, changed question or stale user facts can
   const { receipt } = await pre(policy);
   const data = first();
   data.fields[0].options.reverse();
-  await assert.rejects(policy.run({ op: 'after', data, expected: receipt }), /FRAME_CHANGED/);
+  await assert.rejects(policy.run({ op: 'after', data, expected: receipt }), /REVIEW_NOT_KEPT/);
   who.revision++;
   await assert.rejects(pre(policy), /PROFILE_STALE/);
 });
@@ -291,5 +307,5 @@ test('the same pre-check cannot trigger another paid readback or authorize a sec
   const replies = await Promise.allSettled([policy.run(after), policy.run(after)]);
   assert.equal(replies.filter(r => r.status === 'fulfilled').length, 1);
   assert.equal(calls.length, 2);
-  assert.throws(() => policy.live(receipt, first()), /FRAME_CHANGED/);
+  assert.throws(() => policy.live(receipt, first()), /REVIEW_EXPIRED/);
 });

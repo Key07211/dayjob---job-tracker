@@ -39,4 +39,47 @@ function matchesProof(current, proof) {
   return !!current && !current.disabled && !current.readOnly &&
     questionKey(current) === questionKey(proof) && current.value === proof.value;
 }
-module.exports = { category, readable, questionKey, matchesProof };
+// An existing ref disambiguates repeated labels. After a re-render only
+// a unique equivalent question can stand in for the one that was edited.
+function matchQuestion(fields, ref, key, identify = questionKey) {
+  const original = fields.find(f => f.ref === ref);
+  if (original) return identify(original) === key ? original : undefined;
+  const matches = fields.filter(f => identify(f) === key);
+  if (matches.length === 1) return matches[0];
+}
+
+function pageIdentity(data) {
+  const { tab, task, document, url, postingId, pagePosting, operation, batch, scheduled, confirm, country, epoch, revision } = data;
+  const actions = data.actions?.map(a => [a.label || a.name, a.form, a.submits, a.implicit]);
+  return [tab, task, document, url, postingId, pagePosting, operation, batch, scheduled, confirm, country, epoch, revision, actions];
+}
+
+// An optional blank is not an answer. A required blank and an invalid
+// answer matter, as do the file receipts and the local hidden verdicts.
+function answerRows(data) {
+  const rows = [];
+  function add(field) {
+    const key = [questionKey(field), field.value, !!field.required, !!field.invalid,
+      field.proof, field.files, field.verified];
+    rows.push({ key: JSON.stringify(key), label: field.label || field.ref });
+  }
+  for (const field of data.fields) {
+    if (field.readOnly || field.disabled) continue;
+    if (field.required || field.invalid || ![null, undefined, '', false].includes(field.value)) add(field);
+  }
+  for (const field of data.hidden || []) add({ ...field, kind: 'hidden' });
+  if (data.nativeValidation) add({ label: 'Required field', kind: 'validation' });
+  return rows;
+}
+
+const answers = data => answerRows(data).map(row => row.key).sort();
+
+function changedAnswers(before, now) {
+  const counts = new Map();
+  const previous = answerRows(before), current = answerRows(now);
+  for (const { key } of previous) counts.set(key, (counts.get(key) || 0) + 1);
+  for (const { key } of current) counts.set(key, (counts.get(key) || 0) - 1);
+  return [...new Set([...previous, ...current].filter(row => counts.get(row.key)).map(row => row.label))];
+}
+
+module.exports = { category, readable, questionKey, matchesProof, matchQuestion, pageIdentity, answers, changedAnswers };

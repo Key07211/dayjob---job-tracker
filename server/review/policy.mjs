@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../http.mjs';
 import { createPageChecks } from './page.mjs';
+import fields from '../../desktop/review-fields.cjs';
 import { questions, narrative } from './questions.mjs';
 
 const verdict = z
@@ -29,10 +30,9 @@ const sameSet = (a, b) => a.length === b.length && new Set(b).size === b.length 
 const lifetime = 5 * 60_000;
 // Effective dates can cross midnight without an event or a new revision.
 const scopeOf = p => digest(p.scopes ?? p.eligibility ?? null);
-function signature(data) {
-  const { fields, validation, ...page } = data;
-  return digest([page, fields.map(({ value, invalid, verified, planned, files, ...rest }) => rest)]);
-}
+const signature = data => digest(fields.pageIdentity(data));
+const actual = data => digest([signature(data), data.validation, fields.answers(data)]);
+const question = field => digest(fields.questionKey(field));
 
 // Only an opaque ID leaves this service. Raw values and short-lived
 // comparison digests are never stored in the receipt table.
@@ -63,14 +63,9 @@ export function createReviewPolicy({
   }
   function prior(id, phase, data, scope) {
     const r = active.get(id);
-    if (
-      !r ||
-      r.phase !== phase ||
-      r.shape !== signature(data) ||
-      r.until <= now() ||
-      !q('SELECT 1 FROM review_receipts WHERE id=?').get(id)
-    )
-      refuse('FRAME_CHANGED');
+    if (!r || r.phase !== phase || r.until <= now() || !q('SELECT 1 FROM review_receipts WHERE id=?').get(id))
+      refuse('REVIEW_EXPIRED');
+    if (r.shape !== signature(data)) refuse('FRAME_CHANGED');
     if (scope !== r.scope) refuse('PROFILE_STALE');
     return r;
   }
@@ -86,16 +81,19 @@ export function createReviewPolicy({
     const scope = scopeOf(p);
     if (op === 'renew') {
       const old = active.get(receipt);
-      if (!old?.renewUntil || old.renewUntil <= now() || old.scope !== scope || old.actual !== digest(data))
-        refuse('FRAME_CHANGED');
+      if (!old?.renewUntil || old.renewUntil <= now()) refuse('REVIEW_EXPIRED');
+      if (old.scope !== scope) refuse('PROFILE_STALE');
+      if (old.shape !== signature(data)) refuse('FRAME_CHANGED');
+      if (old.actual !== actual(data)) refuse('REVIEW_ANSWERS_CHANGED');
       active.delete(receipt);
       return issue({ data, op: 'after', edits: [], scope, ready: old.ready, issues: old.issues,
         warnings: old.issues.map(x => x.label), deferred: old.issues.map(x => x.ref) });
     }
     if (op === 'send' || op === 'advance') {
       const r = prior(receipt, 'after', data, scope);
-      if (!r.ready || r.actual !== digest(data)) refuse('FRAME_CHANGED');
-      if (data.operation && op !== data.operation) refuse('FRAME_CHANGED');
+      if (!r.ready) refuse('REVIEW_INCOMPLETE');
+      if (r.actual !== actual(data)) refuse('REVIEW_ANSWERS_CHANGED');
+      if (data.operation && op !== data.operation) refuse('REVIEW_INVALID');
       active.delete(receipt);
       if (op === 'advance') return { advanced: receipt };
       if (request.retry && request.retry !== r.earlier?.id) refuse('SEND_UNKNOWN');
@@ -107,9 +105,14 @@ export function createReviewPolicy({
     // Consume before any asynchronous work. An uncertain readback must
     // start from a fresh check, even when two replies arrive together.
     if (after) active.delete(expected);
-    const targets = new Map((pre ? pre.edits : edits).map(x => [x.ref, x.value]));
-    if ((!after && targets.size !== edits.length) || [...targets.keys()].some(ref => !data.fields.some(x => x.ref === ref)))
-      refuse('FRAME_CHANGED');
+    const targets = new Map();
+    for (const edit of pre ? pre.edits : edits) {
+      const field = pre ? fields.matchQuestion(data.fields, edit.ref, edit.question, question)
+        : data.fields.find(f => f.ref === edit.ref);
+      if (!field && pre) throw new HttpError(409, 'REVIEW_NOT_KEPT', { label: edit.label });
+      if (!field || targets.has(field.ref)) refuse('REVIEW_INVALID');
+      targets.set(field.ref, edit.value);
+    }
     if (p.reviewMode) {
       // A searchable list may display a full option for a short search
       // term. Compare the kept row with the exact row the desktop clicked.
@@ -130,8 +133,8 @@ export function createReviewPolicy({
       }
       return issue({ data, op, edits, scope, ...checked });
     }
-    const { all: fields, facts } = questions(data, p, targets);
-    const all = fields.filter(item => !item.personal);
+    const { all: inventory, facts } = questions(data, p, targets);
+    const all = inventory.filter(item => !item.personal);
     const confirm = data.confirm === true && !data.batch && !data.scheduled;
     if (!confirm && all.some(x => x.missingScope && (x.actual || targets.has(x.f.ref)))) refuse('FACT_SCOPE');
     const packet = {
@@ -208,7 +211,7 @@ export function createReviewPolicy({
       if (after && targeted && !actual) refuse('REVIEW_NOT_KEPT');
       if (actual && !correcting && (!item.matches(f.value) || f.invalid)) mismatch(item, op);
     }
-    return issue({ data, op, edits, scope, ready, warnings, main: all.find(x => x.rule === 'sponsorship') || fields[0] });
+    return issue({ data, op, edits, scope, ready, warnings, main: all.find(x => x.rule === 'sponsorship') || inventory[0] });
   }
   function issue({ data, op, edits, scope, ready, warnings, issues = [], deferred = [], main, failure }) {
     const after = op === 'after';
@@ -225,10 +228,12 @@ export function createReviewPolicy({
       until,
       scope,
       shape: signature(data),
-      actual: digest(data),
-      actor: digest([data.task, data.tab, data.postingId, data.revision, data.epoch]),
+      actual: actual(data),
       issues, failure,
-      edits: after ? [] : edits.filter(edit => !deferred.includes(edit.ref)),
+      edits: after ? [] : edits.filter(edit => !deferred.includes(edit.ref)).map(edit => {
+        const field = data.fields.find(f => f.ref === edit.ref);
+        return { ...edit, question: question(field), label: field.label };
+      }),
     };
     active.set(id, record);
     q('INSERT INTO review_receipts VALUES(?,?,?,?,?)').run(id, data.revision, op, 'PASS', until);
@@ -242,8 +247,7 @@ export function createReviewPolicy({
     return { receipt: id, ready, until, earlier, deferred, issues, ...(warnings.length ? { warnings } : {}) };
   }
   function live(id, data, signal) {
-    const r = prior(id, 'before', data, scopeOf(current(data, signal)));
-    if (!r || r.actor !== digest([data.task, data.tab, data.postingId, data.revision, data.epoch])) refuse('FRAME_CHANGED');
+    prior(id, 'before', data, scopeOf(current(data, signal)));
     return true;
   }
   return {
