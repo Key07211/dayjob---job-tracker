@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { HttpError } from '../http.mjs';
-import { questions, reviewFields } from './questions.mjs';
+import { questions, reviewFields, canAsk } from './questions.mjs';
 import scope from '../../desktop/review-fields.cjs';
 import fill from '../../desktop/autofill.cjs';
 import eligibility from '../../desktop/eligibility.cjs';
@@ -72,7 +72,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     if (cache.size > 200) cache.delete(cache.keys().next().value);
     try { return await work; } catch (error) { cache.delete(key); throw error; }
   }
-  async function check({ data, profile, targets, after, pre, signal }) {
+  async function check({ data, profile, targets, after, pre, signal, local }) {
     const { reviewMode: mode } = profile;
     hiddenVerdicts(data, profile);
     const page = pageKey(data, profile);
@@ -83,7 +83,6 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     for (const field of data.fields) {
       const { ref, value, required } = field;
       const targeted = targets.has(ref);
-      if (field.readOnly || field.disabled) continue;
       const type = scope.category(field);
       // In a batch the browser already runs factGate on writes and factCheck
       // before sending. Only work authorization and sponsorship need an
@@ -93,7 +92,8 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         if (!browserOnly) refuse('REVIEW_NOT_KEPT', field);
         notKept ??= field;
       }
-      if (type && type !== 'local' && type !== 'voluntary') candidates.push(field);
+      if (field.readOnly || field.disabled) continue;
+      if (type && type !== 'local' && type !== 'voluntary' && canAsk(field)) candidates.push(field);
       if (!type || browserOnly) continue;
       const proposed = targeted && !after ? targets.get(ref) : value;
       // A reviewed future exemption needs confirmed scoped evidence even on local fallback.
@@ -113,12 +113,12 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
 
     const important = reviewFields(candidates, targets, data.fields.length > 100);
     const unreadable = targets.size > 100 || (targets.size
-      ? data.fields.some(f => targets.has(f.ref) && !scope.readable(f))
-      : !data.fields.some(scope.readable));
+      ? data.fields.some(f => targets.has(f.ref) && !canAsk(f))
+      : !data.fields.some(canAsk));
     let failure = data.nativeValidation ? 'REVIEW_NATIVE_VALIDATION'
       : unreadable ? 'REVIEW_UNREADABLE' : pre?.failure || failures.get(page);
     let codes;
-    if (mode !== 'basic' && !failure && important.length && (!after || mode === 'independent')) {
+    if (!local && mode !== 'basic' && !failure && important.length && (!after || mode === 'independent')) {
       const review = await consult(data, profile, important, after ? 'after' : 'before', signal);
       codes = review.codes;
       failure = review.failure;
@@ -128,9 +128,10 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       }
     }
     // A failed consultation contributes no verdict, including at readback.
-    if (mode === 'basic' || failure) return { local: true, failure, ready: true, issues: [], deferred: [], warnings: [] };
+    if (mode === 'basic' || local || failure) return { local: true, failure, ready: true, issues: [], deferred: [], warnings: [] };
     if (notKept) refuse('REVIEW_NOT_KEPT', notKept);
     for (const field of data.fields) {
+      if (after && targets.size && !targets.has(field.ref)) continue;
       if (field.kind === 'file' && present(field.value) && !(field.verified || field.planned))
         refuse('ATTACHMENT_UNCONFIRMED', field);
     }

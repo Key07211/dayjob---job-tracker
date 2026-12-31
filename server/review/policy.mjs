@@ -110,7 +110,8 @@ export function createReviewPolicy({
       const field = pre ? fields.matchQuestion(data.fields, edit.ref, edit.question, question)
         : data.fields.find(f => f.ref === edit.ref);
       if (!field && pre) throw new HttpError(409, 'REVIEW_NOT_KEPT', { label: edit.label });
-      if (!field || targets.has(field.ref)) refuse('REVIEW_INVALID');
+      if (!field) return { local: true, failure: 'REVIEW_UNREADABLE', issues: [], deferred: [], warnings: [] };
+      if (targets.has(field.ref)) refuse('REVIEW_INVALID');
       targets.set(field.ref, edit.value);
     }
     if (p.reviewMode) {
@@ -120,7 +121,7 @@ export function createReviewPolicy({
         if (targets.has(ref) && typeof selected === 'string' && data.fields.some(f => f.ref === ref && f.kind === 'choice'))
           targets.set(ref, selected);
       }
-      const checked = await checks.check({ data, profile: p, targets, after, pre, signal });
+      const checked = await checks.check({ data, profile: p, targets, after, pre, signal, local: after && request.local });
       if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
       if (checked.local) {
         // Losing the reviewer cannot erase a previous attempt.

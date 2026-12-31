@@ -6,7 +6,7 @@ const block = (code, field) => {
 };
 const { randomUUID } = require('node:crypto');
 const { explanation } = require('./review-errors.cjs');
-const { category, questionKey, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
+const { category, readable, questionKey, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function noteFallback(ctx, reason = 'REVIEW_UNREADABLE') {
@@ -94,7 +94,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       if (at.hidden?.length) data.hidden = at.hidden;
       if (at.nativeValidation) data.nativeValidation = true;
     }
-    if (at.unreadable) return { ...data, unreadable: true };
+    if (at.unreadable) return { ...data, actions: target ? [target] : [], unreadable: true };
     if (target?.implicit) {
       const input = at.fields.find(field => field.ref === target.ref);
       if (input) data.fields = at.fields.filter(field => field.owner === input.owner);
@@ -131,6 +131,13 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   }
   async function unchanged(tab, ctx, before, edits = []) {
     const now = await reread(tab, ctx, before);
+    if (now.unreadable) {
+      await ctx.current?.();
+      active(tab, ctx);
+      if (profile()?.revision !== now.revision) block('PROFILE_STALE');
+      noteFallback(ctx);
+      return false;
+    }
     if (before.operation) {
       const [label] = changedAnswers(before, now);
       if (label !== undefined) block('REVIEW_ANSWERS_CHANGED', { label });
@@ -146,6 +153,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     await ctx.current?.();
     active(tab, ctx);
     if (profile()?.revision !== now.revision) block('PROFILE_STALE');
+    return true;
   }
   async function ask(tab, ctx, request) {
     const signal = AbortSignal.any([ctx.signal, ctx.late].filter(Boolean));
@@ -155,7 +163,8 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       throw error;
     });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
-    await unchanged(tab, ctx, request.data, request.edits);
+    const checked = await unchanged(tab, ctx, request.data, request.edits);
+    if (!checked && !request.data.operation) return { local: true, unreadable: true };
     if (!result?.local && !result?.receipt) block('REVIEW_UNAVAILABLE');
     if (result.local && result.failure) noteFallback(ctx, result.failure);
     return result;
@@ -163,10 +172,15 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   async function begin(tab, ctx, edits, snapshot) {
     const page = snapshot || (await read(tab, ctx));
     if (!page) return;
-    if (edits.some(edit => !page.fields.some(f => f.ref === edit.ref))) {
+    const readableEdits = edits.filter(edit => {
+      const field = page.fields.find(f => f.ref === edit.ref);
+      return field && (!enabled() || readable(field));
+    });
+    if (readableEdits.length !== edits.length) {
       noteFallback(ctx);
       saved.delete(tab);
-      return { data: page, edits: [], before: { local: true, unreadable: true } };
+      if (!readableEdits.length) return { data: page, edits: [], before: { local: true, unreadable: true } };
+      edits = readableEdits;
     }
     const data = enabled() ? page : forWrite(page, edits);
     if (pending.has(tab)) block('REVIEW_PENDING');
@@ -191,7 +205,10 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   }
   async function finish(tab, ctx, start, selected = []) {
     if (!start && !enabled()) return;
-    if (start.before.unreadable) return start.before;
+    if (start.before.unreadable) {
+      await reread(tab, ctx, start.data);
+      return start.before;
+    }
     const data = await reread(tab, ctx, start.data);
     if (data.unreadable) {
       noteFallback(ctx);
@@ -211,9 +228,16 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       if (!kept) block('REVIEW_NOT_KEPT', field);
       refs.set(edit.ref, kept.ref);
     }
-    if (start.data.localWrite) {
+    if (!data.operation) {
       const edited = new Set(refs.values());
-      data.fields = data.fields.filter(f => edited.has(f.ref));
+      // Keep unchanged context for the independent check's page cache.
+      // A new or changed sibling cannot supply a verdict about this edit.
+      data.fields = data.fields.filter(field => {
+        if (edited.has(field.ref)) return true;
+        if (start.data.localWrite) return false;
+        const old = counterpart(start.data, field);
+        return old && old.value === field.value && old.invalid === field.invalid && old.required === field.required;
+      });
     }
     const rebind = edit => ({ ...edit, ref: refs.get(edit.ref) || edit.ref });
     const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, local: start.before.local,
@@ -255,6 +279,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   async function refresh(tab, ctx, ticket) {
     const before = ticket.data;
     const now = await reread(tab, ctx, before);
+    if (now.unreadable) { noteFallback(ctx); return { ticket }; }
     const changed = changedAnswers(before, now);
     if (changed.length) {
       const next = await ready(tab, ctx, before.operation, now.actions[0], randomUUID());

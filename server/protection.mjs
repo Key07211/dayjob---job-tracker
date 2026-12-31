@@ -187,7 +187,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     if (input.op === 'live') return policy.live(input.receipt, data, stop);
     try {
       const result = await policy.run(input, stop);
-      if (data.recorded && data.operation === 'send' && !result.local) fail('ALREADY_SENT');
+      if (data.recorded && data.operation === 'send' && !data.basic) fail('ALREADY_SENT');
       return result;
     } catch (error) {
       const code = /^([A-Z_]+)$/.test(error.message) ? error.message : 'REVIEW_UNAVAILABLE';

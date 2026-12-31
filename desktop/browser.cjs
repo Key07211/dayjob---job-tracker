@@ -1686,8 +1686,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (formVersion(tab) !== version || tab.view.webContents.getURL() !== url) fail(409, 'FRAME_CHANGED');
     if (read) {
       reviewReads.set(contextOf(), { ...read, document: version, url, revision: getProfile()?.revision });
-      read.frames = read.frames.filter(src => applicationEmbed(src, url));
       if (reviewing() && !read.fields.length && (read.frames.length || read.unreadable)) noteFallback(contextOf());
+      read.frames = read.frames.filter(src => applicationEmbed(src, url));
       return read;
     }
     noteFallback(contextOf());
@@ -1710,7 +1710,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     },
   });
   const reviewing = () => applicationGuard?.enabled();
-  const { category } = require('./review-fields.cjs');
+  const { category, readable } = require('./review-fields.cjs');
   function fieldForReview(state, ref, ctx) {
     const field = state.fields.find(f => f.ref === ref || f.refs?.includes(ref));
     // Ordinary text and list controls already read back their selected row
@@ -1756,13 +1756,13 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const group=refs[item.frame]?.fields?.[item.index];
       const radio=field?.kind==='radio';
       const ref=group?.[radio ? item.option : 0];
-      if (!ref) { noteFallback(ctx); return; }
+      if (!ref) { noteFallback(ctx); continue; }
       changes.push({ref,value:item.value ?? field.options?.[item.option] ?? item.check});
     }
     for (const pick of picks) changes.push({ref:pick.ref,value:pick.text||pick.answer});
     const relevant = changes.filter(item => fieldForReview(data, item.ref, ctx));
-    if (reviewing() && relevant.length !== changes.length) { noteFallback(ctx); return; }
-    if (!relevant.length && !reviewing()) return;
+    if (reviewing() && relevant.length !== changes.length) noteFallback(ctx);
+    if (!relevant.length) return;
     const checked=await applicationGuard.begin(tab,ctx,applicationGuard.mapEdits(data,relevant),data);
     return {...checked,refs};
   }
@@ -1771,10 +1771,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (!applicationGuard?.available() || !tab) return run();
     if (['answers','type','select'].includes(action)) {
       const read = await reviewInventory(tab);
-      if (!reviewedPage(read)) {
-        if (reviewing() && !read.password && !read.code && read.frames?.length) noteFallback(ctx);
-        return run();
-      }
+      if (!reviewedPage(read)) return run();
       const changes = action === 'answers' ? input.answers : [{ ref: input.ref, value: action === 'type' ? input.text : input.option }];
       const edits = changes.filter(change => {
         if (read.browse.includes(change.ref)) return false;
@@ -1783,15 +1780,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             (action === 'type' || category(field) === 'voluntary')) return false;
         return !!field;
       });
-      if (reviewing() && changes.some(change => !read.browse.includes(change.ref) && !fieldForReview(read, change.ref, ctx))) {
+      if (reviewing() && changes.some(change => !read.browse.includes(change.ref) && !fieldForReview(read, change.ref, ctx)))
         noteFallback(ctx);
-        return run();
-      }
       if (!edits.length) return run();
       // Keep the scheduled gate's question-specific needs-user reason and
       // do not start a model check for a write this gate already refuses.
       if (ctx.batch) for (const edit of edits) await factGate(tab, edit.ref, edit.value, ctx);
-      const separate = input.pressEnter || input.append || (reviewing() && edits.length !== changes.length);
+      if (reviewing() && edits.every(edit => !readable(fieldForReview(read, edit.ref, ctx)))) {
+        noteFallback(ctx);
+        return run();
+      }
+      const separate = input.pressEnter || input.append;
       if (separate && !ctx.batch) fail(409, 'REVIEW_SEPARATE');
       return applicationGuard.write(tab,ctx,edits,async (start, localBatch)=>{
         if (!start || localBatch || start.before.unreadable) return run();
@@ -3309,9 +3308,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (reviewStart) {
           await applicationGuard.live(tab,contextOf(),reviewStart);
           if (!reviewStart.before.local) for (const item of items) {
-            const ref=reviewStart.refs[frame].fields[item.index][0];
-            item.proof=reviewStart.data.fields.find(f=>f.ref===ref || f.refs?.includes(ref));
-            if (!item.proof) refuseAnswer({ code: 'FIELD_EDITED', label: ref });
+            const ref = reviewStart.refs[frame]?.fields?.[item.index]?.[0];
+            const proof = ref && fieldForReview(reviewStart.data, ref);
+            if (readable(proof)) item.proof = proof;
           }
         }
         const result = await inFrame(tab, root, name, 'fill', items);
@@ -4050,9 +4049,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // A dropdown is chosen from, not typed in: whatever tool the answer came through, it is taken as the option
       // meant, so that no text is left in a box that only keeps a row of its list.
       const kind = checked(await page(tab, 'kind', { ref }), ref);
-      if (context.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref)) {
-        const proof=context.writing.data.fields.find(f=>f.ref===ref);
-        if (!proof) refuseAnswer({ code: 'FIELD_EDITED', label: kind.name || ref });
+      const proof = context.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref);
+      if (readable(proof)) {
         expected={name:kind.name,role:kind.role,owner:proof.owner,...expected,proof};
       }
       if (kind.trap && text) fail(409, `${ref} (“${kind.name}”) is a box the page put there to catch robots: its label says to leave it empty. Nothing was typed. Leave it as it is and go on with the other fields.`);
@@ -4218,7 +4216,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             const proof = context.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref);
             const changed = live.error || live.otherChosen || (expected?.checked != null && expected.checked !== live.checked)
               || expected?.radioGroup?.id !== live.radioGroup?.id || expected?.radioGroup?.label !== live.radioGroup?.label
-              || (!proof && live.value && (!kind.select || !/^(select|choose|please|--|—|请选择)/i.test(live.value)));
+              || (!readable(proof) && live.value && (!kind.select || !/^(select|choose|please|--|—|请选择)/i.test(live.value)));
             if (changed || !expected || kind.name !== expected.name || kind.role !== expected.role || (kind.risky && !kind.editable) || kind.trap || kind.disabled
                 || !onPage(tab, guard.page)) {
               entry.error = 'The form changed. Read it again before filling.';
@@ -4283,7 +4281,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!within && context.batch) await factGate(tab, ref, option, context);
       // 跑腿: the helper's choice is only an option that is its answer as written (tidied: case, spaces, accents,
       // punctuation); anything else comes back with the closest options, for the assistant to settle.
-      const proof = context?.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref);
+      const snapshot = context?.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref);
+      const proof = readable(snapshot) ? snapshot : null;
       const exact = Boolean(context?.helper || proof);
       const real = await page(tab, 'choose', { ref, option, exact, proof });
       if (real?.error === 'no-option') {

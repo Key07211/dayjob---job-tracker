@@ -69,13 +69,19 @@ function profileValue(key, profile) {
     return profile.education?.length === 1 ? profile.education[0][key] : '';
   return profile[key];
 }
+const unsafe = text => text.length > 900 || secret.test(text) ||
+  /https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]*){7,}/i.test(text);
 function sanitize(value, profile) {
-  let s = String(value || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (s.length > 900 || secret.test(s)) refuse('REVIEW_PRIVATE');
-  if (/https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]*){7,}/i.test(s)) refuse('REVIEW_PRIVATE');
+  const s = String(value || '').replace(/\s+/g, ' ').trim();
+  if (unsafe(s)) refuse('REVIEW_PRIVATE');
   return redact(s, profile);
+}
+
+// Skip an unsafe question before forming a packet, so it cannot prevent
+// a different, readable question from getting its own verdict.
+export function canAsk(field) {
+  return scope.readable(field) && ![field.label, field.section, ...(field.options || []),
+    field.instruction?.length <= 600 && field.instruction].some(value => value && unsafe(value));
 }
 function redact(s, profile) {
   for (const key of privateKey) {

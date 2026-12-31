@@ -125,6 +125,26 @@ test('edited question receipts survive changed siblings and new refs but still v
     e => e.message === 'REVIEW_NOT_KEPT' && e.extra.label === 'Nickname (3/50)');
 });
 
+test('an unreadable write stays local at readback and never masks a later verdict on this page', async t => {
+  const { policy, who, calls, ledger } = setup(t);
+  who.reviewMode = 'independent';
+  const data = first();
+  data.fields.push({ ref: 'odd', kind: 'text', label: 'Salary at https://example.org', value: '' });
+  const edits = [{ ref: 'e1', value: 'Yes' }];
+  data.fields[0].overflow = true;
+  const before = await policy.run({ op: 'before', data, edits });
+  assert.ok(before.local);
+  data.fields[0].overflow = false;
+  data.fields[0].value = 'Yes';
+  const after = await policy.run({ op: 'after', data, edits, local: before.local });
+  assert.ok(after.local);
+  assert.equal(calls.length, 0);
+  assert.ok((await pre(policy, data)).receipt);
+  assert.deepEqual(calls[0].packet.questions.map(q => q.label), [label]);
+  ledger.reserve(data);
+  await assert.rejects(policy.run({ op: 'before', data: { ...data, operation: 'send', fields: [] } }), /SEND_UNKNOWN/);
+});
+
 test('blind review is bound to every question, real readback, versions and a one-use send', async t => {
   const { calls, policy } = setup(t);
   const check = await pre(policy);
