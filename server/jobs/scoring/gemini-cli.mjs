@@ -1,17 +1,18 @@
 import { createAgentPrompt } from '../../assistant/engine-agent.mjs';
 import { formulaOf } from './formula.mjs';
+import { effortFor } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore } from './prompt.mjs';
 
 // The agent owns discovery, the deny-all policy, session cleanup and usage
 // parsing. Scoring and skills send one structured question through that path.
-export function createGeminiCliProvider({ getSettings, now, ...options }) {
-  const id = 'gemini-cli';
-  const agent = createAgentPrompt({ ...options, getSettings, id });
+export function createAgentCliProvider({ id, getSettings, now, agent: shared, ...options }) {
+  const agent = shared || createAgentPrompt({ ...options, getSettings, id });
   async function ask({ system, prompt, schema, signal, use }) {
     const { ai } = getSettings();
     const model = use ? use.model : ai.provider === id ? ai.model : '';
-    const reply = await agent.ask({ system, prompt, schema, signal, use: { model } });
-    return { ...reply, model: reply.model || null, effort: null, chars: system.length + prompt.length };
+    const effort = effortFor(id, model, use ? use.effort : ai.effort);
+    const reply = await agent.ask({ system, prompt, schema, signal, use: { model, effort } });
+    return { ...reply, model: reply.model || null, effort: effort || null, chars: system.length + prompt.length };
   }
   return {
     id, ask,
@@ -25,3 +26,5 @@ export function createGeminiCliProvider({ getSettings, now, ...options }) {
     },
   };
 }
+
+export const createGeminiCliProvider = options => createAgentCliProvider({ ...options, id: 'gemini-cli' });

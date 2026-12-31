@@ -141,6 +141,7 @@ export function settingsPatch(input, current = {}) {
     provider: item => oneOf(item, PROVIDER_IDS, 'AI provider'),
     claudeCommand: item => text(item, 'Claude Code path', { max: 1024, optional: true }),
     codexCommand: item => text(item, 'Codex path', { max: 1024, optional: true }),
+    antigravityCommand: item => text(item, 'Antigravity path', { max: 1024, optional: true }),
     model: item => {
       const model = text(item, 'Model', { max: 100, optional: true });
       const provider = value.provider || current.provider || 'claude-cli';

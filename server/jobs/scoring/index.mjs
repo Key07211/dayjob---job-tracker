@@ -1,7 +1,7 @@
 import { createApiProvider } from './anthropic-api.mjs';
 import { createClaudeCliProvider } from './claude-cli.mjs';
 import { createCodexCliProvider } from './codex-cli.mjs';
-import { createGeminiCliProvider } from './gemini-cli.mjs';
+import { createAgentCliProvider, createGeminiCliProvider } from './gemini-cli.mjs';
 import { serviceStatus, unavailable } from './availability.mjs';
 import { createChatProvider } from './chat-api.mjs';
 import { createOpenAiProvider } from './openai-api.mjs';
@@ -15,7 +15,7 @@ const fatal = error => Boolean(error?.signedOut) || FATAL.test(error?.message ||
 const pausedError = () => Object.assign(new Error('AI scoring is paused. Resume it in Dayjob first.'), { status: 409, paused: true });
 
 // signIn: the app's Claude Code 登录过期 state, which the Claude Code provider sets and clears.
-export function createScorer({ repo, providers, detectCodex, scoringAgent, log = console.warn, signIn = createSignInState(), now = () => new Date() }) {
+export function createScorer({ repo, providers, detectCodex, scoringAgent, agentPrompts, dataDir, log = console.warn, signIn = createSignInState(), now = () => new Date() }) {
   const getSettings = () => repo.getSettings();
   // providers: stand-ins, or a factory with the same dependencies as the built-in providers.
   const available = (typeof providers === 'function' ? providers({ getSettings, signIn, now }) : providers) || {
@@ -23,6 +23,8 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
     'anthropic-api': createApiProvider({ getSettings, now }),
     'codex-cli': createCodexCliProvider({ getSettings, now, detect: detectCodex }),
     'gemini-cli': createGeminiCliProvider({ ...scoringAgent, getSettings, now }),
+    'antigravity-cli': createAgentCliProvider({ ...scoringAgent, id: 'antigravity-cli', getSettings, now, dataDir,
+      agent: scoringAgent ? undefined : agentPrompts?.['antigravity-cli'] }),
     'openai-api': createOpenAiProvider({ getSettings, now }),
     'gemini-api': createChatProvider({ id: 'gemini-api', getSettings, now }),
     'compatible-api': createChatProvider({ id: 'compatible-api', getSettings, now }),

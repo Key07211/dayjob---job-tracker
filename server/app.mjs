@@ -17,6 +17,8 @@ import { findCompanyBoards } from './jobs/company-finder.mjs';
 import { companyJobMatches } from './jobs/matching.mjs';
 import { createSearchRunner } from './jobs/search-runner.mjs';
 import { createScorer } from './jobs/scoring/index.mjs';
+import { createAgentPrompt } from './assistant/engine-agent.mjs';
+import { clearAntigravityHomes } from './assistant/antigravity.mjs';
 import { createClaudeAuth } from './jobs/scoring/claude-cli.mjs';
 import { createSignInState } from './claude-sign-in.mjs';
 import { claudeReader, scoringChoice, belongsTo, validModelId, PROVIDERS } from './jobs/scoring/models.mjs';
@@ -71,10 +73,16 @@ async function waitUntil(work, ms, fallback) {
 export async function createApp(options = {}) {
   const now = options.now || (() => new Date());
   const dataDir = options.dataDir || process.env.DAYJOB_DATA_DIR || path.join(root, 'data');
+  clearAntigravityHomes(dataDir);
   const { db, filename } = openDatabase(dataDir);
   const store = createRepository(db, { now });
   const shutdown = new AbortController();
-  const protection = createProtection({ db, repo: store, now, publish: options.onProfile, signal: shutdown.signal, options: { ...options, dataDir, reviewAsk: (id, input) => scorer.reviewAsk(id, input), reviewAuth: () => claudeAuth.status() } });
+  // All entry points share discovery and sign-in only. Each prompt gets
+  // a new process, home and working directory.
+  const agentPrompts = { 'antigravity-cli': createAgentPrompt({ ...options.antigravityAgent,
+    id: 'antigravity-cli', getSettings: () => store.getSettings(), dataDir }) };
+  const protection = createProtection({ db, repo: store, now, publish: options.onProfile, signal: shutdown.signal,
+    options: { ...options, dataDir, agentPrompts, reviewAsk: (id, input) => scorer.reviewAsk(id, input), reviewAuth: () => claudeAuth.status() } });
   const repo = { ...store, updateSettings: protection.facts.saveSettings };
   const rematches = new Set();
   function changeResume(change) {
@@ -147,7 +155,7 @@ export async function createApp(options = {}) {
       else void startScoring(ids, ids.length);
     } });
   const scorer = options.scorer || createScorer({ repo, providers: options.providers, detectCodex: options.detectCodex,
-    scoringAgent: options.scoringAgent, log, signIn, now });
+    scoringAgent: options.scoringAgent, agentPrompts, dataDir, log, signIn, now });
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
@@ -810,7 +818,7 @@ export async function createApp(options = {}) {
 
   // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
   const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, signIn,
-    companies: { find: findCompany, follow: followCompany }, letters, transcripts,
+    agentPrompts, companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, mailbox: options.mailbox, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },
     onCheckSettings: saved => schedules?.adopt({ statusCheck: saved.enabled }),
