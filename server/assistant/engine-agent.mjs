@@ -321,8 +321,8 @@ export function createAgentPrompt({
     } catch (error) {
       if (error.reason) {
         const login = error.reason === 'signed-out';
-        Object.assign(ready, { available: false, reason: error.reason, detail: error.message },
-          login ? { authenticated: false, signedOut: true } : { update: true });
+        lookup.markUnavailable(ready, { reason: error.reason, detail: error.message,
+          ...(login ? { authenticated: false, signedOut: true } : { update: true }) });
       }
       throw error instanceof SyntaxError ? invalid() : error;
     }

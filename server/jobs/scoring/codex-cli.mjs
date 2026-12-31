@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
-import { createCliLookup, detectCommand, runInTempFolder, runOnce, stopProcess } from './cli-process.mjs';
+import { createCliLookup, detectCommand, runInTempFolder, runOnce, stopProcess, usageLimitMessage } from './cli-process.mjs';
 import { effortFor } from './models.mjs';
 import { SCORE_SCHEMA, SYSTEM_PROMPT, buildUserPrompt, normalizeScore, parseJsonText, withSchema } from './prompt.mjs';
 import { formulaOf } from './formula.mjs';
@@ -89,7 +89,7 @@ const NO_TOOLS = 'Answer from the text below alone. Do not run commands, read fi
 // stderr can quote the input. Recognize common failures without forwarding it.
 function exitMessage({ code, stderr }) {
   if (/\b(?:hit|reached|exceeded|exhausted)\b.*usage limit|usage[ _-]limit.*(?:reached|exceeded|exhausted)/i.test(stderr)) {
-    return 'Codex usage limit reached. Try again after it resets.';
+    return usageLimitMessage('Codex');
   }
   if (/(?:not available|unavailable|not supported|unsupported).*(?:plan|ChatGPT account)|plan.*(?:does not|doesn't) (?:include|support)/i.test(stderr)) {
     return 'This model is not available on your ChatGPT plan. Choose another model in Settings → AI → Models.';

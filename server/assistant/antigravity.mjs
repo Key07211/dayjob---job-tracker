@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detectCommand, executable, needsShell, runOnce } from '../jobs/scoring/cli-process.mjs';
+import { detectCommand, executable, needsShell, runOnce, usageLimitMessage } from '../jobs/scoring/cli-process.mjs';
 import { anthropicUsage } from '../jobs/scoring/usage.mjs';
 import { environment, invalid, nativeTool, replyText } from './agent-common.mjs';
 import { AssistantError } from './prompt.mjs';
 
+const loginDetail = 'Antigravity is signed out. Run agy login and check again.';
 const settings = {
   agentMode: '', toolPermission: 'strict', showHeadlessSessions: false,
   permissions: { allow: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] },
@@ -98,9 +99,21 @@ export async function findAntigravity(configured, options, signal) {
     return { available: false, reason: 'not-installed', detail: 'Antigravity was not found.' };
   }
   const login = await runOnce(command, ['login', '--status'], probe);
-  if (!login.ok) return { available: false, command, signedOut: true, reason: 'signed-out',
-    detail: 'Antigravity is signed out. Run agy login and check again.' };
+  if (!login.ok) return { available: false, command, signedOut: true, reason: 'signed-out', detail: loginDetail };
   return { available: true, command, detail: 'Antigravity', billing: 'subscription', authenticated: true };
+}
+
+// Only the zero-turn authentication failure can arrive before init.
+// Diagnostics can quote the prompt, so only fixed messages leave here.
+function resultError(result, initialized) {
+  const message = typeof result.error === 'string' ? result.error : result.error?.message || '';
+  const auth = /^authentication failed or timed out\.?$/i.test(message);
+  if (!initialized && !(auth && result.num_turns === 0 && !result.conversation_id && result.response === '')) return invalid();
+  if (auth || /authentication required|not (?:logged|signed) in/i.test(message))
+    return Object.assign(new AssistantError('agent-cli', loginDetail), { reason: 'signed-out' });
+  if (/quota|(?:rate|usage)[ _-]*limit|too many requests|resource[ _-]exhausted|\b429\b/i.test(message))
+    return new AssistantError('rate-limit', usageLimitMessage('Antigravity'));
+  return new AssistantError('agent-cli', 'Antigravity could not complete the request. Try again.');
 }
 
 // Validate complete records as they arrive. Never dispatch from a delta,
@@ -113,6 +126,7 @@ function streamReader() {
   function line(raw) {
     if (result || !raw.trim()) throw invalid();
     const record = JSON.parse(raw);
+    if (record?.event === 'result' && record.result?.status === 'ERROR') throw resultError(record.result, initialized);
     if (!initialized) {
       if (record?.event !== 'init' || record.init?.agent !== 'dayjob') throw invalid();
       initialized = true;
@@ -171,8 +185,13 @@ function execute({ spawn, stop, timeoutMs }, options, { command, input, signal, 
       clearTimeout(deadline);
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      if (failure || code !== 0) return reject(failure || invalid());
-      try { resolve(reader.finish()); }
+      if (failure) return reject(failure);
+      try {
+        // The last line may be unterminated even on an error exit.
+        const reply = reader.finish();
+        if (code !== 0) throw invalid();
+        resolve(reply);
+      }
       catch (error) { reject(error instanceof AssistantError ? error : invalid()); }
     }
     signal?.addEventListener('abort', abort, { once: true });

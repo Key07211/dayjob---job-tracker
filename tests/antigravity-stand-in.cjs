@@ -23,9 +23,24 @@ process.stdin.on('data', chunk => { input += chunk; });
 process.stdin.on('end', () => {
   const send = record => process.stdout.write(JSON.stringify(record) + '\r\n');
   if (mode === 'hang') return setInterval(() => {}, 10000);
+  if (['auth', 'auth-no-newline', 'early-error', 'early-success'].includes(mode)) {
+    const result = { conversation_id: '', status: 'ERROR', response: '', error: 'authentication failed or timed out', num_turns: 0 };
+    if (mode === 'early-error') result.error = 'quota exceeded';
+    if (mode === 'early-success') Object.assign(result, { status: 'SUCCESS', response: '{}', num_turns: 1 });
+    process.stderr.write("Error: authentication required. Run 'antigravity login' ...\n");
+    process.stdout.write(JSON.stringify({ event: 'result', result }) + (mode === 'auth-no-newline' ? '' : '\n'));
+    process.exitCode = 1;
+    return;
+  }
   const init = { event: 'init', init: { agent: mode === 'wrong' ? 'other' : 'dayjob', tools: ['manage_task'] } };
   if (mode !== 'no-init') send(init);
   if (mode === 'duplicate-init') send(init);
+  if (['quota', 'rate', 'other-error'].includes(mode)) {
+    const message = { quota: 'quota exhausted', rate: 'rate_limit_exceeded', 'other-error': 'unavailable' }[mode];
+    send({ event: 'result', result: { status: 'ERROR', error: message + ' private-marker', num_turns: 0 } });
+    process.exitCode = 1;
+    return;
+  }
   const step = step_type => send({ event: 'step_update', step_update: { step_type, state: 'DONE', text_delta: 'unused' } });
   step('user_input');
   if (mode === 'tool') step('tool');

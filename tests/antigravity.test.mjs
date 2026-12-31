@@ -221,7 +221,8 @@ for (const mode of ['tool', 'unknown', 'twice', 'wrong', 'no-init', 'duplicate-i
     const started = Date.now();
     const tool = ['tool', 'unknown', 'twice'].includes(mode);
     await assert.rejects(engine.send({ id: mode, text: 'Question', system: 'Plan',
-      onText() { actions++; }, callTool() { actions++; } }), e => e.code === (tool ? 'agent-tool' : 'invalid-reply'));
+      onText() { actions++; }, callTool() { actions++; } }),
+      e => e.code === (tool ? 'agent-tool' : mode === 'error' ? 'agent-cli' : 'invalid-reply'));
     assert.equal(actions, 0);
     assert.equal(h.state.stopped, mode === 'missing' ? 0 : 1);
     if (tool) assert.equal((await engine.status()).reason, 'unsafe-tools');
@@ -229,6 +230,38 @@ for (const mode of ['tool', 'unknown', 'twice', 'wrong', 'no-init', 'duplicate-i
     h.verifyHomes();
   });
 }
+
+for (const mode of ['auth', 'auth-no-newline']) {
+  test('a zero-turn login error before init marks the shared service signed out: ' + mode, async t => {
+    const h = fixture(t, mode, 'ok');
+    const agent = createAgentPrompt(h.options);
+    const engine = createAgentEngine({ id, agent });
+    assert.ok((await engine.status()).available);
+    h.state.time += 5000;
+    await assert.rejects(agent.ask(request), e => e.reason === 'signed-out' && /agy login/.test(e.message));
+    const status = await engine.status();
+    assert.equal(status.reason, 'signed-out');
+    assert.equal(status.available, false);
+    assert.equal(status.signedOut, true);
+    await assert.rejects(agent.ask(request), e => e.reason === 'signed-out');
+    assert.equal(h.calls.length, 1);
+    h.state.time += 3000;
+    assert.ok((await agent.ask(request)).value);
+    h.verifyHomes();
+  });
+}
+
+test('result errors give safe messages and only the login failure can precede init', async t => {
+  const h = fixture(t, 'early-error', 'early-success', 'quota', 'rate', 'other-error');
+  const agent = createAgentPrompt(h.options);
+  for (let i = 0; i < 2; i++) await assert.rejects(agent.ask(request), e => e.code === 'invalid-reply' && !e.reason);
+  for (let i = 0; i < 2; i++) await assert.rejects(agent.ask(request),
+    e => e.code === 'rate-limit' && e.message === 'Antigravity usage limit reached. Try again after it resets.');
+  await assert.rejects(agent.ask(request), e => e.code === 'agent-cli' && /Antigravity/.test(e.message)
+    && !/private-marker|invalid response/.test(e.message));
+  assert.equal((await agent.status()).available, true);
+  h.verifyHomes();
+});
 
 test('assistant dispatches a declared Dayjob action only from the completed text plan, and the helper shares that engine', async t => {
   const h = fixture(t, 'action', 'plan', 'helper');

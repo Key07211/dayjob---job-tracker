@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 // .cmd shims only start through cmd.exe; arguments here are fixed flags, and
 // the prompt itself always travels over stdin.
 export const needsShell = command => /\.(cmd|bat)$/i.test(command);
+export const usageLimitMessage = service => `${service} usage limit reached. Try again after it resets.`;
 
 // With shell:true Node joins the command and flags verbatim. Keep a path
 // containing spaces a single argument so detection does not fall through
@@ -93,7 +94,13 @@ export function createCliLookup(discover, { exists = fs.existsSync, clock = () =
     }
   }
 
-  return { get, forget(value) { if (cached?.value === value) cached = null; } };
+  // A prompt can take longer than the negative cache lifetime. Start that
+  // interval when the error arrives, without replacing a newer lookup.
+  function markUnavailable(value, state) {
+    Object.assign(value, state, { available: false });
+    if (cached?.value === value) cached.checked = clock();
+  }
+  return { get, markUnavailable, forget(value) { if (cached?.value === value) cached = null; } };
 }
 
 // files are written into the folder first, and read names the file whose
