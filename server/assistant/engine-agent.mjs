@@ -316,9 +316,9 @@ export function createAgentPrompt({
       return { available: false, command, signedOut: true, detail: codexLogin };
     return { available: true, command, detail: 'Codex', billing: 'subscription' };
   }, { exists: fsImpl.existsSync, clock, platform });
-  function find(signal) {
+  function find(signal, refresh = false) {
     const configured = gemini ? env.GEMINI_BIN || '' : getSettings().ai.codexCommand || '';
-    return lookup.get(configured, { signal });
+    return lookup.get(configured, { signal, refresh });
   }
   async function prepare(model, signal) {
     if (model && (!validModelId(id, model) || model.startsWith('-'))) throw invalid();
@@ -393,15 +393,17 @@ export function createAgentPrompt({
 
   return {
     prepare, prompt,
-    async status(signal) {
-      const { command, ...state } = await find(signal);
+    async status(signal, refresh = false) {
+      const { command, ...state } = await find(signal, refresh);
       return state;
     },
     async ask({ system, prompt: question, schema, signal, use }) {
       const model = use.model || '';
       const input = system + '\n' + JSON.stringify({ question, schema });
       const result = await prompt({ input, outputSchema: schema, model, signal });
-      return { value: JSON.parse(result.text), model: result.served || model, usage: result.usage, provider: id, turns: 1 };
+      let value;
+      try { value = JSON.parse(result.text); } catch { throw invalid(); }
+      return { value, model: result.served || model, usage: result.usage, provider: id, turns: 1 };
     },
   };
 }

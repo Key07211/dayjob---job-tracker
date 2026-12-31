@@ -602,7 +602,7 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
       return { score: 70, verdict: 'good', summary: 'ok', strengths: [], gaps: [], missingKeywords: [], provider: id, model: use?.model || null, effort: use?.effort || null };
     } });
   const { app, url, call: api } = await start({ providers: { 'claude-cli': standIn('claude-cli'), 'anthropic-api': standIn('anthropic-api'), 'codex-cli': standIn('codex-cli'),
-    'gemini-api': standIn('gemini-api'), 'compatible-api': standIn('compatible-api') } });
+    'gemini-cli': standIn('gemini-cli'), 'gemini-api': standIn('gemini-api'), 'compatible-api': standIn('compatible-api') } });
   const server = createDayjobServer({ baseUrl: `${url}/` });
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -616,7 +616,8 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
     const tool = (await client.listTools()).tools.find(item => item.name === 'dayjob_score_posting');
     assert.deepEqual(Object.keys(tool.inputSchema.properties), ['id', 'force', 'provider', 'model', 'effort']);
     assert.deepEqual(tool.inputSchema.required, ['id'], 'only the posting has to be named');
-    assert.deepEqual(tool.inputSchema.properties.provider.enum, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-api', 'compatible-api']);
+    assert.deepEqual(tool.inputSchema.properties.provider.enum, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-cli', 'gemini-api', 'compatible-api']);
+    assert.match(tool.inputSchema.properties.provider.description, /gemini-cli/);
     assert.deepEqual(tool.inputSchema.properties.effort.enum, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
     assert.match(tool.inputSchema.properties.model.description, /claude-opus-5-6, claude-fable-5-2.*gpt-6\.1-sol/s, 'the models Dayjob lists are named');
     assert.match(tool.inputSchema.properties.effort.description, /claude-haiku-4-5 takes none/);
@@ -626,6 +627,9 @@ test('the MCP scoring tool takes a provider, model and effort for one score, and
     const added = await call('dayjob_add_posting', { title: 'ML Engineer', company: 'Nimbus', jobUrl: 'https://nimbus.example/jobs/9', description: 'PyTorch, Python, SQL and forecasting models.' });
     const usual = await call('dayjob_score_posting', { id: added.id });
     assert.deepEqual(asked.pop(), ['claude-cli', undefined], 'with only an id, Settings decide');
+    const local = await call('dayjob_score_posting', { id: added.id, force: true, provider: 'gemini-cli' });
+    assert.equal(local.score.provider, 'gemini-cli');
+    assert.deepEqual(asked.pop(), ['gemini-cli', { model: '', effort: '' }]);
     assert.deepEqual([usual.score.provider, usual.score.model, usual.score.effort], ['claude-cli', null, null]);
 
     const chosen = await call('dayjob_score_posting', { id: added.id, force: true, model: 'claude-fable-5-2', effort: 'xhigh' });

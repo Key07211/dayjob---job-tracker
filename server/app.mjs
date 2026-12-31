@@ -146,7 +146,8 @@ export async function createApp(options = {}) {
       if (scoringBatch) void scoringBatch.finally(() => { void startScoring(ids, ids.length); });
       else void startScoring(ids, ids.length);
     } });
-  const scorer = options.scorer || createScorer({ repo, providers: options.providers, detectCodex: options.detectCodex, log, signIn, now });
+  const scorer = options.scorer || createScorer({ repo, providers: options.providers, detectCodex: options.detectCodex,
+    scoringAgent: options.scoringAgent, log, signIn, now });
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
