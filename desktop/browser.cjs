@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const receipts = require('./receipt.cjs');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
 const { applicationFrames, applicationEmbed, embeddedIn, route: frameRef } = require('./application-frames.cjs');
 const { searchTerms } = require('./search-terms.cjs');
@@ -1735,7 +1736,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const document = formVersion(tab);
       const now = await reviewInventory(tab).catch(() => null);
       if (now && tabs.includes(tab) && !tab.asleep && formVersion(tab) === document) {
-        confirmed = !!now.received && !before.received && !now.validation;
+        confirmed = !!now.evidence && receipts.accepts(now.evidence, before.received) && !now.validation;
         validation = rejectedForm(before, now);
       }
     }
