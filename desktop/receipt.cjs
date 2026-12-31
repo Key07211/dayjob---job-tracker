@@ -4,13 +4,13 @@ function makeReceiptReader() {
   // Keep abbreviations such as "Example, Inc. has ..." together. Retain
   // the question mark so that even a fully worded question is not a receipt.
   const boundary = /[\r\n!。！]|(?<=[?？])|\.(?=\s+\p{Lu}|\s*[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|\s*$)/u;
-  const blocked = /\b(?:once|after|when|if|before|until|unless|will|would|may|might|could|should|to be|not|never|no|please(?! note\b)|click|ensure|make sure|check whether|failed|unable)\b|n['’]t\b|之后|以后|之前|提交后|投递后|如果|若|当|没有|还没|未|将|(?<!申)请(?!注意)|点击|失败|是否/iu;
+  const blocked = /\b(?:once|after|when|if|before|until|unless|will|would|may|might|could|should|to (?:be|get)|not|never|no|please(?! note\b)|click|ensure|make sure|check whether|error(?=\s*[:：])|failed|unable)\b|n['’]t\b|之后|以后|之前|提交(?:成功)?后|投递后|如果|若|当|没有|还没|未|将|(?<!申)请(?!注意)|点击|失败|是否/iu;
   const other = /\b(?:companies|employers|jobs|roles|positions)\s+(?:(?:that|which)\s+)?you\b|(?:你|您)(?:已)?(?:申请|投递)过的(?:公司|企业|岗位|职位)/iu;
   const qualifier = /^\s*(?:(?:when|once|after|if|only|until|unless|before|status|notification)\b|的(?:提示|通知)|之后|以后|后)/iu;
 
   // A job or employer name can intervene, but only before a finite verb.
   const submitted = /\bapplication (?:(?:(?:to|for|with|at) .{1,160}? )?(?:has (?:(?:now|already|just) )?been|was|is) )?(?:(?:now|already|just) )?(?:successfully )?(?:received|submitted|sent)\b/giu;
-  const strong = /\b(?:(?:received|submitted|sent) your application|successfully applied)\b|申请已(?:被)?(?:成功)?(?:提交|收到|发送)|已(?:成功)?收到(?:您|你)的申请|(?:投递|申请)成功|已成功(?:投递|申请)/giu;
+  const strong = /\b(?:(?:received|submitted|sent|we got) your application|successfully applied)\b|申请已(?:被)?(?:成功)?(?:提交|收到|发送)|已(?:成功)?收到(?:您|你)的申请|(?:投递|申请(?:提交)?)成功|已成功(?:投递|申请|提交了?申请)/giu;
   const thanks = /\b(?:thank(?:s| you)(?:, [^,]{1,80},)? for (?:applying|(?:submitting |completing )?your (?:recent )?application)|we appreciate your application)\b|感谢(?:您|你)的(?:申请|投递)/giu;
   const weak = /\b(?:you(?:['’]ve| have) (?:(?:already|just|now) )?applied|application (?:is )?complete)\b/giu;
 

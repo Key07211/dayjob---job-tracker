@@ -4,6 +4,12 @@ import reader from '../desktop/receipt.cjs';
 
 const cases = {
   strong: [
+    '您已成功提交申请',
+    '您已成功提交了申请',
+    '申请提交成功',
+    '您的申请提交成功，请等待通知',
+    'Great! We got your application.',
+    'Your application has been submitted successfully.',
     'Your application has been submitted and we will be in touch.',
     "We've received your application and will be in touch if there's a match.",
     'We have received your application, and if your background fits we will contact you.',
@@ -74,6 +80,10 @@ const cases = {
     '感谢你的申请',
   ],
   '': [
+    'To get your application submitted, click Next',
+    'Error: application submitted too many times',
+    '申请提交失败',
+    '提交成功后会显示申请提交成功',
     'Once your application has been submitted, you cannot edit it.',
     'Once you are done, your application is submitted.',
     'You will receive an email when your application has been submitted.',
