@@ -420,7 +420,7 @@ export function settingsSteps({ browser = true } = {}) {
       say: [{text:['挡位有休闲、商务和运动三个，默认选中商务。下载后才会启用本地模型，唱针显示正在运行的挡位。','There are three tiers: Casual, Business and Sport. Business is selected at first. A local model runs only once it is downloaded, and the needle shows the tier that is running.']}],
       terms: [
         {name:['卸载并降级','Uninstall & downgrade'],means:['移除专用模型时保留资料和共享模型。','Removing managed models preserves your profile and shared models.']},
-        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。智能审核使用当前助手模型复核重要问题，独立高级审核使用另选的模型在填写前后复核。切换挡位不会改变审核模式或提交申请。','Basic review runs locally by default. Smart review rechecks important questions with the current assistant model. Independent advanced review uses a separately selected model before and after filling. Switching tiers never changes the review mode or submits an application.']},
+        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。严格审核再用当前助手的模型复核重要问题。切换挡位不会改变审核模式或提交申请。','Basic review runs locally by default. Strict review also rechecks important questions with the current assistant model. Switching tiers never changes the review mode or submits an application.']},
       ],
     }] : []),
     {
