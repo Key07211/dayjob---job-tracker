@@ -9,7 +9,7 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 
 // Stable IDs bind aliases. Never use a company/title similarity or the
 // current task ID as an application identity.
-function aliases({ postingId, url, postingUrl, applyUrl }) {
+function aliases({ postingId, url, postingUrl, applyUrl }, linksOnly = false) {
   const keys = new Set();
   if (String(postingId ?? '').trim()) keys.add('posting:' + String(postingId).trim());
   let fallback;
@@ -41,6 +41,7 @@ function aliases({ postingId, url, postingUrl, applyUrl }) {
       continue;
     keys.add('link:' + link.origin + parts + '?' + new URLSearchParams(query.sort()));
   }
+  if (linksOnly) return [...keys];
   if (!keys.size && fallback) keys.add(fallback);
   if (!keys.size) refuse('TARGET_UNKNOWN');
   return [...keys].map(digest);
@@ -62,9 +63,30 @@ export function createLedger(db, now = () => new Date()) {
       if (row) return row;
     }
   }
+  // A manually tracked application has no submission alias. A second import
+  // of that exact destination can also belong to a different duplicate group.
+  // Narrow to the same path in SQL, then compare the normal stable job keys
+  // (including any requisition in the query). Shared /apply pages have no key.
+  // A receipt-only migration snapshot may not include the job-link columns.
+  const hasLinks = q("SELECT 1 FROM pragma_table_info('postings') WHERE name='apply_url'").get();
+  const destination = hasLinks && q("SELECT COALESCE(NULLIF(apply_url,''),job_url) AS url FROM postings WHERE id=?");
+  const recorded = hasLinks && q(`SELECT COALESCE(NULLIF(p.apply_url,''),p.job_url) AS url
+    FROM applications a JOIN postings p ON p.id=a.posting_id
+    WHERE a.posting_id<>? AND instr(COALESCE(NULLIF(p.apply_url,''),p.job_url),?)=1`);
+  function recordedElsewhere({ postingId, applyUrl, postingUrl, url }) {
+    const address = applyUrl || (postingId && destination?.get(postingId)?.url) || postingUrl || url;
+    if (!address) return false;
+    if (!hasLinks || typeof address !== 'string') refuse('TARGET_UNKNOWN');
+    const path = address.split(/[?#]/, 1)[0].replace(/\/+$/, '');
+    const key = link => aliases({ applyUrl: link }, true)[0];
+    const identity = key(address);
+    if (!identity) return false;
+    return recorded.all(postingId || '', path).some(row => key(row.url) === identity);
+  }
   function reserve(target, retry) {
     const keys = aliases(target);
     return transaction(db, () => {
+      if (recordedElsewhere(target)) refuse('ALREADY_SENT');
       const match = previous(target);
       if (match?.state === 'confirmed') refuse('ALREADY_SENT');
       if (match?.id !== retry) refuse('SEND_UNKNOWN');
@@ -102,6 +124,7 @@ export function createLedger(db, now = () => new Date()) {
   }
   return {
     incident,
+    recordedElsewhere,
     previous,
     reserve,
     reconcile,

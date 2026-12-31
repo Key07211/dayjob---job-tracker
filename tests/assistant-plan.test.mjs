@@ -389,7 +389,7 @@ test('the parent\'s stop button stops the helper', async t => {
     started = true;
     signal.addEventListener('abort', () => { stoppedWith = signal.reason; reject(signal.reason); }, { once: true });
   }));
-  const { app, url } = await start({ browser, engines: withEngine(engine) });
+  const { app, url, call } = await start({ browser, engines: withEngine(engine) });
   t.after(() => app.close());
   const boot = await (await fetch(`${url}/api/bootstrap`)).json();
   const controller = new AbortController();
@@ -397,6 +397,8 @@ test('the parent\'s stop button stops the helper', async t => {
     body: JSON.stringify({ text: `call:browser_fill_plan ${JSON.stringify(HPLAN)}` }) }).then(response => response.text()).catch(() => 'aborted');
   for (let wait = 0; wait < 100 && !started; wait += 1) await new Promise(resolve => setTimeout(resolve, 20));
   assert.ok(started);
+  const [id] = app.assistant.conversations.keys();
+  assert.equal((await call(`/api/assistant/conversations/${id}/stop`, { method: 'POST' })).status, 200);
   controller.abort();
   await replying;
   for (let wait = 0; wait < 100 && !stoppedWith; wait += 1) await new Promise(resolve => setTimeout(resolve, 20));

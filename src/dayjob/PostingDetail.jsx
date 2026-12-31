@@ -40,6 +40,17 @@ function FactsLine({ posting }) {
   return <p className="facts-line">{facts.map(fact => <span key={fact.key} title={fact.title}>{fact.text}</span>)}</p>;
 }
 
+// When the job was found closed, and what showed it: the answer of its page, or the posting itself.
+function closedText(posting, t) {
+  const day = formatDay(posting.closedAt);
+  switch (posting.closedReason) {
+    case 'http-404': return t(`这个岗位在 ${day} 被发现已关闭：岗位页面返回 404（找不到页面）。`, `This posting was found closed on ${day}: its page returned 404 (not found).`);
+    case 'http-410': return t(`这个岗位在 ${day} 被发现已关闭：岗位页面返回 410（页面已删除）。`, `This posting was found closed on ${day}: its page returned 410 (page removed).`);
+    case 'withdrawn': return t(`这个岗位在 ${day} 被发现已撤下，不再接受申请。`, `This posting was found withdrawn on ${day} and no longer takes applications.`);
+    default: return t(`这个岗位在 ${day} 被发现已关闭或下线。`, `This posting was found closed or taken down on ${day}.`);
+  }
+}
+
 // The bookmark fills with yellow from the bottom up when a job is saved, and drains from the top when it is not.
 function BookmarkIcon({ on, mark }) {
   return <span className={`fx-bookmark${mark ? ` ${mark}` : ''}`}><Bookmark size={15} />{on || mark === 'draining' ? <Bookmark size={15} className="fill" /> : null}</span>;
@@ -294,7 +305,7 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
           {/* 让助手申请: for a job that can still be applied to, where there is a Dayjob browser to do it in. */}
           {hasBrowser && !posting.application && !posting.closedAt && posting.jobUrl ? <ApplyButton item={posting} approvals={approvals} onError={setError} /> : null}
         </div>
-        {posting.closedAt ? <p className="banner closed"><CalendarClock size={15} />{t(`这个岗位在 ${formatDay(posting.closedAt)} 被发现已关闭或下线。`, `This posting was found closed or taken down on ${formatDay(posting.closedAt)}.`)}</p> : null}
+        {posting.closedAt ? <p className="banner closed"><CalendarClock size={15} />{closedText(posting, t)}</p> : null}
         <div className="detail-actions">
           {hasBrowser ? (
             <>

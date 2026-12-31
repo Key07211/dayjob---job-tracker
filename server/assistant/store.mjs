@@ -14,6 +14,21 @@ const TABLE = `CREATE TABLE IF NOT EXISTS assistant_conversations (
   turns TEXT NOT NULL
 )`;
 
+// In older kept chats only Dayjob's own open_application result can prove
+// this was an automatic stop. A title, an HTTP code alone or model prose
+// cannot. Normalize on read without rewriting archived conversations.
+function restoreTurn(turn) {
+  if (turn?.role !== 'assistant' || !turn.stopped || turn.endReason || !Array.isArray(turn.tools)) return turn;
+  const last = turn.tools.at(-1);
+  if (last?.name !== 'open_application' || !last.ok || !last.summary) return turn;
+  let page;
+  try { page = JSON.parse(last.summary); } catch { return turn; }
+  if (![404, 410].includes(page?.status)) return turn;
+  const reason = `The job's page answered ${page.status}.`;
+  if (page.ended !== `The job is gone (${reason}) Dayjob has ended this application and closed the posting: say so in one line and stop.`) return turn;
+  return { ...turn, stopped: false, endReason: { outcome: 'gone', reason } };
+}
+
 export function createConversationStore(db) {
   db.exec(TABLE);
   const q = sql => db.prepare(sql);
@@ -34,7 +49,7 @@ export function createConversationStore(db) {
     },
     get(id) {
       const row = q('SELECT * FROM assistant_conversations WHERE id = ?').get(id);
-      return row ? { id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, archivedAt: row.archived_at || null, turns: parse(row.turns) } : null;
+      return row ? { id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at, archivedAt: row.archived_at || null, turns: parse(row.turns).map(restoreTurn) } : null;
     },
     has: id => Boolean(q('SELECT 1 AS n FROM assistant_conversations WHERE id = ?').get(id)),
     save(conversation) {

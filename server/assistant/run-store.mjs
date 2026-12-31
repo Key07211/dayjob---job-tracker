@@ -31,14 +31,44 @@ export function createRunStore(db) {
   function interrupt(reason, at) {
     q("UPDATE assistant_runs SET state = 'done', outcome = 'interrupted', reason = ?, ended_at = COALESCE(ended_at, ?) WHERE state IN ('queued', 'working')").run(reason, at);
   }
+  // Legacy versions could replace a closure with the result of a later reply.
+  // Derive the display from Dayjob's own evidence. Never rewrite old messages,
+  // costs, outcomes or user dismissals, and never infer an HTTP status.
+  const laterReply = q(`SELECT count(*) FROM assistant_steps
+    WHERE conversation_id=? AND julianday(reply_at) BETWEEN julianday(?) AND julianday(?)
+    HAVING min(julianday(reply_at)) <= julianday(?) AND max(julianday(reply_at)) > julianday(?)`);
+  function restore(row) {
+    if (!row.closed_at || !row.uncontested || row.state !== 'done' || row.resumed) return row;
+    const zh = row.reason.startsWith('助手认为岗位已不在，Dayjob 没能确认：');
+    const knownFailure = row.outcome === 'failed' && (zh || row.reason.startsWith('The assistant thinks the job is gone; Dayjob could not confirm it:'));
+    const stoppedLater = row.outcome === 'stopped' &&
+      laterReply.get(row.id, row.started_at, row.ended_at, row.closed_at, row.closed_at);
+    if (knownFailure || stoppedLater) {
+      row.outcome = 'gone';
+      row.reason = zh ? 'Dayjob 已在这次申请中关闭了岗位。' : 'Dayjob closed this posting during the application.';
+    }
+    return row;
+  }
+
   // The rows as runs (index.mjs conversation.run), oldest first.
   // At most `limit`, the newest: older ones than those are deleted.
   function list(limit) {
     q('DELETE FROM assistant_runs WHERE id NOT IN (SELECT id FROM assistant_runs ORDER BY created_at DESC, rowid DESC LIMIT ?)').run(limit);
-    return q('SELECT * FROM assistant_runs ORDER BY created_at, rowid').all().map(row => ({
+    // Undo only belongs to the closure caused by this attempt. A later
+    // closure or a manual reopen invalidates the old button on restart.
+    return q(`SELECT r.*, p.closed_at, p.status AS posting_status,
+                p.closed_at IS NOT NULL AND p.duplicate_of IS NULL AND p.status IN ('new', 'saved', 'dismissed')
+                AND NOT EXISTS (SELECT 1 FROM assistant_runs other WHERE other.posting_id = r.posting_id AND other.id <> r.id)
+                AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.posting_id = p.id)
+                AND NOT EXISTS (SELECT 1 FROM postings d LEFT JOIN applications a ON a.posting_id = d.id
+                    WHERE d.duplicate_of = p.id AND (a.id IS NOT NULL OR d.status = 'applied')) AS uncontested
+              FROM assistant_runs r LEFT JOIN postings p ON p.id = r.posting_id
+                AND r.dropped = 1 AND julianday(p.closed_at) BETWEEN julianday(r.started_at) AND julianday(r.ended_at)
+              ORDER BY r.created_at, r.rowid`).all().map(restore).map(row => ({
       id: row.id,
       run: { postingId: row.posting_id, job: row.job, state: row.state, outcome: row.outcome, reason: row.reason, stoppedAt: row.stopped_at, at: row.created_at,
-        startedAt: row.started_at, endedAt: row.ended_at, parent: null, text: '', scheduleId: row.schedule_id || null, lastUrl: row.last_url || '', dropped: Boolean(row.dropped),
+        startedAt: row.started_at, endedAt: row.ended_at, parent: null, text: '', scheduleId: row.schedule_id || null, lastUrl: row.last_url || '', dropped: Boolean(row.closed_at && row.posting_status !== 'dismissed' && row.outcome === 'gone'),
+        ...(row.closed_at ? { closedAt: row.closed_at } : {}),
         resumed: row.resumed || 0, restored: true,
         used: { steps: row.steps, inputTokens: row.tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: row.cost } },
     }));

@@ -1,8 +1,11 @@
+import { parseHtml } from './normalize.mjs';
+import { COOLDOWN_MS, siteChecks, siteKey } from './site-checks.mjs';
 import { message } from '../messages.mjs';
 import { BOARD_SCRAPERS } from './scrapers/index.mjs';
 import { checkCompanyJob, splitCompanyId } from './scrapers/company-boards.mjs';
 import { jitter } from './scrapers/http-client.mjs';
-import { closeCheck, wentToSignIn } from './close-check.mjs';
+import { blockedPage } from '../assistant/gone.mjs';
+import { closeCheck } from './close-check.mjs';
 
 const COMPANY_SITES = ['greenhouse', 'lever', 'ashby'];
 const RECHECK_HOURS = 20;
@@ -23,13 +26,107 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
   const settings = () => repo.getSettings().tracking;
   const text = (key, params) => message(repo.getSettings().language, key, params);
 
-  async function isOpen(posting, cache, signal) {
-    if (BOARD_SCRAPERS[posting.site]?.checkOpen) return BOARD_SCRAPERS[posting.site].checkOpen(posting, { http, signal });
-    if (COMPANY_SITES.includes(posting.site)) return checkCompanyJob(posting, { http, cache, signal });
-    // Other boards: only a definite 404/410 counts as closed, and not one that came from a sign-in page.
-    const response = await http.request(posting.jobUrl, { signal, allowStatus: [404, 410] });
-    if (wentToSignIn(posting.jobUrl, response.url)) return null;
-    return response.status === 404 || response.status === 410 ? false : null;
+  const sites = siteChecks(repo, now);
+
+  // Each adapter still interprets its own site. Intercept the transport
+  // outcome separately: a missing page requires independent confirmation,
+  // whereas a complete company directory is already a second authority.
+  async function inspect(posting, cache, signal) {
+    let status = 0, uncertain = false, live = false;
+    const client = { ...http, request: async (url, options) => {
+      const response = await http.request(url, options);
+      const landed = response.url || url;
+      const missing = response.status === 404 || response.status === 410;
+      const content = typeof response.body === 'string' ? response.body.slice(0, 160000) : '';
+      const facts = {
+        url: landed, status: response.status,
+        title: /<title\b[^>]*>([^<]*)/i.exec(content)?.[1] || '',
+        headline: missing ? content : '',
+        gate: /type\s*=\s*["']?password\b/i.test(content),
+      };
+      if (blockedPage(facts) || ((missing || posting.closedAt) && landed !== url)) uncertain = true;
+      if (posting.closedAt && response.status === 200 && ['greenhouse', 'lever'].includes(posting.site)) {
+        try {
+          const data = typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
+          if (!data?.id || String(data.id) !== splitCompanyId(posting.site, posting.externalId)?.id) uncertain = true;
+        } catch { uncertain = true; }
+      }
+      if ((missing || posting.closedAt) && /\bapply\b|申请|投递/i.test(content)) {
+        const doc = parseHtml(content);
+        const usable = doc.querySelectorAll('button,a[href],input[type=submit]').some(node =>
+          !node.hasAttribute('disabled') && node.getAttribute('aria-disabled') !== 'true' && !node.hasAttribute('hidden') &&
+          /^(?:apply(?: now| for this (?:job|role|position))?|立即申请|申请职位|立即投递)$/i.test((node.text || node.getAttribute('value') || '').trim()));
+        if (usable && missing) uncertain = true;
+        const heading = doc.querySelector('h1') || doc.querySelector('title');
+        const title = posting.title?.trim().toLowerCase();
+        if (usable && response.status === 200 && landed === url && title && heading &&
+            heading.text.toLowerCase().split(/\n|\s+[·|–—-]\s+/).some(line => line.trim() === title)) live = true;
+      }
+      if (missing) status = response.status;
+      return response;
+    } };
+    let open;
+    if (BOARD_SCRAPERS[posting.site]?.checkOpen) {
+      open = await BOARD_SCRAPERS[posting.site].checkOpen(posting, { http: client, signal });
+    } else if (COMPANY_SITES.includes(posting.site)) {
+      open = await checkCompanyJob(posting, { http: client, cache, signal });
+    } else {
+      await client.request(posting.jobUrl, { signal, allowStatus: [404, 410] });
+      open = status ? false : live ? true : null;
+    }
+    if (uncertain) return { open: null };
+    return { open, status };
+  }
+
+  async function check(posting, cache, signal, { retry = true } = {}) {
+    const key = siteKey(posting.jobUrl);
+    if (sites.blocked(key)) return { open: null, outage: true };
+    let result = await inspect(posting, cache, signal);
+    if (retry && result.status && !signal?.aborted && repo.stillCurrent(posting)) {
+      await http.sleep?.(1500, signal);
+      if (signal?.aborted || !repo.stillCurrent(posting) || sites.blocked(key)) return { open: null };
+      result = await inspect(posting, cache, signal);
+    }
+    if (signal?.aborted || !repo.stillCurrent(posting)) return { open: null };
+    if (result.open === true) sites.healthy(key);
+    return result;
+  }
+
+  function remember(posting, verdict, report) {
+    const { id } = posting;
+    // Independent historical tracking records that an advertised job has
+    // closed without altering the application. Application checks never do.
+    if (report && repo.applicationForPosting(id)) return repo.markChecked(id, verdict.open);
+    // A board check says nothing about a separate application page or another
+    // saved source. The browser preflight can verify those before closing.
+    if (verdict.open === false && ((posting.applyUrl && posting.applyUrl !== posting.jobUrl) || repo.postingSources(id).length)) {
+      verdict.open = null;
+    }
+    const { open, status } = verdict;
+    if (open === true) {
+      const result = repo.markChecked(id, true);
+      repo.cachePosting(id, 'open');
+      return result;
+    }
+    if (open === false && !posting.closedAt) {
+      const observation = status && sites.missing(siteKey(posting.jobUrl), posting.duplicateOf || id);
+      if (!observation?.reviewIds) {
+        const changed = repo.closePosting(id, { status, expected: posting });
+        if (observation?.history && changed.closed) {
+          observation.history.push({ id, closedAt: changed.closedAt, expected: { lastSeenAt: posting.lastSeenAt } });
+        }
+        return changed;
+      }
+      if (report) {
+        report.closed = report.closed.filter(key => !observation.reviewIds.includes(key));
+        report.warnings.push(hostOf(posting.jobUrl) + ' returned repeated missing pages. Review these postings.');
+      }
+      verdict.outage = true;
+    }
+    if (report) repo.markChecked(id, null);
+    repo.cachePosting(id, open === false && posting.closedAt ? 'closed' : 'unknown',
+      verdict.outage ? { reason: 'site-unavailable', retryAfterMs: COOLDOWN_MS } : {});
+    return { changed: false };
   }
 
   const startOfToday = () => { const day = now(); day.setHours(0, 0, 0, 0); return day.getTime(); };
@@ -69,6 +166,9 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
     for (const posting of dueForCheck({ scope, recheckHours, reopenDays })) {
       if (report.tried >= limit || signal?.aborted) break;
       if (closeCheck(posting) === 'none') { report.cannot += 1; continue; }
+      // Explicit tracking has its own recheck interval. Respect a site's
+      // cooldown and cached closures without suppressing a requested refresh.
+      if (posting.status !== 'applied' && ['closed', 'unknown'].includes(repo.postingCache(posting.id))) continue;
       // A job board refuses as one; other sites go by their address.
       const asker = BOARD_SCRAPERS[posting.site] || COMPANY_SITES.includes(posting.site) ? posting.site : hostOf(posting.jobUrl) || posting.site;
       if (refused.has(asker)) continue;
@@ -77,14 +177,15 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       }
       if (signal?.aborted) break;
       report.tried += 1;
-      let open = null;
-      try { open = await isOpen(posting, cache, signal); }
+      let verdict = { open: null };
+      try { verdict = await check(posting, cache, signal); }
       catch (error) {
         if (signal?.aborted) break;
         log(`[dayjob] check ${posting.id}: ${error.message}`);
         report.errors += 1;
         if (error.blocked) {
           refused.add(asker);
+          if (error.status === 429) repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs, reason: 'site-unavailable' });
           report.unknown += 1;
           report.warnings.push(`${asker} limited requests; the rest are checked next time.`);
           continue;
@@ -93,8 +194,8 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       if (signal?.aborted) break;
       if (!repo.stillCurrent(posting)) continue;
       report.checked += 1;
-      if (open !== true && open !== false) report.unknown += 1;
-      const change = repo.markChecked(posting.id, open);
+      const change = remember(posting, verdict, report);
+      if (verdict.open == null || verdict.outage) report.unknown += 1;
       if (!change.changed) continue;
       const application = repo.applicationForPosting(posting.id);
       if (change.closed) {
@@ -159,14 +260,41 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
     // a sure site, or a page that is gone with a 404 or 410; never one behind a sign-in) and the posting was not
     // found open within freshDays. A closed one is put down as the posting check does. -> true (open), false
     // (closed), null (not asked, or the site said nothing).
-    async checkOne(posting, { freshDays = 3, signal } = {}) {
-      if (signal?.aborted || !posting || closeCheck(posting) === 'none') return null;
+    async checkOne(posting, { freshDays = 3, signal, preflight = false } = {}) {
+      if (signal?.aborted || !posting || !repo.stillCurrent(posting)) return null;
+      const cached = repo.postingCache(posting.id);
+      // With a dedicated browser preflight, never hide a login gate, miss
+      // an alternate URL, or fetch a second, unauthenticated copy first.
+      if (preflight) return cached === 'closed' && !repo.hasApplicationForSource(posting.id) ? false : null;
+      if (closeCheck(posting) === 'none' || repo.hasApplicationForSource(posting.id)) return null;
+      if (freshDays > 0 && cached) return cached === 'closed' ? false : null;
       if (posting.openConfirmedAt && Date.parse(posting.openConfirmedAt) >= now().getTime() - freshDays * DAY) return null;
-      let open = null;
-      try { open = await isOpen(posting, new Map(), signal); } catch (error) { log(`[dayjob] check ${posting.id}: ${error.message}`); return null; }
+      let verdict;
+      try { verdict = await check(posting, new Map(), signal); }
+      catch (error) {
+        if (!signal?.aborted) repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs,
+          reason: error.status === 429 ? 'site-unavailable' : null });
+        return null;
+      }
       if (signal?.aborted || !repo.stillCurrent(posting)) return null;
-      if (open === true || open === false) repo.markChecked(posting.id, open);
-      return open === true || open === false ? open : null;
+      const change = remember(posting, verdict);
+      if (verdict.open === false) return change.closed || posting.closedAt ? false : null;
+      return verdict.open;
+    },
+
+    // Only revalidate previously closed sources actually rediscovered by
+    // this search. A network error, login wall, or generic 200 is not proof.
+    async recheckSource(id, signal) {
+      const posting = repo.getPosting(id);
+      if (!posting?.closedAt || signal?.aborted || repo.postingCache(id) || closeCheck(posting) === 'none') return;
+      let verdict = { open: null };
+      try { verdict = await check(posting, new Map(), signal, { retry: false }); }
+      catch (error) {
+        if (!signal?.aborted) repo.cachePosting(id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs });
+        return;
+      }
+      if (signal?.aborted || !repo.stillCurrent(posting)) return;
+      remember(posting, verdict);
     },
   };
 }

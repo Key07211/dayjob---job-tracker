@@ -1955,9 +1955,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // An application's reply is over (close: it was sent and recorded, so its tabs can go, unless one is on show), or
   // its conversation is gone (forgotten). The tabs of one that did not go through stay for the user to carry on in.
   // all: 工作已不在, the job is gone, so every tab of it goes, the one on show too (the next one takes its place).
-  function endRun(key, { close = false, forgotten = false, all = false } = {}) {
+  function endRun(key, { close = false, forgotten = false, all = false, gonePage = null } = {}) {
     if (quitting || !key) return;
     const run = runs.get(String(key));
+    if (gonePage) {
+      const page = tabs.find(tab => tab.id === gonePage.id && tab.conversation === key);
+      if (page && addressOf(page) === gonePage.url && [404, 410].includes(page.status)) closeTab(page.id);
+      return;
+    }
     if (forgotten) replies.delete(key);
     if (run) run.busy = false;
     for (const item of approvals.values()) if (item.run === key) item.resolve(false);
@@ -3764,6 +3769,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const conversation = ownerOf(context);
       if (own && grouped && tab?.conversation !== conversation) tab = null;
       if (!own && grouped && !reuse(tab, conversation, newTab, tab && addressOf(tab))) tab = null;
+      if (context.replacing && (!tab || tab.id !== context.replacing.id || tab.conversation !== conversation ||
+          addressOf(tab) !== context.replacing.url || ![404, 410].includes(tab.status) || tab.view.webContents.isLoading())) {
+        fail(409, 'The application tab changed. Check the page before trying again.');
+      }
       if (newTab || !tab) {
         // 标签页分组: a 定时投递 run's tab goes into the run's group (context.run.group).
         ({ tab, loading } = openTab(target, { activate: !own, group: groupOf(context), conversation }));
@@ -3789,9 +3798,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const status = tab.documents !== documents && tab.status >= 400 ? tab.status : 0;
       // A page that answered 404 or 410: what it shows (a way to apply, a sign-in, a person check), for gone.mjs.
       let facts = null;
-      if (status === 404 || status === 410) {
+      if (status === 404 || status === 410 || context.recheckClosed) {
         const fact = await pageFacts(tab).catch(() => null);
-        if (fact?.read) facts = { applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline.slice(0, 1500) };
+        if (fact?.read) facts = { loading: fact.loading, applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline.slice(0, 1500) };
       }
       return { page: info(tab), ...(status ? { status } : {}), ...(facts ? { facts } : {}), ...(newSite ? { newSite: true } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
     },

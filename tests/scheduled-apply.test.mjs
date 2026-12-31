@@ -844,12 +844,12 @@ gate('before a start the site is asked whether the job is open where it can say;
   assert.equal(await tracker.checkOne(open), null);
   // Behind a sign-in: never asked.
   assert.equal(await tracker.checkOne(behind), null);
-  assert.deepEqual(calls.map(call => new URL(call.url).pathname), ['/jobs/gone', '/jobs/open']);
+  assert.deepEqual(calls.map(call => new URL(call.url).pathname), ['/jobs/gone', '/jobs/gone', '/jobs/open']);
   // Found open within three days: not asked again.
   repo.markChecked(open.id, true);
   now.advance(2 * 24 * 3600e3);
   assert.equal(await tracker.checkOne(repo.getPosting(open.id)), null);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 // ---------- the first review of PR #95 ----------

@@ -103,8 +103,10 @@ function idle() {
   stopOnStart = false;
   set({ busy: false, stopping: false, phase: 'idle' });
 }
-// A reply the pane stopped listening to without its end: it is no longer being written, and shows as stopped.
-const leftOff = () => writing(turn => (turn.role === 'assistant' && turn.writing ? { ...turn, writing: false, stopped: !turn.error } : turn));
+// Losing a stream is not evidence that the user stopped the reply.
+const leftOff = (manual = false) => writing(turn => turn.role === 'assistant' && turn.writing
+  ? { ...turn, writing: false, stopped: manual && !turn.error, ...(!manual && !turn.error ? { endReason: { outcome: 'interrupted' } } : {}) }
+  : turn);
 // 追加消息: the conversation's messages that wait to be read, with one more or one fewer.
 function setPending(change) {
   const conversation = state.conversation;
@@ -316,6 +318,14 @@ export const assistant = {
   async resumeAll() {
     try { takeRuns((await api('/api/assistant/runs/resume', { method: 'POST' })).runs); } catch (failure) { set({ failure: failure.message }); }
   },
+  async reopenPosting(postingId) {
+    const conversationId = state.conversation?.id;
+    const result = await api(`/api/assistant/postings/${encodeURIComponent(postingId)}/reopen`, {
+      method: 'POST', body: { conversationId },
+    });
+    if (!state.busy && state.conversation?.id === conversationId) set({ conversation: result.conversation });
+    effect({ changed: true });
+  },
   async reopenRun(id) {
     try { takeRuns((await api(`/api/assistant/runs/${id}/reopen`, { method: 'POST' })).runs); effect({ changed: true }); } catch (failure) { set({ failure: failure.message }); }
   },
@@ -386,7 +396,7 @@ export const assistant = {
     stopTimer = setTimeout(() => {
       if (!state.stopping) return;
       if (flight) detach(); else idle();
-      leftOff();
+      leftOff(true);
       const waiting = state.conversation?.pending || [];
       if (waiting.length) { setPending(() => []); giveBack(waiting.map(item => item.text)); }
       set({ failure: { code: 'stop-slow', message: 'The assistant did not stop within 5 seconds.' } });

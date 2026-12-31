@@ -98,7 +98,12 @@ async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', site = 
     assert.fail(`${what} did not happen`);
   };
   const over = async item => until(async () => (await runOf(item))?.state === 'done', 'the application to end');
-  return { app, call, add, apply, runs, runOf, until, over, engine, browser, asked };
+  const talk = async (text, conversationId) => {
+    const response = await fetch(url + '/api/assistant/chat', { method: 'POST', headers, body: JSON.stringify({text,conversationId}) });
+    assert.ok(response.ok);
+    return JSON.parse((await response.text()).trim().split('\n').at(-1)).conversation;
+  };
+  return { app, call, add, apply, runs, runOf, until, over, engine, browser, asked, talk };
 }
 
 // ---------- K1: one status for every application ----------
@@ -156,10 +161,11 @@ test('a headline that says the job is gone is a sign; a description that names a
     { ...page, title: 'Access denied' },
   ];
   for (const fact of never) assert.equal(goneSign(fact), null, JSON.stringify(fact));
-  // Only the job's own pages count: its site, or a tab that came from there.
+  // Only the job's own address counts, even after a redirect within the tab.
   const posting = { jobUrl: 'https://jobs.example.com/jobs/1', applyUrl: null };
   assert.equal(goneOn([{ ...page, url: 'https://news.example.org/a', trail: ['https://news.example.org/a'] }], posting), null);
-  assert.equal(goneOn([{ ...page, url: 'https://ats.example.net/apply', trail: ['https://ats.example.net/apply', 'https://jobs.example.com/jobs/1'] }], posting)?.kind, 'words');
+  assert.equal(goneOn([{ ...page, url: 'https://ats.example.net/apply', trail: ['https://ats.example.net/apply', 'https://jobs.example.com/jobs/1'] }], posting), null);
+  assert.equal(goneOn([{ ...page, url: posting.jobUrl }], posting)?.kind, 'words');
   assert.equal(goneOn([page], { jobUrl: '', applyUrl: '' }), null);
 });
 
@@ -358,7 +364,7 @@ test('the model saying gone ends an application as gone only when Dayjob sees it
   assert.match(run.reason, /^助手认为岗位已不在，Dayjob 没能确认：The page says it is closed\./);
   assert.equal(app.repo.getPosting(unsure.id).closedAt, null);
   assert.ok(!browser.ended.some(item => item.key === run.id && item.all));
-  assert.ok(asked.includes(unsure.jobUrl), 'the site was asked');
+  assert.ok(!asked.includes(unsure.jobUrl), 'an enabled Apply control vetoes a redundant network check');
 
   // A sign on a page that is not the job's own does not count.
   const elsewhere = add('elsewhere');
@@ -441,6 +447,184 @@ test('a job page that answers 404 at open_application ends the application at on
   assert.ok(!engine.results.some(item => item.tool === 'open_application' && "facts" in item.value));
 });
 
+
+test('another job on the same domain cannot close the requested job', async t => {
+  const other = 'https://jobs.example.com/jobs/R-7744';
+  const browser = fakeBrowser({ answers: { open: { page: { id: 'other', url: other } } },
+    pages: () => [{ url: other, title: 'This job is closed', applyOpen: false, status: 200 }] });
+  browser.preflight = true;
+  const { app, add, apply, runOf, over, engine, asked } = await start(t, { browser, site: 404 });
+  engine.plan = () => [{ call: ['report_application', { outcome: 'gone' }] }];
+  const job = add('R-3141');
+  await apply(job);
+  await over(job);
+  assert.notEqual((await runOf(job)).outcome, 'gone');
+  assert.equal(app.repo.getPosting(job.id).closedAt, null);
+  assert.deepEqual(asked, []);
+});
+
+test('verification keeps the conversation busy, honors a stop and ignores a late answer', async t => {
+  const gate = Promise.withResolvers();
+  let pending = false;
+  const browser = fakeBrowser({ pages: () => { pending = true; return gate.promise; } });
+  const { app, add, apply, over, until, runOf, call, engine } = await start(t, { browser });
+  engine.plan = () => [{ call: ['report_application', { outcome: 'gone' }] }];
+  const job = add('waiting');
+  await apply(job);
+  await until(() => pending);
+  const { id } = await runOf(job);
+  const route = '/api/assistant/conversations/' + id;
+  const busy = (await call(route)).body.busy;
+  await call(route + '/stop', { method: 'POST' });
+  gate.resolve([{ url: job.jobUrl, title: 'This job is closed', applyOpen: false }]);
+  await over(job);
+  assert.equal(busy, true);
+  assert.equal((await runOf(job)).outcome, 'stopped');
+  assert.equal(app.repo.getPosting(job.id).closedAt, null);
+  assert.equal(engine.seen.length, 1);
+});
+
+test('only the original version of a posting can be closed after a withdrawal notice', async t => {
+  const gate = Promise.withResolvers();
+  let pending = false;
+  const browser = fakeBrowser({ pages: () => { pending = true; return gate.promise; } });
+  const { app, add, apply, over, until, runOf, engine } = await start(t, { browser });
+  engine.plan = () => [{ call: ['report_application', { outcome: 'gone' }] }];
+  const job = add('changing');
+  await apply(job);
+  await until(() => pending);
+  app.repo.setPostingStatus(job.id, 'saved');
+  gate.resolve([{ url: job.jobUrl, title: 'This job is closed', applyOpen: false }]);
+  await over(job);
+  assert.notEqual((await runOf(job)).outcome, 'gone');
+  assert.equal(app.repo.getPosting(job.id).closedAt, null);
+});
+
+test('a dead application URL is explained locally, remains closed across a follow-up report, and supports undo', async t => {
+  const browser = fakeBrowser({ answers: { open: input => ({ page: { id: 'dead', url: input.url, title: 'Not Found' }, status: 404, facts: { applyOpen: false } }) } });
+  browser.preflight = true;
+  const { app, add, apply, runOf, over, engine, call, talk } = await start(t, { browser, site: 200 });
+  const job = add('expired');
+  await apply(job);
+  await over(job);
+  const run = await runOf(job);
+  assert.deepEqual([run.outcome, run.steps, run.tokens, run.dropped], ['gone', 0, 0, true]);
+  assert.equal(engine.seen.length, 0);
+  assert.deepEqual(browser.calls.map(c => c.action), ['open','open']);
+  const reply = (await call('/api/assistant/conversations/' + run.id)).body.turns.at(-1);
+  assert.equal(reply.stopped, false);
+  assert.equal(reply.endReason.outcome, 'gone');
+  assert.match(reply.endReason.reason, /404/);
+  engine.plan = () => [{ step: step(20, 2) }, { call: ['report_application', { outcome: 'gone' }] }, { say: 'Explained.' }];
+  await talk('Why did that end?', run.id);
+  assert.doesNotMatch(engine.seen.at(-1).text, /the user stopped/i);
+  assert.match(engine.seen.at(-1).text, /404/);
+  assert.deepEqual(await runOf(job), run);
+  assert.equal((await call('/api/assistant/runs/' + run.id + '/reopen', {method:'POST'})).status, 200);
+  await talk('What happened?', run.id);
+  assert.equal(app.repo.getPosting(job.id).closedAt, null);
+  assert.equal((await runOf(job)).dropped, false);
+});
+
+test('local open reuses the prepared page even when an engine repeats open_application', async t => {
+  const browser = fakeBrowser({answers: {
+    open: ({url}) => ({page: { id:'demo', title:'Analyst', url }}),
+    read: { page: {id:'demo', url: 'https://jobs.example.com/jobs/prepared'}, text:'Unique application fields', elements:[] },
+  }});
+  browser.preflight = true;
+  const { add, apply, over, engine } = await start(t, { browser });
+  const job = add('prepared');
+  engine.plan = () => [{ step: step(5,2) }, { call:['open_application',{ id:job.id }] }, {say:'Ready.'}];
+  await apply(job);
+  await over(job);
+  assert.match(engine.seen[0].text, /Unique application fields/);
+  assert.deepEqual(browser.calls.map(c => c.action), ['open','read']);
+  assert.equal(engine.seen.length, 1);
+});
+
+test('a manual stop during the dead-link retry is not a closure or a second navigation', async t => {
+  const browser = fakeBrowser({answers:{open: ({url}) => ({page:{url},status:410,facts:{applyOpen:false}})}});
+  browser.preflight = true;
+  const {app, apply, add, runOf, over, until, call, engine} = await start(t,{browser});
+  const job = add('stopping');
+  await apply(job);
+  await until(()=>browser.calls.length);
+  const {id} = await runOf(job);
+  await call('/api/assistant/conversations/'+id+'/stop',{method:'POST'});
+  await over(job);
+  assert.equal((await runOf(job)).outcome,'stopped');
+  assert.equal(app.repo.getPosting(job.id).closedAt,null);
+  assert.equal(browser.calls.length,1);
+  assert.equal(engine.seen.length,0);
+});
+
+test('a regular chat can close only the unavailable posting and undo that exact closure', async t => {
+  const browser=fakeBrowser({answers:{open:({url})=>({page:{url,id:'single'},status:410,facts:{applyOpen:false}})}});
+  browser.preflight=true;
+  const {app, add, talk, call, engine}=await start(t,{browser});
+  const job=add('regular');
+  engine.plan=()=>[{step:step(21,1)},{call:['open_application',{id:job.id}]},{call:['browser_click',{ref:'e7'}]}];
+  const chat=await talk('Apply to the sample.');
+  const turn=chat.turns.at(-1);
+  assert.equal(turn.stopped,false);
+  assert.equal(turn.endReason.outcome,'gone');
+  assert.equal(turn.endReason.canUndo,true);
+  assert.equal(browser.calls.length,2);
+  engine.plan=()=>[{call:['report_application',{outcome:'failed'}]}];
+  await talk('Why did it stop?',chat.id);
+  assert.equal(engine.results.at(-1).ok,false);
+  assert.ok(app.repo.getPosting(job.id).closedAt);
+  assert.equal((await call('/api/assistant/postings/'+job.id+'/reopen',{method:'POST',body:{conversationId:chat.id}})).status,200);
+  assert.equal(app.repo.getPosting(job.id).closedAt,null);
+  assert.equal((await call('/api/assistant/postings/'+job.id+'/reopen',{method:'POST',body:{conversationId:chat.id}})).status,409);
+});
+
+
+test('a scheduled site incident revises the first two closures and spends no model turns', async t => {
+  const browser=fakeBrowser({answers:{open:({url})=>({page:{id:url,url,title:'Not found'},status:404,facts:{applyOpen:false}})}});
+  browser.preflight=true;
+  const {app,add,engine,call,runs}=await start(t,{browser});
+  await call('/api/assistant/settings',{method:'PATCH',body:{parallel:1}});
+  const jobs=['a','b','c','d'].map(k=>add('site-'+k));
+  for(const job of jobs) app.repo.setPostingStatus(job.id,'saved');
+  const schedule={id:'mock',name:'Example',options:{scope:['saved'],count:5,minScore:1,perCompany:2,budget:5,signUp:false,access:'limited'}};
+  const result=await app.assistant.batches.run({schedule,runId:7});
+  const rows=app.assistant.batches.tries('mock',{runId:7});
+  assert.equal(engine.seen.length,0);
+  assert.equal(browser.calls.length,6,'the fourth job does not hit the site');
+  assert.equal(result.closed,0);
+  assert.ok(rows.length>=3);
+  assert.equal(result.needsUser,rows.length);
+  assert.ok(rows.every(row=>row.outcome==='needs-user' && row.steps===0));
+  assert.ok((await runs()).every(row=>row.outcome==='needs-user' && !row.dropped));
+  for (const item of jobs) assert.equal(app.repo.getPosting(item.id).closedAt,null);
+});
+
+test('rechecking a cached removal reuses the original closure and undo survives a service restart',async t=>{
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'dj-closed-'));
+  const browser=fakeBrowser({answers:{open:({url})=>({page:{url,id:'same'},status:410,facts:{applyOpen:false}})}});
+  browser.preflight=true;
+  const first=await start(t,{browser,dataDir});
+  const job=first.add('cached');
+  const result=await first.apply(job);
+  await first.over(job);
+  const again=await first.apply(job);
+  assert.equal(again.status,200);
+  assert.equal(again.body.run.id,result.body.run.id);
+  assert.equal(first.engine.seen.length,0);
+  assert.equal(first.browser.calls.length,2);
+  await first.app.close();
+  const next=await start(t,{browser,dataDir});
+  t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true,maxRetries:10}));
+  const run=await next.runOf(job);
+  assert.equal(run.dropped,true);
+  await next.talk('Why?',run.id);
+  assert.match(next.engine.seen[0].text,/410/);
+  assert.doesNotMatch(next.engine.seen[0].text,/user stopped/i);
+  assert.equal((await next.call('/api/assistant/runs/'+run.id+'/reopen',{method:'POST'})).status,200);
+  assert.equal(next.app.repo.getPosting(job.id).closedAt,null);
+});
+
 // ---------- the schedule's rows ----------
 test('a schedule counts an application found gone as closed, and its rows carry the status', async t => {
   const { app } = await start(t);
@@ -452,7 +636,7 @@ test('a schedule counts an application found gone as closed, and its rows carry 
   app.db.prepare(`INSERT INTO batch_tries (schedule_id, run_id, posting_id, site, started_at) VALUES ('s1', 1, ?, 'jobs.example.com', ?)`).run(job.id, at);
   assert.deepEqual(app.assistant.batches.tries('s1').map(item => item.status), ['working', 'unfinished', 'gone', 'gone']);
   const source = fs.readFileSync(new URL('../server/assistant/batch.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(source, /else if \(outcome === 'gone'\) tally\.closed \+= 1;/);
+  assert.match(source, /else if \(outcome === 'gone' \|\| outcome === 'closed'\) tally\.closed \+= 1;/);
 });
 
 // ---------- K3: the refusals of 恢复 and 撤销 in a Chinese window ----------

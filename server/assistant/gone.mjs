@@ -1,8 +1,8 @@
 import { wentToSignIn } from '../jobs/close-check.mjs';
 
-// 工作已不在: Dayjob's own sign that a job is gone, from a page of an application (what the Dayjob browser read of
-// it, desktop/browser.cjs runPages). An application ends as gone only on two keys (index.mjs): the model says so, and
-// Dayjob sees this sign on a page of the job's own, or the job's site says closed (tracker.checkOne).
+// 工作已不在: one observation from an application's page. Preflight checks a hard
+// HTTP error twice before closing. A withdrawal headline only corroborates
+// what the model reports and cannot close a posting by itself.
 //
 // A sign is
 // - the job's page answered 404 or 410, or
@@ -32,7 +32,15 @@ const NAMES_JOB = /\b(job|position|posting|role|vacancy|opening|listing|opportun
 // Words about a date to come: the job is open until then, so the sentence they stand in is no sign.
 const FUTURE = /\b(closes|closing|will close|will be closed|close[sd]? on|apply by|deadline|until|after|expires on|will expire|expiring)\b|截止|之前申请/i;
 // What a page that is no job page at all says: a sign-in, a person check, refused access.
-const NOT_A_SIGN = /\b(access denied|forbidden|too many requests|rate limit|sign in|log in|login|verify you are human|are you a robot|captcha|unauthori[sz]ed|session (has )?expired|server error|bad gateway|service unavailable)\b|请登录|访问被拒绝/i;
+const NOT_A_SIGN = /\b(access denied|access restricted|request blocked|forbidden|too many requests|rate limit|unusual traffic|sign[ _-]?in|log[ _-]?in|just a moment|security check|verify (?:that )?you are (?:a )?human|are you a robot|captcha|unauthori[sz]ed|session (has )?expired|server error|bad gateway|service unavailable)\b|请登录|访问被拒绝|请求过于频繁|人机验证/i;
+
+// pageFacts also runs on unreadable tabs. Their status may belong to a previous document.
+export function blockedPage(fact) {
+  if (!fact || fact.read === false || fact.loading || fact.stuck || fact.human || fact.gate) return true;
+  const url = String(fact.url || '');
+  return !/^https?:/i.test(url) || wentToSignIn('about:blank', url) ||
+    NOT_A_SIGN.test(fact.title || '') || (Number(fact.status) >= 400 && NOT_A_SIGN.test(fact.headline || ''));
+}
 
 // The phrase of a headline that says the job is gone, or ''. Each sentence by itself: one that names a date to come
 // says nothing.
@@ -55,31 +63,30 @@ export function goneWords(text) {
 // the visitor is a person), gate (a password field: a sign-in), loading }.
 // -> { kind: 'status' | 'words', why } or null.
 export function goneSign(fact) {
-  if (!fact) return null;
-  const url = String(fact.url || '');
-  if (!/^https?:/i.test(url) || fact.loading) return null;
-  if (fact.human || fact.gate) return null;
-  // A page the request was sent on to for a sign-in says nothing about the job, whatever it answered.
-  if (wentToSignIn(fact.requested || 'about:blank', url) || wentToSignIn('about:blank', url)) return null;
+  if (blockedPage(fact)) return null;
   // A page that still shows an enabled way to apply is live, whatever it answered (some sites serve every page
   // through their not-found page).
   if (fact.applyOpen) return null;
   const status = Number(fact.status) || 0;
-  if (status === 404 || status === 410) return { kind: 'status', why: `The job's page answered ${status}.` };
+  if (status === 404 || status === 410) {
+    // A 404 on a different job or a redirected login/asset does not close the requested listing.
+    try {
+      if (fact.requested && new URL(fact.url).href !== new URL(fact.requested).href) return null;
+    } catch { return null; }
+    return { kind: 'status', why: `The job's page answered ${status}.` };
+  }
   if (status >= 400) return null;
   const headline = [fact.title, fact.headline].filter(Boolean).join('\n');
-  if (NOT_A_SIGN.test(String(fact.title || ''))) return null;
   const words = goneWords(headline);
   return words ? { kind: 'words', why: `The page says: "${words.slice(0, 120)}".` } : null;
 }
 
-const hostOf = url => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; } };
-// The pages of an application that are the job's own: on the site of its job or application address, or reached
-// from there (the trail of the tab passed through it).
+const address = url => { try { return new URL(url).href; } catch { return ''; } };
+// Same hosts, referral trails and redirects can all lead to a different job.
 export function ownPages(facts, posting) {
-  const hosts = new Set([posting?.jobUrl, posting?.applyUrl].map(hostOf).filter(Boolean));
-  if (!hosts.size) return [];
-  return (facts || []).filter(fact => [fact.url, ...(fact.trail || [])].some(url => hosts.has(hostOf(url))));
+  const requested = address(posting?.applyUrl || posting?.jobUrl);
+  return requested ? (facts || []).filter(fact => address(fact.url) === requested &&
+    (!fact.requested || address(fact.requested) === requested)) : [];
 }
 // The first sign among the application's own pages, or null.
 export function goneOn(facts, posting) {

@@ -85,7 +85,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     const unsubscribe = applications.onEnded(id => { if (mine.has(id)) { settle(); nudge(); } });
     const onAbort = () => nudge();
     signal?.addEventListener('abort', onAbort, { once: true });
-    active = { scheduleId: schedule.id, mine };
+    active = { scheduleId: schedule.id, mine, tally };
     // Windows is asked not to suspend Dayjob while the run goes on, and let go of that however it ends.
     let letGo = () => {};
     try { letGo = keepAwake() || (() => {}); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
@@ -105,7 +105,14 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         const info = applications.info(id);
         if (info && info.state !== 'done') continue;
         item.settled = true;
-        const outcome = info?.outcome || 'stopped';
+        // The local preflight owns a conversation for explanation/undo, but
+        // a closed link consumes neither the AI attempt nor company quota.
+        const localClosure = applications.preflight && info?.outcome === 'gone' && !info.steps;
+        const outcome = localClosure ? 'closed' : info?.outcome || 'stopped';
+        if (localClosure) {
+          tally.tried--;
+          perCompany.set(item.company, (perCompany.get(item.company) || 1) - 1);
+        }
         // 标签页分组: its tabs, unless it was sent and recorded (those are closed), sleep in the run's group at once,
         // 待核实 too: the next ones need the room, and the user finds them there.
         if (outcome !== 'submitted') { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
@@ -121,7 +128,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (outcome === 'submitted') tally.sent += 1;
         else if (outcome === 'unconfirmed') { tally.unconfirmed += 1; toCheck(item.postingId); }
         // 工作已不在: the job was found gone on the way (its posting is closed now), as one found closed before it started.
-        else if (outcome === 'gone') tally.closed += 1;
+        else if (outcome === 'gone' || outcome === 'closed') tally.closed += 1;
         // A window that could not be drawn is no fault of the site's: no pause for it.
         else if (outcome === 'window') tally.needsUser += 1;
         else if (outcome === 'needs-user') {
@@ -158,7 +165,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (pausedSites.has(site)) continue;
         seen.add(posting.id);
         const full = repo.getPosting(posting.id);
-        const open = await checkOne(full, { signal });
+        const open = await checkOne(full, { signal, preflight: Boolean(applications.preflight) });
         if (signal?.aborted) return null;
         if (open === false) {
           tally.closed += 1;
@@ -190,7 +197,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
           catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); continue; }
           const tryId = q('INSERT INTO batch_tries (schedule_id, run_id, posting_id, conversation_id, site, started_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(schedule.id, runId, pick.posting.id, id, pick.site, iso()).lastInsertRowid;
-          mine.set(id, { tryId, postingId: pick.posting.id, site: pick.site });
+          mine.set(id, { tryId, postingId: pick.posting.id, site: pick.site, company: pick.company });
           perCompany.set(pick.company, (perCompany.get(pick.company) || 0) + 1);
           tally.tried += 1;
           fed = true;
@@ -282,5 +289,17 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
   // A try that never ended (Dayjob was closed during it) is put down as stopped.
   q("UPDATE batch_tries SET outcome = 'stopped', ended_at = started_at WHERE outcome IS NULL").run();
 
-  return { run, tries, again, againPosting, sentToday, roomToStart, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
+  // A site incident may arrive after a zero-step row was settled. Correct
+  // that specific receipt without charging a second attempt or retrying it.
+  function reviewClosure(id, reason) {
+    const item = active?.mine.get(id);
+    if (!item?.settled) return;
+    const updated = q("UPDATE batch_tries SET outcome='needs-user', reason=? WHERE id=? AND outcome='closed' AND steps=0")
+      .run(cleanReason(reason), item.tryId);
+    if (updated.changes) {
+      active.tally.closed--;
+      active.tally.needsUser++;
+    }
+  }
+  return { run, tries, again, againPosting, sentToday, reviewClosure, roomToStart, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
 }

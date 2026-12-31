@@ -1,9 +1,10 @@
 import { requestBudget } from './request-budget.mjs';
 export class ScrapeError extends Error {
-  constructor(message, { status = null, blocked = false } = {}) {
+  constructor(message, { status = null, blocked = false, retryAfterMs } = {}) {
     super(message);
     this.status = status;
     this.blocked = blocked;
+    if (retryAfterMs) this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -62,7 +63,7 @@ export function createHttp({ fetch: fetchImpl = globalThis.fetch, sleep: wait = 
             signal?.throwIfAborted();
             if (!retry || backoff > 60000) {
               const blocked = [403, 429, 999].includes(status);
-              throw new ScrapeError(`HTTP ${status}${blocked ? ' (the site is limiting requests; try again later)' : ''}`, { status, blocked });
+              throw new ScrapeError(`HTTP ${status}${blocked ? ' (the site is limiting requests; try again later)' : ''}`, { status, blocked, retryAfterMs: status === 429 ? backoff : undefined });
             }
           } else {
             const payload = expect === 'json' ? await response.json().catch(() => {

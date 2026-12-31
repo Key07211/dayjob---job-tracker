@@ -375,8 +375,27 @@ test('deleting a kept conversation while it is still answering leaves nothing be
   assert.equal((await call(`/api/assistant/conversations/${first.id}`)).status, 404);
 });
 
+test('losing the response stream does not record a manual stop', async t => {
+  const { app, url, engines, chat, writeHeaders } = await start();
+  t.after(() => app.close());
+  const stopper = new AbortController();
+  const response = await fetch(url + '/api/assistant/chat', { method: 'POST', headers: writeHeaders, body: JSON.stringify({ text: 'slow' }), signal: stopper.signal });
+  const reader = response.body.getReader();
+  let received = '';
+  while (!received.includes('"type":"text"')) received += new TextDecoder().decode((await reader.read()).value);
+  const id = JSON.parse(received.split('\n')[0]).conversation.id;
+  stopper.abort();
+  await reader.read().catch(() => {});
+  await until(() => !app.assistant.conversations.get(id).flight);
+  const turn = app.assistant.conversations.get(id).turns.at(-1);
+  assert.ok(!turn.stopped);
+  assert.equal(turn.endReason.outcome, 'interrupted');
+  await chat('go on', id);
+  assert.doesNotMatch(engines['claude-cli'].seen.at(-1).text, /user stopped|Dayjob closed/i);
+});
+
 test('stopping a reply marks it stopped, frees the conversation and tells the model', async t => {
-  const { app, url, chat, engines, writeHeaders } = await start();
+  const { app, url, chat, engines, writeHeaders, call } = await start();
   t.after(() => app.close());
   const stopper = new AbortController();
   const response = await fetch(`${url}/api/assistant/chat`, { method: 'POST', headers: writeHeaders, body: JSON.stringify({ text: 'slow' }), signal: stopper.signal });
@@ -385,6 +404,7 @@ test('stopping a reply marks it stopped, frees the conversation and tells the mo
   while (!received.includes('"type":"text"')) received += new TextDecoder().decode((await reader.read()).value);
   const id = JSON.parse(received.split('\n')[0]).conversation.id;
   assert.equal((await chat('me too', id)).status, 409, 'one reply at a time');
+  assert.equal((await call(`/api/assistant/conversations/${id}/stop`, { method:'POST' })).status, 200);
   stopper.abort();
   await reader.read().catch(() => {});
   await until(() => !app.assistant.conversations.get(id).flight);

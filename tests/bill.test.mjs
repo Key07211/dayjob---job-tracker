@@ -360,6 +360,9 @@ test('an application ends with its bill written (Claude Code: estimated, at once
   assert.equal(records(fs.readFileSync(path.join(usageDir, 'applications.csv'), 'utf8')).length, 1);
   engines['claude-cli'].plan = () => [{ step: usage(10, 5) }, { call: ['browser_read', {}] }, { step: usage(10, 5, 100) }, { say: 'Done.' }];
   await call('/api/assistant/chat', { method: 'POST', body: { text: 'go on', conversationId: started.body.run.id } });
+  assert.equal(records(fs.readFileSync(path.join(usageDir, 'applications.csv'), 'utf8')).length, 1);
+  assert.equal((await call(`/api/assistant/runs/${started.body.run.id}/resume`, {method:'POST'})).status, 200);
+  await until(async () => (await call('/api/assistant/runs')).body.runs[0]?.state === 'done', 'explicit resume ending');
   const rows = records(fs.readFileSync(path.join(usageDir, 'applications.csv'), 'utf8'));
   assert.equal(rows.length, 2);
   assert.notEqual(rows[1].run_id, rows[0].run_id);
