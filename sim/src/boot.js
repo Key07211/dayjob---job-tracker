@@ -338,7 +338,7 @@
     titleBar: 32,
     setTitleBar: async colors => { chrome.style.color = colors?.symbolColor || '#fff'; },
     openDataFolder: never, openCoverLetter: never, hasRecord: async () => false, openRecord: never,
-    getClaudeStatus: async () => clone(B.claude), checkClaude: async () => clone(B.claude), connectClaude: never,
+    getAgentStatus: async () => clone(B.claude), checkAgent: async () => clone(B.claude), connectAgent: never,
     browser: Object.freeze({
       getState: async () => clone(browser.state),
       onState: browser.state$.on, onReveal: browser.reveal$.on, onFocusAddress: browser.focus$.on,

@@ -80,7 +80,9 @@ test('a profile correction retires conflicting corroboration and preserves each 
   assert.ok(facts.current().scopes.every(x => x.now === 'yes' && x.future === 'yes'));
   assert.ok(repo.facts.forAssistant().profile.needsSponsorship === 'yes');
   assert.equal(repo.facts.forAssistant().profile.workAuthorized, '');
-  assert.ok(facts.view().pending.some(x => x.expired && x.proposal.country === 'CA'));
+  const expired = facts.view().confirmed.find(x => x.proposal.country === 'CA');
+  assert.ok(expired.expired);
+  assert.deepEqual(expired.proposal, { ...prior, country: 'CA', validThrough: '2020-01-01' });
 });
 
 test('an edited memory invalidates its prior projection and requires an explicit desktop decision', t => {

@@ -797,7 +797,7 @@ gate('a batch\'s application stops at its limit of steps or of cost, and its row
   assert.equal(byJob['Mike Data'].outcome, 'limit');
   assert.equal(byJob['Mike Data'].reason, `It stopped at the limit of ${BATCH_LIMITS.steps} steps.`);
   assert.equal(byJob['Mike Data'].steps, BATCH_LIMITS.steps);
-  if (engineId === 'compatible-api') {
+  if (engineId === 'compatible-api' || engineId === 'antigravity-cli') {
     const unknown = tries.find(item => item.steps === 2);
     assert.equal(unknown.cost, null);
     assert.notEqual(unknown.outcome, 'limit');

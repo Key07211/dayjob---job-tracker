@@ -1,5 +1,6 @@
 // Real desktop port and utility process; synthetic profile and loopback form only.
 const { app, utilityProcess, BrowserWindow } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { startBackend } = require('../desktop/backend-host.cjs');
 const { createBrowser } = require('../desktop/browser.cjs');
 const { setTimeout: delay } = require('node:timers/promises');

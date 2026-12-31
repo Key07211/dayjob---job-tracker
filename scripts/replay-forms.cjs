@@ -3,6 +3,7 @@
 // temporary Electron profile, with every connection intercepted.
 const assert = require('node:assert/strict');
 const { app, BrowserWindow, session } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { mkdtempSync, readdirSync, readFileSync, statSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');

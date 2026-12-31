@@ -61,6 +61,19 @@ function harness(id, options = {}) {
 
 for (const id of Object.keys(models)) {
   const responses = id === 'openai-api';
+  test(id + ' remembers an explicit function-calling refusal only for the rejected model', async () => {
+    let time = 0;
+    const h = harness(id, { clock: () => time });
+    h.queue.push(json({ error: { message: 'This model does not support tools.' } }, 400));
+    await assert.rejects(h.send(), error => error.reason === 'no-tool-calls');
+    assert.equal(h.engine.status().available, false);
+    assert.equal(h.engine.status().reason, 'no-tool-calls');
+    await assert.rejects(h.send(), error => error.reason === 'no-tool-calls');
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.engine.status(models[id] + '-other').available, true);
+    time += 60000;
+    assert.equal(h.engine.status().available, true);
+  });
   test(id + ' streams a parallel round, preserves opaque items, and accepts a message during the reply', async () => {
     const h = harness(id);
     const first = { ...call('a'), extra_content: extension }, second = call('b');

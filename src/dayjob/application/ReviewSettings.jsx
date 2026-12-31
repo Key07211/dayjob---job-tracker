@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Check, NotebookPen, Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
 import { useDirty } from '../settings-draft.js';
-import { Select } from '../groove/Picker.jsx';
+import { DateField, Select } from '../groove/Picker.jsx';
 import { ActionRow, ChoiceRow, Columns, Field, Group, Lamp, LinkRow, Row, SwitchRow, Value } from '../settings/controls.jsx';
 import { useFlashSaved } from '../settings/autosave.js';
 import { modes, useReviewMode } from './review-mode.js';
@@ -113,19 +113,19 @@ function Decision({ item, current, state, after, close }) {
         {scopes.map(([key, zh, en]) => (
           <label key={key}>
             {t(zh, en)}
-            <select value={draft[key]} onChange={e => option(key, e.target.value)}>
+            <Select aria-label={t(zh, en)} value={draft[key]} onChange={e => option(key, e.target.value)}>
               {choices.map(([val, cn, us]) => (
                 <option key={val} value={val}>
                   {t(cn, us)}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         ))}
         {['validFrom', 'validThrough'].map((key, i) => (
           <label key={key}>
             {i ? t('有效期至', 'Valid through') : t('生效日期', 'Valid from')}
-            <input type="date" value={draft[key] || ''} onChange={e => option(key, e.target.value)} />
+            <DateField aria-label={i ? t('有效期至', 'Valid through') : t('生效日期', 'Valid from')} value={draft[key] || ''} onChange={e => option(key, e.target.value)} />
           </label>
         ))}
       </div>
@@ -208,7 +208,7 @@ export function ProfileFields({ state, after, rows = false }) {
   if (!profile) return state.failure ? <p role="alert">{reasonText(state.failure, t)}</p> : null;
   const place = (label, control) => (rows ? <Row label={label}>{control}</Row> : <div className="dj-controls">{control}</div>);
   const organize = profile.pending.length > 0 && data.review.organize ? () => state.act({ type: 'organize' }) : null;
-  const factState = item => item.expired ? t('已过期', 'Expired') : item.conflict ? t('有冲突', 'Conflict') : item.status === 'confirmed' ? t('已确认', 'Confirmed')
+  const factState = item => item.upcoming ? t('未生效', 'Not yet in effect') : item.expired ? t('已过期', 'Expired') : item.conflict ? t('有冲突', 'Conflict') : item.status === 'confirmed' ? t('已确认', 'Confirmed')
     : item.status === 'organizing' ? t('整理中', 'Organizing') : t('待确认', 'To confirm');
   return (
     <div className={rows ? 'dj-profile set-lines' : 'dj-review'} data-profile-sync={rows ? undefined : ''}>
@@ -324,7 +324,7 @@ export function ReviewSettings({ active = false, control }) {
         <Group className="dj-reviewer" title={copy.model} tip={copy.limits}>
           <Row label={t('服务', 'Service')}>
             <Select aria-label={copy.service} value={policy.service} disabled={working} onChange={event => patch({ service: event.target.value })}>
-              {services.map(s => <option key={s.service} disabled={s.disabled} value={s.service}>{s.name}</option>)}
+              {services.filter(s => !s.disabled || s.service === policy.service).map(s => <option key={s.service} value={s.service}>{s.name}</option>)}
             </Select>
           </Row>
           <Row label={t('模型', 'Model')}>

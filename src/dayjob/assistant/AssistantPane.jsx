@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n.jsx';
 import { relativeDay } from '../format.js';
 import { Markdown } from '../Markdown.jsx';
 import { serverText, reasonText } from '../server-text.js';
+import { serviceProblem } from '../service-problem.js';
 import { holdToConfirm } from '../groove/fx.js';
 import { cue, reducedMotion } from '../groove/sound.js';
 import { APPLY_STEPS, applyRun, stepStates } from './apply.js';
@@ -513,7 +514,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
         {failure?.code === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
         {engineState && !engineState.available && !engineState.unchecked ? (
           <p className="asst-engine-off"><TriangleAlert size={14} />
-            {engine === 'claude-cli' ? t('没有找到 Claude Code。', 'Claude Code was not found.') : serverText(engineState.detail)}
+            <span>{serviceProblem(engine, engineState, t)}</span>
             <button type="button" className="asst-link" onClick={() => openItem('settings', engine?.endsWith('-cli') ? 'ai-status' : 'api-keys')}>{t('去设置', 'Open Settings')}</button>
           </p>
         ) : null}

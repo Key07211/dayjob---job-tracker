@@ -56,7 +56,8 @@
 .guide-card.intro .guide-title h2 { font-size: 20px; }
 .guide-head .icon-button, .guide-head .language-toggle { align-self: flex-start; margin-top: 2px; }
 .guide-head .language-toggle { margin-left: 0; border-color: var(--line-strong); color: var(--muted); }
-.guide-head .language-toggle:hover { border-color: var(--text); color: var(--text); }
+.guide-head .language-toggle:hover { color: var(--text); }
+.guide-head .language-toggle:active { border-color: var(--text); }
 
 .guide-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 6px 18px 12px; font-size: 14px; line-height: 1.65;
   animation: fade-in 234ms ease-out both; }

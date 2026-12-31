@@ -260,6 +260,19 @@ async function start({ browser = fakeBrowser(), servers, now, checkTimes, holdMs
   return { app, call, until, apply, view, over, engine, api, browser, notes };
 }
 
+test('a legacy mail connector cannot replace an unavailable selected service', async t => {
+  const { app, call, apply, view, over, engine, api } = await start();
+  t.after(() => app.close());
+  apply('Example', 'Role', 'https://example.invalid/role');
+  api.status = () => ({ available: false, reason: 'no-key', detail: 'Unavailable' });
+  await call('/api/assistant/settings', { method: 'PATCH', body: { engine: api.id } });
+  await call('/api/assistant/check/run', { method: 'POST', body: {} });
+  await over();
+  assert.equal((await view()).last.errorCode, 'no-key');
+  assert.equal(engine.seen.length, 0);
+  assert.equal(api.seen.length, 0);
+});
+
 test('a check reads mail and pages, records what it finds, and every change can be taken back', async t => {
   const { app, call, apply, view, over, until, engine, api, browser, notes } = await start();
   t.after(() => app.close());
@@ -508,7 +521,7 @@ test('starting with the computer is a setting of the desktop app', async t => {
   assert.deepEqual((await call('/api/settings', { method: 'PATCH', body: { desktop: { openAtLogin: true } } })).body.desktop, { closeToTray: true, openAtLogin: true });
 });
 
-for (const id of ['codex-cli', 'gemini-cli', 'openai-api', 'gemini-api', 'compatible-api', 'anthropic-api']) {
+for (const id of ['codex-cli', 'gemini-cli', 'antigravity-cli', 'openai-api', 'gemini-api', 'compatible-api', 'anthropic-api']) {
   test(id + ' checks only locally matched application news, without raw mail, sends, or a Claude probe', async t => {
     const agent = staged(id);
     const requests = [];

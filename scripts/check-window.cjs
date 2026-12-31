@@ -1,5 +1,6 @@
 // Local-only fractional scale regression. Never open the user's profile.
 const { app, BrowserWindow, screen } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { createAssistantRoom } = require('../desktop/assistant-room.cjs');
 const assert = require('node:assert/strict');
 const path = require('node:path');

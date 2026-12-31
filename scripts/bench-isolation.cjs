@@ -1,6 +1,7 @@
 // Compare the two desktop backend modes on the same cold, local report.
 // Each iteration waits for exit before handing the synthetic database back.
 const { app, utilityProcess } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { startBackend } = require('../desktop/backend-host.cjs');
 const { backendClient } = require('../desktop/backend-client.cjs');
 const { setTimeout: delay } = require('node:timers/promises');

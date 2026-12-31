@@ -330,6 +330,13 @@ const RULE_TEXT = {
 };
 
 const PATTERNS = [
+  [/^Codex was not found\.$/, () => '没有找到 Codex。'],
+  [/^Neither Gemini CLI nor Antigravity was found\.$/, () => '没有找到 Gemini CLI 或 Antigravity。'],
+  [/^Registered in (Codex|Gemini), but the Dayjob MCP health check failed\. Keep Dayjob running and retry\.$/, (all, name) => `已经写入 ${name} 配置，但 Dayjob MCP 检查没有通过。请保持 Dayjob 运行后重试。`],
+  [/^A different Dayjob connection already exists in (Codex|Gemini)\. It was not changed\.$/, (all, name) => `${name} 里已经有另一个 Dayjob 连接，没有改动它。`],
+  [/^Unable to update the (Codex|Gemini) configuration\. Existing settings were not changed\.$/, (all, name) => `无法更新 ${name} 配置，原有设置没有改动。`],
+  [/^Dayjob has not been registered in (Codex|Gemini)\.$/, (all, name) => `还没有连接到 ${name}。`],
+  [/^Unable to check the (Codex|Gemini) connection\.$/, (all, name) => `无法检查 ${name} 连接。`],
   [/^Codex exited with (-?\d+|null)\.$/, (all, code) => `Codex 运行失败（退出码 ${code}）。`],
   [/^Engine must be one of: .*$/, () => '请选择支持的助手引擎。'],
   [/^Unknown engine .*$/, () => '未知的助手引擎。'],

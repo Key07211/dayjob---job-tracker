@@ -19,7 +19,7 @@ function commandText({ command, args = [] }, platform = process.platform) {
 // The batch file the new window runs, and the line that starts that window. file: where the batch file goes (Dayjob's
 // data folder). stay: the window stays open afterwards (false only in the Windows test, which closes it).
 // -> { script, args } for cmd.exe with verbatim arguments, or { refused: true } when a path holds an unsafe character.
-function windowsLaunch({ command, args = [], typeLogin = false, file, stay = true }) {
+function windowsLaunch({ command, args = [], typeLogin = false, file, stay = true, minimized = false }) {
   if (!command || !file || UNSAFE.test(command) || UNSAFE.test(file)) return { refused: true };
   const line = `${needsCall(command) ? 'call ' : ''}"${command}"${args.length ? ` ${args.join(' ')}` : ''}`;
   // The file is UTF-8 and cmd.exe reads it in the console's code page: 65001 first, for a user name in Chinese.
@@ -28,14 +28,14 @@ function windowsLaunch({ command, args = [], typeLogin = false, file, stay = tru
     'echo Dayjob sees the new sign-in by itself. You can close this window afterwards.', 'echo.', line, ''].join('\r\n');
   // /s takes off only the outermost pair of quotes and keeps the rest as it is, at both levels, so a folder with
   // spaces or brackets in its name still works; start's first quoted word is the window's title.
-  return { script, args: ['/d', '/s', '/c', `"start "Claude Code" cmd.exe /d /s ${stay ? '/k' : '/c'} ""${file}"""`] };
+  return { script, args: ['/d', '/s', '/c', `"start "Claude Code"${minimized ? ' /min' : ''} cmd.exe /d /s ${stay ? '/k' : '/c'} ""${file}"""`] };
 }
 
 // -> { launched: true } or { launched: false, refused?, failed?, copy }: launched only once cmd.exe has started.
-async function launchSignIn(plan, { platform = process.platform, file, stay = true, spawn = nodeSpawn, write = fs.writeFileSync } = {}) {
+async function launchSignIn(plan, { platform = process.platform, file, stay = true, minimized = false, spawn = nodeSpawn, write = fs.writeFileSync } = {}) {
   const copy = commandText(plan, platform);
   if (platform !== 'win32') return { launched: false, copy };
-  const built = windowsLaunch({ ...plan, file, stay });
+  const built = windowsLaunch({ ...plan, file, stay, minimized });
   if (built.refused) return { launched: false, refused: true, copy };
   try {
     write(file, built.script);

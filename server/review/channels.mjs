@@ -1,13 +1,15 @@
 import { createAgentPrompt } from '../assistant/engine-agent.mjs';
 import { KEY_SERVICE } from '../jobs/scoring/prices.mjs';
-import { ASSISTANT_ENGINES } from '../jobs/scoring/models.mjs';
+import { ASSISTANT_ENGINES, PLANNER_IDS } from '../jobs/scoring/models.mjs';
 import { assistantChannel, resolveChannel } from './settings.mjs';
 import { legacyService } from './provider.mjs';
+import { reasonFor } from '../jobs/scoring/availability.mjs';
 
 // These adapters have no conversation id, message history, tool definitions or browser handle.
 export function createChannels(repo, options, signal) {
-  const agents = Object.fromEntries(['codex-cli', 'gemini-cli'].map(id =>
-    [id, createAgentPrompt({ id, getSettings: () => repo.getSettings(), ...options.reviewAgent })]));
+  const agents = Object.fromEntries(PLANNER_IDS.map(id =>
+    [id, (!options.reviewAgent && options.agentPrompts?.[id]) ||
+      createAgentPrompt({ dataDir: options.dataDir, ...options.reviewAgent, id, getSettings: () => repo.getSettings() })]));
   function select(policy, organize = false) {
     if (organize) return { service: legacyService(policy.organizer), model: policy.organizer };
     if (policy.mode === 'smart') return assistantChannel(repo);
@@ -19,12 +21,14 @@ export function createChannels(repo, options, signal) {
     try {
       if (agents[service]) {
         const info = await agents[service].status(stop);
-        return { available: !!info.available, update: !!info.update, signedOut: !!info.signedOut, billing: info.billing || 'unknown' };
+        return { available: !!info.available, update: !!info.update, signedOut: !!info.signedOut, billing: info.billing || 'unknown',
+          ...(!info.available ? { reason: reasonFor(info) } : {}) };
       }
       const auth = await options.reviewAuth?.();
-      return { available: auth?.loggedIn !== false, signedOut: auth?.loggedIn === false, billing: auth?.billing || 'unknown' };
+      return { available: auth?.loggedIn !== false, signedOut: auth?.loggedIn === false, billing: auth?.billing || 'unknown',
+        ...(auth?.loggedIn === false ? { reason: 'signed-out' } : {}) };
     } catch {
-      return { available: false, billing: 'unknown' };
+      return { available: false, reason: 'other', billing: 'unknown' };
     }
   }
   return {

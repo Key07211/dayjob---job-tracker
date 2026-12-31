@@ -3,6 +3,7 @@ import { anthropicClient, apiDetail, clientOptions, keyInUse, keyProblem, keyPro
 import { modelFor, modelInfo } from '../jobs/scoring/models.mjs';
 import { AssistantError } from './prompt.mjs';
 import { createToolEngine, tooLong } from './engine-loop.mjs';
+import { toolSupport } from './tool-support.mjs';
 
 const MAX_TOKENS = 16000;
 const TOO_LONG = /prompt is too long|too many tokens|context (window|length)|exceeds? the (maximum|model)/i;
@@ -89,16 +90,19 @@ export function createApiEngine({ getSettings, createClient = anthropicClient, m
     unthink(session);
   }
 
+  const support = toolSupport(clock);
   return createToolEngine({
     maxRounds, compactAt, clock,
     id: 'anthropic-api',
-    async status() {
-      return key().apiKey ? { available: true, detail: 'Claude API' } : { available: false, detail: 'Add an Anthropic API key under Settings → AI → Accounts & spending.' };
+    async status(model) {
+      if (!key().apiKey) return { available: false, reason: 'no-key', detail: 'Add an Anthropic API key under Settings → AI → Accounts & spending.' };
+      return support.status(modelFor('anthropic-api', model)) || { available: true, detail: 'Claude API' };
     },
     async prepare({ system, model: wanted, tools, groups = null, preload = [], signal }) {
       const using = key();
       if (!using.apiKey) throw new AssistantError('no-key', 'Add an Anthropic API key under Settings → AI → Accounts & spending.');
       const model = modelFor('anthropic-api', wanted);
+      if (support.status(model)) throw support.error();
       // Every current Claude model thinks adaptively; the oldest ones in the list take no thinking setting at all.
       const adaptive = modelInfo('anthropic-api', model)?.efforts.length !== 0;
       const client = await createClient(clientOptions(using, { maxRetries: 2, timeout: 10 * 60 * 1000 }));
@@ -159,6 +163,10 @@ export function createApiEngine({ getSettings, createClient = anthropicClient, m
         },
         failure(error) {
           if (error instanceof Anthropic.APIError && error.status === 400 && TOO_LONG.test(apiDetail(error))) return tooLong();
+          if (tools.length && error instanceof Anthropic.APIError && [400, 422].includes(error.status)) {
+            const rejected = support.rejected(model, undefined, apiDetail(error));
+            if (rejected) return rejected;
+          }
           if (keyProblem(error)) return new AssistantError(keyProblem(error), keyProblemText(keyProblem(error)));
           if (error instanceof Anthropic.RateLimitError) return new AssistantError('rate-limit', 'The Claude API is rate limiting requests. Try again in a moment.');
           if (error instanceof Anthropic.APIConnectionError) return new AssistantError('offline', 'Could not reach the Claude API. Check the network connection.');

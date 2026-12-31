@@ -198,7 +198,7 @@
         run: async t => { await t.click(page('models'), 500); await t.show(() => document.querySelector('#models .set-columns'), 1800); await t.click(page('scoring'), 500); await t.show(group('什么时候打分', 'When to score'), 1800, 4); } },
       { say: ['分数怎么算也能调：六个分项各占多少。', 'The score itself is adjustable: how much each of the six parts counts.'],
         run: async t => { await t.show(group('评分公式', 'Score formula'), 2800, 4); } },
-      { say: ['连接 Claude：Claude Code 和 Claude Desktop 可以直接读你的岗位、更新投递。', 'Connect Claude: Claude Code and Claude Desktop can read your jobs and update your applications.'],
+      { say: ['连接你在用的助手：Claude、Codex 或 Gemini 可以直接读你的岗位、更新投递。', 'Connect the assistant you use: Claude, Codex or Gemini can read your jobs and update your applications.'],
         run: async t => { await t.click(page('mcp'), 500); await t.show(() => all('.set-cables')[0]?.closest('section'), 2400); } },
       { say: ['密码箱：登录过的网站下次自动填好，密码只加密存在这台电脑上。', 'The vault: sites you signed in to are filled in next time, and passwords stay encrypted on this computer.'],
         run: async t => { await t.click(page('vault'), 500); await t.show(group('密码', 'Passwords'), 2400); } },

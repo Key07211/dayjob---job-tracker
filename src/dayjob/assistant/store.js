@@ -217,7 +217,7 @@ let agentCheck = 0;
 function checkSelectedAgents(settings) {
   const token = ++agentCheck;
   const helper = settings.helper?.split('|')[0];
-  if (![settings.engine, helper].some(id => id === 'gemini-cli' || id === 'codex-cli')) return;
+  if (![settings.engine, helper].some(id => id?.endsWith('-cli') && id !== 'claude-cli')) return;
   // Discovery can take longer than the next save. Do not replace settings,
   // conversation state or a newer provider selection with its snapshot.
   void api('/api/assistant').then(({ engines }) => {
@@ -344,8 +344,12 @@ export const assistant = {
     } catch (failure) {
       if (flight !== controller) return;
       // Refused before any reply started (still answering, too long, not found): the message is taken back.
-      if (failure.name !== 'AbortError' && (!state.conversation?.id || base.run)) set({ conversation: base.turns.length || base.run ? base : null, failure: failure.message });
-      else if (failure.name !== 'AbortError') writing(turn => ({ ...turn, error: failure.message, errorCode: 'http', writing: false }));
+      // Claude Code being signed out keeps its own code, for the button that signs in again.
+      const out = failure.detail?.reason === 'signed-out' && state.info?.settings.engine === 'claude-cli';
+      if (failure.name !== 'AbortError' && (!state.conversation?.id || base.run)) set({ conversation: base.turns.length || base.run ? base : null, failure: out ? { code: 'signed-out', message: failure.message } : failure.message });
+      else if (failure.name !== 'AbortError') {
+        writing(turn => ({ ...turn, error: failure.message, errorCode: out ? 'signed-out' : 'http', writing: false }));
+      }
     }
     // The pane went to another conversation meanwhile: this one is an application and goes on by itself.
     if (flight !== controller) return;

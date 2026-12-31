@@ -29,7 +29,7 @@ export function createApiProvider({ getSettings, now, createClient = anthropicCl
     status() {
       const { ai } = getSettings();
       const key = keyInUse(ai).apiKey;
-      return { available: Boolean(key), detail: key ? `Claude API · ${modelFor('anthropic-api', ai.model)}` : 'Add an Anthropic API key under Settings → AI → Accounts & spending.' };
+      return { available: Boolean(key), ...(!key ? { reason: 'no-key' } : {}), detail: key ? `Claude API · ${modelFor('anthropic-api', ai.model)}` : 'Add an Anthropic API key under Settings → AI → Accounts & spending.' };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort (models.mjs,
     // scoringChoice) in place of the ones in Settings.

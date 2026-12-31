@@ -1,5 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+const getAgentStatus = agent => ipcRenderer.invoke('dayjob:agent-status', agent);
+const checkAgent = agent => ipcRenderer.invoke('dayjob:check-agent', agent);
+const connectAgent = agent => ipcRenderer.invoke('dayjob:connect-agent', agent);
+
 const listen = (channel, callback) => {
   const listener = (_event, value) => callback(value);
   ipcRenderer.on(channel, listener);
@@ -24,9 +28,10 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   hasRecord: id => ipcRenderer.invoke('dayjob:has-record', String(id)),
   openRecord: id => ipcRenderer.invoke('dayjob:open-record', String(id)),
   mailboxSettings: input => ipcRenderer.invoke('dayjob:mailbox', input),
-  getClaudeStatus: () => ipcRenderer.invoke('dayjob:claude-status'),
-  checkClaude: () => ipcRenderer.invoke('dayjob:check-claude'),
-  connectClaude: () => ipcRenderer.invoke('dayjob:connect-claude'),
+  getAgentStatus, checkAgent, connectAgent,
+  getClaudeStatus: () => getAgentStatus('claude'),
+  checkClaude: () => checkAgent('claude'),
+  connectClaude: () => connectAgent('claude'),
   // Claude Code 登录过期: opens a terminal on `claude auth login` (nothing is sent: the command is Dayjob's own), and
   // the notification's click asking for the popup.
   claudeSignIn: () => ipcRenderer.invoke('dayjob:claude-sign-in'),

@@ -1,6 +1,7 @@
 // No external I/O. Runs the real desktop-to-utility profile protocol
 // against a throwaway data directory, including a utility restart.
 const { app, utilityProcess } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { startBackend } = require('../desktop/backend-host.cjs');
 const path = require('node:path'),
   fs = require('node:fs'),

@@ -26,7 +26,7 @@ const provider = (ai, fetch) => createChatProvider({ id: ai.provider, getSetting
 
 test('four provider families and the recommended, top and fast choices', () => {
   assert.deepEqual(FAMILIES, ['claude', 'openai', 'gemini', 'compatible']);
-  assert.deepEqual(Object.values(PROVIDERS).map(item => item.family), ['claude', 'claude', 'openai', 'openai', 'gemini', 'compatible']);
+  assert.deepEqual(Object.values(PROVIDERS).map(item => item.family), ['claude', 'claude', 'openai', 'openai', 'gemini', 'gemini', 'gemini', 'compatible']);
   assert.deepEqual(CODEX_MODELS.map(item => item.id), ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra']);
   for (const [id, ids] of [['openai-api', ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna']], ['gemini-api', ['gemini-helium', 'gemini-4-carbon', 'gemini-3.5-flash-lite']]]) {
     assert.deepEqual(['recommended', 'top', 'fast'].map(tag => PROVIDERS[id].models.find(item => item.tag === tag).id), ids);
@@ -345,8 +345,13 @@ test('old stored choices survive opening and saving unrelated settings', () => {
 });
 
 test('assistant sign-ins are independent of scoring and Claude skills keep the Claude helper choices', () => {
-  assert.deepEqual(ENGINES, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-cli', 'gemini-api', 'compatible-api']);
-  assert.equal(PROVIDERS['gemini-cli'], undefined);
+  assert.deepEqual(ENGINES, ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-cli', 'antigravity-cli', 'gemini-api', 'compatible-api']);
+  assert.deepEqual(Object.keys(PROVIDERS), ENGINES);
+  assert.equal(PROVIDERS['gemini-cli'].defaultModel, '');
+  assert.deepEqual(PROVIDERS['gemini-cli'].models.map(m => m.id), PROVIDERS['gemini-api'].models.map(m => m.id));
+  const local = { provider: 'gemini-cli', model: PROVIDERS['gemini-cli'].models[0].id };
+  assert.deepEqual(settingsPatch({ ai: local }).ai, local);
+  assert.equal(readModel(local, HELPER_DEFAULT), local.model);
   assert.deepEqual(HELPER_MODELS, ['off', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5']);
   assert.deepEqual(CLAUDE_HELPERS, HELPER_MODELS.slice(1));
   assert.equal(HELPER_DEFAULT, 'claude-haiku-5-5');

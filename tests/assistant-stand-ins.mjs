@@ -109,10 +109,10 @@ export function cliLike({ servers = [], mailSystem = null } = {}) {
   return engine;
 }
 
-export async function start({ respond = () => say('Hello.'), browser = fakeBrowser(), engine = 'anthropic-api', cli = cliLike(), dataDir = ':memory:', settings = {}, extraEngines = {}, log = () => {} } = {}) {
+export async function start({ respond = () => say('Hello.'), browser = fakeBrowser(), engine = 'anthropic-api', cli = cliLike(), claudeAuth, dataDir = ':memory:', settings = {}, extraEngines = {}, log = () => {} } = {}) {
   const claude = fakeClaude(respond);
   const app = await createApp({ dataDir, startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log,
-    detectJobspy: async () => ({ available: false }),
+    detectJobspy: async () => ({ available: false }), claudeAuth,
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
     assistantEngines: { 'claude-cli': cli, 'anthropic-api': createApiEngine({ getSettings: () => ({ ai: { apiKey: 'example' } }), createClient: claude.createClient }), ...extraEngines },
     ...(browser ? { browser } : {}) });

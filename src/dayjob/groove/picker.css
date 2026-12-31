@@ -2,7 +2,7 @@
 .picker { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 100%; min-height: 34px; padding: 7px 10px 7px 12px;
   border: 1.5px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); font: inherit; text-align: left; cursor: pointer;
   transition: border-color 156ms, box-shadow 156ms cubic-bezier(.2, .8, .2, 1); }
-.picker:hover:not(:disabled) { border-color: var(--line-strong); }
+.picker:active:not(:disabled) { border-color: var(--line-strong); }
 .picker:focus-visible, .picker.open { outline: none; border-color: var(--line-strong); box-shadow: 0 0 0 3px var(--focus); }
 .picker:disabled { opacity: .55; cursor: not-allowed; }
 .picker-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

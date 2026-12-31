@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { app, BrowserWindow, session, webContents } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
 const { createBrowser } = require('../desktop/browser.cjs');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-forms-'));
 app.setPath('userData', dir);

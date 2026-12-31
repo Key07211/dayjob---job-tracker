@@ -97,7 +97,6 @@
 /* A dropdown at the end of a row reads as the row's value. */
 .set-sheet .picker { flex: 0 1 auto; margin-left: auto; min-width: 0; max-width: 66%; min-height: 40px; padding: 6px 0 6px 10px; border-color: transparent; background: transparent; color: var(--muted); font-size: 16px; }
 .set-sheet .picker .picker-value { text-align: right; }
-.set-sheet .picker-value .model-route { display: none; }
 .set-sheet .picker:hover:not(:disabled), .set-sheet .picker.open { border-color: transparent; color: var(--text); }
 .set-sheet .picker:focus-visible { border-color: transparent; box-shadow: 0 0 0 2px var(--green); }
 .set-sheet .key-row .picker { max-width: none; margin-left: 0; padding-left: 0; color: var(--text); }
@@ -118,10 +117,11 @@
 .set-number { display: flex; align-items: baseline; gap: 6px; color: var(--muted); font-size: 15px; margin-right: -2px; }
 .settings-hub .set-number input { appearance: textfield; width: 62px; min-height: 34px; height: 34px; padding: 0 5px; border-color: transparent; background: transparent; text-align: right; font-size: 17px !important; font-weight: 700; }
 .set-number input::-webkit-inner-spin-button { display: none; }
-.settings-hub .set-number input:hover:not(:disabled) { background: var(--soft); }
 .settings-hub .set-number input:focus { background: var(--surface); border-color: var(--line-strong); }
 .set-number input:invalid { color: var(--red); }
-.set-steps { flex: none; display: flex; border-radius: 12px; background: var(--soft); box-shadow: inset 0 0 0 1.5px var(--line); }
+.set-steps { flex: none; display: flex; border-radius: 12px; background: var(--soft); }
+/* A frame answers a press or the keyboard, never the pointer passing over. */
+.set-steps:is(:active, :focus-within) { box-shadow: inset 0 0 0 1.5px var(--line-strong); }
 .set-steps button { display: grid; place-items: center; width: 44px; height: 40px; border-radius: 12px; }
 .set-steps button + button { background: linear-gradient(var(--line-strong), var(--line-strong)) 0 50% / 1px 18px no-repeat; }
 .set-steps button:hover:not(:disabled) { color: var(--green); }
@@ -170,7 +170,7 @@
 .set-pick { min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 14px; line-height: 20px; color: var(--muted); }
 .set-pick:disabled { cursor: default; }
 .set-pick-box { box-sizing: border-box; width: 100%; height: 88px; display: grid; place-items: center; padding: 0 8px 5px; border: 2px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: inset 0 -5px 0 var(--key-lip); transition: background-color .16s, border-color .16s; }
-.set-pick:hover:not(:disabled) .set-pick-box { border-color: var(--line-strong); }
+.set-pick:active:not(:disabled) .set-pick-box { border-color: var(--line-strong); }
 .set-pick[aria-checked="true"] .set-pick-box, .set-pick[aria-pressed="true"] .set-pick-box { background: var(--key-on-soft, var(--mid)); border-color: var(--green); box-shadow: inset 0 -5px 0 var(--key-on-lip); }
 :root[data-theme="night"] .set-pick:is([aria-checked="true"], [aria-pressed="true"]) .set-pick-box { background: #3A342D; }
 .set-pick:focus-visible { outline: none; }
@@ -196,7 +196,38 @@
 .set-cables { max-width: 724px; }
 .set-wave { max-width: 150px; }
 .set-needle { transform-origin: 110px 118px; transition: transform .15s; }
-.set-dial { flex: none; width: 150px; height: 150px; }
+.set-dial { flex: none; width: 196px; height: 196px; overflow: visible; cursor: grab; touch-action: none; user-select: none; --turn: .62s cubic-bezier(.2, .85, .25, 1); }
+.set-dial.turning { cursor: grabbing; --turn: .14s cubic-bezier(.2, .8, .3, 1); }
+.set-dial.fixed { cursor: default; }
+.set-dial .dial-hand, .dial-turning, .dial-glow { transition: transform var(--turn), opacity .3s; }
+.dial-night { fill: #1E2B38; }
+.dial-star { fill: #F4F7FA; opacity: .45; transition: opacity .35s; }
+.set-dial.turning .dial-star { opacity: 1; }
+.dial-day { fill: none; stroke: #F9D77E; stroke-width: 66; transition: transform var(--turn), stroke-dasharray var(--turn); }
+.dial-glow { fill: none; stroke: #EF9F62; stroke-width: 66; opacity: .3; }
+.dial-tick { stroke: var(--line-strong); stroke-width: 2; stroke-linecap: round; transition: transform .22s cubic-bezier(.3, 1.5, .5, 1), stroke .22s; }
+.set-dial.turning .dial-tick { stroke: var(--green); }
+.dial-hour { fill: var(--muted); font-size: 13px; font-weight: 800; text-anchor: middle; }
+.dial-now-edge { stroke: #1E2B38; stroke-width: 6; stroke-linecap: round; opacity: .55; }
+.dial-now { stroke: #FFFFFF; stroke-width: 3; stroke-linecap: round; }
+.dial-hand { outline: none; cursor: inherit; }
+.dial-grip { transition: transform .32s cubic-bezier(.3, 1.6, .5, 1); }
+.dial-hand:hover .dial-grip { transform: scale(1.06); }
+.dial-hand.held .dial-grip { transform: scale(1.22); }
+.dial-knob { fill: var(--card); stroke: var(--line-strong); stroke-width: 2; }
+.dial-hand.held .dial-knob { stroke: var(--green); }
+.dial-focus { fill: none; stroke: var(--green); stroke-width: 2.5; opacity: 0; }
+.dial-hand:focus-visible .dial-focus { opacity: 1; }
+.dial-sun { fill: #F2B632; stroke: #F2B632; stroke-width: 2.2; stroke-linecap: round; }
+.dial-sun circle { stroke: none; }
+.dial-moon { fill: #5B7690; }
+.fixed .dial-hand, .fixed .dial-glow { opacity: 0; pointer-events: none; }
+.dial-hub { fill: var(--card); transform: scale(.26); transition: transform .3s cubic-bezier(.3, 1.4, .5, 1); }
+.set-dial.turning .dial-hub { transform: scale(1); }
+.dial-said { fill: var(--text); font-size: 14px; font-weight: 800; text-anchor: middle; font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none; transition: opacity .16s; }
+.dial-said .one { font-size: 17px; }
+.set-dial.turning .dial-said { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .set-dial *, .set-dial { transition: none !important; } }
 .set-sheet.set-clock { flex-flow: row wrap; align-items: center; justify-content: center; gap: 18px 30px; }
 .set-clock > div { flex: 1 1 320px; min-width: 0; }
 .set-clock .set-lines { margin: 8px -18px -10px; }
