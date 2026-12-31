@@ -73,11 +73,23 @@ const cases = {
   'the assistant answers that list': [form(list('Are you legally authorized to work in the United States?'), listScript(['Yes, I am authorized', 'No, I am not authorized'])),
     ['select', 'Are you legally authorized to work in the United States?', 'Yes, I am authorized'], 'Yes, I am authorized'],
   'a list without a row for the answer': [form(list('Will you now or in the future require sponsorship?'), listScript(['Ask me later', 'I will explain']))],
+  'the phone number is formatted': [
+    form('<label>Phone number<input type="tel" id="tel" oninput="const d=this.value.replace(/\\D/g,\'\');this.value=d.length>6?\'(\'+d.slice(0,3)+\') \'+d.slice(3,6)+\'-\'+d.slice(6):d"></label>'),
+    ['type', 'Phone number', '4155550123'], null, "tel.value==='(415) 555-0123'"],
+  'the salary is formatted': [
+    form('<label>Desired salary<input id="pay" onchange="this.value=\'$\'+Number(this.value.replace(/\\D/g,\'\')).toLocaleString(\'en-US\')"></label>'),
+    ['type', 'Desired salary', '100000'], null, "pay.value==='$100,000'"],
+  'a box completes the city': [
+    form('<label>City<input id="town" role="combobox" aria-autocomplete="list" onchange="if(this.value)this.value=\'San Jose, CA, USA\'"></label>'),
+    null, null, "town.value==='San Jose, CA, USA'"],
+  'a letter box keeps 20 characters': [form('<label>Cover letter<textarea id="letter" maxlength="20" oninput="this.value=this.value.slice(0,20)"></textarea></label>')],
   'a wrong value is there already': [form('', '', 'Wrong')],
 };
 
 function reviewer({ packet }) {
   return { value: { fields: packet.questions.map(q => {
+    const pay = q.label.includes('salary') && packet.facts.find(item => item.key === 'salary');
+    if (pay) return { id: q.id, meaning: 'salary', answer: pay.id, evidence: [pay.id], status: 'SUPPORTED' };
     const keys = q.label.includes('authorized') ? ['authorized'] : q.label.includes('sponsorship') ? ['now', 'future'] : [];
     const facts = packet.facts.filter(item => keys.includes(item.key));
     const answer = q.options.length ? q.options.find(o => o.text === (keys.length === 1 ? 'Yes' : 'No'))?.id : facts[0]?.id;
@@ -90,7 +102,8 @@ function reviewer({ packet }) {
 async function run(mode, modules) {
   const { db } = modules.openDatabase(':memory:');
   const repo = modules.createRepository(db);
-  repo.updateSettings({ applicant: { firstName: 'Sample', phone: '000', country: 'United States' } });
+  repo.updateSettings({ applicant: { firstName: 'Sample', phone: '4155550100', country: 'United States', city: 'San Jose', state: 'California', salary: '100000',
+    coverLetter: 'Dear team, I would like to join.' } });
   const service = modules.createProtection({ db, repo, now: () => new Date(), options: { reviewTransport: async request => reviewer(request) } });
   service.facts.confirm({ choice: 'save', baseRevision: 0, changeId: crypto.randomUUID(),
     value: { country: 'US', authorized: 'yes', now: 'no', future: 'no', indefinite: '' } });
@@ -110,7 +123,7 @@ async function run(mode, modules) {
     return found.ref;
   };
   let id = 0;
-  for (const [name, [body, more, picked]] of Object.entries(cases)) {
+  for (const [name, [body, more, picked, check]] of Object.entries(cases)) {
     current = `${mode}: ${name}`;
     posts = 0;
     const url = `${origin}/jobs/${mode}-${++id}`;
@@ -124,6 +137,7 @@ async function run(mode, modules) {
     await step('replace', async () => agent('type', { ref: await ref('First name'), text: 'Samuel' }));
     const kept = await page.executeJavaScript("[first.value, permit.selectedOptions[0].text].join()");
     if (picked && await page.executeJavaScript('window.picked') !== picked) failed.push('list');
+    if (check && !await page.executeJavaScript(check)) failed.push('value ' + await page.executeJavaScript(check.split('=')[0]));
     await step('send', async () => agent('click', { ref: await ref('Submit application') }));
     await new Promise(resolve => setTimeout(resolve, 40));
     const result = { kept, posts, failed };
