@@ -213,6 +213,28 @@ async function main() {
   assert.equal(phases.length, previousChecks + 4);
   assert.equal(requests.length, callsBeforeReplacement);
   assert.equal(await files.executeJavaScript('document.querySelector("input").files.length'), 1);
+  const uploadPages = [
+    '<form><label>Resume<input type="file" accept=".txt"></label><input required style="display:none"></form>' +
+      '<iframe src="https://www.google.com/recaptcha/api2/anchor?k=test" width="250" height="60"></iframe>',
+    '<form><label>Resume<input type="file" accept=".txt" onchange="document.getElementById(\'city\').value=\'Seattle\'"></label>' +
+      '<label>City<input id="city"></label></form>',
+  ];
+  let uploadId = 2100;
+  for (const mode of ['basic', 'smart']) {
+    await manage({ type: 'policy', settings: { ...prefs, mode } });
+    for (const [index, html] of uploadPages.entries()) {
+      const page = await visit(++uploadId, html);
+      const calls = requests.length;
+      const result = await agent('upload', { resumeId: 'r1' });
+      assert.equal(result.uploaded.resume, 'candidate.txt');
+      assert.deepEqual(await page.executeJavaScript(
+        '[document.querySelector("input").files[0].name,document.getElementById("city")?.value || ""]'
+      ), ['candidate.txt', index ? 'Seattle' : '']);
+      assert.equal(requests.length, calls);
+    }
+  }
+  await availability(false);
+  console.log('Basic and smart uploads keep the file across a captcha, unseen required input and resume parsing');
   // Cross-site application behind a same-origin wrapper and an open
   // shadow tree. A manual edit while the model is pending survives.
   const inner = 'https://job-boards.greenhouse.io/embed/job_app?for=synthetic';

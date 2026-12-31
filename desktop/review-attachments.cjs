@@ -1,10 +1,11 @@
+const { noteFallback } = require('./application-guard.cjs');
 const { randomUUID } = require('node:crypto');
 
 // Attachment evidence stays in this tab. A chooser that loses its receipt
 // needs user inspection, never a second automatic click or file transfer.
 function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, context }) {
   const registry = new WeakMap();
-  const stop = () => fail(409, 'ATTACHMENT_UNCONFIRMED');
+  const stop = label => fail(409, 'ATTACHMENT_UNCONFIRMED', { label });
   const labelFor = {
     resume: /résumé|resume|\bcv\b|简历/i,
     transcript: /transcript|成绩单/i,
@@ -16,19 +17,21 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
     if (!row) return;
     for (const proof of row.values()) {
       if (proof === replacing || proof.document !== formVersion(tab)) continue;
-      if (proof.version !== fileVersion() || !['ready', 'kept'].includes(proof.stage)) stop();
+      const question = proof.input.label || proof.kind;
+      if (proof.version !== fileVersion() || !['ready', 'kept'].includes(proof.stage)) stop(question);
+      if (inventory.unreadable) continue;
       let input = inventory.fields.find(item => item.ref === proof.ref);
       if (!input && (proof.virtual || proof.stage === 'kept')) {
         input = { ...proof.input };
         inventory.fields.push(input);
       }
       if (!input || input.kind !== 'file' || input.identity !== proof.input.identity || input.label !== proof.input.label)
-        stop();
+        stop(question);
       input.fileKind = proof.kind;
       input.proof = proof.token;
       input.planned = proof.stage === 'ready';
       if (input.planned && proof.replace) {
-        if (!same(input.files, proof.replace)) stop();
+        if (!same(input.files, proof.replace)) stop(question);
         // The new file is still only planned. The old selection remains
         // bound to the snapshot and is compared again at the DOM write.
         input.value = false;
@@ -40,12 +43,12 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
             keys.length !== proof.names.length ||
             keys.some(([name, size], i) => name !== proof.names[i].name || size !== proof.names[i].size)
           )
-            stop();
-          if (proof.files && JSON.stringify(proof.files) !== JSON.stringify(keys)) stop();
+            stop(question);
+          if (proof.files && JSON.stringify(proof.files) !== JSON.stringify(keys)) stop(question);
           proof.files = keys;
         } else {
-          if (proof.files) stop();
-          for (const file of proof.names) if (!(await fileShown(tab, [file]))) stop();
+          if (proof.files) stop(question);
+          for (const file of proof.names) if (!(await fileShown(tab, [file]))) stop(question);
         }
         input.value = true;
         input.verified = true;
@@ -59,18 +62,26 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
     const doc = formVersion(tab);
     const key = doc + ':' + kind;
     const previous = row.get(key);
-    if (!ref || !names.length || (previous && !['failed', 'kept'].includes(previous.stage))) stop();
+    const question = label || previous?.input.label || kind;
+    if (!names.length || (previous && !['failed', 'kept'].includes(previous.stage))) stop(question);
     // Inspect the actual picker without projecting the previous receipt.
     // All other attachments remain subject to their normal checks.
-    const data = await guard.read(tab, ctx, previous);
-    const field = data.fields.find(item => item.ref === ref);
+    const data = ref && await guard.read(tab, ctx, previous);
+    const field = data?.fields.find(item => item.ref === ref);
     const input = virtual ? { ref, kind: 'file', label, identity: ref, value: false } : field;
-    if (!input || input.kind !== 'file' || !labelFor[kind].test(input.label)) stop();
+    if (!ref || data?.unreadable || !input?.label || !labelFor[kind].test(input.label)) {
+      // The basic handoff still checks the document, empty picker and file
+      // receipt. Never authorize a replacement without its previous proof.
+      if (input?.value || previous?.stage === 'kept') stop(question);
+      noteFallback(ctx);
+      return write();
+    }
+    if (input.kind !== 'file') stop(question);
     const samePicker = previous?.ref === ref && previous.input.identity === input.identity;
     if (samePicker && previous.stage === 'kept' && previous.version === fileVersion() &&
-        same(previous.names, names) && !input.invalid) stop();
-    if (input.value && (!samePicker || !previous.files?.length || !same(previous.files, input.files))) stop();
-    if (virtual && previous && await fileShown(tab, previous.names)) stop();
+        same(previous.names, names) && !input.invalid) stop(question);
+    if (input.value && (!samePicker || !previous.files?.length || !same(previous.files, input.files))) stop(question);
+    if (virtual && previous && await fileShown(tab, previous.names)) stop(question);
     const proof = {
       document: doc,
       version: fileVersion(),
@@ -83,7 +94,7 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
       token: randomUUID(),
       stage: 'ready',
     };
-    if (formVersion(tab) !== doc || row.get(key) !== previous) stop();
+    if (formVersion(tab) !== doc || row.get(key) !== previous) stop(question);
     row.set(key, proof);
     let before;
     try {
@@ -110,7 +121,7 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
       proof.version !== fileVersion() ||
       doc !== formVersion(tab)
     )
-      stop();
+      stop(question);
     proof.stage = 'kept';
     try {
       await guard.finish(tab, ctx, before);

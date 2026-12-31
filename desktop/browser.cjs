@@ -1740,7 +1740,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return validation;
   }
   const attachmentCheck = applicationGuard && require('./review-attachments.cjs').reviewAttachments({
-    guard:applicationGuard, fileVersion, formVersion, fileShown, fail, context:contextOf,
+    guard: applicationGuard, fileVersion, formVersion, fileShown, context: contextOf,
+    fail: (status, code, question) => { throw Object.assign(new BrowserError(status, code), { question }); },
   });
   async function beforeBatch(tab,ctx,roots,name,fields,plan,picks) {
     if (!await checkForm(tab)) return;

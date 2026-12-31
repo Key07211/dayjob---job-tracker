@@ -33,6 +33,23 @@ function fixture() {
   return { send, keep, field, calls };
 }
 
+test('an unreadable picker uses the original guarded handoff once without a reviewer call', async () => {
+  const ctx = {};
+  const attachments = reviewAttachments({
+    guard: { read: async () => ({ fields: [], unreadable: true }) },
+    context: () => ctx, formVersion: () => 1, fileVersion: () => 1,
+    fail: (_, code) => { throw new Error(code); },
+  });
+  let writes = 0;
+  const result = await attachments.send({}, 'resume', 'e1', null, [{ name: 'example.txt', size: 4 }], async replace => {
+    assert.equal(replace, undefined);
+    writes++;
+    return { attached: true };
+  });
+  assert.ok(result.attached && ctx.reviewNote);
+  assert.equal(writes, 1);
+});
+
 test('a failed upload may be tried again after a fresh independent check', async () => {
   const { send, keep, calls } = fixture();
   await assert.rejects(send(1, async () => ({ attached: false, reason: 'failed' })), /ATTACHMENT_UNCONFIRMED/);
