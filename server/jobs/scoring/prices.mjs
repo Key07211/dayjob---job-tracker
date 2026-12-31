@@ -63,7 +63,7 @@ const IDS = Object.keys(PRICES).sort((a, b) => b.length - a.length);
 // The price list entry for a model as an engine names it: a dated snapshot ("claude-haiku-4-5-20251001") and
 // Claude Code's "[1m]" mark count as the model they are; the longest id that fits wins.
 export function priceOf(model, at = new Date(), provider) {
-  if (provider === 'compatible-api') return null;
+  if (provider === 'compatible-api' || provider === 'antigravity-cli') return null;
   const name = String(model || '').trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
   if (!name) return null;
   const id = IDS.find(known => name === known || (name.startsWith(known + '-') && /^\d{4}-?\d{2}-?\d{2}$/.test(name.slice(known.length + 1))));

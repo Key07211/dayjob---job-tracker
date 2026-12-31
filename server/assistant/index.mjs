@@ -1,7 +1,7 @@
 import { taskRegistry } from '../jobs/task-registry.mjs';
 import { randomUUID } from 'node:crypto';
 import { HttpError, readJson, respond } from '../http.mjs';
-import { ASSISTANT_ENGINES, CLAUDE_HELPERS, ASSISTANT_PROVIDERS as PROVIDERS, belongsTo, claudeReader, helperChoice, validModelId } from '../jobs/scoring/models.mjs';
+import { ASSISTANT_ENGINES, CLAUDE_HELPERS, PLANNER_IDS, ASSISTANT_PROVIDERS as PROVIDERS, belongsTo, claudeReader, helperChoice, validModelId } from '../jobs/scoring/models.mjs';
 import { costOf } from '../jobs/scoring/prices.mjs';
 import { createApiEngine, createTokenCounter } from './engine-api.mjs';
 import { createHttpEngine } from './engine-http.mjs';
@@ -202,7 +202,7 @@ const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return 
 // usageDir: the folder of the token bills (bill.mjs; none: no bills are written). tokenCounter: { ready(), count({ model,
 // text, signal }) } that counts tool results for a bill on the Claude API engine (by default the API's own, see
 // engine-api.mjs, except when the engines are stand-ins); countTimeoutMs: how long counting may take.
-export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, mailbox = null, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
+export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, agentPrompts, mailbox = null, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
   let mailConsent = new AbortController();
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
@@ -217,7 +217,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const available = engines || {
     'claude-cli': createCliEngine({ getSettings, signIn, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
     'anthropic-api': createApiEngine({ getSettings }),
-    ...Object.fromEntries(['codex-cli', 'gemini-cli'].map(id => [id, createAgentEngine({ id, getSettings })])),
+    ...Object.fromEntries(PLANNER_IDS.map(id => [id, createAgentEngine({ id, getSettings, agent: agentPrompts?.[id] })])),
     ...Object.fromEntries(['openai-api', 'gemini-api', 'compatible-api'].map(id => [id, createHttpEngine({ id, getSettings })])),
   };
   // 申请账单: what each application cost, as CSV files beside the feedback file. The applications from before there
@@ -554,7 +554,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const choice = helperChoice(settings().helper, conversation.engine);
     if (!choice) throw new HttpError(409, 'The helper model is switched off.');
     const engine = available[choice.engine];
-    const model = choice.model || getSettings().ai.compatibleModel;
+    const model = choice.model || (choice.engine === 'compatible-api' ? getSettings().ai.compatibleModel : '');
     const own = tools.list.filter(tool => HELPER_TOOLS.includes(tool.name));
     // 追加消息: a message from the user ends the helper after the step it is on, so the main model reads it soon.
     const reading = context.memo?.planPage;
@@ -1543,7 +1543,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const helper = helperChoice(selected.helper, selected.engine)?.engine;
     const engines = await Promise.all(ENGINES.map(async id => {
       // Opening an unrelated panel must not start other local AI clients.
-      if (['codex-cli', 'gemini-cli'].includes(id) && selected.engine !== id && helper !== id) return [id, { available: false, unchecked: true, reason: 'other' }];
+      if (PLANNER_IDS.includes(id) && selected.engine !== id && helper !== id) return [id, { available: false, unchecked: true, reason: 'other' }];
       return [id, await engineStatus(id, selected.models[id])];
     }));
     return { settings: selected, engines: Object.fromEntries(engines),

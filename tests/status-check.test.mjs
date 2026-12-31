@@ -521,7 +521,7 @@ test('starting with the computer is a setting of the desktop app', async t => {
   assert.deepEqual((await call('/api/settings', { method: 'PATCH', body: { desktop: { openAtLogin: true } } })).body.desktop, { closeToTray: true, openAtLogin: true });
 });
 
-for (const id of ['codex-cli', 'gemini-cli', 'openai-api', 'gemini-api', 'compatible-api', 'anthropic-api']) {
+for (const id of ['codex-cli', 'gemini-cli', 'antigravity-cli', 'openai-api', 'gemini-api', 'compatible-api', 'anthropic-api']) {
   test(id + ' checks only locally matched application news, without raw mail, sends, or a Claude probe', async t => {
     const agent = staged(id);
     const requests = [];

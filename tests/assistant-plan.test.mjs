@@ -1,4 +1,4 @@
-import { ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
+import { ANTIGRAVITY_MODELS, ASSISTANT_ENGINES } from '../server/jobs/scoring/models.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -312,7 +312,7 @@ for (const engineId of ASSISTANT_ENGINES) test(engineId + ' the helper cannot se
   const engines = { 'claude-cli': scripted('claude-cli'), [engineId]: engine };
   const { app, chat, call } = await start({ browser, engines });
   t.after(() => app.close());
-  const model = { 'codex-cli': 'gpt-6.1-terra', 'gemini-cli': 'gemini-helium', 'openai-api': 'gpt-6-luna', 'gemini-api': 'gemini-helium', 'compatible-api': 'example/model' }[engineId] || 'claude-haiku-5-5';
+  const model = { 'antigravity-cli': ANTIGRAVITY_MODELS[0].id, 'codex-cli': 'gpt-6.1-terra', 'gemini-cli': 'gemini-helium', 'openai-api': 'gpt-6-luna', 'gemini-api': 'gemini-helium', 'compatible-api': 'example/model' }[engineId] || 'claude-haiku-5-5';
   assert.equal((await call('/api/assistant/settings', { method: 'PATCH', body: { helper: engineId + '|' + model } })).status, 200);
   const before = app.repo.getSettings().applicant.salary;
   await chat(`call:browser_fill_plan ${JSON.stringify(HPLAN)}`);

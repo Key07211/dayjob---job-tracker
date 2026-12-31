@@ -13,7 +13,7 @@ export const needsShell = command => /\.(cmd|bat)$/i.test(command);
 // With shell:true Node joins the command and flags verbatim. Keep a path
 // containing spaces a single argument so detection does not fall through
 // to an unrelated CLI on PATH. Prompts still go exclusively over stdin.
-function executable(command) {
+export function executable(command) {
   if (process.platform !== 'win32' || !needsShell(command)) return command;
   if (/["%\r\n!]/.test(command)) throw new Error('Unsupported characters in command path.');
   return '"' + command + '"';

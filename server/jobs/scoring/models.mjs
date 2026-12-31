@@ -1,7 +1,8 @@
 // The models offered under Settings → AI → Models for each provider, and the reasoning
 // efforts each one accepts. The settings screen reads this file too.
 const UP_TO_MAX = ['low', 'medium', 'high', 'xhigh', 'max'];
-export const EFFORTS = ['minimal', ...UP_TO_MAX];
+export const EFFORTS = ['minimal', ...UP_TO_MAX, 'none'];
+const agentEfforts = ['none', ...UP_TO_MAX];
 const NO_XHIGH = ['low', 'medium', 'high', 'max'];
 const UP_TO_XHIGH = ['low', 'medium', 'high', 'xhigh'];
 const UP_TO_HIGH = ['low', 'medium', 'high'];
@@ -50,12 +51,16 @@ export const OPENAI_MODELS = [
 
 export const GEMINI_MODELS = [
   { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['minimal', ...UP_TO_XHIGH], defaultEffort: 'high', tag: 'recommended' },
-  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: UP_TO_HIGH, defaultEffort: 'medium', tag: 'top' },
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', antigravityOrder: 3, efforts: UP_TO_HIGH, defaultEffort: 'medium', tag: 'top' },
   { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite', efforts: [], tag: 'fast' },
-  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: UP_TO_XHIGH, defaultEffort: 'high' },
-  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: UP_TO_XHIGH, defaultEffort: 'high' },
-  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: UP_TO_HIGH, defaultEffort: 'medium' },
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', antigravityOrder: 1, efforts: UP_TO_XHIGH, defaultEffort: 'high' },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', antigravityOrder: 2, efforts: UP_TO_XHIGH, defaultEffort: 'high' },
+  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', antigravityOrder: 4, efforts: UP_TO_HIGH, defaultEffort: 'medium' },
 ];
+
+export const ANTIGRAVITY_MODELS = GEMINI_MODELS.filter(item => item.antigravityOrder)
+  .sort((a, b) => a.antigravityOrder - b.antigravityOrder)
+  .map(({ id, name, tag }) => ({ id, name, ...(tag ? { tag } : {}), efforts: agentEfforts }));
 
 // defaultModel '' leaves the choice to the CLI's own setting.
 export const PROVIDERS = {
@@ -64,6 +69,7 @@ export const PROVIDERS = {
   'codex-cli': { family: 'openai', models: CODEX_MODELS, defaultModel: '' },
   'openai-api': { family: 'openai', models: OPENAI_MODELS, defaultModel: 'gpt-6.2-sol' },
   'gemini-cli': { family: 'gemini', models: GEMINI_MODELS.map(({ defaultEffort, ...model }) => ({ ...model, efforts: [] })), defaultModel: '' },
+  'antigravity-cli': { family: 'gemini', models: ANTIGRAVITY_MODELS, defaultModel: '' },
   'gemini-api': { family: 'gemini', models: GEMINI_MODELS, defaultModel: 'gemini-helium' },
   'compatible-api': { family: 'compatible', models: [], defaultModel: '' },
 };
@@ -74,7 +80,8 @@ export const COMPATIBLE_CONTEXT = { min: 32_000, max: 2_000_000, default: 128_00
 
 export const ASSISTANT_PROVIDERS = PROVIDERS;
 export const ASSISTANT_ENGINES = PROVIDER_IDS;
-export const ASSISTANT_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API', 'gemini-cli': 'Gemini CLI', 'gemini-api': 'Gemini API', 'compatible-api': 'Other models' };
+export const PLANNER_IDS = ['codex-cli', 'gemini-cli', 'antigravity-cli'];
+export const ASSISTANT_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API', 'gemini-cli': 'Gemini CLI', 'antigravity-cli': 'Antigravity', 'gemini-api': 'Gemini API', 'compatible-api': 'Other models' };
 
 // Before 0.85 a bare helper ID followed the conversation's Claude service.
 // A new selection pins the service, even for Claude. The empty compatible
@@ -84,7 +91,7 @@ export function helperChoice(value, conversation) {
   if (typeof value !== 'string') return null;
   const [engine, model, extra] = value.split('|');
   if (!ASSISTANT_ENGINES.includes(engine) || model === undefined || extra !== undefined) return null;
-  const valid = engine === 'compatible-api' ? !model || validModelId(engine, model)
+  const valid = engine === 'compatible-api' || engine === 'antigravity-cli' ? !model || validModelId(engine, model)
     : ASSISTANT_PROVIDERS[engine].family === 'claude' ? CLAUDE_HELPERS.includes(model)
       : ASSISTANT_PROVIDERS[engine].models.some(item => item.id === model);
   return valid ? { engine, model } : null;
@@ -104,15 +111,18 @@ export function modelInfo(provider, model) {
 }
 
 export function effortsFor(provider, model) {
+  if (provider === 'antigravity-cli') return agentEfforts;
   return modelInfo(provider, model)?.efforts ?? (['compatible-api', 'gemini-api', 'gemini-cli'].includes(provider) ? [] : UP_TO_MAX);
 }
 
 export function validModelId(provider, model) {
+  if (provider === 'antigravity-cli') return ANTIGRAVITY_MODELS.some(item => item.id === model);
   const pattern = provider === 'compatible-api' ? /^[\w.:[\]-]+(?:\/[\w.:[\]-]+)*$/ : /^[\w.:[\]-]+$/;
   return typeof model === 'string' && model.length <= 100 && pattern.test(model) && !(provider === 'gemini-cli' && model.startsWith('-'));
 }
 
 export function belongsTo(provider, model) {
+  if (provider === 'antigravity-cli') return !model || validModelId(provider, model);
   return provider === 'compatible-api' || Boolean(modelInfo(provider, model)) ||
     !PROVIDER_IDS.some(id => modelInfo(id, model));
 }
