@@ -270,7 +270,7 @@
 .set-sheet.dj-review > * { background: none; }
 @container view (min-width: 740px) { .set-columns > .dj-summary { padding-top: 29px; } }
 .dj-mode-row .set-value { flex: none; max-width: 34%; font-size: 14px; text-align: right; }
-.dj-reviewer .set-row input { max-width: 120px; margin-left: auto; }
+.dj-summary .set-row input[type=number] { max-width: 120px; margin-left: auto; }
 
 /* Narrow: the menu becomes a dropdown over the page. */
 @container view (max-width: 820px) {
