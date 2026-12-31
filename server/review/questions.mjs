@@ -106,7 +106,7 @@ export function questions(data, profile) {
   const evidence = new Map(),
     all = [],
     refs = new Set();
-  function fact(key, value, scope = '') {
+  function fact(key, value, scope = '', window) {
     if (!value) return;
     const identity = scope + ':' + key;
     if (!evidence.has(identity))
@@ -114,6 +114,7 @@ export function questions(data, profile) {
         id: id(),
         key,
         ...(scope ? { scope } : {}),
+        ...(window?.upcoming ? { upcoming: true, validFrom: window.validFrom, validThrough: window.validThrough } : {}),
         ...(privateKey.has(key) ? { available: true } : { value }),
       });
     return evidence.get(identity);
@@ -142,10 +143,9 @@ export function questions(data, profile) {
       info.meaning = 'manual';
     } else if (subject) {
       info.rule = 'sponsorship';
-      const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
       const region = subject.country || data.country || '';
       if (!region) info.missingScope = true;
-      const scope = scopes.find(x => x.country === region);
+      const scope = region && eligibility.scopeFor(raw, profile, region);
       if (scope && data.country && data.country !== scope.country) refuse('FACT_CONFLICT');
       const answer = eligibility.resolve(subject, scope, region, profile.reviewMode);
       info.known = !!answer;
@@ -158,7 +158,7 @@ export function questions(data, profile) {
           indefinite: ['authorized', 'indefinite', 'now', 'future'],
         }[subject.meaning] || [subject.meaning];
         for (const key of keys)
-          if (['yes', 'no'].includes(scope[key])) info.proof.push(fact(key, scope[key], scope.country).id);
+          if (['yes', 'no'].includes(scope[key])) info.proof.push(fact(key, scope[key], scope.country, scope).id);
       }
       const index = eligibility.optionIndex(subject.key, answer, f.options || []);
       if (index >= 0) {
@@ -186,6 +186,7 @@ export function questions(data, profile) {
           if (value) fact(key, sanitize(value, profile));
         }
         for (const scope of profile.scopes || [profile.eligibility].filter(Boolean)) {
+          if (scope.upcoming) continue;
           for (const key of ['authorized', 'now', 'future', 'indefinite']) fact(key, scope[key], scope.country);
         }
       } else if (key) {

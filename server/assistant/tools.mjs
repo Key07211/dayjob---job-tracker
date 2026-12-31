@@ -550,9 +550,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: { focus:z.string().min(3).max(800).optional().describe('Topic of an optional work-history question. Return up to three relevant experiences. Omit for the complete profile.') },
       label: () => ['看了申请资料', 'Read the application profile'],
       async run({focus}, context) {
-        if (!repo.facts || repo.facts.reviewEnabled?.() === false) return { result: { profile: repo.getSettings().applicant } };
         const snapshot = repo.facts?.forAssistant?.() || { profile: repo.getSettings().applicant };
-        if (!focus) return { result: snapshot };
+        if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: snapshot };
         if (!repo.facts?.suggest || !snapshot.profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
         const selection = await repo.facts.suggest(focus, { signal: context.signal });
         if (snapshot.profileRevision !== repo.facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');

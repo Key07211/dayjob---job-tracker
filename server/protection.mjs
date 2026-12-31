@@ -42,6 +42,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     db,
     repo,
     now,
+    timeZone: options.timeZone,
     reviewEnabled,
     publish: revision => {
       policy?.invalidate();
@@ -52,11 +53,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   });
   const local = createLocalModels({ db, repo, directory: options.dataDir });
   repo.facts.suggest = local.suggest;
-  const profile = () => {
-    const { revision, eligibility, blocked, scopes } = facts.current();
-    return { ...repo.getSettings().applicant, reviewEnabled: reviewEnabled(), reviewMode: settings().mode,
-      eligibility: blocked ? null : eligibility, revision, epoch, blocked, scopes };
-  };
+  const profile = () => ({ ...facts.applicationProfile(), reviewEnabled: reviewEnabled(), reviewMode: settings().mode, epoch });
   const remaining = data => {
     const used = repo.facts?.spent?.(data.task);
     const limit = data.batch ? BATCH_LIMITS.cost : data.scheduled ? TASK_LIMITS.cost : Infinity;

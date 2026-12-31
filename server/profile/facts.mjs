@@ -14,14 +14,41 @@ const activeAnswer = row => row.status === 'confirmed' || row.status === 'update
 const safeId = id => typeof id === 'string' && /^[a-z0-9_-]{5,96}$/i.test(id);
 const applicable = (x, day) => (!x.validFrom || x.validFrom <= day) && (!x.validThrough || x.validThrough >= day);
 const date = now => now().toISOString();
+const upcoming = (x, day) => Boolean(x.validFrom && x.validFrom > day);
+const months = 'january february march april may june july august september october november december'.split(' ');
 
-export function createFacts({ db, repo, now = () => new Date(), publish = () => {}, propose,
+// Free text is not a date unless the entire value identifies one calendar
+// day or a single month. Never guess the order of two small slash components.
+export function applicationDay(input) {
+  const value = String(input || '').trim();
+  function day(year, month, number = 1) {
+    const iso = [year, String(month).padStart(2, '0'), String(number).padStart(2, '0')].join('-');
+    const time = Date.parse(iso);
+    return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === iso ? iso : '';
+  }
+  let match = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(value);
+  if (match) return day(match[1], match[2], match[3]);
+  match = /^(\d{4})年(\d{1,2})月$/.exec(value);
+  if (match) return day(match[1], match[2]);
+  match = /^([a-z]+) (?:(\d{1,2}), )?(\d{4})$/i.exec(value);
+  if (match) return day(match[3], months.indexOf(match[1].toLowerCase()) + 1, match[2]);
+  match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
+  if (!match) return '';
+  const [, a, b, year] = match;
+  if (+a > 12) return day(year, b, a);
+  if (+b > 12) return day(year, a, b);
+  return '';
+}
+
+export function createFacts({ db, repo, now = () => new Date(), timeZone, publish = () => {}, propose,
   reviewEnabled = () => ['smart', 'independent'].includes(repo.getMeta('applicationReview')?.mode) }) {
   let stopped = false,
     notifying = Promise.resolve(),
     acknowledged = -1;
   let processing = false;
   const q = sql => db.prepare(sql);
+  const calendar = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const today = () => calendar.format(now());
   const revision = () => q('SELECT COALESCE(MAX(revision),0) AS n FROM profile_changes').get().n;
   const rows = () =>
     q('SELECT * FROM profile_facts ORDER BY revision DESC')
@@ -29,10 +56,11 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
       .map(row => ({ ...row, proposal: JSON.parse(row.payload) }));
   const notes = () => repo.getMeta('assistantMemory') || [];
   const mode = () => repo.getMeta('profileSyncMode') || 'immediate';
-  const current = () => {
-    const entries = rows();
-    const day = date(now).slice(0, 10);
-    const selected = entries.filter(x => activeAnswer(x) && applicable(x.proposal, day));
+  const current = (entries = rows(), day = today()) => {
+    const confirmed = entries.filter(activeAnswer).map(x => x.proposal);
+    const selected = confirmed.filter(x => applicable(x, day));
+    const later = confirmed.filter(x => upcoming(x, day));
+    const start = later.length && applicationDay(repo.getSettings().applicant.startDate);
     // Keep proposals for a later opt-in without changing the working
     // profile or restricting any of the ordinary save paths.
     const reviewing = reviewEnabled();
@@ -41,17 +69,21 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
       revision: revision(),
       unverified,
       blocked: reviewing && (entries.some(x => pending(x) && x.status !== 'updated') || unverified.length > 0),
-      eligibility: selected[0]?.proposal || null,
-      scopes: selected.map(x => x.proposal),
+      eligibility: selected[0] || null,
+      scopes: selected,
+      dated: confirmed.some(x => x.validFrom || x.validThrough),
+      upcomingScopes: later.map(x => ({ ...x, upcoming: true, appliesToStartDate: !!start && applicable(x, start) })),
     };
   };
   function view() {
     const entries = rows(),
       raw = notes(),
-      state = current();
+      day = today(),
+      state = current(entries, day);
     const project = row => {
       const original = raw.find(n => 'memory:' + n.id === row.source);
-      const prior = entries.find(x => x.status === 'confirmed' && x.scope === row.scope);
+      const prior = entries.find(x => x.status === 'confirmed' && x.proposal.country === row.proposal.country
+        && upcoming(x.proposal, day) === upcoming(row.proposal, day));
       const fields = ['authorized', 'now', 'future', 'indefinite'];
       return {
         id: row.id,
@@ -68,7 +100,8 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
             prior !== row &&
             fields.some(k => prior.proposal[k] && row.proposal[k] && prior.proposal[k] !== row.proposal[k])
         ),
-        expired: !applicable(row.proposal, date(now).slice(0, 10)),
+        expired: Boolean(row.proposal.validThrough && row.proposal.validThrough < day),
+        upcoming: upcoming(row.proposal, day),
       };
     };
     return {
@@ -79,12 +112,12 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
       confirmed: entries.filter(x => x.status === 'confirmed').map(project),
     };
   }
-  const put = (source, proposal, status, rev) => {
+  const put = (source, proposal, status, rev, scope = proposal.country) => {
     q('DELETE FROM profile_facts WHERE source=?').run(source);
     q('INSERT INTO profile_facts(id,source,scope,status,payload,updated_at,revision) VALUES(?,?,?,?,?,?,?)').run(
       randomUUID(),
       source,
-      proposal.country,
+      scope,
       status,
       JSON.stringify(proposal),
       date(now),
@@ -110,17 +143,28 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
     };
   }
   const projection = () => repo.updateSettings({ applicant: flatAnswers(current()) });
+  function applicationProfile() {
+    const state = current();
+    const applicant = repo.getSettings().applicant;
+    const upcoming = state.blocked ? [] : state.upcomingScopes.filter(x => x.appliesToStartDate);
+    return { ...applicant, ...(state.dated ? flatAnswers(state) : {}),
+      eligibility: state.blocked ? null : state.eligibility, revision: state.revision, blocked: state.blocked,
+      scopes: [...state.scopes, ...upcoming] };
+  }
   // A compatibility projection saved yesterday can already have expired.
   // Compute what the assistant may rely on from the live snapshot.
   function forAssistant() {
-    if (!reviewEnabled()) return { profile: repo.getSettings().applicant };
     const status = current();
+    if (!reviewEnabled() && !status.dated) return { profile: repo.getSettings().applicant };
     const profile = { ...repo.getSettings().applicant, ...flatAnswers(status) };
     for (const key of status.unverified) delete profile[key];
     return {
       profile,
       profileRevision: status.revision,
-      eligibility: status.blocked ? [] : status.scopes,
+      eligibility: status.blocked ? [] : [...status.scopes, ...status.upcomingScopes],
+      ...(!status.blocked && status.upcomingScopes.length ? {
+        eligibilityNote: 'Upcoming eligibility has not started yet. Use it only when appliesToStartDate is true, never for present-day questions or to override a current answer.',
+      } : {}),
       confirmationRequired: status.blocked,
     };
   }
@@ -176,7 +220,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
       q(`UPDATE profile_facts SET status='superseded', source='superseded:' || id
          WHERE scope=? AND status IN ('confirmed','support','updated')`).run(scope);
       // Keep the existing country and date boundaries on each correction.
-      put('applicant:' + scope, next, 'updated', rev);
+      put('applicant:' + scope, next, 'updated', rev, scope);
     }
     // A flat legacy profile alone cannot establish a country.
     if (!active.length) put('applicant', corrected({ ...blankFacts(), authorized: after.workAuthorized || '' }), 'pending', rev);
@@ -275,18 +319,23 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
       if (!parsed.success || !parsed.data.country) throw new HttpError(400, 'Confirm the applicable country and time period.');
       const x = parsed.data;
       if (x.indefinite === 'yes' && (x.authorized === 'no' || x.future === 'yes' || x.now === 'yes')) conflict();
-      const existing = rows().find(entry => activeAnswer(entry) && entry.scope === x.country);
+      // Separate today's confirmation from the next period, including when
+      // an older client passes the current country's id as a replacement.
+      const day = today();
+      const country = rows().filter(entry => activeAnswer(entry) && entry.proposal.country === x.country);
+      const existing = country.find(entry => upcoming(entry.proposal, day) === upcoming(x, day));
       if (existing && existing.source !== row?.source && !equal(existing.proposal, x) && action.replace !== existing.id)
         conflict();
       if (existing && equal(existing.proposal, x) && row?.source.startsWith('memory:') && existing.source !== row.source) {
-        put(row.source, x, 'support', rev);
+        put(row.source, x, 'support', rev, existing.scope);
         projection();
         return;
       }
-      if (existing) q("DELETE FROM profile_facts WHERE scope=? AND status IN ('confirmed','support','updated')").run(x.country);
-      const source = choice === 'accept' && row.source.startsWith('memory:') ? row.source : 'profile:' + x.country;
+      if (existing) q("DELETE FROM profile_facts WHERE scope=? AND status IN ('confirmed','support','updated')").run(existing.scope);
+      const scope = existing?.scope || (country.some(entry => entry.scope === x.country) ? x.country + ':' + rev : x.country);
+      const source = choice === 'accept' && row.source.startsWith('memory:') ? row.source : 'profile:' + scope;
       if (row) q('DELETE FROM profile_facts WHERE id=?').run(row.id);
-      put(source, x, 'confirmed', rev);
+      put(source, x, 'confirmed', rev, scope);
       projection();
     });
   }
@@ -307,6 +356,7 @@ export function createFacts({ db, repo, now = () => new Date(), publish = () => 
   repo.facts = { memory, current, forAssistant, reviewEnabled };
   return {
     view,
+    applicationProfile,
     current,
     confirm,
     saveSettings,
