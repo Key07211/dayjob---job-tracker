@@ -573,7 +573,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       incomplete = step.result.answered !== batch.answers.length || Boolean(step.result.failed);
     }
     if (!batch && choice.engine !== conversation.engine) {
-      const ready = await engineStatus(choice.engine, model);
+      const ready = await sendStatus(choice.engine, model, userRequest(conversation));
       if (!ready.available) throw new HttpError(409, ready.detail || 'Set up the helper service under Settings → AI → Accounts & spending.', { reason: ready.reason });
     }
     const runs = batch ? [] : await fillWithHelper({ engine, model, plan, signal: context.signal, heed: context.heed, unread: context.unread,
@@ -646,13 +646,31 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   function engineStatus(id, model) {
     return serviceStatus(available[id], id.endsWith('-cli') ? undefined : model);
   }
-  async function requireEngine(id, model) {
+  function userRequest(conversation) {
+    if (conversation.task) return conversation.task.trigger === 'manual';
+    if (conversation.check) return conversation.check.trigger === 'manual';
+    return !conversation.run?.batch;
+  }
+  // Display status is passive. Only a request to send can retry an
+  // inconclusive login check or ask the window to show sign-in again.
+  async function sendStatus(id, model, user) {
     const state = await engineStatus(id, model);
+    if (state.available || state.reason !== 'signed-out') return state;
+    if (id === 'claude-cli' && signIn) {
+      if (signIn.mayTry({ user })) return { available: true };
+      if (user) signIn.tried();
+    } else if (user && PLANNER_IDS.includes(id)) {
+      return serviceStatus(available[id], true);
+    }
+    return state;
+  }
+  async function requireEngine(id, model, user) {
+    const state = await sendStatus(id, model, user);
     if (!state.available) throw Object.assign(new AssistantError(state.reason, state.detail || 'The selected service is unavailable.'), { reason: state.reason });
   }
   async function requireSelection(route) {
     const { engine, models } = settings();
-    const state = await engineStatus(route?.engineId ?? engine, route?.model ?? models[engine]);
+    const state = await sendStatus(route?.engineId ?? engine, route?.model ?? models[engine], true);
     if (!state.available) throw new HttpError(409, state.detail || 'The selected service is unavailable.', { reason: state.reason });
   }
   function engage(conversation) {
@@ -695,6 +713,11 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         onCompacting() {},
         onCompact(compacted) { if (compacted.summary) own = compacted.summary; },
       });
+      if (engineId === 'claude-cli') signIn?.answered();
+    } catch (error) {
+      if (engineId === 'claude-cli' && error.code === 'signed-out' && !signal.aborted)
+        signIn?.failed({ by: 'assistant', user: trigger === 'manual' || userRequest(conversation) });
+      throw error;
     } finally {
       engine.close(conversation.id);
       conversation.context = null;
@@ -725,13 +748,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     let failure = null;
     try {
       const { engineId, engine, model } = engage(conversation);
-      await requireEngine(engineId, model);
+      await requireEngine(engineId, model, true);
       await compact(conversation, { trigger: 'manual', focus, emit, signal: controller.signal, engineId, engine, model });
     } catch (error) {
       if (!controller.signal.aborted) {
         const known = error instanceof AssistantError;
         if (!known) log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
         failure = { code: known ? error.code : 'internal', message: known ? error.message : 'The assistant ran into a problem. Try again.' };
+        if (known && error.reason) failure.reason = error.reason;
       }
     } finally {
       conversation.flight = null;
@@ -1078,6 +1102,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
 
   async function reply(conversation, text, emit, controller, checked) {
     const { engineId, engine, model, apply } = checked || engage(conversation);
+    const user = Boolean(checked) || userRequest(conversation);
     const at = iso();
     const run = conversation.run;
     if (run) { Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null }); saveRun(conversation); }
@@ -1140,6 +1165,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     };
     // Whether the reply as a whole has been put down with the rest of the AI usage.
     let counted = false;
+    let attempted = false;
     let unsent = [];
     // With the Dayjob browser at hand, each message says how the user wants applications sent just now.
     // The memory comes with the first message an engine session gets, and again whenever it has changed since.
@@ -1160,7 +1186,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // 申请账单: on the Claude API with a key saved in Dayjob, the tool results are counted once the reply is over.
     const counting = engineId === 'anthropic-api' && bills.folder && counter?.ready?.() ? holder() : null;
     try {
-      if (!checked) await requireEngine(engineId, model);
+      if (!checked) await requireEngine(engineId, model, user);
       controller.signal.throwIfAborted();
       if (cold && earlier) {
         // Too long to hand over whole: the older turns are summarised first, and stay summarised from then on.
@@ -1213,6 +1239,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
           emit({ type: 'compact', index, turn: markerView(marker) });
         },
       });
+      attempted = true;
       const outcome = await sending(message);
       // A message that came after the reply's last step (or to an engine that cannot take one midway) is answered
       // in the same reply, so nothing the user wrote is left behind; the reply counts as one either way.
@@ -1245,7 +1272,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         turn.errorCode = known ? error.code : 'internal';
         if (known && error.reason) turn.reason = error.reason;
         // Claude Code 登录过期: the app's state, with the popup again when it was the user's own message.
-        if (engineId === 'claude-cli' && turn.errorCode === 'signed-out') signIn?.failed({ by: conversation.check ? 'status' : 'assistant', user: !conversation.task && !conversation.check && !conversation.run?.batch });
+        // A refused background check must not restart the retry interval.
+        if (attempted && engineId === 'claude-cli' && turn.errorCode === 'signed-out')
+          signIn?.failed({ by: conversation.check ? 'status' : 'assistant', user });
       }
     } finally {
       // 追加消息: what the model never got goes back to the user's draft (the end event carries it).
@@ -1398,7 +1427,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (conversation.flight === controller) conversation.flight = null;
       if (checking === conversation) checking = null;
       checks.record({ ...stamp, ...none, state: controller.signal.aborted ? 'stopped' : 'failed', mail: conversation.check.mail, error: text, errorCode: code });
-      if (conversation.pin === 'claude-cli' && code === 'signed-out') signIn?.failed({ by: 'status' });
+      if (conversation.pin === 'claude-cli' && code === 'signed-out') signIn?.failed({ by: 'status', user: userRequest(conversation) });
       else if (trigger === 'start' && !controller.signal.aborted) {
         try { notify({ kind: 'error', ...message(repo.getSettings().language, 'statusCheckFailed', { reason: text }) }); } catch { /* a toast is extra */ }
       }
@@ -1411,7 +1440,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (rules.open && conversation.pin !== 'claude-cli') {
         // The legacy mail connector has its own host. It must never serve
         // as a fallback for an unavailable selection.
-        await requireEngine(conversation.pin, settings().models[conversation.pin]);
+        await requireEngine(conversation.pin, settings().models[conversation.pin], userRequest(conversation));
         conversation.pin = 'claude-cli';
       }
       const pages = config.pages && browser ? pagesFor(applications, checks.looked()) : [];

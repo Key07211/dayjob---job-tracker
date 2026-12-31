@@ -407,7 +407,7 @@ export function createAgentEngine(options) {
   const agent = options.agent || createAgentPrompt(options);
   return createToolEngine({
     id: options.id,
-    status: () => agent.status(),
+    status: (refresh = false) => agent.status(undefined, refresh),
     async prepare({ system, model = '', effort, tools = [], signal, compacting }) {
       const ready = await agent.prepare(model, signal);
       const functions = functionTools(tools, false);
