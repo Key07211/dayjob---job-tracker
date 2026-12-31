@@ -308,9 +308,12 @@ test('the terminal is built from the found path: spaces, a .cmd shim, unsafe cha
   assert.match(exe.script, /^"C:\\Users\\Some One\\\.local\\bin\\claude\.exe" auth login\r$/m);
   assert.deepEqual(exe.args.slice(0, 3), ['/d', '/s', '/c']);
   assert.equal(exe.args[3], `"start "Claude Code" cmd.exe /d /s /k ""${file}"""`);
+  const minimized = windowsLaunch({ command: 'claude.exe', file, minimized: true });
+  assert.equal(minimized.args[3], exe.args[3].replace(' cmd.exe', ' /min cmd.exe'));
   const shim = windowsLaunch({ command: 'C:\\Users\\Some One\\AppData\\Roaming\\npm\\claude.cmd', args: ['auth', 'login'], file, stay: false });
   assert.match(shim.script, /^call "C:\\Users\\Some One\\AppData\\Roaming\\npm\\claude\.cmd" auth login\r$/m);
   assert.match(shim.args[3], / \/c ""/, 'the test window closes again');
+  assert.doesNotMatch(shim.args[3], /\/min\b/);
   for (const bad of ['C:\\R&D\\claude.exe', 'C:\\100%\\claude.exe', 'C:\\a^b\\claude.exe', 'C:\\wow!\\claude.exe', 'C:\\"x"\\claude.exe']) {
     assert.deepEqual(windowsLaunch({ command: bad, args: ['auth', 'login'], file }), { refused: true }, bad);
   }
@@ -331,6 +334,7 @@ test('the terminal is built from the found path: spaces, a .cmd shim, unsafe cha
   const launched = await launchSignIn({ command: 'C:\\Users\\Some One\\claude.exe', args: ['auth', 'login'] }, { platform: 'win32', file,
     write: (name, text) => { written[name] = text; }, spawn: (command, args, options) => { given = { command, args, options }; const made = child(); setImmediate(() => made.emit('spawn')); return made; } });
   assert.equal(launched.launched, true);
+  assert.deepEqual(given.args, exe.args);
   assert.match(written[file], /^@echo off\r\nchcp 65001 >nul\r\n/, 'a UTF-8 file read as UTF-8');
   // cmd.exe that could not start: not launched, the command to copy.
   const broken = await launchSignIn({ command: 'C:\\Users\\Some One\\claude.exe', args: ['auth', 'login'] }, { platform: 'win32', file, write: () => {},
@@ -349,7 +353,7 @@ test('on Windows the terminal really runs claude auth login', { skip: process.pl
     const claude = path.join(dir, 'claude.cmd');
     const said = path.join(dir, 'said.txt');
     fs.writeFileSync(claude, '@echo off\r\necho %*> "%~dp0said.txt"\r\n');
-    const result = await launchSignIn({ command: claude, args: ['auth', 'login'] }, { platform: 'win32', file: path.join(dir, 'claude-sign-in.cmd'), stay: false });
+    const result = await launchSignIn({ command: claude, args: ['auth', 'login'] }, { platform: 'win32', file: path.join(dir, 'claude-sign-in.cmd'), stay: false, minimized: true });
     assert.equal(result.launched, true);
     for (let index = 0; index < 150 && !fs.existsSync(said); index += 1) await wait(200);
     assert.equal(fs.readFileSync(said, 'utf8').trim(), 'auth login');
