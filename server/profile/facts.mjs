@@ -131,6 +131,7 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
     if (current.status !== 'confirmed') return;
     const other = rows().find(x => x.scope === current.scope && x.status === 'support' && equal(x.proposal, current.proposal));
     if (other) q("UPDATE profile_facts SET status='confirmed' WHERE id=?").run(other.id);
+    return current.proposal;
   }
   function flatAnswers(status) {
     const shared = key => {
@@ -142,12 +143,34 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
       needsSponsorship: shared('now') === shared('future') ? shared('now') : '',
     };
   }
-  const projection = () => repo.updateSettings({ applicant: flatAnswers(current()) });
+  // A partial edit only takes ownership of the fields that were typed.
+  // Older databases have no provenance, so only an expired confirmation
+  // is evidence that an old flat answer might have come from a permit.
+  function projectedKeys() {
+    const saved = repo.getMeta('projectedLegalAnswers');
+    if (saved !== null) return saved;
+    const day = today();
+    return rows().some(x => x.status === 'confirmed' && x.proposal.validThrough && x.proposal.validThrough < day) ? legal : [];
+  }
+  function projection() {
+    const state = current();
+    repo.updateSettings({ applicant: flatAnswers(state) });
+    repo.setMeta('projectedLegalAnswers', state.scopes.some(x => x.validFrom || x.validThrough) ? legal : []);
+  }
+  function liveApplicant(state, assistant = false) {
+    const applicant = { ...repo.getSettings().applicant };
+    const answers = flatAnswers(state);
+    if (reviewEnabled()) return assistant || state.dated ? { ...applicant, ...answers } : applicant;
+    for (const key of projectedKeys()) applicant[key] = answers[key];
+    // A future window can start without a profile save. Its confirmed
+    // answers take precedence, but unanswered fields retain typed values.
+    if (state.dated) for (const key of legal) if (answers[key]) applicant[key] = answers[key];
+    return applicant;
+  }
   function applicationProfile() {
     const state = current();
-    const applicant = repo.getSettings().applicant;
     const upcoming = state.blocked ? [] : state.upcomingScopes.filter(x => x.appliesToStartDate);
-    return { ...applicant, ...(state.dated ? flatAnswers(state) : {}),
+    return { ...liveApplicant(state),
       eligibility: state.blocked ? null : state.eligibility, revision: state.revision, blocked: state.blocked,
       scopes: [...state.scopes, ...upcoming] };
   }
@@ -155,15 +178,15 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
   // Compute what the assistant may rely on from the live snapshot.
   function forAssistant() {
     const status = current();
-    if (!reviewEnabled() && !status.dated) return { profile: repo.getSettings().applicant };
-    const profile = { ...repo.getSettings().applicant, ...flatAnswers(status) };
+    const profile = liveApplicant(status, true);
+    if (!reviewEnabled() && !status.dated) return { profile };
     for (const key of status.unverified) delete profile[key];
     return {
       profile,
       profileRevision: status.revision,
       eligibility: status.blocked ? [] : [...status.scopes, ...status.upcomingScopes],
       ...(!status.blocked && status.upcomingScopes.length ? {
-        eligibilityNote: 'Upcoming eligibility has not started yet. Use it only when appliesToStartDate is true, never for present-day questions or to override a current answer.',
+        eligibilityNote: 'Upcoming eligibility has not started yet. Use it only when appliesToStartDate is true, never for present-day questions or to override a current fact or typed answer.',
       } : {}),
       confirmationRequired: status.blocked,
     };
@@ -207,6 +230,7 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
     const permit = entries.includes('workAuthorized');
     const sponsor = entries.includes('needsSponsorship');
     const active = rows().filter(activeAnswer);
+    const day = today();
     function corrected(prior) {
       const next = { ...prior, indefinite: '' };
       if (permit) next.authorized = after.workAuthorized || '';
@@ -214,6 +238,7 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
       return next;
     }
     for (const { proposal, scope } of active) {
+      if (!applicable(proposal, day)) continue;
       const next = corrected(proposal);
       if (next.authorized === proposal.authorized && next.now === proposal.now && next.future === proposal.future) continue;
       // Retire corroborating notes too, so deleting a note cannot restore the old answer.
@@ -228,7 +253,13 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
   function saveSettings(patch, event = {}, trusted = false) {
     if (!patch.applicant) return repo.updateSettings(patch);
     const before = repo.getSettings();
-    const entries = Object.keys(patch.applicant).filter(k => !equal(patch.applicant[k], before.applicant[k]));
+    const keys = Object.keys(patch.applicant);
+    const projected = keys.some(k => legal.includes(k)) ? projectedKeys() : [];
+    // A direct legal answer can repeat yesterday's projection. A full
+    // profile save can also echo those values during an unrelated edit.
+    const direct = keys.every(k => legal.includes(k));
+    const entries = keys.filter(k => !equal(patch.applicant[k], before.applicant[k])
+      || (direct && projected.includes(k) && patch.applicant[k]));
     if (!entries.length) {
       const { applicant, ...other } = patch;
       return Object.keys(other).length ? repo.updateSettings(other) : before;
@@ -241,7 +272,10 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
         else waiting.add(key);
       }
       repo.setMeta('pendingProfileFields', [...waiting]);
-      if (entries.some(k => legal.includes(k))) replaceLegalAnswers(entries, after, rev);
+      if (entries.some(k => legal.includes(k))) {
+        repo.setMeta('projectedLegalAnswers', projected.filter(k => !entries.includes(k)));
+        replaceLegalAnswers(entries, after, rev);
+      }
     });
     return repo.getSettings();
   }
@@ -254,8 +288,8 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
       for (const prev of old) {
         if (items.some(next => next.id === prev.id && next.text === prev.text)) continue;
         const source = 'memory:' + prev.id;
-        invalidated ||= Boolean(q("SELECT 1 FROM profile_facts WHERE source=? AND status='confirmed'").get(source));
-        forgetSource(source);
+        const removed = forgetSource(source);
+        if (removed && applicable(removed, today())) invalidated = true;
       }
       for (const item of items) {
         if (old.some(x => x.id === item.id && x.text === item.text) || !topic(item.text)) continue;
@@ -309,7 +343,7 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
       if (choice === 'reject' || choice === 'remove') {
         if ((choice === 'remove') !== (row.status === 'confirmed')) return conflict();
         q('DELETE FROM profile_facts WHERE id=?').run(id);
-        if (reviewEnabled()) projection();
+        if (reviewEnabled() && applicable(row.proposal, today())) projection();
         return;
       }
       if (choice === 'accept' && row.status === 'confirmed') return conflict();
@@ -328,7 +362,7 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
         conflict();
       if (existing && equal(existing.proposal, x) && row?.source.startsWith('memory:') && existing.source !== row.source) {
         put(row.source, x, 'support', rev, existing.scope);
-        projection();
+        if (applicable(x, day)) projection();
         return;
       }
       if (existing) q("DELETE FROM profile_facts WHERE scope=? AND status IN ('confirmed','support','updated')").run(existing.scope);
@@ -336,7 +370,7 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
       const source = choice === 'accept' && row.source.startsWith('memory:') ? row.source : 'profile:' + scope;
       if (row) q('DELETE FROM profile_facts WHERE id=?').run(row.id);
       put(source, x, 'confirmed', rev, scope);
-      projection();
+      if (applicable(x, day)) projection();
     });
   }
   // Keep old profile values visible for migration. Their scope needs a

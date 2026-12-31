@@ -29,8 +29,128 @@ function setup(t, mode = 'basic', startDate = '2027-06-01') {
   t.after(async () => { await service.close(); db.close(); });
   const save = (value, replace) => service.facts.confirm({ choice: 'save', value, replace,
     baseRevision: service.facts.revision(), changeId: randomUUID() });
-  return { ...service, repo, save, at: value => { time = new Date(value); } };
+  return { ...service, repo, db, save, at: value => { time = new Date(value); } };
 }
+
+const typed = { workAuthorized: 'yes', needsSponsorship: 'no' };
+const opposite = { country: 'US', authorized: 'no', now: 'yes', future: 'yes', indefinite: '' };
+const periods = {
+  none: null,
+  upcoming: { ...opposite, validFrom: window.validFrom, validThrough: window.validThrough },
+  expired: { ...opposite, validThrough: '2026-12-29' },
+  active: { ...opposite, validFrom: '2026-12-30', validThrough: '2026-12-31' },
+  undated: opposite,
+};
+const labels = [permit, present, sponsor, 'Will you now or in the future require sponsorship in the US?'];
+const answers = {
+  blank: ['', '', '', ''],
+  typed: ['yes', 'yes', 'no', 'no'],
+  fact: ['no', 'no', 'yes', 'yes'],
+  upcoming: ['no', '', 'yes', ''],
+};
+function checkAnswers(profile, expected) {
+  for (const [i, label] of labels.entries()) {
+    const f = field(label);
+    const answer = expected[i];
+    assert.equal(eligibility.answer(f, profile), answer, label);
+    const index = answer === 'yes' ? 1 : 0;
+    assert.deepEqual(fill.planFill([f], profile).fills.map(x => x.option), answer ? [index] : [], label);
+    const verdict = fill.factVerdict(f, f.options[index], profile);
+    assert.equal(verdict.missing, !answer, label);
+    assert.equal(verdict.ok, !!answer, label);
+  }
+}
+
+// Columns are typed before, typed after, and never typed. In reviewed
+// modes a pre-existing unscoped answer still requires a separate decision.
+for (const mode of ['basic', 'smart']) for (const start of ['', '2027-06-01']) {
+  const later = start ? 'upcoming' : 'blank';
+  const expected = mode === 'basic' ? {
+    none: ['typed', 'typed', 'blank'], upcoming: ['typed', 'typed', later], expired: ['typed', 'typed', 'blank'],
+    active: ['fact', 'typed', 'fact'], undated: ['fact', 'typed', 'fact'],
+  } : {
+    none: ['blank', 'blank', 'blank'], upcoming: ['blank', later, later], expired: ['blank', 'blank', 'blank'],
+    active: ['blank', 'typed', 'fact'], undated: ['blank', 'typed', 'fact'],
+  };
+  for (const [period, value] of Object.entries(periods)) for (const [column, when] of ['before', 'after', 'never'].entries()) {
+    test([mode, period, 'typed ' + when, start ? 'inside' : 'empty start'].join(' / '), t => {
+      const { facts, save, profile, repo } = setup(t, mode, start);
+      const type = () => facts.saveSettings({ applicant: typed });
+      if (when === 'before') type();
+      if (value) save(value);
+      if (when === 'after') type();
+      checkAnswers(profile(), answers[expected[period][column]]);
+      if (period === 'upcoming' || period === 'expired') {
+        assert.deepEqual(facts.view().confirmed[0].proposal, value);
+        if (when !== 'never') {
+          for (const key of Object.keys(typed)) {
+            assert.equal(repo.getSettings().applicant[key], typed[key]);
+            if (mode === 'basic') assert.equal(repo.facts.forAssistant().profile[key], typed[key]);
+          }
+        }
+      }
+    });
+  }
+}
+
+test('an upcoming answer fills just the missing field, and removing it preserves today’s answers', t => {
+  for (const mode of ['basic', 'smart', 'independent']) {
+    const { facts, profile, save, repo } = setup(t, mode);
+    facts.saveSettings({ applicant: { workAuthorized: 'yes' } });
+    save(periods.upcoming);
+    if (mode === 'basic') checkAnswers(profile(), ['yes', 'yes', 'yes', '']);
+    const { confirmed, revision } = facts.view();
+    facts.confirm({ choice: 'remove', id: confirmed[0].id, baseRevision: revision, changeId: randomUUID() });
+    assert.equal(repo.getSettings().applicant.workAuthorized, 'yes');
+    if (mode === 'basic') checkAnswers(profile(), ['yes', 'yes', '', '']);
+  }
+});
+
+test('a partial correction cannot renew the other projected answer after expiry', t => {
+  const { facts, save, at, profile } = setup(t);
+  save(periods.active);
+  facts.saveSettings({ applicant: { workAuthorized: 'yes' } });
+  at('2027-01-01T12:00:00Z');
+  checkAnswers(profile(), ['yes', 'yes', '', '']);
+  facts.saveSettings({ applicant: { needsSponsorship: 'no' } });
+  checkAnswers(profile(), answers.typed);
+});
+
+test('basic uses an upcoming scope for gaps only, even alongside an active confirmation', t => {
+  const { save, profile, facts } = setup(t);
+  save({ ...periods.active, authorized: 'yes', now: '', future: '' });
+  save(periods.upcoming);
+  checkAnswers(profile(), ['yes', 'yes', 'yes', '']);
+  facts.saveSettings({ applicant: { needsSponsorship: 'no' } });
+  checkAnswers(profile(), answers.typed);
+  assert.deepEqual(facts.view().confirmed.find(row => row.upcoming).proposal, periods.upcoming);
+});
+
+test('a new period taking effect preserves typed answers to questions it does not cover', t => {
+  const { save, at, profile, facts } = setup(t);
+  save({ ...periods.upcoming, now: '', future: '' });
+  facts.saveSettings({ applicant: typed });
+  checkAnswers(profile(), answers.typed);
+  at('2027-05-17T12:00:00Z');
+  checkAnswers(profile(), ['no', 'no', 'no', 'no']);
+});
+
+test('without projection metadata only expired confirmed rows invalidate the old flat answers', t => {
+  for (const status of ['confirmed', 'updated']) {
+    const { db, save, at, repo, profile, facts } = setup(t);
+    save(periods.active);
+    db.prepare('UPDATE profile_facts SET status=?').run(status);
+    db.prepare("DELETE FROM settings WHERE key='meta:projectedLegalAnswers'").run();
+    at('2027-01-01T12:00:00Z');
+    checkAnswers(profile(), status === 'confirmed' ? answers.blank : answers.fact);
+    if (status === 'confirmed') {
+      // Explicitly re-entering a value identical to the old projection counts.
+      const { workAuthorized, needsSponsorship } = repo.getSettings().applicant;
+      facts.saveSettings({ applicant: { workAuthorized, needsSponsorship } });
+      checkAnswers(profile(), answers.fact);
+    }
+  }
+});
 
 test('only clear calendar days and first days of explicit months are usable', () => {
   for (const date of ['June 2027', 'June 1, 2027', '2027年6月', '2027年06月', '2027-06', '2027-06-01'])

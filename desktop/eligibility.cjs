@@ -159,11 +159,12 @@ function flatAnswer(q, profile) {
 
 // A plain sponsorship question also has meaning 'now'. Only explicit
 // present-day wording excludes a permit for the confirmed start date.
-function scopeFor(raw, profile, region) {
+function scopeFor(raw, profile, region, subject = question(raw)) {
   const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
   const candidates = region ? scopes.filter(scope => scope.country === region) : scopes;
   const current = candidates.filter(scope => !scope.upcoming);
-  if (current.length) return current.length === 1 ? current[0] : undefined;
+  if (current.length > 1) return;
+  if (current.length && (profile.reviewMode !== 'basic' || resolve(subject, current[0], profile.jobCountry))) return current[0];
   if (asksNow(text(raw))) return;
   const later = candidates.filter(scope => scope.appliesToStartDate);
   return later.length === 1 ? later[0] : undefined;
@@ -187,9 +188,16 @@ function answer(field, profile, key) {
   if (!hasUpcoming && q?.meaning === 'authorized' && !Object.hasOwn(profile, 'eligibility')) return binary(profile.workAuthorized);
   if (profile.blocked) return '';
   const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
-  if (!scopes.length && profile.reviewMode === 'basic' && q && q !== deny) return flatAnswer(q, profile);
   const region = q?.country || profile.jobCountry;
-  return resolve(q, scopeFor(raw, profile, region), profile.jobCountry, profile.reviewMode);
+  const scope = scopeFor(raw, profile, region, q);
+  if (profile.reviewMode === 'basic' && q && q !== deny && (!scope || scope.upcoming)) {
+    const current = scopes.filter(x => !x.upcoming);
+    if (!current.length || (current.length === 1 && (!region || current[0].country === region))) {
+      const typed = flatAnswer(q, profile);
+      if (typed) return typed;
+    }
+  }
+  return resolve(q, scope, profile.jobCountry, profile.reviewMode);
 }
 
 function optionValue(option, key) {
