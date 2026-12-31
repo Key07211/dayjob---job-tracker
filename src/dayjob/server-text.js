@@ -331,6 +331,7 @@ const RULE_TEXT = {
 
 const PATTERNS = [
   [/^Codex was not found\.$/, () => '没有找到 Codex。'],
+  [/^(Claude Code|Codex|Gemini CLI|Antigravity) is working now\. Update it when it is done\.$/, (all, name) => `${name} 正在工作，等它做完再更新。`],
   [/^Neither Gemini CLI nor Antigravity was found\.$/, () => '没有找到 Gemini CLI 或 Antigravity。'],
   [/^Registered in (Codex|Gemini), but the Dayjob MCP health check failed\. Keep Dayjob running and retry\.$/, (all, name) => `已经写入 ${name} 配置，但 Dayjob MCP 检查没有通过。请保持 Dayjob 运行后重试。`],
   [/^A different Dayjob connection already exists in (Codex|Gemini)\. It was not changed\.$/, (all, name) => `${name} 里已经有另一个 Dayjob 连接，没有改动它。`],

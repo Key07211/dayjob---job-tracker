@@ -258,6 +258,8 @@
 .settings-screen .vault-how ol { margin: 0; padding: 0 18px 16px 38px; }
 
 /* Who submits: the question before the assistant takes over opens under the row. */
+.cli-update-do { display: flex; flex: none; align-items: center; gap: 6px; margin-left: auto; }
+.cli-update code { display: block; margin-top: 4px; overflow-wrap: anywhere; user-select: all; }
 .set-row .asst-mode { display: flex; flex: 0 1 auto; margin: 0 0 0 auto; font-size: inherit; }
 .set-row .asst-mode:has(.asst-mode-ask) { flex: 1 1 100%; justify-content: flex-end; }
 .settings-screen .set-row .asst-mode .segmented button { gap: 6px; padding: 0 12px 1px; font-size: 15px; }
