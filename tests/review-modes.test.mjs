@@ -145,6 +145,33 @@ test('basic detects definite contradictions and changed readback, leaving unread
   assert.equal(h.calls.length, 0);
 });
 
+for (const mode of modes) test(mode + ' autofill skips an unanswered pick but verifies every retained value', async t => {
+  const h = setup(t);
+  await h.permit();
+  await h.manage('policy', { mode });
+  const pick = { ...field, value: '' };
+  const name = { ref: 'name', kind: 'text', label: 'First name', value: '' };
+  const guard = createGuard({
+    profile: h.service.profile, review: h.service.review, current: () => true,
+    inventory: async () => structuredClone(h.page([pick, name])),
+  });
+  const tab = { id: 1 };
+  const edits = [{ ref: pick.ref, value: 'Yes' }, { ref: name.ref, value: 'Pat' }];
+  async function fill(ctx, picked, typed) {
+    name.value = pick.value = '';
+    const start = await guard.begin(tab, ctx, edits);
+    pick.value = picked;
+    name.value = typed;
+    return guard.finish(tab, ctx, start, [], new Set([pick.ref]));
+  }
+  for (const ctx of [{}, { batch: {} }]) {
+    const result = await fill(ctx, '', 'Pat');
+    assert.deepEqual(result.data.fields.map(f => f.ref), [name.ref]);
+    await assert.rejects(fill(ctx, 'No', 'Pat'), /REVIEW_NOT_KEPT/);
+  }
+  await assert.rejects(fill({}, '', 'Other'), /REVIEW_NOT_KEPT/);
+});
+
 for (const mode of modes) test(mode + ' accepts rows appearing after a profile pick and narrowing during readback', async t => {
   const h = setup(t);
   await h.manage('policy', { mode });

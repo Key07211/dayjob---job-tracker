@@ -108,6 +108,10 @@ export function createReviewPolicy({
     if (after) active.delete(expected);
     const targets = new Map();
     for (const edit of pre ? pre.edits : edits) {
+      // The receipt records the original plan. The desktop omits unfilled
+      // autofill controls from both the edited fields and their readback.
+      if (pre && !data.operation && request.skipped?.includes(edit.ref) && !data.fields.some(f => f.ref === edit.ref))
+        continue;
       const field = pre ? fields.matchQuestion(data.fields, edit.ref, edit.question, question,
         candidate => edit.rowHint && edit.rowHint === rowHint(candidate))
         : data.fields.find(f => f.ref === edit.ref);

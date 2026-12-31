@@ -205,7 +205,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     active(tab, ctx);
     if (!valid) block('REVIEW_EXPIRED');
   }
-  async function finish(tab, ctx, start, selected = []) {
+  async function finish(tab, ctx, start, selected = [], unanswered = new Set()) {
     if (!start && !enabled()) return;
     if (start.before.unreadable) {
       await reread(tab, ctx, start.data);
@@ -224,9 +224,16 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     // Rebind only the edited answers. All other questions belong to the
     // next review, even if a parser or a dependent control changed them.
     const refs = new Map();
+    const skipped = [];
     for (const edit of edits) {
       const field = start.data.fields.find(f => f.ref === edit.ref);
       const kept = counterpart(data, field);
+      // A failed autofill pick is only a plan. If the page nevertheless
+      // kept something, it still has to agree with the reviewed answer.
+      if (unanswered.has(edit.ref) && !String(kept?.value ?? '').trim()) {
+        skipped.push(edit.ref);
+        continue;
+      }
       if (!kept) block('REVIEW_NOT_KEPT', field);
       refs.set(edit.ref, kept.ref);
     }
@@ -236,7 +243,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     }
     const rebind = edit => ({ ...edit, ref: refs.get(edit.ref) || edit.ref });
     const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, local: start.before.local,
-      edits: edits.map(rebind), data, selected: selected.map(rebind) });
+      edits: edits.filter(edit => refs.has(edit.ref)).map(rebind), skipped, data, selected: selected.map(rebind) });
     const result = { data, ...value };
     if (!value.local) saved.set(tab, result);
     return result;

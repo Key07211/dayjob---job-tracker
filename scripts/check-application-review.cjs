@@ -320,6 +320,21 @@ async function main() {
   await agent('autofill', { resume: false });
   assert.deepEqual(requests.slice(priorCalls).map(r => r.phase), ['before']);
   console.log('A replacement survives a re-render and an oversized list falls back for one action');
+  await manage({ type: 'save-profile', applicant: { city: 'Seattle', coverLetter: 'Dear team' } });
+  for (const [index, mode] of ['basic', 'smart'].entries()) {
+    await manage({ type: 'policy', settings: { ...prefs, mode } });
+    const blank = await visit(5010 + index, '<form><label>City<input role="combobox" aria-autocomplete="list" ' +
+      'aria-haspopup="listbox" aria-controls="cities" oninput="this.value=String()"></label>' +
+      '<div role="listbox" id="cities"><div role="option">Paris</div><div role="option">London</div></div>' +
+      '<label>Cover letter<textarea required oninput="this.value=String()"></textarea></label>' +
+      '<label>First name<input name="firstName"></label></form>');
+    const result = await agent('autofill', { resume: false });
+    assert.deepEqual(result.filled.map(f => f.key), ['firstName']);
+    assert.deepEqual(result.left.map(f => f.label).sort(), ['City', 'Cover letter']);
+    assert.equal(await blank.executeJavaScript('document.querySelector("[name=firstName]").value'), 'Pat');
+  }
+  await manage({ type: 'save-profile', applicant: { city: '', coverLetter: '' } });
+  console.log('Discarded suggestion text and a cleared automatic cover letter stay unanswered');
   const submissions = async (id, html, name, action = 'click') => {
     await visit(id, html);
     const ref = (await agent('read')).elements.find(e => e.name === name)?.ref;
