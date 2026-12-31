@@ -6,7 +6,7 @@ const block = (code, field) => {
 };
 const { randomUUID } = require('node:crypto');
 const { explanation } = require('./review-errors.cjs');
-const { category, readable, questionKey, sameOptions, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
+const { category, sameReadback, readable, questionKey, sameOptions, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function noteFallback(ctx, reason = 'REVIEW_UNREADABLE') {
@@ -147,9 +147,11 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       for (const { ref } of edits) {
         const field = before.fields.find(f => f.ref === ref);
         const live = counterpart(now, field);
-        if (!live || live.value !== field.value || live.disabled !== field.disabled || !same(live.files, field.files) ||
-            (phase === 'before' && !sameOptions(live.options, field.options)))
-          block('FIELD_EDITED', field);
+        if (phase === 'after') {
+          if (!live || !sameReadback(field, field.value, live.value) || !same(live.files, field.files))
+            block('REVIEW_NOT_KEPT', field);
+        } else if (!live || live.value !== field.value || live.disabled !== field.disabled ||
+            !same(live.files, field.files) || !sameOptions(live.options, field.options)) block('FIELD_EDITED', field);
       }
     }
     await ctx.current?.();

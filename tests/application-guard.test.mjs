@@ -177,6 +177,22 @@ test('send renews across read-only ticks and new refs, and rechecks a changed an
   assert.deepEqual(calls, ['before', 'after', 'renew', 'before', 'after']);
 });
 
+test('formatting during a pending readback or send does not undo equivalent answers', async () => {
+  const { guard, context, field, tab } = fixture(async ({ op }) => {
+    if (op === 'after') field.value = '100,000.00 USD';
+    return { receipt: op, ready: true, intent: 'one', until: Date.now() + 10000 };
+  });
+  Object.assign(field, { label: 'Desired salary', value: '' });
+  const start = await guard.begin(tab, context, [{ ref: field.ref, value: '100000' }]);
+  field.value = '$100,000';
+  await guard.finish(tab, context, start);
+  const ticket = await guard.ready(tab, context);
+  field.value = '100000';
+  assert.equal((await guard.refresh(tab, context, ticket)).changed, undefined);
+  field.value = '10,000';
+  await assert.rejects(guard.commit(tab, context, ticket, 'send'), /REVIEW_ANSWERS_CHANGED/);
+});
+
 test('the second identical tool failure names the question and tells the assistant to stop retrying', () => {
   const explain = rememberFailures();
   const tab = {};

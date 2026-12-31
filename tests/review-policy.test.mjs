@@ -105,7 +105,7 @@ test('a large or partial inventory reviews the edited and needed questions, with
   assert.deepEqual(all.map(item => item.f.ref), ['e1', 'e2']);
 });
 
-test('edited question receipts survive changed siblings and new refs but still verify the value and document', async t => {
+test('ordinary rewrites survive changed siblings and new refs but still verify a claimed write and the document', async t => {
   const { policy, who } = setup(t);
   who.reviewMode = 'smart';
   const data = first();
@@ -117,7 +117,10 @@ test('edited question receipts survive changed siblings and new refs but still v
   await assert.rejects(policy.run({ ...after, data: { ...data, postingId: 'other' } }), /FRAME_CHANGED/);
   assert.ok((await policy.run(after)).receipt);
   const next = await policy.run({ op: 'before', data, edits: [{ ref: 'fresh', value: 'New' }] });
-  await assert.rejects(policy.run({ ...after, expected: next.receipt }),
+  assert.ok((await policy.run({ ...after, expected: next.receipt })).ready);
+  const empty = await policy.run({ op: 'before', data, edits: [{ ref: 'fresh', value: 'New' }] });
+  data.fields[1].value = '';
+  await assert.rejects(policy.run({ ...after, expected: empty.receipt }),
     e => e.message === 'REVIEW_NOT_KEPT' && e.extra.label === 'Nickname (3/50)');
 });
 
@@ -135,7 +138,8 @@ test('policy readback accepts a unique re-rendered list with fewer rows and disa
   assert.ok((await readback([{ ...kept, options: ['Canada'] }])).ready);
   assert.ok((await readback([other, kept])).ready);
   await assert.rejects(readback([other, { ...kept, options: ['Canada'] }]), /REVIEW_NOT_KEPT/);
-  await assert.rejects(readback([{ ...kept, value: 'United States' }]), /REVIEW_NOT_KEPT/);
+  assert.ok((await readback([{ ...kept, value: 'Canada (CA)' }])).ready);
+  await assert.rejects(readback([{ ...kept, value: '' }]), /REVIEW_NOT_KEPT/);
 });
 
 test('an unreadable write stays local at readback and never masks a later verdict on this page', async t => {

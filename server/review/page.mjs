@@ -11,8 +11,6 @@ const refuse = (code, field, result) => {
   throw new HttpError(409, code, { label: field?.label, key: result?.key,
     expected: eligibility.optionValue(result?.expected, result?.key) });
 };
-const same = (a, b) => typeof a === 'string' && typeof b === 'string'
-  ? a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim() : a === b;
 
 function hiddenVerdicts(data, profile) {
   if (data.operation !== 'send' || !data.hidden?.length || profile.reviewMode !== 'smart') return;
@@ -94,13 +92,13 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       // before sending. Only work authorization and sponsorship need an
       // additional local check. Still consult a working reviewer as usual.
       const browserOnly = data.batch && type !== 'sponsorship';
-      if (after && targeted && !same(value, targets.get(ref))) {
+      if (after && targeted && !scope.sameReadback(field, targets.get(ref), value, type)) {
         if (!browserOnly) refuse('REVIEW_NOT_KEPT', field);
         notKept ??= field;
       }
       if (field.readOnly || field.disabled) continue;
-      if (before && type && type !== 'local' && type !== 'voluntary' && canAsk(field)) candidates.push(field);
-      if (!type || browserOnly) continue;
+      if (before && scope.reviewed(type) && canAsk(field)) candidates.push(field);
+      if (!type || browserOnly || (after && !scope.reviewed(type))) continue;
       const kept = after || !targeted;
       const proposed = kept ? value : targets.get(ref);
       // A reviewed future exemption needs confirmed scoped evidence even on local fallback.
@@ -115,7 +113,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         if (targeted && readable && result?.missing && profile.scopes?.some(x => x.upcoming))
           refuse('FACT_MISSING', field);
       }
-      if (targeted && type !== 'local' && type !== 'voluntary' && present(proposed) && readable && result && !result.missing && !result.ok) {
+      if (targeted && scope.reviewed(type) && present(proposed) && readable && result && !result.missing && !result.ok) {
         if (smart) ledger.incident(type, 'REVIEW_MISMATCH');
         refuse('REVIEW_MISMATCH', field, result);
       }

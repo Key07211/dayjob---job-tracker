@@ -1,6 +1,7 @@
 // The desktop and service use the same boundary. Never forward the page
 // inventory itself, even when a control has no useful label.
 const eligibility = require('./eligibility.cjs');
+const { answerKey, sameAnswer } = require('./review-values.cjs');
 const { keyFor } = require('./autofill.cjs');
 const voluntary = /\b(?:voluntary|self.identification|disability|veteran|gender|sex|sexual orientation|race|racial|hispanic|latin[ox]|ethnic\w*|optional disclosure|pronouns?)\b|自愿|性别|性取向|种族|退伍|残疾/i;
 const legal = /\b(?:agree|consent|acknowledge|certify|attest|terms|declar\w*|signature|privacy|legal statement|background check|non.compete|conflict of interest)\b|同意|声明|承诺|签名|授权书/i;
@@ -18,6 +19,38 @@ function category(field) {
   if (['yearsExperience', 'degree', 'graduation', 'gpa'].includes(key)) return 'local';
   return '';
 }
+function reviewed(type) {
+  return !!type && type !== 'local' && type !== 'voluntary';
+}
+
+// A site may rewrite ordinary text. Use this only after the write: the
+// value in a pending write's proof must still match the original exactly.
+function sameReadback(field, approved, kept, type = category(field)) {
+  if (approved === kept) return true;
+  if (typeof approved !== 'string' || typeof kept !== 'string' || !kept.trim() || !approved.trim()) return false;
+  if (!reviewed(type)) return true;
+  if (type === 'sponsorship' || type === 'willingToRelocate') {
+    const subject = eligibility.question(field.label);
+    const answer = eligibility.optionValue(approved, subject?.key, subject?.country);
+    return !!answer && eligibility.optionValue(kept, subject?.key, subject?.country) === answer;
+  }
+  return sameAnswer(approved, kept);
+}
+
+// A send still has to notice a new answer, including a real change to an
+// ordinary field. Ignore display formatting without ignoring the value.
+function sendValue(field) {
+  const value = field.value;
+  if (typeof value !== 'string') return value;
+  const type = category(field);
+  if (type === 'sponsorship' || type === 'willingToRelocate') return value.trim();
+  if (reviewed(type)) return answerKey(value);
+  const key = keyFor(field);
+  if (key === 'phone') return value.replace(/[ ().-]/g, '');
+  if (['website', 'linkedin', 'github'].includes(key)) return value.trim().replace(/^https?:\/\//i, '');
+  return value.trim().replace(/\s+/g, ' ');
+}
+
 // Packet limits apply to a single question. The desktop keeps the full
 // inventory for local checks and for identifying a selected option.
 function readable(field) {
@@ -69,7 +102,7 @@ function pageIdentity(data) {
 function answerRows(data) {
   const rows = [];
   function add(field) {
-    const key = [questionKey(field), field.value, !!field.required, !!field.invalid,
+    const key = [questionKey(field), sendValue(field), !!field.required, !!field.invalid,
       field.proof, field.files, field.verified];
     rows.push({ key: JSON.stringify(key), label: field.label || field.ref });
   }
@@ -92,4 +125,4 @@ function changedAnswers(before, now) {
   return [...new Set([...previous, ...current].filter(row => counts.get(row.key)).map(row => row.label))];
 }
 
-module.exports = { category, readable, questionKey, sameOptions, matchesProof, matchQuestion, pageIdentity, answers, changedAnswers };
+module.exports = { category, reviewed, sameReadback, readable, questionKey, sameOptions, matchesProof, matchQuestion, pageIdentity, answers, changedAnswers };

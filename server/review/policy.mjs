@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../http.mjs';
 import { createPageChecks } from './page.mjs';
+import { sameAnswer } from '../../desktop/review-values.cjs';
 import fields from '../../desktop/review-fields.cjs';
 import { questions, narrative } from './questions.mjs';
 
@@ -153,8 +154,10 @@ export function createReviewPolicy({
         const { f, actual } = item;
         if (!targets.has(f.ref)) continue;
         if (!actual) refuse('REVIEW_NOT_KEPT');
-        if (item.answer && !item.matches(f.value)) mismatch(item, op);
-        if (f.value !== targets.get(f.ref)) refuse('REVIEW_NOT_KEPT');
+        if (item.answer && fields.reviewed(fields.category(f)) && !item.matches(f.value)) mismatch(item, op);
+        const approved = targets.get(f.ref);
+        const kept = item.meaning === 'open' ? sameAnswer(approved, f.value) : fields.sameReadback(f, approved, f.value);
+        if (!kept) refuse('REVIEW_NOT_KEPT');
         if (f.invalid) refuse('REVIEW_INCOMPLETE');
       }
       const ready = !data.validation && all.every(item => !item.f.required || item.actual);

@@ -145,7 +145,7 @@ test('basic detects definite contradictions and changed readback, leaving unread
   assert.equal(h.calls.length, 0);
 });
 
-for (const mode of modes) test(mode + ' autofill skips an unanswered pick but verifies every retained value', async t => {
+for (const mode of modes) test(mode + ' autofill skips an unanswered pick and checks retained eligibility', async t => {
   const h = setup(t);
   await h.permit();
   await h.manage('policy', { mode });
@@ -169,7 +169,9 @@ for (const mode of modes) test(mode + ' autofill skips an unanswered pick but ve
     assert.deepEqual(result.data.fields.map(f => f.ref), [name.ref]);
     await assert.rejects(fill(ctx, 'No', 'Pat'), /REVIEW_NOT_KEPT/);
   }
-  await assert.rejects(fill({}, '', 'Other'), /REVIEW_NOT_KEPT/);
+  const rewritten = await fill({}, '', 'PATRICIA');
+  assert.equal(rewritten.data.fields[0].value, 'PATRICIA');
+  await assert.rejects(fill({}, '', ''), /REVIEW_NOT_KEPT/);
 });
 
 for (const mode of modes) test(mode + ' accepts rows appearing after a profile pick and narrowing during readback', async t => {
@@ -329,6 +331,37 @@ test('an unreadable eligibility choice takes basic review for just that action',
   assert.equal(h.calls.length, 0);
   await select('Yes, I am authorized');
   assert.equal(h.calls.length, 1);
+});
+
+for (const mode of modes) test(mode + ' checks the meaning of reviewed writes and accepts ordinary rewrites', async t => {
+  const h = setup(t, { reviewTransport: async ({ packet }) => ({
+    value: { fields: packet.questions.map(q => {
+      const fact = packet.facts.find(f => f.key === 'salary');
+      return { id: q.id, status: 'SUPPORTED', meaning: 'salary', answer: fact.id, evidence: [fact.id] };
+    }) },
+    usage: { inputTokens: 10, outputTokens: 3 },
+  }) });
+  await h.manage('save-profile', { applicant: { salary: '100000' } });
+  await h.manage('policy', { mode });
+  const boxes = [
+    ['Phone number', '4155550100', '(415) 555-0100'],
+    ['First name', 'Samuel', 'Sam'],
+    ['City', 'San Jose', 'San Jose, CA, USA'],
+    ['Website', 'example.org', 'https://example.org'],
+    ['Gender', 'Not specified', 'Undisclosed'],
+    ['Desired salary', '100000', '100,000.00 USD'],
+  ];
+  const write = async changed => {
+    const data = h.page(boxes.map(([label], i) => ({ label, kind: i === 2 ? 'choice' : 'text', ref: 'q' + i, value: '' })));
+    const edits = boxes.map(([, value], i) => ({ ref: 'q' + i, value }));
+    const start = await h.service.review({ op: 'before', data, edits });
+    data.fields.forEach((f, i) => { f.value = boxes[i][2]; });
+    if (changed !== undefined) data.fields.at(-1).value = changed;
+    return h.service.review({ op: 'after', data, edits, expected: start.receipt, local: start.local });
+  };
+  assert.ok((await write()).ready);
+  for (const value of ['', '10,000', '100,000 - 120,000'])
+    await assert.rejects(write(value), e => e.code === 'REVIEW_NOT_KEPT' && e.question.label === 'Desired salary');
 });
 
 test('smart checks both sponsorship periods against scoped evidence', async t => {
