@@ -79,7 +79,7 @@ export function useReviewMode(state, active, t) {
   const assistant = data.assistant || { service: 'claude-cli', model: '' };
   const chosen = policy.mode === 'smart' ? assistant.service : policy.service;
   const services = ASSISTANT_ENGINES.map(service => ({
-    service, name: ASSISTANT_NAMES[service], disabled: ['codex-cli', 'gemini-cli'].includes(service) && !channels[service]?.available,
+    service, name: ASSISTANT_NAMES[service], disabled: service.endsWith('-cli') && service !== 'claude-cli' && !channels[service]?.available,
   }));
   const models = ASSISTANT_PROVIDERS[policy.service].models;
   const custom = policy.service === 'compatible-api' ? data.compatibleModel : '';

@@ -128,7 +128,7 @@ Anthropic 的 key 有两种。限定在一个工作区的 key 填进 **设置 �
 
 ### 模型和推理强度
 
-在 **设置 → AI → 模型** 里，给打分、助手和跑腿各选一个服务，再选这个服务的模型。服务有本机的 Claude Code、Codex 和 Gemini CLI（打分只用前两个），以及已经填好 API key 的服务：在 **账号与花费** 里添加密钥后就会出现。标题旁的灯说明这个服务现在能不能用。升级会保留已保存的选择。
+在 **设置 → AI → 模型** 里，给打分、助手和跑腿各选一个服务，再选这个服务的模型。服务有本机的 Claude Code、Codex、Gemini CLI 和 Antigravity，以及已经填好 API key 的服务：在 **账号与花费** 里添加密钥后就会出现。标题旁的灯说明这个服务现在能不能用；用不了时，下面会写明原因和办法，助手的对话框上方也会写。Dayjob 不会自己换成别的服务。升级会保留已保存的选择。
 
 使用 **其他模型** 时，在添加密钥处填写可信的基础地址（如 `https://example.invalid/v1/`）和模型 ID（如 `example/model`）。Dayjob 会在地址后加上 `chat/completions`。仅限 HTTPS，本机 localhost、127.0.0.1 和 [::1] 也可用 HTTP。地址中不能带登录凭据、查询参数或片段。更换主机或端口后需要重新输入密钥，调用不会跟随重定向。只有这个分组的模型 ID 可以含斜杠。服务会收到你交给它处理的内容，包括打分用的简历文字。
 
@@ -647,6 +647,7 @@ Claude Code 自己管理上下文。所有引擎都用精简读取。OpenAI、Ge
 | Claude API | 用你自己的 Anthropic API key（在 **设置 → AI → 账号与花费 → API key** 里填），按量计费。默认模型是 Claude Opus 5.6，可以在 **设置 → AI → 模型 → 助手** 换。提示词和已经聊过的内容走提示缓存，连续对话更省。 |
 | Codex | 在终端运行 `codex` 并用 ChatGPT 登录。Dayjob 使用受限的 [`codex exec`](https://developers.openai.com/codex/noninteractive/)，在空目录中请求结构化结果，工具参数和审批由 Dayjob 核对。旧版缺少必要开关时先更新。 |
 | Gemini CLI | 在终端完成 `gemini` 的 Google 登录。可通过 PATH 或 `GEMINI_BIN` 指定[官方客户端](https://geminicli.com/docs/get-started/authentication/)。安装检测和账号验证分开，首次回复时确认登录。Dayjob 禁止本机工具并按临时会话清理历史。安装受管理或登录方式不可用时可自行选择 Gemini API。 |
+| Antigravity | 只装桌面版还不够，要装它的命令行：在 PowerShell 运行 `irm https://antigravity.google/cli/install.ps1 \| iex`，再运行 `agy login` 登录。Dayjob 会自动找到 `agy`，也可以在 **账号与花费** 填写路径。每次运行都用 Dayjob 自己的文件夹，关掉它的命令、文件、网页和 MCP 工具，用完删除记录。 |
 | ChatGPT · OpenAI API | 使用 Responses API，关闭服务端存储。默认 GPT-6.2 Sol。 |
 | Gemini API | 使用 Gemini 密钥和 Chat Completions，默认 Gemini Helium。 |
 | 其他模型 | 在 **账号与花费** 中填写可信的 Chat Completions 地址、密钥和模型 ID。模型需要支持工具调用。更换主机时必须重新输入密钥。 |
@@ -677,7 +678,7 @@ Claude Code 自己管理上下文。所有引擎都用精简读取。OpenAI、Ge
 
 改动马上生效，右上角会闪一下 **已保存**。API key、密码和邮箱授权要自己确认才存。
 
-- **AI** 包括模型、打分（含技能需求的少见技能分界、统计来源、模型读取和词表）、账号与花费（API key、路径与状态、API 消费）和连接助手（MCP，名称随正在使用的服务显示为连接 Claude、Codex 或 Gemini）。
+- **AI** 包括模型、打分（含技能需求的少见技能分界、统计来源、模型读取和词表）、账号与花费（API key、路径与状态、API 消费）和连接助手（MCP，名称随正在使用的服务变化，例如连接 Codex）。
 - **抓取与提醒** 包括每日抓取（含每个来源抓多少和 JobSpy）、投递追踪（含申请状态检查）和通知。
 - **助手与投递** 包括助手（含记忆）、密码保管和浏览器。浏览器页可以改自动收录、自动提交和 Claude 操作权限，也能清除登录状态和缓存、管理申请页面记录。
 - **应用** 包括语言、外观与数据、性能与审核、声音、后台与更新。
@@ -688,7 +689,7 @@ Claude Code 自己管理上下文。所有引擎都用精简读取。OpenAI、Ge
 
 ## 连接助手（MCP）
 
-桌面安装版：**设置 → AI** 的最后一页显示你正在使用的服务对应的程序，助手和打分用的服务不同时两个都显示。用 Claude 时是 **连接 Claude**，用 ChatGPT 时是 **连接 Codex**，用 Gemini 时是 **连接 Gemini**。点 **连接到 …** 会写入这个程序的配置：Claude Code 的 `~/.claude.json` 和 Claude Desktop 的配置、Codex 的 `~/.codex/config.toml`，或 Gemini CLI 的 `~/.gemini/settings.json` 和 Antigravity 的 `~/.gemini/config/mcp_config.json`。写入前会备份原文件，只增加或更新 `dayjob` 这一项。连接后重新打开那个程序。
+桌面安装版：**设置 → AI** 的最后一页显示你正在使用的服务对应的程序，助手和打分用的服务不同时两个都显示。用 Claude 时是 **连接 Claude**，用 ChatGPT 时是 **连接 Codex**，用 Gemini 时是 **连接 Gemini CLI**，用 Antigravity 时是 **连接 Antigravity**。点 **连接到 …** 会写入这个程序的配置：Claude Code 的 `~/.claude.json` 和 Claude Desktop 的配置、Codex 的 `~/.codex/config.toml`、Gemini CLI 的 `~/.gemini/settings.json`，或 Antigravity 的 `~/.gemini/config/mcp_config.json`。写入前会备份原文件，只增加或更新 `dayjob` 这一项。连接后重新打开那个程序。
 
 从源码运行时，在终端里执行（把路径换成你的 Dayjob 文件夹）：
 

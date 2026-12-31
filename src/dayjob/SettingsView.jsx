@@ -1082,15 +1082,16 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   flash.current = flashSaved;
   const saySaved = useCallback(() => flash.current(), []);
   useEffect(() => { void assistant.refresh(); }, [ai.hasApiKey, ai.claudeCommand]);
-  const [codex, setCodex] = useState(null);
+  // How the service that scores stands, asked again when the service or its path changes.
+  const [scoring, setScoring] = useState(null);
   useEffect(() => {
     if (id !== 'models') return;
     let cancelled = false;
-    api('/api/scoring/status?provider=codex-cli').then(state => {
-      if (!cancelled) setCodex(state);
-    }).catch(() => { if (!cancelled) setCodex(null); });
+    api(`/api/scoring/status?provider=${ai.provider}`).then(state => {
+      if (!cancelled) setScoring({ ...state, provider: ai.provider });
+    }).catch(() => { if (!cancelled) setScoring(null); });
     return () => { cancelled = true; };
-  }, [id, ai.codexCommand]);
+  }, [id, ai.provider, ai.claudeCommand, ai.codexCommand, ai.antigravityCommand]);
   useLayoutEffect(() => {
     try { sessionStorage.setItem('dayjob-settings-screen', id); } catch { /* optional */ }
     if (selection.step || waiting) return;
@@ -1110,7 +1111,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   }, [selection, waiting]);
 
   const content = {
-    models: <ModelSettings ai={ai} codex={codex} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
+    models: <ModelSettings ai={ai} scoring={scoring} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
     scoring: <>
       <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
       <SkillWordsSettings active={id === 'scoring'} reload={reload} />

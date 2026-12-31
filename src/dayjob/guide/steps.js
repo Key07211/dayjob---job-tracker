@@ -282,7 +282,7 @@ export function settingsSteps({ browser = true } = {}) {
       id: 'mcp', target: group('mcp'),
       title: ['连接助手', 'Connect an assistant'],
       say: [
-        { text: ['MCP 是让别的 AI 程序使用 Dayjob 的接口。这里显示你正在用的服务对应的程序：Claude、Codex 或 Gemini（Gemini CLI、Antigravity）。连上以后，在那个程序里说一句话，它就能查看和修改 Dayjob 里的岗位和投递。', 'MCP is how other AI apps use Dayjob. This screen shows the app behind the service you use: Claude, Codex or Gemini (Gemini CLI, Antigravity). Once connected, it can look up and change the jobs and applications in Dayjob when you ask.'] },
+        { text: ['MCP 是让别的 AI 程序使用 Dayjob 的接口。这里显示你正在用的服务对应的程序：Claude、Codex、Gemini CLI 或 Antigravity。连上以后，在那个程序里说一句话，它就能查看和修改 Dayjob 里的岗位和投递。', 'MCP is how other AI apps use Dayjob. This screen shows the app behind the service you use: Claude, Codex, Gemini CLI or Antigravity. Once connected, it can look up and change the jobs and applications in Dayjob when you ask.'] },
         { text: ['侧边栏里的助手用不着它，不连也照常工作。', 'The assistant in the sidebar does not need it and works without it.'] },
       ],
       terms: [

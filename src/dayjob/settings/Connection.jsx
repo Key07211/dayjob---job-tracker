@@ -18,16 +18,19 @@ const AGENTS = {
     command: where => `claude mcp add dayjob -s user -e ${ORIGIN} -- ${bridge(where)}` },
   codex: { name: 'Codex', clients: ['Codex'], files: ['Codex 的 ~/.codex/config.toml', 'Codex\'s ~/.codex/config.toml'],
     command: where => `codex mcp add dayjob --env ${ORIGIN} -- ${bridge(where)}` },
-  gemini: { name: 'Gemini', clients: ['Gemini CLI', 'Antigravity'], files: ['Gemini CLI 的 ~/.gemini/settings.json 和 Antigravity 的 ~/.gemini/config/mcp_config.json', 'Gemini CLI\'s ~/.gemini/settings.json and Antigravity\'s ~/.gemini/config/mcp_config.json'],
+  gemini: { name: 'Gemini CLI', clients: ['Gemini CLI'], files: ['Gemini CLI 的 ~/.gemini/settings.json', 'Gemini CLI\'s ~/.gemini/settings.json'],
     command: where => `gemini mcp add -s user -e ${ORIGIN} dayjob ${bridge(where)}` },
+  antigravity: { name: 'Antigravity', clients: ['Antigravity'], files: ['Antigravity 的 ~/.gemini/config/mcp_config.json', 'Antigravity\'s ~/.gemini/config/mcp_config.json'],
+    command: where => `agy mcp add --env ${ORIGIN} dayjob ${bridge(where)}` },
 };
 const FAMILY_AGENT = { claude: 'claude', openai: 'codex', gemini: 'gemini' };
+const agentOf = id => (id === 'antigravity-cli' ? 'antigravity' : FAMILY_AGENT[ASSISTANT_PROVIDERS[id]?.family]);
 const STATES = { ready: ['已连接', 'Connected'], missing: ['未连接', 'Not connected'], conflict: ['已有同名连接（未改动）', 'Another Dayjob connection exists (left as is)'],
   error: ['连接异常', 'Connection problem'], unavailable: ['未找到', 'Not found'] };
 
 // The agents behind the services in use, the assistant's first. A service without one of its own leaves Claude.
 export function agentsInUse(...services) {
-  const agents = services.map(id => FAMILY_AGENT[ASSISTANT_PROVIDERS[id]?.family]).filter(Boolean);
+  const agents = services.map(agentOf).filter(Boolean);
   return agents.length ? [...new Set(agents)] : ['claude'];
 }
 export const connectName = agents => {

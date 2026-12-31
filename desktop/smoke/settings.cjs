@@ -104,7 +104,7 @@ async function checkScreens(narrow) {
           if (['provider', 'engine', 'helperEngine'].includes(name)) {
             if (list().querySelector('.picker-group')) missed.push('service-groups-' + name);
             if (new Set(entries).size !== entries.length || entries.some(label => label.includes(' · '))) missed.push('service-names-' + name);
-            const wanted = name === 'provider' ? ['Claude Code', 'Codex'] : ['Claude Code', 'Codex', 'Gemini CLI'];
+            const wanted = ['Claude Code', 'Codex', 'Gemini CLI', 'Antigravity'];
             if (!wanted.every(label => entries.includes(label))) missed.push('services-' + name);
           } else {
             const service = pickers[index - 1].textContent.trim();

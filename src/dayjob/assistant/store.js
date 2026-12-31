@@ -217,7 +217,7 @@ let agentCheck = 0;
 function checkSelectedAgents(settings) {
   const token = ++agentCheck;
   const helper = settings.helper?.split('|')[0];
-  if (![settings.engine, helper].some(id => id === 'gemini-cli' || id === 'codex-cli')) return;
+  if (![settings.engine, helper].some(id => id?.endsWith('-cli') && id !== 'claude-cli')) return;
   // Discovery can take longer than the next save. Do not replace settings,
   // conversation state or a newer provider selection with its snapshot.
   void api('/api/assistant').then(({ engines }) => {

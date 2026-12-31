@@ -124,7 +124,7 @@ Anthropic keys come in two kinds. A key made for one workspace works as soon as 
 
 ### Model and reasoning effort
 
-Under **Settings → AI → Models**, choose a service for scoring, the assistant and the helper, then one of that service's models. The services are Claude Code, Codex and Gemini CLI on this computer (scoring uses the first two) and every service with a saved API key: add one under **Accounts & spending** and it appears. The light beside each title says whether the service is ready. Upgrading preserves saved choices.
+Under **Settings → AI → Models**, choose a service for scoring, the assistant and the helper, then one of that service's models. The services are Claude Code, Codex, Gemini CLI and Antigravity on this computer and every service with a saved API key: add one under **Accounts & spending** and it appears. The light beside each title says whether the service is ready; when it is not, the reason and what to do stand below it, and above the assistant's message box. Dayjob never switches to another service by itself. Upgrading preserves saved choices.
 
 For **Other models**, add a key with a trusted base URL such as `https://example.invalid/v1/` and an ID such as `example/model`. Dayjob appends `chat/completions`. Use HTTPS except for HTTP on localhost, 127.0.0.1 or [::1]. Leave credentials, query and fragment out of the URL. Changing the origin requires re-entering the key. Dayjob does not follow redirects. Only this provider accepts a slash in a model ID. The service receives the content you ask it to process, including resume text for scoring.
 
@@ -643,6 +643,7 @@ Choose the assistant engine and model under **Settings → AI → Models → Ass
 | Claude API | Uses your own Anthropic API key (entered under **Settings → AI → Accounts & spending → API key**), billed by use. The default model is Claude Opus 5.6 and can be changed under **Settings → AI → Models → Assistant**. The prompt and what has already been said go through prompt caching, so a running conversation costs less. |
 | Codex | Run `codex` and sign in with ChatGPT. Dayjob requests a structured response from a restricted [`codex exec`](https://developers.openai.com/codex/noninteractive/) run in an empty folder. Dayjob validates tool arguments and approvals. Update older clients that lack the required controls. |
 | Gemini CLI | Sign in with Google using `gemini`. Put the [official client](https://geminicli.com/docs/get-started/authentication/) on PATH or set `GEMINI_BIN`. Sign-in is checked on the first reply, separately from installation. Dayjob denies local tools and requests cleanup of its temporary session. If managed or unable to sign in, you can explicitly choose Gemini API. |
+| Antigravity | The desktop app alone is not enough; install its command line: in PowerShell run `irm https://antigravity.google/cli/install.ps1 \| iex`, then `agy login`. Dayjob finds `agy` by itself, or set its path under **Accounts & spending**. Each run uses Dayjob's own folder with the command, file, web and MCP tools switched off, and its records are deleted afterwards. |
 | ChatGPT · OpenAI API | Uses the Responses API with storage disabled. The default is GPT-6.2 Sol. |
 | Gemini API | Uses Chat Completions with your Gemini key. The default is Gemini Helium. |
 | Other models | Set a trusted Chat Completions URL, key and model ID under **Accounts & spending**. The model must support tool calls. Changing hosts requires entering a key again. |
@@ -684,7 +685,7 @@ Click **Explain settings** at the top right for the 20-step tour. Some headings,
 
 ## Connect an assistant (MCP)
 
-Desktop installer: the last screen under **Settings → AI** shows the app behind the service you use, and both when the assistant and scoring use different ones: **Connect Claude** with Claude, **Connect Codex** with ChatGPT, **Connect Gemini** with Gemini. **Connect to …** writes that app's config: Claude Code's `~/.claude.json` and Claude Desktop's file, Codex's `~/.codex/config.toml`, or Gemini CLI's `~/.gemini/settings.json` and Antigravity's `~/.gemini/config/mcp_config.json`. Each file is backed up first and only the `dayjob` entry is touched. Reopen the app afterwards.
+Desktop installer: the last screen under **Settings → AI** shows the app behind the service you use, and both when the assistant and scoring use different ones: **Connect Claude** with Claude, **Connect Codex** with ChatGPT, **Connect Gemini CLI** with Gemini, **Connect Antigravity** with Antigravity. **Connect to …** writes that app's config: Claude Code's `~/.claude.json` and Claude Desktop's file, Codex's `~/.codex/config.toml`, Gemini CLI's `~/.gemini/settings.json`, or Antigravity's `~/.gemini/config/mcp_config.json`. Each file is backed up first and only the `dayjob` entry is touched. Reopen the app afterwards.
 
 From source, run this in a terminal (with your Dayjob folder):
 

@@ -5,13 +5,14 @@ import { useI18n } from '../i18n.jsx';
 import { ClaudeSignInButton } from './ClaudeSignIn.jsx';
 import { usd } from './format.js';
 import { serverText } from './server-text.js';
+import { serviceProblem } from './service-problem.js';
 import { cue } from './groove/sound.js';
 import { pop, shake } from './groove/fx.js';
 import { ActionRow, ChoiceRow, Columns, Field, Group, Lamp, LinkRow, Row, StepRow, SwitchRow, Value } from './settings/controls.jsx';
 import { useAutoSave, useFlashSaved } from './settings/autosave.js';
 import { ScoreFormula, formulaForm, formulaFrom } from './ScoreFormula.jsx';
 import { Select } from './groove/Picker.jsx';
-import { ASSISTANT_ENGINES, CLAUDE_HELPERS, claudeReader, helperChoice, ASSISTANT_PROVIDERS as PROVIDERS, PROVIDER_IDS, effortFor, effortsFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
+import { ASSISTANT_ENGINES, ASSISTANT_NAMES, CLAUDE_HELPERS, claudeReader, helperChoice, ASSISTANT_PROVIDERS as PROVIDERS, PROVIDER_IDS, effortFor, effortsFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
 import { SkillsChoices, costLine } from './SkillsView.jsx';
 import { assistant, useAssistant } from './assistant/store.js';
 import { GuideHelp } from './guide/GuideHelp.jsx';
@@ -26,11 +27,10 @@ const SCORE_MODES = [
     detail: ['在岗位详情点“AI 打分”，或在列表里勾选几个一起打分。', 'Click “Score with AI” on a job, or tick a few in the list and score them together.'] },
 ];
 
-const ROUTES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'gemini-cli': 'Gemini CLI', 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API' };
 const MODEL_TAGS = { recommended: ['推荐', 'recommended'], top: ['最强', 'most capable'], fast: ['快、省', 'fast, cheap'] };
 const EFFORT_LABELS = { minimal: ['最低', 'Minimal'], low: ['低（更快更省）', 'Low (faster, cheaper)'], medium: ['中', 'Medium'], high: ['高（更细致）', 'High (more thorough)'],
   xhigh: ['很高', 'Extra high'], max: ['最高（最慢、用量最多）', 'Max (slowest, uses the most)'] };
-const CLI_DEFAULT = { 'claude-cli': ['跟随 Claude Code 的设置', 'Claude Code\'s own setting'], 'codex-cli': ['Codex 默认模型', 'Codex default'], 'gemini-cli': ['Gemini CLI 默认模型', 'Gemini CLI default'] };
+const CLI_DEFAULT = { 'claude-cli': ['跟随 Claude Code 的设置', 'Claude Code\'s own setting'], 'codex-cli': ['Codex 默认模型', 'Codex default'], 'gemini-cli': ['Gemini CLI 默认模型', 'Gemini CLI default'], 'antigravity-cli': ['Antigravity 默认模型', 'Antigravity default'] };
 const CUSTOM = 'custom';
 const listed = (provider, model) => PROVIDERS[provider].models.some(item => item.id === model);
 
@@ -59,27 +59,30 @@ function ModelGroup({ title, state = null, tip, children }) {
 
 // What the pickers offer: the assistants on this computer and the services with a saved key, and for a service only
 // its own models, the older ones at the end. A value names its service, since some model IDs work on several.
-function choices(ai, info, signedOut, codex, t) {
+function choices(ai, info, signedOut, scoring, t) {
   const keyed = {
     'anthropic-api': ai.hasApiKey || ai.apiKeyFromEnv,
     'openai-api': ai.hasOpenaiApiKey || ai.openaiKeyFromEnv,
     'gemini-api': ai.hasGeminiApiKey || ai.geminiKeyFromEnv,
     'compatible-api': ai.hasCompatibleApiKey,
   };
-  const name = id => ROUTES[id] || t('其他模型', 'Other models');
-  // How a service stands: ready, being looked at, or what it needs. Scoring asks less of Codex than the assistant does.
+  const name = id => (id === 'compatible-api' ? t('其他模型', 'Other models') : ASSISTANT_NAMES[id]);
+  // How a service stands: ready, being looked at, or what it needs, with the reason in one line.
   function state(id, kind = 'assistant') {
     if (!id.endsWith('-cli')) {
       if (id === 'compatible-api' && !(keyed[id] && ai.compatibleModel)) return { need: t('需地址、密钥和模型 ID', 'Set URL, key and model ID') };
       return keyed[id] ? { ready: true } : { need: t('缺少 API key', 'API key needed') };
     }
     const engine = info?.engines[id];
-    const found = id === 'codex-cli' && (kind === 'score' || !engine || engine.unchecked) ? codex : engine;
+    const scored = scoring?.provider === id ? scoring : null;
+    const found = kind === 'score' ? scored || engine : engine;
     if (!found || found.unchecked) return { waiting: t('检测中…', 'Checking…') };
-    if (found.signedOut || (id === 'claude-cli' && signedOut)) return { need: t('需登录', 'Sign in'), signIn: true };
+    const problem = serviceProblem(id, found, t);
+    if (found.signedOut || (id === 'claude-cli' && signedOut)) return { need: t('需登录', 'Sign in'), signIn: true, problem };
     if (found.available && found.authenticated === null) return { waiting: t('首次使用时验证登录', 'Sign-in not yet verified') };
     if (found.available) return { ready: true };
-    return { need: found.update ? t('需更新', 'Needs an update') : t('未找到', 'Not found') };
+    const label = { update: ['需更新', 'Needs an update'], 'unsafe-tools': ['不支持', 'Not supported'], 'no-tool-calls': ['不支持', 'Not supported'], managed: ['不可用', 'Not available'], other: ['不可用', 'Not available'] }[found.update ? 'update' : found.reason];
+    return { need: label ? t(...label) : t('未找到', 'Not found'), problem };
   }
   const offered = (ids, current) => ids.filter(id => id.endsWith('-cli') || keyed[id] || id === current);
   const services = (current, ids) => offered(ids, current).map(id => <option key={id} value={id}>{name(id)}</option>);
@@ -109,7 +112,10 @@ const helperFor = id => (PROVIDERS[id].family === 'claude' ? CLAUDE_HELPERS[0] :
 function SetupLink({ id, state, openItem }) {
   const { t } = useI18n();
   if (!state.need && id !== 'compatible-api') return null;
-  return <LinkRow label={id.endsWith('-cli') ? state.signIn ? t('去登录', 'Sign in') : t('状态与路径', 'Status & paths') : t('去填 API key', 'Add the API key')} onClick={() => openItem('settings', id.endsWith('-cli') ? 'ai-status' : 'api-keys')} />;
+  return <>
+    {state.problem ? <p className="notice error service-problem" role="status">{state.problem}</p> : null}
+    <LinkRow label={id.endsWith('-cli') ? state.signIn ? t('去登录', 'Sign in') : t('状态与路径', 'Status & paths') : t('去填 API key', 'Add the API key')} onClick={() => openItem('settings', id.endsWith('-cli') ? 'ai-status' : 'api-keys')} />
+  </>;
 }
 
 function scoringSelection(ai, value) {
@@ -168,11 +174,11 @@ function ScoringModel({ ai, reload, options, openItem }) {
   );
 }
 
-export function ModelSettings({ ai, codex, reload, openItem, signedOut }) {
+export function ModelSettings({ ai, scoring, reload, openItem, signedOut }) {
   const { t } = useI18n();
   const { info } = useAssistant();
   const { engine, models, helper } = info?.settings || {};
-  const options = choices(ai, info, signedOut, codex, t);
+  const options = choices(ai, info, signedOut, scoring, t);
   const selected = helperChoice(helper, engine);
   function pickAssistant(value) {
     const [engine, model] = value.split('|');
@@ -184,8 +190,8 @@ export function ModelSettings({ ai, codex, reload, openItem, signedOut }) {
         <ScoringModel ai={ai} reload={reload} options={options} openItem={openItem} />
         {info ? <div className="set-stack">
           <ModelGroup title={t('助手', 'Assistant')} state={options.state(engine)}
-            tip={t('Codex 和 Gemini CLI 使用本机客户端，请先在终端登录；助手请求的网页操作由 Dayjob 核对和执行。切换服务商后，下一条消息会把当前对话的文字交给新服务商。在助手设置里连接 Gmail 或 Outlook，可独立读取验证邮件和查询申请状态。',
-              'Sign in to Codex or Gemini CLI in your terminal first; Dayjob checks and performs the browser actions the assistant asks for. If you switch providers, the next message sends the text of this conversation to the new provider. Connect Gmail or Outlook in Assistant settings for independent verification and status checks.')}>{(save, busy) => (
+            tip={t('Codex、Gemini CLI 和 Antigravity 使用本机客户端，请先在终端登录；助手请求的网页操作由 Dayjob 核对和执行。切换服务商后，下一条消息会把当前对话的文字交给新服务商。在助手设置里连接 Gmail 或 Outlook，可独立读取验证邮件和查询申请状态。',
+              'Sign in to Codex, Gemini CLI or Antigravity in your terminal first; Dayjob checks and performs the browser actions the assistant asks for. If you switch providers, the next message sends the text of this conversation to the new provider. Connect Gmail or Outlook in Assistant settings for independent verification and status checks.')}>{(save, busy) => (
             <>
               <Row label={t('服务', 'Service')}>
                 <Select name="engine" aria-label={t('助手引擎', 'Assistant engine')} value={engine} disabled={busy}
@@ -237,7 +243,7 @@ export function ModelSettings({ ai, codex, reload, openItem, signedOut }) {
 export function AccountStatus({ ai, status, reload }) {
   const { t } = useI18n();
   const { info } = useAssistant();
-  const commands = { claudeCommand: ai.claudeCommand || '', codexCommand: ai.codexCommand || '' };
+  const commands = { claudeCommand: ai.claudeCommand || '', codexCommand: ai.codexCommand || '', antigravityCommand: ai.antigravityCommand || '' };
   const { form, set, saved: clearSaved, dirty } = useSettingsDraft(commands, { quiet: true });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -279,15 +285,17 @@ export function AccountStatus({ ai, status, reload }) {
   return (
     <Group id="ai-status" data-guide="accounts" title={t('状态与路径', 'Status & paths')} as="h2" help={<GuideHelp id="accounts" />}>
       <div className="set-lines" {...auto}>
-        <Row className="scoring-status" label={t('打分', 'Scoring')} sub={serverText(scoring.detail)}><span ref={statusIcon}>{lamp(scoring.available)}</span></Row>
-        {state && !state.unchecked ? <Row label={t('助手', 'Assistant')} sub={expired ? t('Claude Code 登录已过期', "Claude Code's sign-in has expired") : serverText(state.detail)}>{lamp(assistantReady)}</Row> : null}
-        {helperState && !helperState.unchecked ? <Row label={t('跑腿', 'Helper')} sub={serverText(helperState.detail)}>{lamp(helperReady)}</Row> : null}
+        <Row className="scoring-status" label={t('打分', 'Scoring')} sub={serviceProblem(scoring.provider, scoring, t) || serverText(scoring.detail)}><span ref={statusIcon}>{lamp(scoring.available)}</span></Row>
+        {state && !state.unchecked ? <Row label={t('助手', 'Assistant')} sub={expired ? t('Claude Code 登录已过期', "Claude Code's sign-in has expired") : serviceProblem(engine, state, t) || serverText(state.detail)}>{lamp(assistantReady)}</Row> : null}
+        {helperState && !helperState.unchecked ? <Row label={t('跑腿', 'Helper')} sub={serviceProblem(helperChoice(info.settings.helper, engine).engine, helperState, t) || serverText(helperState.detail)}>{lamp(helperReady)}</Row> : null}
         {signedOut ? <Row className="claude-sign-in-line" label={t('Claude Code 登录已过期', "Claude Code's sign-in has expired")}><ClaudeSignInButton className="button small" /></Row> : null}
         <ActionRow className="check-status" icon={RefreshCw} data-fx="refresh" onClick={event => refresh(event.currentTarget)} disabled={busy}>{busy ? t('检测中…', 'Checking…') : t('重新检测', 'Check again')}</ActionRow>
         <Field label={t('Claude Code 路径', 'Claude Code path')} tip={t('找不到时填写，例如 C:\\Users\\你\\.local\\bin\\claude.exe', 'Fill in if it is not found, e.g. C:\\Users\\you\\.local\\bin\\claude.exe')}>
           <input name="claudeCommand" value={form.claudeCommand} onChange={event => set('claudeCommand', event.target.value)} placeholder={t('自动查找', 'Found automatically')} maxLength={1024} /></Field>
         <Field label={t('Codex 路径', 'Codex path')} tip={t('找不到时填写，例如 C:\\Users\\你\\AppData\\Roaming\\npm\\codex.cmd', 'Fill in if it is not found, e.g. C:\\Users\\you\\AppData\\Roaming\\npm\\codex.cmd')}>
           <input name="codexCommand" value={form.codexCommand} onChange={event => set('codexCommand', event.target.value)} placeholder={t('自动查找', 'Found automatically')} maxLength={1024} /></Field>
+        <Field label={t('Antigravity 命令行路径', 'Antigravity CLI path')} tip={t('找不到时填写，例如 C:\\Users\\你\\AppData\\Local\\agy\\bin\\agy.exe', 'Fill in if it is not found, e.g. C:\\Users\\you\\AppData\\Local\\agy\\bin\\agy.exe')}>
+          <input name="antigravityCommand" value={form.antigravityCommand} onChange={event => set('antigravityCommand', event.target.value)} placeholder={t('自动查找', 'Found automatically')} maxLength={1024} /></Field>
       </div>
       {error ? <p className="notice error">{error}</p> : null}
     </Group>
