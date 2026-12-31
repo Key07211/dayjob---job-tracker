@@ -106,12 +106,7 @@ function plainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-const agentNames = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini']]);
-const notFound = {
-  claude: 'Neither Claude Code nor Claude Desktop was found.',
-  codex: 'Codex was not found.',
-  gemini: 'Neither Gemini CLI nor Antigravity was found.',
-};
+const agentNames = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini CLI'], ['antigravity', 'Antigravity']]);
 
 function agentTargets(agent, env = process.env, options = {}) {
   if (agent === 'claude') return claudeTargets(env, options);
@@ -123,14 +118,14 @@ function agentTargets(agent, env = process.env, options = {}) {
     return [{ id: agent, label: 'Codex', installed: isDirectory(io, directory), configPath: path.join(directory, 'config.toml') }];
   }
   // Both clients can create .gemini. Only the CLI follows GEMINI_CLI_HOME.
-  const settings = path.join(env.GEMINI_CLI_HOME || home, '.gemini', 'settings.json');
+  if (agent === 'gemini') {
+    const configPath = path.join(env.GEMINI_CLI_HOME || home, '.gemini', 'settings.json');
+    return [{ id: agent, label: agentNames.get(agent), configPath, installed: isFile(io, configPath) }];
+  }
   const profile = path.join(home, '.gemini');
   const installed = isDirectory(io, path.join(profile, 'antigravity'))
     || Boolean(env.LOCALAPPDATA && isDirectory(io, path.join(env.LOCALAPPDATA, 'Programs', 'antigravity')));
-  return [
-    { id: 'gemini', label: 'Gemini CLI', configPath: settings, installed: isFile(io, settings) },
-    { id: 'antigravity', label: 'Antigravity', configPath: path.join(profile, 'config', 'mcp_config.json'), installed },
-  ];
+  return [{ id: agent, label: agentNames.get(agent), configPath: path.join(profile, 'config', 'mcp_config.json'), installed }];
 }
 
 // check() never writes. ensure() may only add a missing entry or repoint
@@ -139,6 +134,7 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
   probe = probeDayjob, fsImpl = fs, timeoutMs = 12000, now = () => new Date(), processEnv = process.env,
   targets = () => agentTargets(agent, processEnv, { fsImpl }) } = {}) {
   const name = agentNames.get(agent);
+  const removeType = agent === 'gemini' || agent === 'antigravity';
   if (!name) throw new Error('Unsupported agent.');
   if (!command || typeof command !== 'string' || !Array.isArray(args) || args.some(arg => typeof arg !== 'string')
       || !/^[a-zA-Z0-9_-]+$/.test(serverName) || !env || Object.values(env).some(value => typeof value !== 'string')) {
@@ -172,7 +168,7 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
     } catch { return { failure: true }; }
   }
   function matches(entry) {
-    return plainObject(entry) && (entry.type === undefined || (agent !== 'gemini' && entry.type === 'stdio'))
+    return plainObject(entry) && (entry.type === undefined || (!removeType && entry.type === 'stdio'))
       && samePath(entry.command, desired.command) && Array.isArray(entry.args)
       && entry.args.length === desired.args.length && entry.args.every((arg, index) => samePath(arg, desired.args[index]))
       && Object.entries(desired.env).every(([key, value]) => entry.env?.[key] === value);
@@ -214,7 +210,7 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
     let updated;
     try {
       const registration = target.entryType ? { type: target.entryType, ...desired } : desired;
-      updated = read.update(registration, { removeType: agent === 'gemini' });
+      updated = read.update(registration, { removeType });
       if (!matches(parse(updated).entry)) throw new Error('Invalid bridge configuration.');
     } catch { return { ...client, state: 'error', message: 'unreadable' }; }
     try { write(target, read.text, updated); }
@@ -239,7 +235,7 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
   async function run(ensure) {
     const clients = targets().map(target => inspect(target, ensure));
     if (!clients.some(client => client.state !== 'unavailable')) {
-      return publish('unavailable', clients, notFound[agent]);
+      return publish('unavailable', clients, agent === 'claude' ? 'Neither Claude Code nor Claude Desktop was found.' : `${name} was not found.`);
     }
     const configured = clients.filter(client => client.state === 'configured');
     if (configured.length) {
