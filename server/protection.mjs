@@ -67,7 +67,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     ledger,
     profile,
     remaining,
-    channel: () => channels.select(settings()),
+    channel: () => channels.select(),
     onResult: item => {
       last = item;
     },
