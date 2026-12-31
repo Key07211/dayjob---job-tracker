@@ -41,12 +41,22 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     if (prior) return prior;
     async function ask() {
       const { all, facts } = questions({ ...data, fields: important }, profile);
-      const packet = { country: data.country || '', facts, questions: all.map(item => item.q) };
+      // An unconfirmed fact cannot be supplied by a reviewer. Questions
+      // with ambiguous wording and real choices still need interpretation.
+      const missing = item => item.rule === 'sponsorship' && !item.known &&
+        (item.meaning !== 'uncertain' || !item.q.options.length);
+      const pending = all.filter(item => !missing(item));
+      if (!pending.length) return all.map(() => 'FACT_MISSING');
+      const evidence = new Set(pending.flatMap(item => item.proof));
+      const packet = { country: data.country || '', facts: facts.filter(f => evidence.has(f.id)),
+        questions: pending.map(item => item.q) };
       const response = await reviewer.ask('before', packet, { task: data.task, remaining: remaining(data), signal });
       const result = verdict.safeParse(response);
-      if (!result.success || result.data.fields.length !== all.length ||
-          !all.every(item => result.data.fields.some(row => row.id === item.q.id))) refuse('REVIEW_INVALID');
+      if (!result.success || result.data.fields.length !== pending.length ||
+          !pending.every(item => result.data.fields.some(row => row.id === item.q.id))) refuse('REVIEW_INVALID');
+      // Cache only the verdict in question order. Option IDs are packet-local.
       return all.map(item => {
+        if (missing(item)) return 'FACT_MISSING';
         const row = result.data.fields.find(r => r.id === item.q.id);
         if (row.status === 'CONFLICT') return 'REVIEW_MISMATCH';
         if (row.status !== 'SUPPORTED') return 'FACT_MISSING';
@@ -75,6 +85,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     const basic = { ...profile, jobCountry: data.country, reviewEnabled: false, reviewMode: 'basic', blocked: false };
     const candidates = [];
     let notKept;
+    let unreadableRow = false;
     for (const field of data.fields) {
       const { ref, value, required } = field;
       const targeted = targets.has(ref);
@@ -95,10 +106,13 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       // A reviewed future exemption needs confirmed scoped evidence even on local fallback.
       const scoped = smart && type === 'sponsorship' && eligibility.question(field.label)?.meaning === 'withoutFuture';
       const result = fill.factVerdict(field, proposed, scoped ? { ...profile, jobCountry: data.country } : basic, { kept });
-      if (targeted && type === 'sponsorship' && result?.missing && present(proposed) &&
-          profile.scopes?.some(x => x.upcoming)) refuse('FACT_MISSING', field);
       const binary = ['sponsorship', 'willingToRelocate'].includes(type);
       const readable = !binary || !!eligibility.optionValue(proposed, result?.key);
+      if (type === 'sponsorship' && present(proposed)) {
+        if (smart && (targeted || data.operation) && !readable) unreadableRow = true;
+        if (targeted && readable && result?.missing && profile.scopes?.some(x => x.upcoming))
+          refuse('FACT_MISSING', field);
+      }
       if (targeted && type !== 'local' && type !== 'voluntary' && present(proposed) && readable && result && !result.missing && !result.ok) {
         if (smart) ledger.incident(type, 'REVIEW_MISMATCH');
         refuse('REVIEW_MISMATCH', field, result);
@@ -112,7 +126,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       ? targets.size > 100 || data.fields.some(f => targets.has(f.ref) && !canAsk(f))
       : !data.fields.some(canAsk));
     let failure = data.nativeValidation ? 'REVIEW_NATIVE_VALIDATION'
-      : unreadable ? 'REVIEW_UNREADABLE' : pre?.failure || failures.get(page);
+      : unreadable || unreadableRow ? 'REVIEW_UNREADABLE' : pre?.failure || failures.get(page);
     let codes;
     if (!failure && important.length) {
       const review = await consult(data, profile, important, signal);

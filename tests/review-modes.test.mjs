@@ -83,7 +83,7 @@ function setup(t, options = {}) {
     fields: packet.questions.map(q => {
       const evidence = packet.facts.find(f => f.key === 'authorized');
       if (!evidence || !q.options.length) return { id: q.id, status: 'UNSURE', evidence: [], answer: '', meaning: 'unknown' };
-      return { id: q.id, meaning: 'authorized', status: 'SUPPORTED', answer: q.options[1].id, evidence: [evidence.id] };
+      return { id: q.id, meaning: 'authorized', status: 'SUPPORTED', answer: q.options.find(option => option.text === 'Yes')?.id, evidence: [evidence.id] };
     }),
   });
   const service = createProtection({ db, repo, now: () => new Date(), publish() {}, options: {
@@ -241,6 +241,93 @@ test('batch readback checks the kept authorization answer when filtering hides t
     list.value = value;
     await assert.rejects(send(), /FACT_MISSING|REVIEW_MISMATCH/);
   }
+  assert.equal(h.calls.length, 1);
+});
+
+test('a closed eligibility list and text box use binary option IDs and scoped evidence', async () => {
+  const { questions } = await import('../server/review/questions.mjs');
+  const fields = [
+    { ref: 'a', label: 'Are you authorized to work in the US?', kind: 'choice' },
+    { ref: 'b', label: 'Will you now or in the future require sponsorship?', kind: 'text', options: [] },
+  ];
+  const profile = { reviewMode: 'smart', scopes: [{ country: 'US', authorized: 'yes', now: 'no', future: 'no' }] };
+  const { all, facts } = questions({ fields }, profile);
+  const ids = new Set(facts.map(f => f.id));
+  for (const item of all) {
+    assert.deepEqual(item.q.options.map(option => option.text), ['Yes', 'No']);
+    for (const option of item.q.options) {
+      assert.ok(option.id && !ids.has(option.id));
+      ids.add(option.id);
+    }
+    assert.ok(item.proof.every(id => facts.some(f => f.id === id && f.scope === 'US')));
+  }
+  assert.equal(all[0].answer, all[0].q.options[0].id);
+  assert.equal(all[1].answer, all[1].q.options[1].id);
+  assert.equal(all[1].proof.length, 2);
+  assert.ok(all[0].matches('Yes, I am authorized'));
+  assert.ok(all[1].matches('No, I will not require sponsorship'));
+  assert.ok(!all[0].matches('Yes, but only with sponsorship'));
+  assert.ok(!all[1].matches('Yes'));
+  assert.equal(fields[0].options, undefined);
+});
+
+test('smart reuses a closed-list verdict and checks the actual row, including an opposite choice', async t => {
+  const h = setup(t);
+  await h.permit();
+  await h.manage('policy', { mode: 'smart' });
+  const list = { ...field, options: undefined, value: '' };
+  const data = h.page([list]);
+  const edits = [{ ref: 'a', value: 'Yes' }];
+  const before = () => h.service.review({ op: 'before', data, edits });
+  const after = (check, selected) => {
+    list.value = selected;
+    return h.service.review({ op: 'after', expected: check.receipt, data, edits, selected: [{ ref: 'a', selected }] });
+  };
+  const first = await before();
+  assert.deepEqual(first.deferred, []);
+  list.options = ['No, I am not authorized', 'Yes, I am authorized'];
+  assert.ok((await after(first, list.options[1])).ready);
+  const next = await before();
+  assert.deepEqual(next.deferred, []);
+  await assert.rejects(after(next, list.options[0]), /REVIEW_MISMATCH/);
+  assert.equal(h.calls.length, 1);
+});
+
+test('smart identifies missing eligibility locally and still asks about other resolved questions', async t => {
+  const h = setup(t);
+  await h.manage('policy', { mode: 'smart' });
+  const missing = { ...field, ref: 'missing', label: 'Are you authorized to work in Canada?', options: [] };
+  const check = fields => h.service.review({ op: 'before', data: h.page(fields),
+    edits: [{ ref: 'missing', value: 'Yes' }] });
+  const absent = await check([missing]);
+  assert.deepEqual(absent.deferred, ['missing']);
+  assert.equal(absent.issues[0].code, 'FACT_MISSING');
+  assert.equal(h.calls.length, 0);
+  await h.permit();
+  const mixed = await check([missing, field]);
+  assert.deepEqual(mixed.deferred, ['missing']);
+  assert.deepEqual(h.calls[0].packet.questions.map(q => q.label), [field.label]);
+});
+
+test('an unreadable eligibility choice takes basic review for just that action', async t => {
+  const h = setup(t);
+  await h.permit();
+  await h.manage('policy', { mode: 'smart' });
+  const list = { ...field, options: undefined, value: '' };
+  const guard = createGuard({ profile: h.service.profile, review: h.service.review, current: () => true,
+    inventory: async () => structuredClone(h.page([list])) });
+  const tab = { id: 1 };
+  const select = value => guard.write(tab, {}, [{ ref: 'a', value }], async start => {
+    list.value = value;
+    return { local: start.before.local };
+  });
+  const result = await select('Yes, but only with sponsorship');
+  assert.ok(result.local);
+  assert.match(result.reviewNote, /basic/i);
+  assert.equal(h.calls.length, 0);
+  await assert.rejects(select('No, I am not authorized'), /REVIEW_MISMATCH/);
+  assert.equal(h.calls.length, 0);
+  await select('Yes, I am authorized');
   assert.equal(h.calls.length, 1);
 });
 
@@ -430,6 +517,8 @@ test('review uses the selected scoring ask once with a schema, no conversation a
   t.after(() => app.close());
   app.repo.setMeta('assistant', { engine: provider.id });
   const service = app.protection;
+  service.facts.confirm({ choice: 'save', baseRevision: service.facts.revision(), changeId: crypto.randomUUID(),
+    value: { country: 'US', authorized: 'yes', now: 'no', future: 'no', indefinite: '' } });
   const view = await service.manage({ type: 'view' });
   await service.manage({ type: 'policy', nonce: view.nonce, baseRevision: view.profile.revision,
     settings: { ...view.review, mode: 'smart', service: 'claude-cli' } });
@@ -485,6 +574,7 @@ test('a CLI sign-in probe timing out leaves the local result intact without invo
 
 test('only important questions are sent, leaving contact values, codes, attachments and voluntary choices local', async t => {
   const h = setup(t);
+  await h.permit();
   await h.manage('policy', { mode: 'smart' });
   const important = ['Willing to relocate?', 'Desired salary', 'Start date', 'I consent to these terms', 'Do you need visa sponsorship?', 'Do you have security clearance?'];
   const fields = [...important, 'Email', 'First name', 'Phone', 'Verification code', 'Gender identity', 'Veteran status',

@@ -158,7 +158,9 @@ export function questions(data, profile, targets) {
       info.rule = 'sponsorship';
       const region = subject.country || data.country || '';
       if (!region) info.missingScope = true;
-      const scope = region && eligibility.scopeFor(raw, profile, region);
+      // Match autofill's scope selection. Without a named country only
+      // a single applicable confirmation can supply the answer.
+      const scope = !profile.blocked && eligibility.scopeFor(raw, profile, region, subject);
       if (scope && data.country && data.country !== scope.country) refuse('FACT_CONFLICT');
       const answer = eligibility.resolve(subject, scope, region, profile.reviewMode);
       info.known = !!answer;
@@ -173,10 +175,15 @@ export function questions(data, profile, targets) {
         for (const key of keys)
           if (['yes', 'no'].includes(scope[key])) info.proof.push(fact(key, scope[key], scope.country, scope).id);
       }
-      const index = eligibility.optionIndex(subject.key, answer, f.options || []);
+      // The site may not render its rows until the first click. These
+      // options exist only in the packet and never prescribe a DOM row.
+      if (answer && !q.options.length && ['choice', 'combo', 'select', 'text', 'textarea'].includes(f.kind))
+        q.options = ['Yes', 'No'].map(text => ({ id: id(), text }));
+      const rows = f.options?.length ? f.options : q.options.map(option => option.text);
+      const index = eligibility.optionIndex(subject.key, answer, rows);
       if (index >= 0) {
         info.answer = q.options[index].id;
-        info.matches = v => v === f.options[index];
+        info.matches = v => eligibility.optionValue(v, subject.key) === answer;
       }
     } else if (f.kind === 'file') {
       info.meaning = 'attachment';
