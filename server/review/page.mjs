@@ -15,7 +15,7 @@ const same = (a, b) => typeof a === 'string' && typeof b === 'string'
   ? a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim() : a === b;
 
 function hiddenVerdicts(data, profile) {
-  if (data.operation !== 'send' || !data.hidden?.length || profile.reviewMode === 'basic') return;
+  if (data.operation !== 'send' || !data.hidden?.length || profile.reviewMode !== 'smart') return;
   for (const { label, value } of data.hidden) {
     const raw = eligibility.eligibilityLabel(label);
     if (!raw || !['yes', 'no'].includes(value)) continue;
@@ -31,21 +31,16 @@ function hiddenVerdicts(data, profile) {
 export function createPageChecks({ reviewer, channel, remaining, verdict, ledger }) {
   const cache = new Map(), failures = new Map();
   const pageKey = (data, profile) => hash([data.tab, data.document, data.url, data.postingId, profile.epoch, profile.revision]);
-  async function consult(data, profile, important, phase, signal) {
-    const key = hash([phase, data.recheck, channel(), data.tab, data.document, data.url, data.postingId, data.country,
+  async function consult(data, profile, important, signal) {
+    const key = hash([data.recheck, channel(), data.tab, data.document, data.url, data.postingId, data.country,
       profile.epoch, profile.revision, profile.scopes, important.map(f =>
-        [f.label, f.options, f.kind, f.required, f.section, f.instruction, phase === 'after' ? f.value : undefined])]);
+        [f.label, f.options, f.kind, f.required, f.section, f.instruction])]);
     const prior = cache.get(key);
     if (prior) return prior;
     async function ask() {
       const { all, facts } = questions({ ...data, fields: important }, profile);
-      const packet = { country: data.country || '', facts, questions: all.map(({ q, f, matches, actual }) => {
-        if (phase === 'before') return q;
-        const index = f.options?.indexOf(f.value) ?? -1;
-        return { ...q, actual: { present: actual, invalid: !!f.invalid,
-          ...(q.options.length ? (index < 0 ? {} : { option: q.options[index].id }) : { matches: actual && matches(f.value) }) } };
-      }) };
-      const response = await reviewer.ask(phase, packet, { task: data.task, remaining: remaining(data), signal });
+      const packet = { country: data.country || '', facts, questions: all.map(item => item.q) };
+      const response = await reviewer.ask('before', packet, { task: data.task, remaining: remaining(data), signal });
       const result = verdict.safeParse(response);
       if (!result.success || result.data.fields.length !== all.length ||
           !all.every(item => result.data.fields.some(row => row.id === item.q.id))) refuse('REVIEW_INVALID');
@@ -70,7 +65,8 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     try { return await work; } catch (error) { cache.delete(key); throw error; }
   }
   async function check({ data, profile, targets, after, pre, signal, local }) {
-    const { reviewMode: mode } = profile;
+    const smart = profile.reviewMode === 'smart';
+    const before = smart && !after && !local;
     hiddenVerdicts(data, profile);
     const page = pageKey(data, profile);
     const unattended = data.batch || data.scheduled;
@@ -90,18 +86,18 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         notKept ??= field;
       }
       if (field.readOnly || field.disabled) continue;
-      if (type && type !== 'local' && type !== 'voluntary' && canAsk(field)) candidates.push(field);
+      if (before && type && type !== 'local' && type !== 'voluntary' && canAsk(field)) candidates.push(field);
       if (!type || browserOnly) continue;
       const proposed = targeted && !after ? targets.get(ref) : value;
       // A reviewed future exemption needs confirmed scoped evidence even on local fallback.
-      const scoped = mode !== 'basic' && type === 'sponsorship' && eligibility.question(field.label)?.meaning === 'withoutFuture';
+      const scoped = smart && type === 'sponsorship' && eligibility.question(field.label)?.meaning === 'withoutFuture';
       const result = fill.factVerdict(field, proposed, scoped ? { ...profile, jobCountry: data.country } : basic);
       if (targeted && type === 'sponsorship' && result?.missing && present(proposed) &&
           profile.scopes?.some(x => x.upcoming)) refuse('FACT_MISSING', field);
       const binary = ['sponsorship', 'willingToRelocate'].includes(type);
       const readable = !binary || !!eligibility.optionValue(proposed, result?.key);
       if (targeted && type !== 'local' && type !== 'voluntary' && present(proposed) && readable && result && !result.missing && !result.ok) {
-        if (mode !== 'basic') ledger.incident(type, 'REVIEW_MISMATCH');
+        if (smart) ledger.incident(type, 'REVIEW_MISMATCH');
         refuse('REVIEW_MISMATCH', field, result);
       }
       if (unattended && (targeted || !targets.size) && type !== 'legal' && (required || targeted || present(proposed)) &&
@@ -109,14 +105,14 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     }
 
     const important = reviewFields(candidates, targets, data.fields.length > 100);
-    const unreadable = targets.size > 100 || (targets.size
-      ? data.fields.some(f => targets.has(f.ref) && !canAsk(f))
+    const unreadable = before && (targets.size
+      ? targets.size > 100 || data.fields.some(f => targets.has(f.ref) && !canAsk(f))
       : !data.fields.some(canAsk));
     let failure = data.nativeValidation ? 'REVIEW_NATIVE_VALIDATION'
       : unreadable ? 'REVIEW_UNREADABLE' : pre?.failure || failures.get(page);
     let codes;
-    if (!local && mode !== 'basic' && !failure && important.length && (!after || mode === 'independent')) {
-      const review = await consult(data, profile, important, after ? 'after' : 'before', signal);
+    if (!failure && important.length) {
+      const review = await consult(data, profile, important, signal);
       codes = review.codes;
       failure = review.failure;
       if (failure) {
@@ -125,15 +121,14 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       }
     }
     // A failed consultation contributes no verdict, including at readback.
-    if (mode === 'basic' || local || failure) return { local: true, failure, ready: true, issues: [], deferred: [], warnings: [] };
+    if (!smart || local || failure) return { local: true, failure, ready: true, issues: [], deferred: [], warnings: [] };
     if (notKept) refuse('REVIEW_NOT_KEPT', notKept);
     for (const field of data.fields) {
       if (after && targets.size && !targets.has(field.ref)) continue;
       if (field.kind === 'file' && present(field.value) && !(field.verified || field.planned))
         refuse('ATTACHMENT_UNCONFIRMED', field);
     }
-    // Smart carries the blind verdict through readback. Independent replaces
-    // it with a verdict about the answers actually kept by the page.
+    // Readback is local. Carry the blind verdict through to the receipt.
     const issues = codes ? [] : pre?.issues || [];
     for (const [index, code] of (codes || []).entries()) {
       const field = important[index];

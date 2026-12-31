@@ -177,24 +177,22 @@ test('a cleared validation message releases the old refusal even when answers di
   assert.ok((await guard.ready(tab, {})).ready);
 });
 
-test('an unreadable write in either mode has no reviewer call and does not affect the next write', async () => {
-  for (const reviewMode of ['smart', 'independent']) {
-    const calls = [];
-    const { guard, profile, tab, field } = fixture(async ({ op }) => {
-      calls.push(op);
-      return { receipt: op };
-    });
-    profile.reviewMode = reviewMode;
-    for (const ctx of [{}, { batch: {} }]) {
-      field.label = '';
-      const local = await guard.write(tab, ctx, [{ ref: 'e1', value: 'Sam' }], async () => ({ typed: true }));
-      assert.ok(local.typed && local.reviewNote);
-    }
-    assert.deepEqual(calls, []);
-    field.label = 'First name';
-    await guard.write(tab, {}, [{ ref: 'e1', value: 'Sam' }], async () => { field.value = 'Sam'; });
-    assert.deepEqual(calls, ['before', 'after']);
+test('an unreadable smart write has no reviewer call and does not affect the next write', async () => {
+  const calls = [];
+  const { guard, profile, tab, field } = fixture(async ({ op }) => {
+    calls.push(op);
+    return { receipt: op };
+  });
+  profile.reviewMode = 'smart';
+  for (const ctx of [{}, { batch: {} }]) {
+    field.label = '';
+    const local = await guard.write(tab, ctx, [{ ref: 'e1', value: 'Sam' }], async () => ({ typed: true }));
+    assert.ok(local.typed && local.reviewNote);
   }
+  assert.deepEqual(calls, []);
+  field.label = 'First name';
+  await guard.write(tab, {}, [{ ref: 'e1', value: 'Sam' }], async () => { field.value = 'Sam'; });
+  assert.deepEqual(calls, ['before', 'after']);
 });
 
 test('a form change after reservation but before dispatch releases just that attempt', async () => {

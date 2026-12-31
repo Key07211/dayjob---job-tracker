@@ -115,7 +115,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   function forWrite(data, edits) {
     const refs = new Set(edits.map(x => x.ref));
     const fields = data.fields.filter(f => refs.has(f.ref));
-    return { ...data, fields, localWrite: true };
+    return { ...data, fields };
   }
   async function reread(tab, ctx, before) {
     const now = await read(tab, ctx, undefined, before.actions?.[0], before.operation);
@@ -230,14 +230,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     }
     if (!data.operation) {
       const edited = new Set(refs.values());
-      // Keep unchanged context for the independent check's page cache.
-      // A new or changed sibling cannot supply a verdict about this edit.
-      data.fields = data.fields.filter(field => {
-        if (edited.has(field.ref)) return true;
-        if (start.data.localWrite) return false;
-        const old = counterpart(start.data, field);
-        return old && old.value === field.value && old.invalid === field.invalid && old.required === field.required;
-      });
+      data.fields = data.fields.filter(field => edited.has(field.ref));
     }
     const rebind = edit => ({ ...edit, ref: refs.get(edit.ref) || edit.ref });
     const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, local: start.before.local,

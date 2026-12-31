@@ -53,60 +53,56 @@ const pre = (policy, data = first(), answer = 'Yes') =>
   policy.run({ op: 'before', data, edits: [{ ref: 'e1', value: answer }] });
 
 test('hidden eligibility is checked locally only at send, never sent to a reviewer or used over a visible equivalent', async t => {
-  for (const mode of ['smart', 'independent']) {
-    const { policy, who, calls } = setup(t, ({ fields }) => ({
-      fields: fields.map(row => ({ ...row, meaning: 'authorized', evidence: row.evidence.slice(0, 1) })),
-    }));
-    who.reviewMode = mode;
-    const data = first();
-    data.fields = data.fields.slice(1);
-    data.hidden = [{ label: 'needs_sponsorship', value: 'yes' }];
-    const check = () => policy.run({ op: 'before', data });
-    assert.ok((await check()).receipt);
-    data.operation = 'advance';
-    assert.ok((await check()).receipt);
-    data.operation = 'send';
-    await assert.rejects(check(), e => e.message === 'REVIEW_MISMATCH' &&
-      e.extra.label === 'needs_sponsorship' && e.extra.hidden === 'yes');
-    data.hidden[0].value = 'no';
-    assert.ok((await check()).receipt);
-    who.eligibility = null;
-    await assert.rejects(check(), e => e.message === 'FACT_MISSING' && e.extra.hidden === 'no');
-    assert.equal(calls.length, 0);
-    who.eligibility = { country: 'US', authorized: 'yes', now: 'no' };
-    data.hidden = [{ label: 'workAuthorized', value: 'no' }];
-    data.fields.push({ ...first().fields[0], label: 'Are you authorized to work in the US?' });
-    assert.ok((await check()).receipt);
-    assert.equal(calls.length, 1);
-    assert.ok(!JSON.stringify(calls).includes('workAuthorized'));
-  }
+  const { policy, who, calls } = setup(t, ({ fields }) => ({
+    fields: fields.map(row => ({ ...row, meaning: 'authorized', evidence: row.evidence.slice(0, 1) })),
+  }));
+  who.reviewMode = 'smart';
+  const data = first();
+  data.fields = data.fields.slice(1);
+  data.hidden = [{ label: 'needs_sponsorship', value: 'yes' }];
+  const check = () => policy.run({ op: 'before', data });
+  assert.ok((await check()).receipt);
+  data.operation = 'advance';
+  assert.ok((await check()).receipt);
+  data.operation = 'send';
+  await assert.rejects(check(), e => e.message === 'REVIEW_MISMATCH' &&
+    e.extra.label === 'needs_sponsorship' && e.extra.hidden === 'yes');
+  data.hidden[0].value = 'no';
+  assert.ok((await check()).receipt);
+  who.eligibility = null;
+  await assert.rejects(check(), e => e.message === 'FACT_MISSING' && e.extra.hidden === 'no');
+  assert.equal(calls.length, 0);
+  who.eligibility = { country: 'US', authorized: 'yes', now: 'no' };
+  data.hidden = [{ label: 'workAuthorized', value: 'no' }];
+  data.fields.push({ ...first().fields[0], label: 'Are you authorized to work in the US?' });
+  assert.ok((await check()).receipt);
+  assert.equal(calls.length, 1);
+  assert.ok(!JSON.stringify(calls).includes('workAuthorized'));
 });
 test('a large or partial inventory reviews the edited and needed questions, with per-action local fallback', async t => {
-  for (const mode of ['smart', 'independent']) {
-    const { policy, who, calls } = setup(t);
-    who.reviewMode = mode;
-    const data = first();
-    data.incomplete = true;
-    const blank = Array.from({ length: 110 }, (_, i) => ({ ref: 'q' + i, kind: 'text', label: 'Salary ' + i }));
-    const odd = [
-      { ref: 'empty', kind: 'text', label: '' },
-      { ref: 'long', kind: 'text', label: 'Salary '.repeat(300) },
-      { ref: 'list', kind: 'choice', label: 'Salary', options: Array(181).fill('x') },
-      { ref: 'other', kind: 'text', label: 'Salary', overflow: true },
-    ];
-    data.fields = [...blank, ...odd, ...data.fields];
-    for (const field of odd) {
-      const local = await policy.run({ op: 'before', data, edits: [{ ref: field.ref, value: 'x' }] });
-      assert.ok(local.local && local.failure);
-    }
-    assert.equal(calls.length, 0);
-    assert.ok((await pre(policy, data)).receipt);
-    assert.deepEqual(calls[0].packet.questions.map(q => q.label), [label]);
-    await assert.rejects(pre(policy, data, 'No'), /REVIEW_MISMATCH/);
-    const { questions } = await import('../server/review/questions.mjs');
-    const { all } = questions(data, who, new Set(['e1']));
-    assert.deepEqual(all.map(item => item.f.ref), ['e1', 'e2']);
+  const { policy, who, calls } = setup(t);
+  who.reviewMode = 'smart';
+  const data = first();
+  data.incomplete = true;
+  const blank = Array.from({ length: 110 }, (_, i) => ({ ref: 'q' + i, kind: 'text', label: 'Salary ' + i }));
+  const odd = [
+    { ref: 'empty', kind: 'text', label: '' },
+    { ref: 'long', kind: 'text', label: 'Salary '.repeat(300) },
+    { ref: 'list', kind: 'choice', label: 'Salary', options: Array(181).fill('x') },
+    { ref: 'other', kind: 'text', label: 'Salary', overflow: true },
+  ];
+  data.fields = [...blank, ...odd, ...data.fields];
+  for (const field of odd) {
+    const local = await policy.run({ op: 'before', data, edits: [{ ref: field.ref, value: 'x' }] });
+    assert.ok(local.local && local.failure);
   }
+  assert.equal(calls.length, 0);
+  assert.ok((await pre(policy, data)).receipt);
+  assert.deepEqual(calls[0].packet.questions.map(q => q.label), [label]);
+  await assert.rejects(pre(policy, data, 'No'), /REVIEW_MISMATCH/);
+  const { questions } = await import('../server/review/questions.mjs');
+  const { all } = questions(data, who, new Set(['e1']));
+  assert.deepEqual(all.map(item => item.f.ref), ['e1', 'e2']);
 });
 
 test('edited question receipts survive changed siblings and new refs but still verify the value and document', async t => {
@@ -127,7 +123,7 @@ test('edited question receipts survive changed siblings and new refs but still v
 
 test('an unreadable write stays local at readback and never masks a later verdict on this page', async t => {
   const { policy, who, calls, ledger } = setup(t);
-  who.reviewMode = 'independent';
+  who.reviewMode = 'smart';
   const data = first();
   data.fields.push({ ref: 'odd', kind: 'text', label: 'Salary at https://example.org', value: '' });
   const edits = [{ ref: 'e1', value: 'Yes' }];

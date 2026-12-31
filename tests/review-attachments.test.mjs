@@ -50,7 +50,7 @@ test('an unreadable picker uses the original guarded handoff once without a revi
   assert.equal(writes, 1);
 });
 
-test('a failed upload may be tried again after a fresh independent check', async () => {
+test('a failed upload may be tried again after a fresh attachment check', async () => {
   const { send, keep, calls } = fixture();
   await assert.rejects(send(1, async () => ({ attached: false, reason: 'failed' })), /ATTACHMENT_UNCONFIRMED/);
   await send(1, async () => keep(1));
