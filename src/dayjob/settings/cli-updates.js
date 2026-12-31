@@ -1,4 +1,5 @@
-// 命令行更新: how one CLI's row reads. item: what the service says of it ({ id, name, version, method, command, busy });
+// 命令行更新: how one CLI's row reads. item: what the service says of it ({ id, name, version, newer, method, command, busy });
+// newer is a later version that is out, or ''.
 // run: the press on 更新, if there was one ({ from: the version then, launched, copy, until }).
 
 // How long a row looks for the new version after the press.
@@ -16,6 +17,7 @@ export function progress(item, run, at = Date.now()) {
 export function versionLine(item, step, t) {
   if (step === 'done') return t(`已更新到 ${item.version}`, `Updated to ${item.version}`);
   if (step === 'running') return t('终端已打开', 'Terminal opened');
+  if (item.version && item.newer) return t(`版本 ${item.version}，新版本 ${item.newer}`, `Version ${item.version}, ${item.newer} is out`);
   return item.version ? t(`版本 ${item.version}`, `Version ${item.version}`) : t('版本未知', 'Version unknown');
 }
 

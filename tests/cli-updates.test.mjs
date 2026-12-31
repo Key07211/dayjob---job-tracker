@@ -35,3 +35,9 @@ test('a copy that Dayjob has no command for says who updates it', () => {
   assert.equal(byHand({ method: 'unknown' }, en), 'Update by hand');
   assert.equal(versionLine({ version: '' }, '', en), 'Version unknown');
 });
+
+test('a later version that is out stands beside the installed one', () => {
+  assert.equal(versionLine({ ...claude, newer: '2.1.358' }, '', zh), '版本 2.1.307，新版本 2.1.358');
+  assert.equal(versionLine({ ...claude, newer: '2.1.358' }, '', en), 'Version 2.1.307, 2.1.358 is out');
+  assert.equal(versionLine({ ...claude, newer: '' }, '', zh), '版本 2.1.307');
+});
