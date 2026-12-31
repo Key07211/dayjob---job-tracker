@@ -273,7 +273,7 @@ function reviewPage(t, field, decide) {
   return { data, before, after, policy, ledger };
 }
 
-test('a narrative is checked for contradictions before and after writing without requiring a matching fact', async t => {
+test('a narrative is checked once for contradictions and its readback is verified locally', async t => {
   const field = { label: 'Why are you interested in this role?', required: true };
   const phases = [];
   const draft = 'I enjoy solving problems.';
@@ -285,7 +285,10 @@ test('a narrative is checked for contradictions before and after writing without
   });
   const pre = await before(draft);
   assert.ok((await after(pre.receipt, draft)).ready);
-  assert.deepEqual(phases, ['before', 'after']);
+  assert.deepEqual(phases, ['before']);
+  const changed = reviewPage(t, field, () => ({ meaning: 'open', status: 'SUPPORTED' }));
+  const checked = await changed.before(draft);
+  await assert.rejects(changed.after(checked.receipt, 'A different answer.'), /REVIEW_NOT_KEPT/);
   const conflict = reviewPage(t, field, () => ({ meaning: 'open', status: 'CONFLICT' }));
   conflict.data.confirm = true;
   await assert.rejects(conflict.before(draft), /REVIEW_MISMATCH/);

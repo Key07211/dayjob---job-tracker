@@ -87,7 +87,7 @@ export function createReviewPolicy({
       if (old.actual !== actual(data)) refuse('REVIEW_ANSWERS_CHANGED');
       active.delete(receipt);
       return issue({ data, op: 'after', edits: [], scope, ready: old.ready, issues: old.issues,
-        warnings: old.issues.map(x => x.label), deferred: old.issues.map(x => x.ref) });
+        warnings: old.warnings, deferred: old.issues.map(x => x.ref) });
     }
     if (op === 'send' || op === 'advance') {
       const r = prior(receipt, 'after', data, scope);
@@ -134,33 +134,34 @@ export function createReviewPolicy({
       }
       return issue({ data, op, edits, scope, ...checked });
     }
+    // Older callers without a mode also get just one blind consultation.
+    // Reuse its warnings and check the actual values here on readback.
     const { all: inventory, facts } = questions(data, p, targets);
     const all = inventory.filter(item => !item.personal);
     const confirm = data.confirm === true && !data.batch && !data.scheduled;
     if (!confirm && all.some(x => x.missingScope && (x.actual || targets.has(x.f.ref)))) refuse('FACT_SCOPE');
+    if (after) {
+      if (!pre) return { local: true, issues: [], deferred: [], warnings: [] };
+      if (data.operation && pre.actual !== actual(data)) refuse('REVIEW_ANSWERS_CHANGED');
+      for (const item of all) {
+        const { f, actual } = item;
+        if (!targets.has(f.ref)) continue;
+        if (!actual) refuse('REVIEW_NOT_KEPT');
+        if (item.answer && !item.matches(f.value)) mismatch(item, op);
+        if (f.value !== targets.get(f.ref)) refuse('REVIEW_NOT_KEPT');
+        if (f.invalid) refuse('REVIEW_INCOMPLETE');
+      }
+      const ready = !data.validation && all.every(item => !item.f.required || item.actual);
+      return issue({ data, op, edits, scope, ready, warnings: pre.warnings });
+    }
     const packet = {
       country: data.country || '',
       facts,
-      questions: all.map(({ f, q, matches, actual, meaning }) => {
-        if (meaning === 'open') {
-          const draft = after ? f.value : targets.get(f.ref) ?? f.value;
-          return { ...q, draft: narrative(draft, p) };
-        }
-        if (!after) return q;
-        const index = f.options?.indexOf(f.value) ?? -1;
-        return {
-          ...q,
-          actual: {
-            present: actual,
-            ...(!q.options.length ? { matches: actual && matches(f.value) } : {}),
-            invalid: !!f.invalid,
-            ...(index >= 0 ? { option: q.options[index].id } : {}),
-          },
-        };
-      }),
+      questions: all.map(({ f, q, meaning }) => meaning === 'open'
+        ? { ...q, draft: narrative(targets.get(f.ref) ?? f.value, p) } : q),
     };
     const response = all.length
-      ? await reviewer.ask(op, packet, { task: data.task, signal, remaining: remaining(data) })
+      ? await reviewer.ask('before', packet, { task: data.task, signal, remaining: remaining(data) })
       : { fields: [] };
     if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
     const parsed = verdict.safeParse(response);
@@ -190,13 +191,12 @@ export function createReviewPolicy({
       )
         refuse('REVIEW_INVALID');
       if (result.status === 'CONFLICT') mismatch(item, op);
-      const correcting = !after && targeted && data.validation && f.invalid;
-      if (!after && targeted && actual && !correcting) refuse('FIELD_EDITED');
+      const correcting = targeted && data.validation && f.invalid;
+      if (targeted && actual && !correcting) refuse('FIELD_EDITED');
       const flag = confirm && (actual || targeted || f.required) && !item.known &&
         (!proof.length || !answer) && !['open', 'manual', 'attachment'].includes(meaning);
       if (flag || (meaning === 'open' && (actual || targeted))) {
         if (meaning === 'open' && (result.answer || result.status === 'MANUAL')) refuse('REVIEW_INVALID');
-        if (after && targeted && (!actual || f.value !== targets.get(f.ref))) refuse('REVIEW_NOT_KEPT');
         if (f.invalid && !correcting) refuse('REVIEW_INCOMPLETE');
         if (flag) warnings.push(item.q.label);
         continue;
@@ -208,8 +208,7 @@ export function createReviewPolicy({
       if (meaning === 'manual' || result.status === 'MANUAL') refuse('FACT_MANUAL');
       if (!answer || !proof.length || result.status === 'UNSURE') refuse('FACT_MISSING');
       if (result.meaning !== meaning || result.answer !== answer || !sameSet(proof, result.evidence)) mismatch(item, op);
-      if (!after && targeted && !item.matches(targets.get(f.ref))) mismatch(item, op);
-      if (after && targeted && !actual) refuse('REVIEW_NOT_KEPT');
+      if (targeted && !item.matches(targets.get(f.ref))) mismatch(item, op);
       if (actual && !correcting && (!item.matches(f.value) || f.invalid)) mismatch(item, op);
     }
     return issue({ data, op, edits, scope, ready, warnings, main: all.find(x => x.rule === 'sponsorship') || inventory[0] });
@@ -230,7 +229,7 @@ export function createReviewPolicy({
       scope,
       shape: signature(data),
       actual: actual(data),
-      issues, failure,
+      issues, warnings, failure,
       edits: after ? [] : edits.filter(edit => !deferred.includes(edit.ref)).map(edit => {
         const field = data.fields.find(f => f.ref === edit.ref);
         return { ...edit, question: question(field), label: field.label };
