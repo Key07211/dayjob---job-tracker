@@ -27,8 +27,10 @@ export function CliUpdates({ active, onUpdated }) {
     if (!active) return undefined;
     const look = () => { void load().catch(() => {}); };
     look();
+    // The newer versions are looked up behind the first answer, so it is asked once more.
+    const again = setTimeout(look, 4000);
     window.addEventListener('focus', look);
-    return () => window.removeEventListener('focus', look);
+    return () => { clearTimeout(again); window.removeEventListener('focus', look); };
   }, [active, load]);
 
   const watched = items.filter(item => progress(item, runs[item.id]) === 'running').map(item => item.id).join();

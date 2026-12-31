@@ -100,6 +100,8 @@ const EXACT = {
   'This application was sent already.': '这个申请已经投出去了。',
   'This job is gone, so the application cannot go on. 撤销 opens the posting again; then start a new application.': '这个岗位已经不在了，申请没法继续。可以先撤销，重新打开岗位，再开始一次新的申请。',
   'This application failed. Take it off the list and start it again.': '这个申请失败了。把它从列表里拿掉，再重新开始。',
+  'Install Dayjob before updating a CLI.': '便携版不能更新命令行，请先安装 Dayjob。',
+  'Claude Code did not close. Try again.': 'Claude Code 没有关掉，请再试一次。',
   'This application cannot be resumed.': '这个申请不能恢复。',
   'The assistant is still answering in this application.': '助手还在这个申请里回复，请稍等。',
   'This job is no longer in Dayjob.': '这个岗位已经不在 Dayjob 里了。',
