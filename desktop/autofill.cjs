@@ -895,10 +895,10 @@ const range = text => {
 };
 
 // Which option answers the question, or -1.
-function optionFor(key, answer, options, review = true) {
+function optionFor(key, answer, options, review = true, country) {
   const list = options.map(option => norm(option));
   const pick = test => list.findIndex((option, index) => option && test(option, index));
-  if (review && eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options);
+  if (review && eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options, country);
   if (YES_NO_KEYS.includes(key)) {
     if (answer === 'yes') return pick(option => /^(yes|是)\b/.test(option) || option === '是');
     if (answer === 'no') return pick(option => /^(no|否)\b/.test(option) || option === '否');
@@ -1024,7 +1024,7 @@ function placeOf(text) {
 const searchFor = pick => (pick.place ? pick.place.city : pick.answer);
 function rowFor(pick, options) {
   if (pick.place) return placeRow(options, pick.place);
-  const index = optionFor(pick.key, pick.answer, options, pick.reviewEnabled);
+  const index = optionFor(pick.key, pick.answer, options, pick.reviewEnabled, pick.eligibilityCountry);
   if (index >= 0 || pick.key === 'major' || !SEARCH_KEYS.includes(pick.key)) return index;
   // A school or a subject is listed in the list's own way ("University of California - Berkeley"): the row
   // that holds every word of the answer.
@@ -1084,10 +1084,11 @@ function factVerdict(field, value, profile = {}, { kept = false } = {}) {
     // hide either row after the pick, so verify the kept text directly.
     const searchable = field.kind === 'combo' || (field.kind === 'choice' && !field.optionState);
     const options = kept && searchable ? [] : field.options || [];
-    const index = options.length ? eligibility.optionIndex(key, answer, options) : -1;
+    const country = eligibility.answerCountry(field, profile);
+    const index = options.length ? eligibility.optionIndex(key, answer, options, country) : -1;
     if (options.length && index < 0) return { key, ok: false, missing: true };
     const expected = options[index] || (answer === 'yes' ? 'Yes' : 'No');
-    return { key, ok: eligibility.optionValue(value, key) === answer, missing: false, expected };
+    return { key, ok: eligibility.optionValue(value, key, country) === answer, missing: false, expected };
   }
   const given = norm(value);
   const options = Array.isArray(field.options) ? field.options.map(option => String(option || '')) : [];
@@ -1179,13 +1180,14 @@ function planFill(fields, profile) {
     // The country asked in the phone's own part of the form is the number's.
     if (key === 'country' && PHONE_WORDS.test(words(field.section))) answer = phoneCountry(profile.phone, profile.country) || answer;
     if (!answer) continue;
+    const eligibilityCountry = strict && eligibility.keys.includes(key) && eligibility.answerCountry(field, profile);
     if (field.kind === 'checkbox') {
       if (key !== 'workCurrent' || answer !== 'yes') continue;
       fills.push({ frame: field.frame, index: field.index, check: true });
     } else if (field.kind === 'select' || field.kind === 'radio') {
       const list = field.options || [];
       const option = review && (key === 'city' || key === 'location') && list.some(row => String(row).includes(','))
-        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list, strict);
+        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list, strict, eligibilityCountry);
       if (option < 0) continue;
       fills.push({ frame: field.frame, index: field.index, option });
     } else if (field.kind === 'combo' && PICK_KEYS.includes(key)) {
@@ -1195,7 +1197,8 @@ function planFill(fields, profile) {
       if (!field.ref) continue;
       const place = !PLACE_KEYS.includes(key) ? null : key === 'workLocation' ? placeOf(answer) : { city: profile.city || placeOf(answer).city, state: profile.state || '', country: profile.country || '' };
       const text = SEARCH_KEYS.includes(key) && typed(field, key, answer) ? answer : '';
-      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(!strict && eligibility.keys.includes(key) ? { reviewEnabled: false } : {}), ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
+      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(eligibilityCountry ? { eligibilityCountry } : {}),
+        ...(!strict && eligibility.keys.includes(key) ? { reviewEnabled: false } : {}), ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
       continue;
     } else {
       if (!typed(field, key, answer)) continue;

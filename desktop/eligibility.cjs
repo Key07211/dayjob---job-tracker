@@ -200,7 +200,13 @@ function answer(field, profile, key) {
   return resolve(q, scope, profile.jobCountry, profile.reviewMode);
 }
 
-function optionValue(option, key) {
+function answerCountry(field, profile) {
+  const raw = field.label || field.name || field.placeholder;
+  const subject = question(raw);
+  return subject?.country || profile.jobCountry || scopeFor(raw, profile, '', subject)?.country;
+}
+
+function optionValue(option, key, country) {
   const value = text(option)
     .replace(/[.!。*]+$/g, '')
     .trim();
@@ -219,16 +225,19 @@ function optionValue(option, key) {
   const without = / (?:without (?:requiring |needing |the need for )?|and (?:i )?(?:do not|don't) (?:need|require) )(?:(?:employer|employment|visa|company) ){0,2}sponsorship$/;
   const combined = key === 'authorizedWithoutSponsorship';
   if (without.test(statement) !== combined) return '';
-  const work = statement.replace(without, '').replace(/ in (?:the )?(?:us|usa|united states(?: of america)?|canada|uk|united kingdom|australia|india|germany|china|france|singapore)$/, '');
+  const claim = statement.replace(without, '');
+  const place = / in (?:the )?(?:us|usa|united states(?: of america)?|canada|uk|united kingdom|australia|india|germany|china|france|singapore)$/.exec(claim);
+  if (place && country && question('authorized to work' + place[0])?.country !== country) return '';
+  const work = place ? claim.slice(0, place.index) : claim;
   const permit = /^(?:i am|i'm) (not )?(?:legally )?authori[sz]ed(?: to work)?$/.exec(work);
   if (permit) return agrees(permit[1] ? 'no' : 'yes');
   const able = /^i (can|cannot|can't|can not) (?:legally )?work$/.exec(work);
   if (able) return agrees(able[1] === 'can' ? 'yes' : 'no');
   return '';
 }
-function optionIndex(key, wanted, options) {
+function optionIndex(key, wanted, options, country) {
   if (!binary(wanted)) return -1;
-  const values = options.map(option => optionValue(option, key));
+  const values = options.map(option => optionValue(option, key, country));
   const index = values.indexOf(wanted);
   return index >= 0 && index === values.lastIndexOf(wanted) && values.includes(invert(wanted)) ? index : -1;
 }
@@ -261,4 +270,4 @@ const LABEL_SOURCE = `(() => {
   ${represented}
   return { eligibilityLabel, represented };
 })()`;
-module.exports = { question, resolve, answer, scopeFor, optionIndex, optionValue, keys, eligibilityLabel, represented, LABEL_SOURCE };
+module.exports = { question, resolve, answer, scopeFor, answerCountry, optionIndex, optionValue, keys, eligibilityLabel, represented, LABEL_SOURCE };

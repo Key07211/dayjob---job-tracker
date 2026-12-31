@@ -180,10 +180,10 @@ export function questions(data, profile, targets) {
       if (answer && !q.options.length && ['choice', 'combo', 'select', 'text', 'textarea'].includes(f.kind))
         q.options = ['Yes', 'No'].map(text => ({ id: id(), text }));
       const rows = f.options?.length ? f.options : q.options.map(option => option.text);
-      const index = eligibility.optionIndex(subject.key, answer, rows);
+      const index = eligibility.optionIndex(subject.key, answer, rows, scope?.country);
       if (index >= 0) {
         info.answer = q.options[index].id;
-        info.matches = v => eligibility.optionValue(v, subject.key) === answer;
+        info.matches = v => eligibility.optionValue(v, subject.key, scope?.country) === answer;
       }
     } else if (f.kind === 'file') {
       info.meaning = 'attachment';

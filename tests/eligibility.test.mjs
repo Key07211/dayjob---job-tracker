@@ -44,6 +44,18 @@ for (const [key, label, yes, no, unreadable] of [
   }
 });
 
+test('a row naming another country cannot be picked for a scoped work permit', () => {
+  const label = 'Are you authorized to work in the US?';
+  const rows = ['Yes, I am authorized to work in Canada', 'No, I am not authorized to work in Canada'];
+  const profile = { reviewMode: 'smart', eligibility: base };
+  assert.equal(plan(label, {}, rows), undefined);
+  const list = { ref: 'box', label, kind: 'combo', frame: 0, index: 0 };
+  const [pick] = fill.planFill([list], profile).picks;
+  assert.equal(fill.rowFor(pick, rows), -1);
+  assert.equal(fill.factVerdict(list, rows[0], profile, { kept: true }).ok, false);
+  assert.equal(plan(label.replace('the US', 'Canada'), { country: 'CA' }, rows), rows[0]);
+});
+
 test('a filtered authorization list can verify a kept answer but cannot approve a new pick', () => {
   const profile = { reviewMode: 'smart', eligibility: base, reviewEnabled: false };
   const field = { kind: 'combo', label: 'Are you authorized to work in the US?', options: ['Yes'] };
