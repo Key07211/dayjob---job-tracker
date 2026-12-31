@@ -20,6 +20,7 @@ import { createScorer } from './jobs/scoring/index.mjs';
 import { createAgentPrompt } from './assistant/engine-agent.mjs';
 import { clearAntigravityHomes } from './assistant/antigravity.mjs';
 import { createClaudeAuth } from './jobs/scoring/claude-cli.mjs';
+import { createCliUpdates } from './cli-updates.mjs';
 import { createSignInState } from './claude-sign-in.mjs';
 import { claudeReader, scoringChoice, belongsTo, validModelId, PROVIDERS } from './jobs/scoring/models.mjs';
 import { createTracker } from './jobs/tracker.mjs';
@@ -77,12 +78,14 @@ export async function createApp(options = {}) {
   const { db, filename } = openDatabase(dataDir);
   const store = createRepository(db, { now });
   const shutdown = new AbortController();
+  const cliUpdates = createCliUpdates({ codex: options.detectCodex, ...options.cliDiscovery, dataDir, getSettings: () => store.getSettings(),
+    closeIdle: id => assistant.closeIdle(id), signal: shutdown.signal });
   // All entry points share discovery and sign-in only. Each prompt gets
   // a new process, home and working directory.
-  const agentPrompts = { 'antigravity-cli': createAgentPrompt({ ...options.antigravityAgent,
+  const agentPrompts = { 'antigravity-cli': createAgentPrompt({ ...options.antigravityAgent, cliUpdates,
     id: 'antigravity-cli', getSettings: () => store.getSettings(), dataDir }) };
   const protection = createProtection({ db, repo: store, now, publish: options.onProfile, signal: shutdown.signal,
-    options: { ...options, dataDir, agentPrompts, reviewAsk: (id, input) => scorer.reviewAsk(id, input), reviewAuth: () => claudeAuth.status() } });
+    options: { ...options, dataDir, agentPrompts, cliUpdates, reviewAsk: (id, input) => scorer.reviewAsk(id, input), reviewAuth: () => claudeAuth.status() } });
   const repo = { ...store, updateSettings: protection.facts.saveSettings };
   const rematches = new Set();
   function changeResume(change) {
@@ -143,6 +146,7 @@ export async function createApp(options = {}) {
   // notification for the spell), any that answers clears it, and so does `claude auth status` once it shows a new
   // sign-in (claude-sign-in.mjs). Postings left unscored are scored then, in the automatic modes.
   const claudeAuth = options.claudeAuth || createClaudeAuth({ getSettings: () => repo.getSettings() });
+  cliUpdates.onRefresh('claude-cli', () => claudeAuth.forget?.());
   const signIn = createSignInState({ check: () => claudeAuth.status(), log,
     notify: () => notify({ kind: 'claude-signed-out', ...message(repo.getSettings().language, 'claudeSignedOut', {}) }),
     onSignedIn: () => {
@@ -155,7 +159,7 @@ export async function createApp(options = {}) {
       else void startScoring(ids, ids.length);
     } });
   const scorer = options.scorer || createScorer({ repo, providers: options.providers, detectCodex: options.detectCodex,
-    scoringAgent: options.scoringAgent, agentPrompts, dataDir, log, signIn, now });
+    scoringAgent: options.scoringAgent, agentPrompts, cliUpdates, dataDir, log, signIn, now });
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
@@ -326,6 +330,7 @@ export async function createApp(options = {}) {
     }
     if (pathname === '/api/profile/sync') return protection.summary();
     if (pathname === '/api/status') return status();
+    if (pathname === '/api/cli-updates') return cliUpdates.list(params.get('id'), params.get('refresh') === '1');
     if (pathname === '/api/claude') return signIn.view();
     if (pathname === '/api/sites') return sites(flag(params.get('refresh')));
     if (pathname === '/api/scoring/status') {
@@ -817,7 +822,7 @@ export async function createApp(options = {}) {
   }
 
   // schedules: 助手设定时, the assistant's tools for the 定时 page (the center is made just below).
-  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, signIn,
+  const assistant = createAssistant({ schedules: () => schedules, checkOne: (posting, options) => tracker.checkOne(posting, options), keepAwake: options.keepAwake, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, log, engines: options.assistantEngines, signIn, cliUpdates,
     agentPrompts, companies: { find: findCompany, follow: followCompany }, letters, transcripts,
     browser: options.browser || null, mailbox: options.mailbox, notify,
     onSettings: settings => { schedules?.adopt({ schedule: settings.schedule, checkClosed: settings.tracking.checkClosed }); options.onSettings?.(settings); },
@@ -1077,7 +1082,7 @@ export async function createApp(options = {}) {
     db.close();
   }
   return {
-    server, db, repo, protection, scheduler, schedules, scorer, assistant, filename, trackApplied, postingAt, letters, transcripts, skillReader,
+    server, db, repo, protection, scheduler, schedules, scorer, assistant, cliUpdates, filename, trackApplied, postingAt, letters, transcripts, skillReader,
     // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
     jobspy: (refresh = false) => jobspyStatus(refresh),
     // Claude Code 登录过期, for the desktop app's 去终端登录: what to run (plan), then waiting for the sign-in (watch).

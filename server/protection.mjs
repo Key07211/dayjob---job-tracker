@@ -35,6 +35,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     signal,
     channels,
     transport: options.reviewTransport,
+    during: options.cliUpdates?.during,
     timeout: options.reviewTimeout,
     meter: (task, step) => repo.facts?.meter?.(task, step),
   });

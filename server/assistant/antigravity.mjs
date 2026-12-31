@@ -71,12 +71,12 @@ function installed({ fsImpl, env }, home, join) {
     (env.LOCALAPPDATA && directory(join(env.LOCALAPPDATA, 'Programs', 'antigravity')));
 }
 
-export async function findAntigravity(configured, options, signal) {
+export async function findAntigravity(configured, options, signal, { versionOnly = false } = {}) {
   const { env, fsImpl, platform, run } = options;
   const windows = platform === 'win32';
   const { join, isAbsolute } = windows ? path.win32 : path.posix;
   const home = env.USERPROFILE || env.HOME || os.homedir();
-  const candidates = [env.AGY_BIN, configured, 'agy'];
+  const candidates = [configured, env.AGY_BIN, 'agy'];
   if (windows) {
     candidates.push('agy.cmd');
     if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'));
@@ -90,9 +90,11 @@ export async function findAntigravity(configured, options, signal) {
       run(cmd, argv, { ...opts, ...privateOptions, signal }, (...reply) => resolve(reply));
     })).then(reply => done(...reply), done);
   }
-  const { available, command } = await detectCommand(new Set(candidates.filter(Boolean)), {
+  const found = await detectCommand(new Set(candidates.filter(Boolean)), {
     run: probe, exists: fsImpl.existsSync, isAbsolute,
   });
+  if (versionOnly) return found;
+  const { available, command } = found;
   if (!available) {
     if (installed(options, home, join)) return { available: false, reason: 'cli-missing',
       detail: 'Antigravity is installed, but its agy command was not found.' };

@@ -146,7 +146,7 @@ test('discovery falls through in order and distinguishes a missing CLI from a mi
   state.command = path.posix.join(root, 'setting.exe');
   const local = path.win32.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
   const last = path.win32.join(root, '.local', 'bin', 'agy.exe');
-  const order = [env.AGY_BIN, state.command, 'agy', 'agy.cmd', local, last];
+  const order = [state.command, env.AGY_BIN, 'agy', 'agy.cmd', local, last];
   const present = new Set(order);
   const directories = new Set();
   const tried = [];

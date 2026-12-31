@@ -23,13 +23,14 @@ export function claudeCandidates(configured, env = process.env, platform = proce
     if (env.APPDATA) list.push(path.win32.join(env.APPDATA, 'npm', 'claude.cmd'));
     list.push('claude.exe', 'claude.cmd');
   } else {
-    list.push(path.join(home, '.local', 'bin', 'claude'), '/usr/local/bin/claude', '/opt/homebrew/bin/claude', 'claude');
+    list.push(path.posix.join(home, '.local', 'bin', 'claude'), '/usr/local/bin/claude', '/opt/homebrew/bin/claude', 'claude');
   }
   return [...new Set(list)];
 }
 
 export function detectClaude(configured, { run = execFile, exists = fs.existsSync, env = process.env, platform = process.platform } = {}) {
-  return detectCommand(claudeCandidates(configured, env, platform), { run, exists });
+  return detectCommand(claudeCandidates(configured, env, platform), { run, exists,
+    isAbsolute: platform === 'win32' ? path.win32.isAbsolute : path.posix.isAbsolute });
 }
 
 // Through cmd.exe (a .cmd shim) arguments are not quoted for us, so long text
@@ -80,7 +81,9 @@ export function authBilling(stdout) {
 
 export function createClaudeAuth({ getSettings, detect = detectClaude, run = execFile, stat = fs.statSync, env = process.env, now = () => Date.now() } = {}) {
   let cached = null;
+  let revision = 0;
   async function found() {
+    const started = revision;
     const configured = getSettings().ai.claudeCommand || '';
     if (!cached || cached.configured !== configured || now() - cached.at > 30 * 60 * 1000) {
       const result = await detect(configured);
@@ -90,7 +93,9 @@ export function createClaudeAuth({ getSettings, detect = detectClaude, run = exe
         const said = `${help.stdout}\n${help.stderr}`;
         if (help.ok && /Manage authentication|auth \[options\]/i.test(said)) commands = { status: /^\s*status\b/m.test(said), login: /^\s*login\b/m.test(said) };
       }
-      cached = { configured, result, commands, at: now() };
+      const entry = { configured, result, commands, at: now() };
+      if (revision === started) cached = entry;
+      return entry;
     }
     return cached;
   }
@@ -112,19 +117,36 @@ export function createClaudeAuth({ getSettings, detect = detectClaude, run = exe
       if (!result.available) return null;
       return { command: result.command, args: commands.login ? ['auth', 'login'] : [], typeLogin: !commands.login };
     },
-    forget() { cached = null; },
+    forget() { revision++; cached = null; },
+  };
+}
+
+// Keep a pending result in its own entry so a refresh during detection
+// cannot put an old binary back into the assistant or scorer cache.
+export function claudeLookup(getSettings, detect, cliUpdates) {
+  let cached;
+  cliUpdates?.onRefresh('claude-cli', () => { cached = null; });
+  return async (refresh = false) => {
+    const configured = getSettings().ai.claudeCommand || '';
+    if (!cached || refresh || cached.configured !== configured) {
+      const entry = { configured, result: detect(configured) };
+      cached = entry;
+      try {
+        entry.result = await entry.result;
+        return entry.result;
+      } catch (error) {
+        if (cached === entry) cached = null;
+        throw error;
+      }
+    }
+    return cached.result;
   };
 }
 
 // Scores through the user's signed-in Claude Code, so no API key is needed.
 // Tools are off and the working folder is an empty temp folder. signIn: the app's 登录过期 state (claude-sign-in.mjs).
-export function createClaudeCliProvider({ getSettings, now, spawn = nodeSpawn, detect = detectClaude, timeoutMs = TIMEOUT_MS, stop = stopProcess, signIn = createSignInState() }) {
-  let cached = null;
-  async function info(refresh = false) {
-    const configured = getSettings().ai.claudeCommand || '';
-    if (!cached || refresh || cached.configured !== configured) cached = { configured, result: await detect(configured) };
-    return cached.result;
-  }
+export function createClaudeCliProvider({ getSettings, now, cliUpdates, spawn = nodeSpawn, detect = detectClaude, timeoutMs = TIMEOUT_MS, stop = stopProcess, signIn = createSignInState() }) {
+  const info = claudeLookup(getSettings, detect, cliUpdates);
   const execute = (command, args, input, signal) => runInTempFolder({ spawn, stop, timeoutMs }, { command, args, input, signal });
   return {
     id: 'claude-cli',

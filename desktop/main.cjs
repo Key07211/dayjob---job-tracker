@@ -14,6 +14,7 @@ const { freeInstallFolder } = require('./install-lock.cjs');
 const nowPlaying = require('./now-playing.cjs');
 const { createAssistantRoom, roomBounds, placeRoom } = require('./assistant-room.cjs');
 const { launchSignIn } = require('./claude-login.cjs');
+const { registerCliUpdate } = require('./cli-update.cjs');
 
 app.setName('Dayjob');
 app.setAppUserModelId('com.dayjob.tracker');
@@ -195,6 +196,8 @@ function setupIpc() {
   });
   const handle = (channel, work) => ipcMain.handle(channel, (event, ...args) => { verifiedSender(event); return work(...args); });
   handle('dayjob:mailbox', input => mailbox.control(input));
+  registerCliUpdate({ ipcMain, verifiedSender, dataDir, plan: id => backend.cliUpdatePlan(id),
+    record: smoke ? plan => smokeStates.cliUpdates.push(plan) : null });
   // Claude Code 登录过期 -> 去终端登录: a terminal of its own on `claude auth login`, built here from the Claude Code
   // Dayjob found (the page sends nothing). Then Dayjob asks Claude Code every few seconds, with no model, whether the
   // sign-in is back. In the smoke nothing opens: the plan is recorded instead.
@@ -6387,7 +6390,7 @@ process.stdin.on('end', () => {
   process.exit(0);
 });
 `;
-const smokeStates = { seen: [], gates: new Map(), opened: new Set(), signIns: [],
+const smokeStates = { seen: [], gates: new Map(), opened: new Set(), signIns: [], cliUpdates: [],
   gate(name) { if (this.opened.delete(name)) return Promise.resolve(); return new Promise(resolve => { this.gates.set(name, resolve); }); },
   open(name) { const waiting = this.gates.get(name); if (waiting) { waiting(); this.gates.delete(name); } else this.opened.add(name); } };
 // 技能需求 read by the model, in the smoke: a stand-in for the provider that lists the made-up postings' words (never a
@@ -6955,6 +6958,7 @@ async function boot() {
     },
   });
   const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
+    cliDiscovery: smoke ? { fetch: null } : undefined,
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
   const desktop = { notify: desktopNotification, letterPdf,
     onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },
