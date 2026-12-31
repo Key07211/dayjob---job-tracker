@@ -3,14 +3,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const [mode, ...args] = process.argv.slice(2);
 const home = process.env.HOME;
-if (!home || home !== process.env.USERPROFILE || home !== process.cwd() ||
+const login = args.join(' ') === 'login --status';
+if (!home || home !== process.env.USERPROFILE || (!login && home !== process.cwd()) ||
     process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== '1' ||
     Object.keys(process.env).some(key => /^(GEMINI_API_KEY$|GOOGLE_)/i.test(key))) process.exit(2);
 if (args[0] === '--version') {
   process.stdout.write('stand-in 1.6.6\n');
   process.exit(0);
 }
-if (args.join(' ') === 'login --status') process.exit(mode === 'signed-out' ? 1 : 0);
+if (login) process.exit(mode === 'signed-out' ? 1 : 0);
 if (args[0] !== '--agent' || args[1] !== 'dayjob' ||
     !fs.existsSync('.agents/agents/dayjob/agent.md') || !fs.existsSync(args[args.indexOf('--settings') + 1])) process.exit(1);
 

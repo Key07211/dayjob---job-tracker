@@ -37,6 +37,7 @@ function fixture(t, ...modes) {
   const check = (args, { env: child, cwd }) => ({
     args, cwd, privateHome: child.HOME === child.USERPROFILE && child.HOME === cwd &&
       child.HOME.startsWith(dataDir + path.sep) && fs.existsSync(child.HOME),
+    userHome: child.HOME === root && child.USERPROFILE === root,
     preserved: child.APPDATA === env.APPDATA && child.LOCALAPPDATA === env.LOCALAPPDATA,
     clean: !Object.keys(child).some(name => /^(GOOGLE_|GEMINI_API_KEY$|CODEX_HOME$)/i.test(name)),
     disabled: child.AGY_CLI_DISABLE_AUTO_UPDATE === '1',
@@ -45,9 +46,11 @@ function fixture(t, ...modes) {
     id, env, dataDir, clock: () => state.time, timeoutMs: 4000,
     getSettings: () => ({ ai: { provider: id, antigravityCommand: state.command } }),
     run(command, args, opts, done) {
-      probes.push(check(args, opts));
+      const record = check(args, opts);
+      probes.push(record);
       if (command !== process.execPath) return done(Error('unexpected command'), '', '');
-      execFile(process.execPath, [standIn, state.signedIn ? 'ok' : 'signed-out', ...args], opts, done);
+      const signedIn = record.userHome ? state.userSignedIn ?? state.signedIn : state.signedIn;
+      execFile(process.execPath, [standIn, signedIn ? 'ok' : 'signed-out', ...args], opts, done);
     },
     spawn(command, args, opts) {
       assert.equal(command, process.execPath);
@@ -70,7 +73,11 @@ function fixture(t, ...modes) {
     const records = [...probes, ...calls];
     assert.equal(new Set(records.map(x => x.cwd)).size, records.length);
     for (const item of records) {
-      assert.ok(item.privateHome && item.preserved && item.clean && item.disabled);
+      if (item.userHome) {
+        assert.deepEqual(item.args, ['login', '--status']);
+        assert.ok(item.cwd.startsWith(dataDir + path.sep));
+      } else assert.ok(item.privateHome);
+      assert.ok(item.preserved && item.clean && item.disabled);
       assert.ok(!fs.existsSync(item.cwd));
     }
   }
@@ -175,7 +182,7 @@ test('discovery falls through in order and distinguishes a missing CLI from a mi
   assert.equal((await agent.status()).available, true);
 });
 
-test('shared private probes expire a signed-out state after three seconds', async t => {
+test('shared probes compare a failed private login once and expire sign-out after three seconds', async t => {
   const h = fixture(t);
   h.state.signedIn = false;
   const agent = createAgentPrompt(h.options);
@@ -185,11 +192,37 @@ test('shared private probes expire a signed-out state after three seconds', asyn
   h.state.signedIn = true;
   h.state.time = 2999;
   assert.equal((await agent.status()).available, false);
-  assert.deepEqual(h.probes.map(p => p.args), [['--version'], ['login', '--status']]);
+  assert.deepEqual(h.probes.map(p => p.args), [['--version'], ['login', '--status'], ['login', '--status']]);
+  assert.deepEqual(h.probes.map(p => p.userHome), [false, false, true]);
   h.state.time++;
   assert.ok((await lookup()).every(s => s.available && s.billing === 'subscription'));
-  assert.equal(h.probes.length, 4);
+  assert.deepEqual(h.probes.map(p => p.userHome), [false, false, true, false, false]);
   assert.equal(h.calls.length, 0);
+  h.verifyHomes();
+});
+
+test('a sign-in available only in the user home never starts an agent or asks for another login', async t => {
+  const h = fixture(t, 'ok');
+  h.state.signedIn = false;
+  h.state.userSignedIn = true;
+  const agent = createAgentPrompt(h.options);
+  const states = await Promise.all(Array.from({ length: 6 }, () => agent.status()));
+  for (const status of states) {
+    assert.equal(status.available, false);
+    assert.equal(status.reason, 'other');
+    assert.ok(!status.signedOut);
+    assert.match(status.detail, /Dayjob could not use Antigravity's sign-in/);
+    assert.doesNotMatch(status.detail, /agy login/i);
+  }
+  await assert.rejects(agent.ask(request), error => error.reason === 'other');
+  assert.deepEqual(h.probes.map(p => p.userHome), [false, false, true]);
+  assert.equal(h.calls.length, 0);
+  h.state.signedIn = true;
+  h.state.time += 3000;
+  assert.ok((await agent.ask(request)).value);
+  assert.equal(h.calls.length, 1);
+  assert.ok(h.calls[0].privateHome);
+  assert.deepEqual(h.probes.map(p => p.userHome), [false, false, true, false, false]);
   h.verifyHomes();
 });
 

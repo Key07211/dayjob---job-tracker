@@ -82,7 +82,7 @@ export async function findAntigravity(configured, options, signal) {
     if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'));
   }
   candidates.push(join(home, '.local', 'bin', windows ? 'agy.exe' : 'agy'));
-  // Even --version and login probes must not load the user's hooks or MCP.
+  // Discovery and the first login check run in clean private homes.
   function probe(cmd, argv, opts, done) {
     if (signal.aborted) return done(signal.reason);
     // Each candidate starts clean, even after a failed earlier probe.
@@ -99,7 +99,20 @@ export async function findAntigravity(configured, options, signal) {
     return { available: false, reason: 'not-installed', detail: 'Antigravity was not found.' };
   }
   const login = await runOnce(command, ['login', '--status'], probe);
-  if (!login.ok) return { available: false, command, signedOut: true, reason: 'signed-out', detail: loginDetail };
+  if (!login.ok) {
+    signal.throwIfAborted();
+    // Only the non-agent login status command can see the original home.
+    // Keep its working directory private and the same environment allowlist.
+    const original = await withHome(options, privateOptions => {
+      privateOptions.env.HOME = env.HOME || home;
+      privateOptions.env.USERPROFILE = env.USERPROFILE || home;
+      return runOnce(command, ['login', '--status'], (cmd, args, opts, done) =>
+        run(cmd, args, { ...opts, ...privateOptions, signal }, done));
+    });
+    if (original.ok) return { available: false, command, reason: 'other',
+      detail: "Dayjob could not use Antigravity's sign-in in a private session." };
+    return { available: false, command, signedOut: true, reason: 'signed-out', detail: loginDetail };
+  }
   return { available: true, command, detail: 'Antigravity', billing: 'subscription', authenticated: true };
 }
 
