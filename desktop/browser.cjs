@@ -2176,7 +2176,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const profile = batchProfile();
     for (const field of fields) {
       const answer = String(field.answer || '').trim();
-      const verdict = factVerdict(field, answer, profile);
+      const verdict = factVerdict(field, answer, profile, { kept: true });
       if (!verdict) continue;
       const { key } = verdict;
       if (key !== 'eligibilityReview' && !SEND_FACT_KEYS.includes(key)) continue;

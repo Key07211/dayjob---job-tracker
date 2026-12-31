@@ -196,6 +196,27 @@ test('smart review reuses the verdict across list changes but asks about a new q
   assert.equal(h.calls.length, 2);
 });
 
+test('batch readback checks the kept authorization answer when filtering hides the opposite row', async t => {
+  const h = setup(t);
+  await h.permit();
+  await h.manage('policy', { mode: 'smart' });
+  const list = { ...field, value: '' };
+  const data = { ...h.page([list]), batch: true };
+  const edits = [{ ref: list.ref, value: 'Yes' }];
+  const before = await h.service.review({ op: 'before', data, edits });
+  list.value = 'Yes';
+  list.options = ['Yes'];
+  const after = await h.service.review({ op: 'after', data, edits, expected: before.receipt });
+  assert.ok(after.ready);
+  const send = () => h.service.review({ op: 'before', data: { ...data, operation: 'send' } });
+  assert.ok((await send()).ready);
+  for (const value of ['No', 'Yes, only for a year']) {
+    list.value = value;
+    await assert.rejects(send(), /FACT_MISSING|REVIEW_MISMATCH/);
+  }
+  assert.equal(h.calls.length, 1);
+});
+
 test('smart checks both sponsorship periods against scoped evidence', async t => {
   const question = { ...field, label: 'Are you able to work in the United States without visa sponsorship now or in the future?' };
   const packets = [];

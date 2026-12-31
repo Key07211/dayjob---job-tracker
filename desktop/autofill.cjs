@@ -1070,7 +1070,7 @@ function scopedQuestion(field, profile) {
   return Boolean(profile.reviewMode || profile.scopes?.some(scope => scope.upcoming))
     && !!eligibility.question(field.label || field.name || field.placeholder);
 }
-function factVerdict(field, value, profile = {}) {
+function factVerdict(field, value, profile = {}, { kept = false } = {}) {
   const review = profile.reviewEnabled !== false;
   const strict = review || scopedQuestion(field, profile);
   const key = keyFor(field, strict);
@@ -1080,7 +1080,10 @@ function factVerdict(field, value, profile = {}) {
   if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field, review);
   if (!answer) return { key, ok: false, missing: true };
   if (strict && eligibility.keys.includes(key)) {
-    const options = field.options || [];
+    // Picking a row requires an unambiguous pair. A searchable menu can
+    // hide either row after the pick, so verify the kept text directly.
+    const searchable = field.kind === 'combo' || (field.kind === 'choice' && !field.optionState);
+    const options = kept && searchable ? [] : field.options || [];
     const index = options.length ? eligibility.optionIndex(key, answer, options) : -1;
     if (options.length && index < 0) return { key, ok: false, missing: true };
     const expected = options[index] || (answer === 'yes' ? 'Yes' : 'No');

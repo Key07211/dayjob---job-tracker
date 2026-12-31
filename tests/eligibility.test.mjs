@@ -12,6 +12,15 @@ const plan = (label, scope = {}, options = ['No', 'Yes']) => {
   return options[entry?.option];
 };
 
+test('a filtered authorization list can verify a kept answer but cannot approve a new pick', () => {
+  const profile = { reviewMode: 'smart', eligibility: base, reviewEnabled: false };
+  const field = { kind: 'combo', label: 'Are you authorized to work in the US?', options: ['Yes'] };
+  assert.equal(fill.factVerdict(field, 'Yes', profile).missing, true);
+  assert.equal(fill.factVerdict(field, 'Yes', profile, { kept: true }).ok, true);
+  assert.equal(fill.factVerdict(field, 'No', profile, { kept: true }).ok, false);
+  assert.equal(fill.factVerdict(field, 'Yes', { ...profile, eligibility: null }, { kept: true }).missing, true);
+});
+
 test('current and future sponsorship stay independent, with three-valued OR', () => {
   const both = 'Will you now or at any time in the future require employment visa sponsorship?';
   for (const now of ['no', 'yes', ''])
