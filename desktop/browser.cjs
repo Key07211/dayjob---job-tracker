@@ -3672,7 +3672,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const seen = await look(tab);
       if (!tabs.includes(tab) || contents.getURL() !== url || seen.url !== url) return null;
       let open = tab.form && Date.now() - tab.form.at < FORM_MS ? tab.form : null;
-      const at = tab.sentAt || tab.advancedAt;
+      // A final Continue can lead to a receipt only after a recent form.
+      // A known posting alone could be the next job in a list, with an old receipt.
+      const at = tab.sentAt || (open ? tab.advancedAt : 0);
       const before = at && tab.sentFrom && tab.looks.find(item => item.at <= at && at - item.at < SENT_MS && pageSpot(item.url) === pageSpot(tab.sentFrom));
       const prior = tab.saidBefore ?? before?.said ?? open?.said;
       const confirmed = at && Date.now() - at < SENT_MS && receipts.accepts(seen, prior, !!tab.advancedAt);
