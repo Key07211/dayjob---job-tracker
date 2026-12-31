@@ -18,22 +18,6 @@ export function Meter({ value }) {
   );
 }
 
-// Day and night by the clock: noon at the bottom, midnight at the top, one turn a day.
-export function DayDial({ day, night }) {
-  const turn = time => { const [h, m] = String(time).split(':').map(Number); return ((h || 0) + (m || 0) / 60) / 24 * 2 * Math.PI; };
-  const [from, to] = [turn(day), turn(night)];
-  const wide = (to - from + 2 * Math.PI) % (2 * Math.PI) > Math.PI ? 1 : 0;
-  const slice = (a, b, large) => `M80 80L${point(80, 80, 62, a)}A62 62 0 ${large} 1 ${point(80, 80, 62, b)}Z`;
-  return (
-    <svg className="set-dial" viewBox="0 0 160 160" aria-hidden="true">
-      <circle cx="80" cy="80" r="78" className="art-box" strokeWidth="3" />
-      <circle cx="80" cy="80" r="62" fill="#1E2B38" />{day === night ? null : <path d={slice(from, to, wide)} fill="#F9D77E" />}
-      {Array.from({ length: 24 }, (_, h) => <path key={h} d={`M${point(80, 80, 74, h / 12 * Math.PI)}L${point(80, 80, h % 6 ? 70 : 66, h / 12 * Math.PI)}`} className="art-dim" strokeWidth="2" />)}
-      <circle cx="80" cy="80" r="7" className="art-steel" />
-    </svg>
-  );
-}
-
 // Dayjob and the two Claude apps: a cable runs to each one that is connected.
 export function Cables({ clients }) {
   const box = (x, y, name) => <g key={name}><rect x={x} y={y} width="200" height="74" rx="16" className="art-box" strokeWidth="3" /><text x={x + 100} y={y + 44} textAnchor="middle" className="art-text">{name}</text></g>;

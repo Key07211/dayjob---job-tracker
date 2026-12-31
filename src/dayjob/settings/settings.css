@@ -196,7 +196,38 @@
 .set-cables { max-width: 724px; }
 .set-wave { max-width: 150px; }
 .set-needle { transform-origin: 110px 118px; transition: transform .15s; }
-.set-dial { flex: none; width: 150px; height: 150px; }
+.set-dial { flex: none; width: 196px; height: 196px; overflow: visible; cursor: grab; touch-action: none; user-select: none; --turn: .62s cubic-bezier(.2, .85, .25, 1); }
+.set-dial.turning { cursor: grabbing; --turn: .14s cubic-bezier(.2, .8, .3, 1); }
+.set-dial.fixed { cursor: default; }
+.set-dial .dial-hand, .dial-turning, .dial-glow { transition: transform var(--turn), opacity .3s; }
+.dial-night { fill: #1E2B38; }
+.dial-star { fill: #F4F7FA; opacity: .45; transition: opacity .35s; }
+.set-dial.turning .dial-star { opacity: 1; }
+.dial-day { fill: none; stroke: #F9D77E; stroke-width: 66; transition: transform var(--turn), stroke-dasharray var(--turn); }
+.dial-glow { fill: none; stroke: #EF9F62; stroke-width: 66; opacity: .3; }
+.dial-tick { stroke: var(--line-strong); stroke-width: 2; stroke-linecap: round; transition: transform .22s cubic-bezier(.3, 1.5, .5, 1), stroke .22s; }
+.set-dial.turning .dial-tick { stroke: var(--green); }
+.dial-hour { fill: var(--muted); font-size: 13px; font-weight: 800; text-anchor: middle; }
+.dial-now-edge { stroke: #1E2B38; stroke-width: 6; stroke-linecap: round; opacity: .55; }
+.dial-now { stroke: #FFFFFF; stroke-width: 3; stroke-linecap: round; }
+.dial-hand { outline: none; cursor: inherit; }
+.dial-grip { transition: transform .32s cubic-bezier(.3, 1.6, .5, 1); }
+.dial-hand:hover .dial-grip { transform: scale(1.06); }
+.dial-hand.held .dial-grip { transform: scale(1.22); }
+.dial-knob { fill: var(--card); stroke: var(--line-strong); stroke-width: 2; }
+.dial-hand.held .dial-knob { stroke: var(--green); }
+.dial-focus { fill: none; stroke: var(--green); stroke-width: 2.5; opacity: 0; }
+.dial-hand:focus-visible .dial-focus { opacity: 1; }
+.dial-sun { fill: #F2B632; stroke: #F2B632; stroke-width: 2.2; stroke-linecap: round; }
+.dial-sun circle { stroke: none; }
+.dial-moon { fill: #5B7690; }
+.fixed .dial-hand, .fixed .dial-glow { opacity: 0; pointer-events: none; }
+.dial-hub { fill: var(--card); transform: scale(.26); transition: transform .3s cubic-bezier(.3, 1.4, .5, 1); }
+.set-dial.turning .dial-hub { transform: scale(1); }
+.dial-said { fill: var(--text); font-size: 14px; font-weight: 800; text-anchor: middle; font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none; transition: opacity .16s; }
+.dial-said .one { font-size: 17px; }
+.set-dial.turning .dial-said { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .set-dial *, .set-dial { transition: none !important; } }
 .set-sheet.set-clock { flex-flow: row wrap; align-items: center; justify-content: center; gap: 18px 30px; }
 .set-clock > div { flex: 1 1 320px; min-width: 0; }
 .set-clock .set-lines { margin: 8px -18px -10px; }

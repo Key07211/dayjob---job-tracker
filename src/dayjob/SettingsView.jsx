@@ -28,7 +28,8 @@ import { SavedLabel, useSaved } from './groove/Fx.jsx';
 import { DayNight } from './groove/DayNight.jsx';
 import { ActionRow, Columns, Field, Group, Lamp, LinkRow, Row, Segments, SliderRow, StepRow, SwitchRow, Value } from './settings/controls.jsx';
 import { SavedContext, useAutoSave } from './settings/autosave.js';
-import { DayDial, Meter } from './settings/art.jsx';
+import { Meter } from './settings/art.jsx';
+import { DayDial } from './settings/DayDial.jsx';
 import { Connections, agentsInUse, connectName } from './settings/Connection.jsx';
 import { releaseThemeHold, setThemeChoice, setThemeHours, useThemeSettings } from './theme.js';
 import { updateProblem } from './UpdateButton.jsx';
@@ -916,17 +917,20 @@ function Appearance({ boot }) {
   const groove = usePrefs();
   const [info, setInfo] = useState(null);
   const [error, setError] = useState('');
+  const [held, setHeld] = useState(null); // the times while the dial is being turned
+  const hours = held || look.hours;
   useEffect(() => { desktop?.getInfo().then(setInfo).catch(() => {}); }, []);
   return (
     <div className="set-stack" data-guide="look">
       <section className="set-sheet plate set-clock">
-        <DayDial day={look.hours.day} night={look.hours.night} />
+        <DayDial hours={hours} now={(look.minute - new Date().getTimezoneOffset()) % 1440} onTurn={setHeld} onDone={next => { setHeld(null); if (next) setThemeHours(next); }}
+          fixed={look.choice === 'time' ? null : look.choice === 'dark' || (look.choice === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'night' : 'day'} />
         <div>
           <Segments className="wide" label={t('外观', 'Appearance')} value={look.choice} onChange={setThemeChoice} options={THEMES.map(([value, zh, en, fx]) => [value, t(zh, en), { 'data-fx': fx }])} />
           {look.choice === 'time' ? (
             <div className="set-lines theme-times">
-              <Field label={t('白天从', 'Day from')}><TimeField value={look.hours.day} onChange={event => setThemeHours({ day: event.target.value })} /></Field>
-              <Field label={t('黑夜从', 'Night from')}><TimeField value={look.hours.night} onChange={event => setThemeHours({ night: event.target.value })} /></Field>
+              <Field label={t('白天从', 'Day from')}><TimeField value={hours.day} onChange={event => setThemeHours({ day: event.target.value })} /></Field>
+              <Field label={t('黑夜从', 'Night from')}><TimeField value={hours.night} onChange={event => setThemeHours({ night: event.target.value })} /></Field>
               {look.hold ? <HoldNote hold={look.hold} /> : null}
             </div>
           ) : null}
