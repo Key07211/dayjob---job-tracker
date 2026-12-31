@@ -66,8 +66,8 @@ const form = (fields = select(), handler = post, button = send) =>
 function standIn(packet) {
   const fields = packet.questions.map(q => {
     if (q.kind === 'check') return { id: q.id, meaning: 'manual', answer: '', evidence: [], status: 'SUPPORTED' };
-    if (q.label.includes(permit) || q.label === sponsorship) {
-      const meaning = q.label.includes(permit) ? 'authorized' : 'now';
+    if (q.label.includes(permit) || q.label === sponsorship || q.label === 'Are you authorized to work in Canada?') {
+      const meaning = q.label === sponsorship ? 'now' : 'authorized';
       const fact = packet.facts.find(f => f.key === meaning);
       return { id: q.id, meaning, answer: q.options.find(o => o.text === 'Yes').id, evidence: [fact.id], status: 'SUPPORTED' };
     }
@@ -300,6 +300,20 @@ async function run(mode, modules) {
       assert.equal(pending(), outstanding);
     });
     if (baseline) return;
+    await scenario('upcoming-permit', [0, 0, n], async () => {
+      const start = String(new Date().getFullYear() + 1) + '-06-01';
+      service.facts.saveSettings({ applicant: { startDate: start } }, {}, true);
+      service.facts.confirm({ choice: 'save', baseRevision: service.facts.revision(), changeId: crypto.randomUUID(),
+        value: { country: 'CA', authorized: 'yes', now: 'no', future: 'no', indefinite: '', validFrom: start } });
+      await visit(form(select('Are you authorized to work in Canada?', false) +
+        select('Are you currently authorized to work in Canada?', false)));
+      await agent('autofill', { resume: false });
+      assert.ok(await page.executeJavaScript("Array.from(document.querySelectorAll('select'), s => s.selectedIndex).join(',') === '2,0'"));
+      const added = service.facts.view().confirmed.find(row => row.proposal.country === 'CA');
+      service.facts.confirm({ choice: 'remove', id: added.id, baseRevision: service.facts.revision(), changeId: crypto.randomUUID() });
+      service.facts.saveSettings({ applicant: { startDate: '' } }, {}, true);
+      return 'current left blank';
+    });
     await scenario('h', [1, 0, n], async () => {
       await policy('basic');
       service.facts.saveSettings({ applicant: { needsSponsorship: 'yes' } });

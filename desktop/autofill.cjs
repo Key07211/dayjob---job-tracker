@@ -1066,9 +1066,13 @@ const FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'degree', 'graduation'
 // factCheck). Not the degree, its dates, the GPA or the years of experience: sites fill those from the resume in
 // their own words, and the gate on what goes in is enough there.
 const SEND_FACT_KEYS = [...YES_NO_KEYS, 'salary', 'startDate', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability'];
+function scopedQuestion(field, profile) {
+  return Boolean(profile.reviewMode || profile.scopes?.some(scope => scope.upcoming))
+    && !!eligibility.question(field.label || field.name || field.placeholder);
+}
 function factVerdict(field, value, profile = {}) {
   const review = profile.reviewEnabled !== false;
-  const strict = review || (!!profile.reviewMode && !!eligibility.question(field.label || field.name || field.placeholder));
+  const strict = review || scopedQuestion(field, profile);
   const key = keyFor(field, strict);
   if (key === 'eligibilityReview') return { key, ok: false, missing: true };
   if (!key || !FACT_KEYS.includes(key)) return null;
@@ -1119,7 +1123,7 @@ function planFill(fields, profile) {
   let streetTaken = false;
   for (const field of fields) {
     if (field.kind === 'file') continue;
-    const strict = review || (!!profile.reviewMode && !!eligibility.question(field.label || field.name || field.placeholder));
+    const strict = review || scopedQuestion(field, profile);
     const key = keyFor(field, strict);
     if (!key) continue;
     if (key === 'address') {

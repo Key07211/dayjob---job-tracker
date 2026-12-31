@@ -12,6 +12,7 @@ const text = s =>
 const binary = value => (['yes', 'no'].includes(value) ? value : '');
 const invert = value => (value === 'yes' ? 'no' : value === 'no' ? 'yes' : '');
 const deny = { key: 'eligibilityReview', meaning: 'uncertain' };
+const asksNow = q => /\b(?:now|current(?:ly)?|today|present(?:ly)?|at this time)\b|目前|现在|当前/.test(q);
 
 function question(raw) {
   const q = text(raw);
@@ -71,7 +72,7 @@ function question(raw) {
     )
   )
     return deny;
-  const now = /\b(?:now|current(?:ly)?|today|present(?:ly)?|at this time)\b|目前|现在|当前/.test(q);
+  const now = asksNow(q);
   const future = /\b(?:future|later|ever|subsequently|eventually)\b|未来|将来|以后/.test(q);
   const either = now && future && /\bor\b|或/.test(q);
   const unlimited = /indefinit|permanently|unrestricted|without restriction|永久|无限期/.test(q);
@@ -156,11 +157,25 @@ function flatAnswer(q, profile) {
   return resolve(q, { country, authorized: profile.workAuthorized, now: sponsorship, future: sponsorship }, country);
 }
 
+// A plain sponsorship question also has meaning 'now'. Only explicit
+// present-day wording excludes a permit for the confirmed start date.
+function scopeFor(raw, profile, region) {
+  const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
+  const candidates = region ? scopes.filter(scope => scope.country === region) : scopes;
+  const current = candidates.filter(scope => !scope.upcoming);
+  if (current.length) return current.length === 1 ? current[0] : undefined;
+  if (asksNow(text(raw))) return;
+  const later = candidates.filter(scope => scope.appliesToStartDate);
+  return later.length === 1 ? later[0] : undefined;
+}
+
 function answer(field, profile, key) {
-  const q = question(field.label || field.name || field.placeholder);
+  const raw = field.label || field.name || field.placeholder;
+  const q = question(raw);
+  const hasUpcoming = profile.scopes?.some(scope => scope.upcoming);
   // Use the same flat facts for unreviewed autofill and scheduled actions.
   // Never project those values into the scoped review policy.
-  if (profile.reviewEnabled === false && !profile.reviewMode) {
+  if (profile.reviewEnabled === false && !profile.reviewMode && !hasUpcoming) {
     if (q?.meaning === 'withoutFuture') return flatAnswer(q, profile);
     key ??= q?.key;
     if (key !== 'authorizedWithoutSponsorship') return String(profile[key] || '').trim();
@@ -169,13 +184,12 @@ function answer(field, profile, key) {
   }
   // Old flat records can be displayed, but never infer a time range for
   // sponsorship. Desktop snapshots always include an explicit scope.
-  if (q?.meaning === 'authorized' && !Object.hasOwn(profile, 'eligibility')) return binary(profile.workAuthorized);
+  if (!hasUpcoming && q?.meaning === 'authorized' && !Object.hasOwn(profile, 'eligibility')) return binary(profile.workAuthorized);
   if (profile.blocked) return '';
   const scopes = profile.scopes || [profile.eligibility].filter(Boolean);
   if (!scopes.length && profile.reviewMode === 'basic' && q && q !== deny) return flatAnswer(q, profile);
   const region = q?.country || profile.jobCountry;
-  const candidates = region ? scopes.filter(scope => scope.country === region) : scopes;
-  return candidates.length === 1 ? resolve(q, candidates[0], profile.jobCountry, profile.reviewMode) : '';
+  return resolve(q, scopeFor(raw, profile, region), profile.jobCountry, profile.reviewMode);
 }
 
 function optionValue(option, key) {
@@ -198,4 +212,4 @@ function optionIndex(key, wanted, options) {
   return index >= 0 && index === values.lastIndexOf(wanted) && values.includes(invert(wanted)) ? index : -1;
 }
 const keys = ['workAuthorized', 'needsSponsorship', 'authorizedWithoutSponsorship', 'eligibilityReview'];
-module.exports = { question, resolve, answer, optionIndex, optionValue, keys };
+module.exports = { question, resolve, answer, scopeFor, optionIndex, optionValue, keys };

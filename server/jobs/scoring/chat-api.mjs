@@ -57,7 +57,7 @@ export function createChatProvider({ id, getSettings, now, fetch = globalThis.fe
     status() {
       const { ai } = getSettings();
       const available = Boolean(keyOf(ai) && baseOf(ai));
-      return { available, detail: available ? label : `Add a key for ${label} under Settings → AI → Accounts & spending.` };
+      return { available, ...(!available ? { reason: keyOf(ai) ? 'other' : 'no-key' } : {}), detail: available ? label : `Add a key for ${label} under Settings → AI → Accounts & spending.` };
     },
     async ask({ system, prompt, schema, signal, use, kind, limit }) {
       const { ai } = getSettings();

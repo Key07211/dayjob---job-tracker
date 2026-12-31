@@ -63,6 +63,7 @@ export const PROVIDERS = {
   'anthropic-api': { family: 'claude', models: CLAUDE_MODELS, defaultModel: 'claude-opus-5-6' },
   'codex-cli': { family: 'openai', models: CODEX_MODELS, defaultModel: '' },
   'openai-api': { family: 'openai', models: OPENAI_MODELS, defaultModel: 'gpt-6.2-sol' },
+  'gemini-cli': { family: 'gemini', models: GEMINI_MODELS.map(({ defaultEffort, ...model }) => ({ ...model, efforts: [] })), defaultModel: '' },
   'gemini-api': { family: 'gemini', models: GEMINI_MODELS, defaultModel: 'gemini-helium' },
   'compatible-api': { family: 'compatible', models: [], defaultModel: '' },
 };
@@ -71,9 +72,8 @@ export const FAMILIES = [...new Set(PROVIDER_IDS.map(id => PROVIDERS[id].family)
 export const CLAUDE_HELPERS = ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'];
 export const COMPATIBLE_CONTEXT = { min: 32_000, max: 2_000_000, default: 128_000, full: 64_000 };
 
-// A local assistant route does not make that CLI a scoring provider.
-export const ASSISTANT_PROVIDERS = { ...PROVIDERS, 'gemini-cli': { family: 'gemini', models: GEMINI_MODELS, defaultModel: '' } };
-export const ASSISTANT_ENGINES = ['claude-cli', 'anthropic-api', 'codex-cli', 'openai-api', 'gemini-cli', 'gemini-api', 'compatible-api'];
+export const ASSISTANT_PROVIDERS = PROVIDERS;
+export const ASSISTANT_ENGINES = PROVIDER_IDS;
 export const ASSISTANT_NAMES = { 'claude-cli': 'Claude Code', 'anthropic-api': 'Claude API', 'codex-cli': 'Codex', 'openai-api': 'OpenAI API', 'gemini-cli': 'Gemini CLI', 'gemini-api': 'Gemini API', 'compatible-api': 'Other models' };
 
 // Before 0.85 a bare helper ID followed the conversation's Claude service.
@@ -104,12 +104,12 @@ export function modelInfo(provider, model) {
 }
 
 export function effortsFor(provider, model) {
-  return modelInfo(provider, model)?.efforts ?? (['compatible-api', 'gemini-api'].includes(provider) ? [] : UP_TO_MAX);
+  return modelInfo(provider, model)?.efforts ?? (['compatible-api', 'gemini-api', 'gemini-cli'].includes(provider) ? [] : UP_TO_MAX);
 }
 
 export function validModelId(provider, model) {
   const pattern = provider === 'compatible-api' ? /^[\w.:[\]-]+(?:\/[\w.:[\]-]+)*$/ : /^[\w.:[\]-]+$/;
-  return typeof model === 'string' && model.length <= 100 && pattern.test(model);
+  return typeof model === 'string' && model.length <= 100 && pattern.test(model) && !(provider === 'gemini-cli' && model.startsWith('-'));
 }
 
 export function belongsTo(provider, model) {

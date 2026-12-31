@@ -6,6 +6,7 @@ import { costOf } from '../jobs/scoring/prices.mjs';
 import { createApiEngine, createTokenCounter } from './engine-api.mjs';
 import { createHttpEngine } from './engine-http.mjs';
 import { createAgentEngine } from './engine-agent.mjs';
+import { serviceStatus } from '../jobs/scoring/availability.mjs';
 import { createCliEngine } from './engine-cli.mjs';
 import { handleMcp } from './mcp-http.mjs';
 import { untilStopped } from './stop.mjs';
@@ -214,7 +215,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const runStore = createRunStore(db);
   const getSettings = () => repo.getSettings();
   const available = engines || {
-    'claude-cli': createCliEngine({ getSettings, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
+    'claude-cli': createCliEngine({ getSettings, signIn, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
     'anthropic-api': createApiEngine({ getSettings }),
     ...Object.fromEntries(['codex-cli', 'gemini-cli'].map(id => [id, createAgentEngine({ id, getSettings })])),
     ...Object.fromEntries(['openai-api', 'gemini-api', 'compatible-api'].map(id => [id, createHttpEngine({ id, getSettings })])),
@@ -380,6 +381,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     context: conversation.context || null, compactable: compactable(conversation), run: runView(conversation), check: Boolean(conversation.check),
     turns: conversation.turns.map(turn => (isMarker(turn) ? markerView(turn) : turn.role === 'user' ? { role: 'user', text: turn.text, at: turn.at }
       : { role: 'assistant', text: turn.text, at: turn.at, engine: turn.engine, model: turn.model || null, stopped: Boolean(turn.stopped), error: turn.error || null, errorCode: turn.errorCode || null,
+        ...(turn.reason ? { reason: turn.reason } : {}),
         usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)), bill: turn.bill || null, billing: Boolean(turn.billing),
         ...(turn.said?.length ? { said: turn.said } : {}) })) });
   // 追加消息: a message the user wrote while the assistant works, as the pane shows it until the assistant has read it.
@@ -571,8 +573,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       incomplete = step.result.answered !== batch.answers.length || Boolean(step.result.failed);
     }
     if (!batch && choice.engine !== conversation.engine) {
-      const ready = await engine?.status(choice.engine === 'compatible-api' ? model : undefined);
-      if (!ready?.available) throw new HttpError(409, ready?.detail || 'Set up the helper service under Settings → AI → Accounts & spending.');
+      const ready = await engineStatus(choice.engine, model);
+      if (!ready.available) throw new HttpError(409, ready.detail || 'Set up the helper service under Settings → AI → Accounts & spending.', { reason: ready.reason });
     }
     const runs = batch ? [] : await fillWithHelper({ engine, model, plan, signal: context.signal, heed: context.heed, unread: context.unread,
       definitions: tools.definitions(HELPER_TOOLS), offered: own,
@@ -641,6 +643,18 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // ---------- the engine a conversation runs on, and compacting ----------
   // The engine and model chosen in Settings. An engine's copy is dropped when the engine or its model was switched;
   // the new one starts from the turns kept here.
+  function engineStatus(id, model) {
+    return serviceStatus(available[id], id.endsWith('-cli') ? undefined : model);
+  }
+  async function requireEngine(id, model) {
+    const state = await engineStatus(id, model);
+    if (!state.available) throw Object.assign(new AssistantError(state.reason, state.detail || 'The selected service is unavailable.'), { reason: state.reason });
+  }
+  async function requireSelection(route) {
+    const { engine, models } = settings();
+    const state = await engineStatus(route?.engineId ?? engine, route?.model ?? models[engine]);
+    if (!state.available) throw new HttpError(409, state.detail || 'The selected service is unavailable.', { reason: state.reason });
+  }
   function engage(conversation) {
     const { engine: chosen, models, apply } = settings();
     // A legacy Gmail status check stays on Claude Code. Direct accounts use the chosen engine.
@@ -711,6 +725,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     let failure = null;
     try {
       const { engineId, engine, model } = engage(conversation);
+      await requireEngine(engineId, model);
       await compact(conversation, { trigger: 'manual', focus, emit, signal: controller.signal, engineId, engine, model });
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -739,7 +754,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (conversation.run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
     const controller = new AbortController();
     conversation.flight = controller;
-    return { conversation, controller, run: emit => reply(conversation, text.trim(), emit, controller) };
+    const route = engage(conversation);
+    try { await requireSelection(route); }
+    catch (error) {
+      conversation.flight = null;
+      if (!conversationId) conversations.delete(conversation.id);
+      throw error;
+    }
+    return { conversation, controller, run: emit => reply(conversation, text.trim(), emit, controller, route) };
   }
 
   // 追加消息: the user writes while the assistant works, the way they would to a person at work beside them. The
@@ -1054,8 +1076,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     }));
   }
 
-  async function reply(conversation, text, emit, controller) {
-    const { engineId, engine, model, apply } = engage(conversation);
+  async function reply(conversation, text, emit, controller, checked) {
+    const { engineId, engine, model, apply } = checked || engage(conversation);
     const at = iso();
     const run = conversation.run;
     if (run) { Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null }); saveRun(conversation); }
@@ -1123,7 +1145,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // The memory comes with the first message an engine session gets, and again whenever it has changed since.
     // An empty memory is only said once it has been emptied: the model has no notes to unlearn before that.
     const remembered = memory.note({ applying: Boolean(run || conversation.check) });
-    const cold = !engine.live(conversation.id);
+    const cold = !engine?.live?.(conversation.id);
     const told = conversation.remembered ?? '';
     const mode = browser && !conversation.check ? [run?.batch ? BATCH_NOTE(run.batch) : MODE_NOTES[apply], ...(settings().helper !== 'off' ? [HELPER_NOTE] : [])] : [];
     const notes = [...conversation.notes.splice(0), ...mode, ...(remembered ? (cold || told !== remembered ? [remembered] : []) : told ? [MEMORY_EMPTY] : [])];
@@ -1138,6 +1160,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // 申请账单: on the Claude API with a key saved in Dayjob, the tool results are counted once the reply is over.
     const counting = engineId === 'anthropic-api' && bills.folder && counter?.ready?.() ? holder() : null;
     try {
+      if (!checked) await requireEngine(engineId, model);
+      controller.signal.throwIfAborted();
       if (cold && earlier) {
         // Too long to hand over whole: the older turns are summarised first, and stay summarised from then on.
         // Should that not work, the conversation is handed over as before, without its oldest turns.
@@ -1212,15 +1236,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (controller.signal.aborted) {
         turn.stopped = true;
         // Whatever the engine held of the half-made reply is dropped; the next message starts from the turns kept here.
-        engine.close(conversation.id);
+        engine?.close(conversation.id);
         conversation.notes.push('The user stopped your previous reply before it finished.');
       } else {
         const known = error instanceof AssistantError;
         if (!known) log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
         turn.error = known ? error.message : 'The assistant ran into a problem. Try again.';
         turn.errorCode = known ? error.code : 'internal';
+        if (known && error.reason) turn.reason = error.reason;
         // Claude Code 登录过期: the app's state, with the popup again when it was the user's own message.
-        if (turn.errorCode === 'signed-out') signIn?.failed({ by: conversation.check ? 'status' : 'assistant', user: !conversation.task && !conversation.check && !conversation.run?.batch });
+        if (engineId === 'claude-cli' && turn.errorCode === 'signed-out') signIn?.failed({ by: conversation.check ? 'status' : 'assistant', user: !conversation.task && !conversation.check && !conversation.run?.batch });
       }
     } finally {
       // 追加消息: what the model never got goes back to the user's draft (the end event carries it).
@@ -1228,7 +1253,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       conversation.replying = false;
       conversation.flight = null;
       conversation.live = null;
-      if (!engine.live(conversation.id)) conversation.context = null;
+      if (!engine?.live?.(conversation.id)) conversation.context = null;
       conversation.updatedAt = iso();
       conversation.usedAt = Date.now();
       writeSteps(turn.steps.length);
@@ -1373,7 +1398,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (conversation.flight === controller) conversation.flight = null;
       if (checking === conversation) checking = null;
       checks.record({ ...stamp, ...none, state: controller.signal.aborted ? 'stopped' : 'failed', mail: conversation.check.mail, error: text, errorCode: code });
-      if (code === 'signed-out') signIn?.failed({ by: 'status' });
+      if (conversation.pin === 'claude-cli' && code === 'signed-out') signIn?.failed({ by: 'status' });
       else if (trigger === 'start' && !controller.signal.aborted) {
         try { notify({ kind: 'error', ...message(repo.getSettings().language, 'statusCheckFailed', { reason: text }) }); } catch { /* a toast is extra */ }
       }
@@ -1383,7 +1408,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       const since = mailSince({ applications, last: checks.mailAt(), now: now() });
       const rules = await checkMailbox({ read: config.mail, mailbox, legacy: available['claude-cli'], applications, since, signal: controller.signal });
       controller.signal.throwIfAborted();
-      if (rules.open) conversation.pin = 'claude-cli';
+      if (rules.open && conversation.pin !== 'claude-cli') {
+        // The legacy mail connector has its own host. It must never serve
+        // as a fallback for an unavailable selection.
+        await requireEngine(conversation.pin, settings().models[conversation.pin]);
+        conversation.pin = 'claude-cli';
+      }
       const pages = config.pages && browser ? pagesFor(applications, checks.looked()) : [];
       Object.assign(conversation.check, { ...rules, pages: pages.map(item => item.id), evidence: rules.events ? pageEvidence(pages) : null,
         originals: rules.events ? new Map(applications.map(({ id, status, updatedAt }) => [id, { status, updatedAt }])) : null });
@@ -1513,8 +1543,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const helper = helperChoice(selected.helper, selected.engine)?.engine;
     const engines = await Promise.all(ENGINES.map(async id => {
       // Opening an unrelated panel must not start other local AI clients.
-      if (['codex-cli', 'gemini-cli'].includes(id) && selected.engine !== id && helper !== id) return [id, { available: false, unchecked: true }];
-      return [id, await available[id]?.status(id === 'compatible-api' ? selected.models[id] : undefined) || { available: false }];
+      if (['codex-cli', 'gemini-cli'].includes(id) && selected.engine !== id && helper !== id) return [id, { available: false, unchecked: true, reason: 'other' }];
+      return [id, await engineStatus(id, selected.models[id])];
     }));
     return { settings: selected, engines: Object.fromEntries(engines),
       models: PROVIDERS[selected.engine].models.map(model => ({ id: model.id, name: model.name, tag: model.tag || null })),
@@ -1622,15 +1652,19 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (pathname === '/api/assistant/check/stop' && method === 'POST') { if (checking) stop(checking); return respond(response, 200, checkView()); }
     // 同时申请: an application of its own for a posting; and taking one off the list (one at work is stopped first).
     if (pathname === '/api/assistant/applications' && method === 'POST') {
+      await requireSelection();
       const { conversation, already } = startApplication(input.postingId);
       return respond(response, already ? 200 : 201, { run: runView(conversation), ...runs() });
     }
     // 一键恢复: one unfinished application, or all of them; 撤销 on one whose job was found gone.
-    if (pathname === '/api/assistant/runs/resume' && method === 'POST') return respond(response, 200, { queued: resumeAll(), ...runs() });
+    if (pathname === '/api/assistant/runs/resume' && method === 'POST') {
+      await requireSelection();
+      return respond(response, 200, { queued: resumeAll(), ...runs() });
+    }
     if (acted && method === 'POST') {
       const conversation = conversations.get(acted[1]);
       if (!conversation?.run) throw new HttpError(404, 'Application not found.');
-      if (acted[2] === 'resume') resume(conversation); else reopenGone(conversation);
+      if (acted[2] === 'resume') { await requireSelection(); resume(conversation); } else reopenGone(conversation);
       return respond(response, 200, { run: runView(conversation), ...runs() });
     }
     if (listed && method === 'DELETE') {

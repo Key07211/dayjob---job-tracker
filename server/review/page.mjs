@@ -82,6 +82,8 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       // A reviewed future exemption needs confirmed scoped evidence even on local fallback.
       const scoped = mode !== 'basic' && type === 'sponsorship' && eligibility.question(field.label)?.meaning === 'withoutFuture';
       const result = fill.factVerdict(field, proposed, scoped ? { ...profile, jobCountry: data.country } : basic);
+      if (targeted && type === 'sponsorship' && result?.missing && present(proposed) &&
+          profile.scopes?.some(x => x.upcoming)) refuse('FACT_MISSING', field);
       const binary = ['sponsorship', 'willingToRelocate'].includes(type);
       const readable = !binary || !!eligibility.optionValue(proposed, result?.key);
       if (targeted && type !== 'local' && type !== 'voluntary' && present(proposed) && readable && result && !result.missing && !result.ok) {

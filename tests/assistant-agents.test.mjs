@@ -209,9 +209,11 @@ test('an unsupported CLI, built-in action, malformed response or undeclared tool
   }
   const old = program('codex-cli', [codex(go)], { version: '0.100.0' });
   const state = await createAgentEngine(old.config).status();
+  assert.equal(state.reason, 'update');
   assert.equal(state.available, false);
   assert.match(state.detail, /Update/);
   const out = program('codex-cli', [], { signedIn: false });
+  assert.equal((await createAgentEngine(out.config).status()).reason, 'signed-out');
   await assert.rejects(createAgentEngine(out.config).send(sample), /Sign in to Codex/);
   assert.equal(out.calls.length, 0);
 });
@@ -224,6 +226,78 @@ const gemini = (response, totalCalls = 0) =>
       models: { 'gemini-3.5-flash-lite': { tokens: { prompt: 58, cached: 10, candidates: 13, thoughts: 4 } } },
     },
   });
+
+test('local scoring, skill reading and review share the restricted prompt adapter and account for usage', async t => {
+  const { createApp } = await import('../server/app.mjs');
+  const { posting } = await import('../server/jobs/normalize.mjs');
+  const { createChannels } = await import('../server/review/channels.mjs');
+  const { ASSISTANT_ENGINES, PROVIDER_IDS, GEMINI_MODELS, scoringChoice } = await import('../server/jobs/scoring/models.mjs');
+  const id = 'gemini-cli';
+  const model = GEMINI_MODELS[0].id;
+  assert.deepEqual(PROVIDER_IDS, ASSISTANT_ENGINES);
+  assert.ok(PROVIDER_IDS.includes(id));
+  assert.throws(() => scoringChoice({}, { provider: id, effort: 'high' }), /no effort/);
+  assert.throws(() => scoringChoice({}, { provider: id, model: '--help' }), { status: 400 });
+  const h = program(id, [
+    gemini(JSON.stringify({ score: 81, summary: 'match' })),
+    gemini(JSON.stringify({ requirements: [{ name: 'SQL', kind: 'must' }] })),
+    gemini('{}'), gemini('{}', 1),
+  ]);
+  const app = await createApp({ dataDir: ':memory:', startScheduler: false, scoringAgent: h.config, notify() {}, log() {} });
+  t.after(() => app.close());
+  const origin = await app.listen(0);
+  const get = async route => (await fetch(origin + route)).json();
+  const status = await get('/api/scoring/status?provider=' + id);
+  assert.ok(status.available);
+  assert.notEqual(app.repo.getSettings().ai.provider, id);
+  app.repo.updateSettings({ ai: { provider: id, model, scoreMode: 'manual' }, skills: { model: true } });
+  assert.equal((await get('/api/scoring/status')).provider, id);
+  app.repo.addResume({ name: 'cv', mime: 'text/plain', size: 3, text: 'SQL' });
+  const job = app.repo.upsertPosting(posting({ site: 'manual', externalId: 'stand-in', title: 'Role',
+    description: 'Requires SQL. '.repeat(20), jobUrl: 'https://example.invalid/role' }));
+  const result = await app.scorer.score(job.id);
+  assert.equal(result.score, 81);
+  assert.equal(result.provider, id);
+  await app.skillReader.settled();
+  assert.equal(app.skillReader.choice().provider, id);
+  assert.ok(app.db.prepare('SELECT 1 FROM posting_skills WHERE posting_id=?').get(job.id));
+  const usage = app.repo.usageSummary(new Date()).today.score;
+  assert.equal(usage.calls, 1);
+  assert.equal(usage.measured, 1);
+  assert.equal(usage.outputTokens, 17);
+  const channels = createChannels(app.repo, { reviewAgent: h.config });
+  assert.ok((await channels.status(id)).available);
+  const request = { system: 'Check', prompt: '{}', schema: { type: 'object' }, use: { model } };
+  assert.deepEqual((await channels.ask(id, request)).value, {});
+  await assert.rejects(app.scorer.ask(request), e => e.code === 'agent-tool');
+  const unsafe = await app.scorer.providerStatus(id);
+  assert.equal(unsafe.available, false);
+  assert.equal(unsafe.reason, 'unsafe-tools');
+  assert.equal(h.calls.length, 4);
+  assert.equal(h.deleted.length, 4);
+  for (const call of h.calls) {
+    assert.equal(call.args[call.args.indexOf('--model') + 1], model);
+    assert.match(call.rules, /decision = "deny"/);
+    assert.deepEqual(call.settings.tools.core, []);
+    assert.equal(call.settings.admin.mcp.enabled, false);
+    assert.equal(existsSync(call.cwd), false);
+  }
+});
+
+test('Gemini CLI remembers a first-reply login failure and can check again without restarting', async () => {
+  const { createGeminiCliProvider } = await import('../server/jobs/scoring/gemini-cli.mjs');
+  let time = 0;
+  const h = program('gemini-cli', [JSON.stringify({ error: { message: 'Authentication required' } }), gemini('{}')]);
+  const provider = createGeminiCliProvider({ ...h.config, clock: () => time });
+  const request = { system: 'Check', prompt: '{}', schema: {} };
+  await assert.rejects(provider.ask(request), error => error.reason === 'signed-out');
+  assert.equal((await provider.status()).reason, 'signed-out');
+  await assert.rejects(provider.ask(request), error => error.reason === 'signed-out');
+  assert.equal(h.calls.length, 1);
+  time += 3000;
+  assert.deepEqual((await provider.ask(request)).value, {});
+  assert.equal((await provider.status()).authenticated, true);
+});
 
 test('single-prompt review uses fresh tool-free CLI sessions and rejects native tool activity', async () => {
   const { createAgentPrompt } = await import('../server/assistant/engine-agent.mjs');
@@ -259,6 +333,7 @@ test('single-prompt review uses fresh tool-free CLI sessions and rejects native 
     ? done(null, 'shell_tool stable true', '') : run(cmd, args, opts, done);
   const unavailable = createAgentPrompt(unsupported.config);
   assert.equal((await unavailable.status()).update, true);
+  assert.equal((await unavailable.status()).reason, 'unsafe-tools');
   await assert.rejects(unavailable.ask(request), /Update/);
   assert.equal(unsupported.calls.length, 0);
 });

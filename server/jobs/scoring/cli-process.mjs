@@ -40,13 +40,60 @@ export function runOnce(command, args, run = execFile, timeout = 10000) {
 }
 
 // The first candidate that answers --version.
-export async function detectCommand(candidates, { run = execFile, exists = fs.existsSync } = {}) {
+export async function detectCommand(candidates, { run = execFile, exists = fs.existsSync, isAbsolute = path.isAbsolute } = {}) {
   for (const command of candidates) {
-    if (path.isAbsolute(command) && !exists(command)) continue;
+    if (isAbsolute(command) && !exists(command)) continue;
     const result = await runOnce(command, ['--version'], run);
     if (result.ok) return { available: true, command, version: result.stdout.trim().slice(0, 120) };
   }
   return { available: false, command: null, version: null };
+}
+
+// Share discovery (including the login probe) across callers of a provider.
+// One caller stopping must not cancel a probe another caller still needs.
+export function createCliLookup(discover, { exists = fs.existsSync, clock = () => Date.now(), platform = process.platform } = {}) {
+  const isAbsolute = platform === 'win32' ? path.win32.isAbsolute : path.isAbsolute;
+  let cached;
+  let pending;
+
+  function start(configured) {
+    cached = null;
+    const flight = { configured, controller: new AbortController(), users: 0 };
+    pending = flight;
+    flight.promise = discover(configured, flight.controller.signal).then(value => {
+      if (pending === flight) cached = { configured, value, checked: clock() };
+      return value;
+    }).finally(() => { if (pending === flight) pending = null; });
+    return flight;
+  }
+
+  async function get(configured, { refresh, signal } = {}) {
+    signal?.throwIfAborted();
+    if (!refresh && cached?.configured === configured) {
+      const { value, checked } = cached;
+      const ttl = value.available && !value.signedOut ? 30000 : 3000;
+      if (clock() - checked < ttl && (!value.command || !isAbsolute(value.command) || exists(value.command))) return value;
+    }
+    const flight = pending?.configured === configured ? pending : start(configured);
+    flight.users++;
+    let abort;
+    try {
+      if (!signal) return await flight.promise;
+      const stopped = new Promise((_, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      return await Promise.race([flight.promise, stopped]);
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      if (--flight.users === 0 && signal?.aborted) {
+        if (pending === flight) pending = null;
+        flight.controller.abort();
+      }
+    }
+  }
+
+  return { get, forget(value) { if (cached?.value === value) cached = null; } };
 }
 
 // files are written into the folder first, and read names the file whose

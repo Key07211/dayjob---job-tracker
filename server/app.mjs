@@ -146,7 +146,8 @@ export async function createApp(options = {}) {
       if (scoringBatch) void scoringBatch.finally(() => { void startScoring(ids, ids.length); });
       else void startScoring(ids, ids.length);
     } });
-  const scorer = options.scorer || createScorer({ repo, providers: options.providers, detectCodex: options.detectCodex, log, signIn, now });
+  const scorer = options.scorer || createScorer({ repo, providers: options.providers, detectCodex: options.detectCodex,
+    scoringAgent: options.scoringAgent, log, signIn, now });
   // 技能需求, read by the model: only while the user has it on (settings skills.model), through the scoring provider
   // (the smoke's stand-in answers instead: options.skillsAsk). Each newly scored posting is read once.
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
@@ -658,7 +659,7 @@ export async function createApp(options = {}) {
         // Said at once, not after the scores that are waiting their turn.
         try { scoringChoice(repo.getSettings().ai, choice); } catch (error) { throw new HttpError(400, error.message); }
         try { await scorer.score(posting.id, { force: input.force === true, choice, user: true }); }
-        catch (error) { throw new HttpError(error.status || 502, error.message); }
+        catch (error) { throw new HttpError(error.status || 502, error.message, error.reason ? { reason: error.reason } : undefined); }
         return repo.getPosting(posting.id);
       }
       if (match[2] === '/apply' && method === 'POST') {

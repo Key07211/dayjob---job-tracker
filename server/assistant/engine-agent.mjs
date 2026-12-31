@@ -3,12 +3,11 @@ import path from 'node:path';
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { detectCodex } from '../jobs/scoring/codex-cli.mjs';
-import { detectCommand, runInTempFolder, runOnce, stopProcess } from '../jobs/scoring/cli-process.mjs';
+import { createCliLookup, detectCommand, runInTempFolder, runOnce, stopProcess } from '../jobs/scoring/cli-process.mjs';
 import { openAiUsage } from '../jobs/scoring/usage.mjs';
 import { validModelId } from '../jobs/scoring/models.mjs';
 import { createToolEngine, tooLong } from './engine-loop.mjs';
 import { functionTools } from './function-tools.mjs';
-import { untilStopped } from './stop.mjs';
 import { AssistantError, estimateTokens } from './prompt.mjs';
 
 // The CLI is a text planner. It gets neither the Dayjob MCP bearer nor a
@@ -61,11 +60,16 @@ function environment() {
 const invalid = () =>
   new AssistantError('invalid-reply', 'The local agent returned an incomplete or invalid response. No action was run.');
 const nativeTool = () =>
-  new AssistantError('agent-tool', 'The local agent attempted to use a built-in tool. Dayjob stopped the reply.');
+  Object.assign(new AssistantError('agent-tool', 'The local agent attempted to use a built-in tool. Dayjob stopped the reply.'), { reason: 'unsafe-tools' });
 const notReady = () =>
   new AssistantError('agent-cli', 'The local agent could not run safely. Check its installation and sign-in.');
 const codexLogin = 'Sign in to Codex with ChatGPT before using the assistant.';
 const oldCodex = 'Update Codex CLI to use the assistant with local tools disabled.';
+const loginRequired = /not (?:logged|signed) in|sign in to |authentication (?:required|expired)|please (?:log ?in|set an auth method)|invalid_grant|401 unauthorized/i;
+function signedOut(gemini) {
+  const detail = gemini ? 'Sign in to Gemini CLI before using it.' : codexLogin;
+  return Object.assign(new AssistantError('agent-cli', detail), { reason: 'signed-out' });
+}
 
 const disabled = [
   'shell_tool',
@@ -81,13 +85,13 @@ const disabled = [
 ];
 const disableFlags = disabled.flatMap(name => ['--disable', name]);
 
-async function restrictedCodex(command, probe) {
+async function restrictionFailure(command, probe) {
   const help = await runOnce(command, ['exec', '--help'], probe);
   if (
     !help.ok ||
     !['--ignore-user-config', '--ephemeral', '--sandbox', '--json', '--output-schema'].every(s => help.stdout.includes(s))
   )
-    return false;
+    return 'update';
   const features = await runOnce(command, ['features', 'list', ...disableFlags], probe);
   const off = new Set(
     features.stdout
@@ -95,7 +99,12 @@ async function restrictedCodex(command, probe) {
       .filter(line => /\sfalse\s*$/.test(line))
       .map(line => line.trim().split(/\s+/)[0])
   );
-  return features.ok && disabled.every(name => off.has(name));
+  if (!features.ok) return 'update';
+  return disabled.every(name => off.has(name)) ? null : 'unsafe-tools';
+}
+
+export async function restrictedCodex(command, probe = execFile) {
+  return !(await restrictionFailure(command, probe));
 }
 
 function codexRequest(model, outputSchema) {
@@ -147,27 +156,27 @@ function codexReply(stdout) {
 
 // A managed installation must keep its own system policy. Never replace it
 // with the per-request settings used by this adapter.
-function managedGemini() {
+function managedGemini({ env, platform, fsImpl }) {
   const system =
-    process.platform === 'win32'
-      ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'gemini-cli')
-      : process.platform === 'darwin'
+    platform === 'win32'
+      ? path.join(env.ProgramData || 'C:\\ProgramData', 'gemini-cli')
+      : platform === 'darwin'
         ? '/Library/Application Support/GeminiCli'
         : '/etc/gemini-cli';
-  return Boolean(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || fs.existsSync(path.join(system, 'settings.json')));
+  return Boolean(env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || fsImpl.existsSync(path.join(system, 'settings.json')));
 }
 
-async function findGemini(configured, probe) {
-  if (managedGemini())
-    return { available: false, detail: 'Managed Gemini CLI settings detected. Use an approved API connection.' };
+async function findGemini(configured, probe, { env, platform, fsImpl }) {
+  if (managedGemini({ env, platform, fsImpl }))
+    return { available: false, reason: 'managed', detail: 'Managed Gemini CLI settings detected. Use an approved API connection.' };
   const candidates = configured
     ? [configured]
-    : process.platform === 'win32'
-      ? ['gemini.exe', 'gemini.cmd', ...(process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm', 'gemini.cmd')] : [])]
+    : platform === 'win32'
+      ? ['gemini.exe', 'gemini.cmd', ...(env.APPDATA ? [path.join(env.APPDATA, 'npm', 'gemini.cmd')] : [])]
       : ['gemini', '/usr/local/bin/gemini', '/opt/homebrew/bin/gemini'];
-  const found = await detectCommand(candidates, { run: probe });
+  const found = await detectCommand(candidates, { run: probe, exists: fsImpl.existsSync });
   if (!found.available)
-    return { available: false, detail: 'Gemini CLI was not found. Install it and sign in, or set GEMINI_BIN.' };
+    return { available: false, reason: 'not-installed', detail: 'Gemini CLI was not found. Install it and sign in, or set GEMINI_BIN.' };
   const help = await runOnce(found.command, ['--help'], probe);
   if (
     !help.ok ||
@@ -181,7 +190,7 @@ async function findGemini(configured, probe) {
       '--allowed-mcp-server-names',
     ].every(s => help.stdout.includes(s))
   ) {
-    return { available: false, update: true, detail: 'Update Gemini CLI before using the assistant.' };
+    return { available: false, reason: 'update', update: true, detail: 'Update Gemini CLI before using the assistant.' };
   }
   return {
     available: true,
@@ -230,6 +239,7 @@ function geminiRequest(model) {
 
 function geminiReply(stdout) {
   const result = JSON.parse(stdout);
+  if (result.error && loginRequired.test(result.error.message || result.error)) throw signedOut(true);
   if (result.error || typeof result.response !== 'string') throw invalid();
   if (result.stats?.tools?.totalCalls !== 0) throw nativeTool();
   const rows = Object.entries(result.stats?.models || {});
@@ -294,39 +304,38 @@ export function createAgentPrompt({
   getSettings,
   spawn = nodeSpawn,
   run = execFile,
+  fsImpl = fs,
+  env = process.env,
+  platform = process.platform,
+  clock,
   stop = stopProcess,
   timeoutMs = 360000,
 }) {
   const gemini = id === 'gemini-cli';
   if (!gemini && id !== 'codex-cli') throw new Error('Unsupported assistant agent.');
-  let cached;
-  async function find(signal) {
-    signal?.throwIfAborted();
+  const lookup = createCliLookup(async (configured, signal) => {
     const probe = (cmd, args, options, cb) => {
       if (signal?.aborted) return cb(signal.reason || Error('Cancelled'), '', '');
       return run(cmd, args, { ...options, env: environment(), signal }, cb);
     };
-    const configured = gemini ? process.env.GEMINI_BIN || '' : getSettings().ai.codexCommand || '';
-    if (cached?.configured === configured && Date.now() < cached.until) return cached.value;
-    const discovery = (async () => {
-      if (gemini) return findGemini(configured, probe);
-      const found = await detectCodex(configured, { run: probe });
-      if (!found.available) return { available: false, detail: 'Codex CLI was not found.' };
-      if (!(await restrictedCodex(found.command, probe))) return { available: false, update: true, detail: oldCodex };
-      const login = await runOnce(found.command, ['login', 'status'], probe);
-      if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
-        return { available: false, signedOut: true, detail: codexLogin };
-      return { available: true, command: found.command, detail: 'Codex', billing: 'subscription' };
-    })();
-    const value = await untilStopped(discovery, signal, null);
-    signal?.throwIfAborted();
-    cached = { configured, value, until: Date.now() + (value.available ? 30000 : 3000) };
-    return value;
+    if (gemini) return findGemini(configured, probe, { env, platform, fsImpl });
+    const { available, command } = await detectCodex(configured, { run: probe, fsImpl, env, platform });
+    if (!available) return { available: false, reason: 'not-installed', detail: 'Codex CLI was not found.' };
+    const reason = await restrictionFailure(command, probe);
+    if (reason) return { available: false, command, reason, update: true, detail: oldCodex };
+    const login = await runOnce(command, ['login', 'status'], probe);
+    if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
+      return { available: false, command, reason: 'signed-out', signedOut: true, detail: codexLogin };
+    return { available: true, command, detail: 'Codex', billing: 'subscription' };
+  }, { exists: fsImpl.existsSync, clock, platform });
+  function find(signal, refresh = false) {
+    const configured = gemini ? env.GEMINI_BIN || '' : getSettings().ai.codexCommand || '';
+    return lookup.get(configured, { signal, refresh });
   }
   async function prepare(model, signal) {
     if (model && (!validModelId(id, model) || model.startsWith('-'))) throw invalid();
     const ready = await find(signal);
-    if (!ready.available) throw new AssistantError('agent-cli', ready.detail);
+    if (!ready.available) throw Object.assign(new AssistantError('agent-cli', ready.detail), { reason: ready.reason });
     return ready;
   }
 
@@ -369,23 +378,28 @@ export function createAgentPrompt({
       { command: ready.command, args, files, input, signal: abort, afterExit }
     );
     abort.throwIfAborted();
-    if (result.code !== 0) {
-      cached = null;
-      if (!gemini && /unknown feature|unexpected argument|unknown option|unrecognized option/i.test(result.stderr))
-        throw new AssistantError('old-cli', oldCodex);
-      if (/context window|context length|input too long/i.test(result.stderr)) throw tooLong();
-      throw notReady();
-    }
     let response;
     try {
+      if (result.code !== 0) {
+        let message = '';
+        if (gemini) {
+          try { message = JSON.parse(result.stdout)?.error?.message || ''; } catch { /* No error envelope. */ }
+        }
+        if (loginRequired.test(result.stderr) || loginRequired.test(message)) throw signedOut(gemini);
+        if (!gemini && /unknown feature|unexpected argument|unknown option|unrecognized option/i.test(result.stderr))
+          throw Object.assign(new AssistantError('old-cli', oldCodex), { reason: 'update' });
+        lookup.forget(ready);
+        if (/context window|context length|input too long/i.test(result.stderr)) throw tooLong();
+        throw notReady();
+      }
       response = gemini ? geminiReply(result.stdout) : codexReply(result.stdout);
     } catch (error) {
-      if (error.code === 'agent-tool') {
-        ready.available = false;
-        ready.update = true;
-        ready.detail = nativeTool().message;
+      if (error.reason) {
+        const login = error.reason === 'signed-out';
+        Object.assign(ready, { available: false, reason: error.reason, detail: error.message },
+          login ? { authenticated: false, signedOut: true } : { update: true });
       }
-      throw error;
+      throw error instanceof SyntaxError ? invalid() : error;
     }
     if (gemini && ready.authenticated === null) {
       ready.authenticated = true;
@@ -396,15 +410,17 @@ export function createAgentPrompt({
 
   return {
     prepare, prompt,
-    async status(signal) {
-      const { command, ...state } = await find(signal);
+    async status(signal, refresh = false) {
+      const { command, ...state } = await find(signal, refresh);
       return state;
     },
     async ask({ system, prompt: question, schema, signal, use }) {
       const model = use.model || '';
       const input = system + '\n' + JSON.stringify({ question, schema });
       const result = await prompt({ input, outputSchema: schema, model, signal });
-      return { value: JSON.parse(result.text), model: result.served || model, usage: result.usage, provider: id, turns: 1 };
+      let value;
+      try { value = JSON.parse(result.text); } catch { throw invalid(); }
+      return { value, model: result.served || model, usage: result.usage, provider: id, turns: 1 };
     },
   };
 }
