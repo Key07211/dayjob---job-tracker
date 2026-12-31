@@ -5,6 +5,7 @@ import { useI18n } from '../i18n.jsx';
 import { ClaudeSignInButton } from './ClaudeSignIn.jsx';
 import { usd } from './format.js';
 import { serverText } from './server-text.js';
+import { EFFORT_LABELS } from './effort-labels.js';
 import { serviceProblem } from './service-problem.js';
 import { cue } from './groove/sound.js';
 import { pop, shake } from './groove/fx.js';
@@ -28,8 +29,6 @@ const SCORE_MODES = [
 ];
 
 const MODEL_TAGS = { recommended: ['推荐', 'recommended'], top: ['最强', 'most capable'], fast: ['快、省', 'fast, cheap'] };
-const EFFORT_LABELS = { minimal: ['最低', 'Minimal'], low: ['低（更快更省）', 'Low (faster, cheaper)'], medium: ['中', 'Medium'], high: ['高（更细致）', 'High (more thorough)'],
-  xhigh: ['很高', 'Extra high'], max: ['最高（最慢、用量最多）', 'Max (slowest, uses the most)'] };
 const CLI_DEFAULT = { 'claude-cli': ['跟随 Claude Code 的设置', 'Claude Code\'s own setting'], 'codex-cli': ['Codex 默认模型', 'Codex default'], 'gemini-cli': ['Gemini CLI 默认模型', 'Gemini CLI default'], 'antigravity-cli': ['Antigravity 默认模型', 'Antigravity default'] };
 const CUSTOM = 'custom';
 const listed = (provider, model) => PROVIDERS[provider].models.some(item => item.id === model);
