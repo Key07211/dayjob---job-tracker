@@ -230,10 +230,22 @@ function eligibilityLabel(raw) {
   return q && q !== deny ? label : '';
 }
 
+function represented(label, fields) {
+  const hidden = question(eligibilityLabel(label));
+  if (!hidden) return false;
+  return fields.some(field => {
+    const visible = question(eligibilityLabel(field.label));
+    return visible && visible.meaning === hidden.meaning &&
+      (!hidden.country || !visible.country || visible.country === hidden.country);
+  });
+}
+
 // Use the same classifier in the isolated reader before accessing a hidden value.
 const LABEL_SOURCE = `(() => {
   const text = ${text}, deny = {}, asksNow = ${asksNow};
   ${question}
-  return ${eligibilityLabel};
+  ${eligibilityLabel}
+  ${represented}
+  return { eligibilityLabel, represented };
 })()`;
-module.exports = { question, resolve, answer, scopeFor, optionIndex, optionValue, keys, eligibilityLabel, LABEL_SOURCE };
+module.exports = { question, resolve, answer, scopeFor, optionIndex, optionValue, keys, eligibilityLabel, represented, LABEL_SOURCE };

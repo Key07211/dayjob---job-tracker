@@ -16,13 +16,10 @@ const same = (a, b) => typeof a === 'string' && typeof b === 'string'
 
 function hiddenVerdicts(data, profile) {
   if (data.operation !== 'send' || !data.hidden?.length || profile.reviewMode === 'basic') return;
-  const visible = data.fields.map(f => eligibility.question(eligibility.eligibilityLabel(f.label))).filter(Boolean);
   for (const { label, value } of data.hidden) {
     const raw = eligibility.eligibilityLabel(label);
     if (!raw || !['yes', 'no'].includes(value)) continue;
-    const subject = eligibility.question(raw);
-    if (visible.some(q => q.meaning === subject.meaning &&
-        (!q.country || !subject.country || q.country === subject.country))) continue;
+    if (eligibility.represented(label, data.fields)) continue;
     const answer = eligibility.answer({ label: raw }, { ...profile, jobCountry: data.country });
     if (answer !== value)
       throw new HttpError(409, answer ? 'REVIEW_MISMATCH' : 'FACT_MISSING', { label, hidden: value });

@@ -1,6 +1,6 @@
 // Executed only in the isolated page world. This inventory never goes to
 // the conversational model. Separate live references from display labels.
-function makeInventory(eligibilityLabel, {
+function makeInventory({ eligibilityLabel, represented }, {
   roots,
   controls,
   refFor,
@@ -76,8 +76,7 @@ function makeInventory(eligibilityLabel, {
         const constraint = /\b(?:must|should) (?:have|contain|be)\b.{0,60}\b(?:digits?|characters?|letters?|numbers?)\b/i.test(message);
         if (!inForm && !error && !(constraint && /\b(?:phone|mobile|postal|zip)\b/i.test(message))) continue;
         if (error || constraint ||
-            /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message))
-        {
+            /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message)) {
           validation = true;
           validationLabel ||= message.match(/\b(?:phone(?: number)?|mobile|postal code|zip(?: code)?)\b/i)?.[0];
         } else alerts.push(message.slice(0, 500));
@@ -201,13 +200,14 @@ function makeInventory(eligibilityLabel, {
     const hidden = [];
     let nativeValidation = false;
     const submitter = sendRef && [...nodes].find(node => refFor(node) === sendRef);
+    const visible = submitter?.form && fields.filter(f => f.owner === ownerOfField(submitter));
     if (submitter?.form) for (const input of submitter.form.elements) {
       if (nodes.has(input) || input.matches(':disabled') || shown(input)) continue;
       if (input.required && input.willValidate && input.validity.valueMissing) nativeValidation = true;
       if (!input.matches('input,select') || /^(file|password|submit|image|reset|button)$/.test(input.type)) continue;
       if (['radio', 'checkbox'].includes(input.type) && !input.checked) continue;
       const label = [input.getAttribute('aria-label'), input.name, input.id].find(eligibilityLabel);
-      if (!label || !input.value) continue;
+      if (!label || represented(label, visible) || !input.value) continue;
       const value = [input.selectedOptions?.[0]?.text, input.value].map(compact).find(v => /^(yes|no|true|false)$/i.test(v));
       if (value) hidden.push({ label, value: /^(yes|true)$/i.test(value) ? 'yes' : 'no' });
     }

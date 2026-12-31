@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { explanation, rememberFailures } from '../desktop/review-errors.cjs';
+import { runInNewContext } from 'node:vm';
+import reader from '../desktop/review-page.cjs';
 import fields from '../desktop/review-fields.cjs';
 import { createGuard } from '../desktop/application-guard.cjs';
 function fixture(review) {
@@ -25,6 +27,34 @@ function fixture(review) {
   });
   return { guard, profile, tab, context, field };
 }
+
+test('the isolated reader only accesses binary eligibility candidates in the form being sent', () => {
+  const input = (name, value, props = {}) => ({
+    name, type: 'hidden', getAttribute() {}, matches: selector => selector === 'input,select',
+    get value() { assert.notEqual(value, undefined, 'accessed ' + name); return value; }, ...props,
+  });
+  const button = { form: { elements: [
+    input('salary'), input('consent'), input('sponsorship_privacy'), input('trackingId'),
+    input('work_authorization', '0'), input('sponsorship', ''), input('needs_sponsorship', 'TRUE'),
+    input('question_4', '44', { id: 'workAuthorized', selectedOptions: [{ text: 'No' }] }),
+  ] }, getAttribute() {}, matches: () => false };
+  const controls = [button];
+  const make = runInNewContext(reader.INVENTORY_SOURCE, { document: { body: {} } });
+  const inventory = make({
+    roots: () => ({ found: [], frames: [] }), controls: () => controls, refFor: node => node === button ? 'send' : 'visible',
+    ownerOfField: () => 'form', name: () => 'Submit', role: node => node === button ? 'button' : 'select',
+    factOf: () => ({ label: 'Do you require sponsorship in the US?' }), secret: () => false,
+    around() {}, editable: () => false, disabled: () => false, shown: () => false,
+  });
+  assert.equal(inventory().hidden.length, 0);
+  assert.equal(inventory({ sendRef: 'other' }).hidden.length, 0);
+  assert.deepEqual(structuredClone(inventory({ sendRef: 'send' }).hidden), [
+    { label: 'needs_sponsorship', value: 'yes' }, { label: 'workAuthorized', value: 'no' },
+  ]);
+  controls.push({ ...input('public', 'yes'), tagName: 'SELECT', type: 'select-one', options: [], selectedIndex: -1 });
+  button.form.elements = [input('needs_sponsorship')];
+  assert.equal(inventory({ sendRef: 'send' }).hidden.length, 0);
+});
 
 test('an unrelated frame or an incomplete inventory leaves a readable write under review', async () => {
   const calls = [];

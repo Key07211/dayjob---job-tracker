@@ -306,6 +306,23 @@ async function main() {
   assert.equal(await moved.executeJavaScript('window.changes'), 0, 'option reordering between two writes stops before change');
   assert.equal(sent, 1);
   console.log('A late edit and reordered options block before any stale DOM write');
+  const rerendered = await visit(5002,
+    '<form><label>First name<input value="Old" oninput="this.form.replaceWith(this.form.cloneNode(true))"></label></form>');
+  const first = (await agent('read')).elements.find(item => item.name === 'First name');
+  const changed = await agent('answers', { answers: [{ ref: first.ref, value: 'Pat' }] });
+  assert.equal(changed.answered, 1);
+  assert.equal(await rerendered.executeJavaScript('document.querySelector("input").value'), 'Pat');
+  const many = Array.from({ length: 201 }, (_, i) => '<option>School ' + i + '</option>').join('');
+  await visit(5003, '<form><label>School<select>' + many + '</select></label>' + fields + '</form>');
+  const school = (await agent('read')).elements.find(item => item.name === 'School');
+  const priorCalls = requests.length;
+  const local = await agent('select', { ref: school.ref, option: 'School 200' });
+  assert.equal(local.selected.value, 'School 200');
+  assert.match(local.reviewNote, /basic/i);
+  assert.equal(requests.length, priorCalls);
+  await agent('autofill', { resume: false });
+  assert.equal(requests.length, priorCalls + 2);
+  console.log('A replacement survives a re-render and an oversized list falls back for one action');
   const submissions = async (id, html, name, action = 'click') => {
     await visit(id, html);
     const ref = (await agent('read')).elements.find(e => e.name === name)?.ref;
@@ -365,11 +382,14 @@ async function main() {
       const input = read.elements.find(e => e.name === 'Email');
       await agent('type', { ref: input.ref, text: 'applicant@example.invalid' });
       await assert.rejects(click(), e => e.code === failure && e.message.includes('hidden answer "' + label + ': yes"'));
+      await assert.rejects(click(), e => e.code === failure && /stop retrying.*report/i.test(e.message));
     } else {
       if (html === unseen) await page.executeJavaScript('window.invalid=0;document.addEventListener("invalid",()=>window.invalid++,true);true');
-      await click();
-      if (html === unseen) assert.equal(await page.executeJavaScript('window.invalid'), 1);
-      else if (protection.profile().reviewEnabled) await assert.rejects(click(), /ALREADY_SENT/);
+      const result = await click();
+      if (html === unseen) {
+        assert.equal(await page.executeJavaScript('window.invalid'), 1);
+        if (protection.profile().reviewEnabled) assert.match(result.reviewNote, /basic/i);
+      } else if (protection.profile().reviewEnabled) await assert.rejects(click(), /ALREADY_SENT/);
     }
     await wait(130);
     return sent - before;
