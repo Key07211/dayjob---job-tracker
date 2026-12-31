@@ -147,11 +147,15 @@ for (const [expected, lines] of Object.entries(cases)) for (const line of lines)
 }
 
 test('an advance needs a clear receipt, a send can end with thanks or a separate survey', () => {
-  for (const label of ['Next', 'Continue', 'Save and continue', 'Review', 'Preview', 'Back', 'Save', '下一步', '继续', '保存', '预览', '核对']) {
-    assert.ok(reader.advances(label), label);
+  for (const label of ['Next', 'Next step', 'Next page', 'Continue', 'Save and continue', 'Confirm and continue', 'Review',
+    '下一步', '下一页', '继续', '保存并继续', '确认并继续', '核对']) {
+    assert.ok(reader.forward(label) && !reader.aside(label), label);
+  }
+  for (const label of ['Back', 'Save', 'Preview', '返回', '保存', '预览']) {
+    assert.ok(reader.aside(label) && !reader.forward(label), label);
   }
   for (const label of ['Submit', 'Submit application', 'Send application', '提交', '提交申请', '投递']) {
-    assert.ok(!reader.advances(label), label);
+    assert.ok(!reader.forward(label) && !reader.aside(label), label);
   }
   for (const left of [{ step: true }, { form: true }]) {
     assert.equal(reader.accepts({ proof: 'weak', ...left }), false);

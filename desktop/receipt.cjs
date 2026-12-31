@@ -36,7 +36,8 @@ function makeReceiptReader() {
     return found;
   }
 
-  const advances = (label = '') => /^(?:(?:(?:save|confirm) and )?continue|next(?: step| page)?|review|preview|back|save|下一步|下一页|继续|保存|(?:保存|确认)并继续|预览|核对|返回)\s*[›»→>]?$/i.test(label.trim());
+  const forward = (label = '') => /^(?:(?:(?:save|confirm) and )?continue|next(?: step| page)?|review|下一步|下一页|继续|(?:保存|确认)并继续|核对)\s*[›»→>]?$/i.test(label.trim());
+  const aside = (label = '') => /^(?:back|save|preview|返回|保存|预览)\s*[›»→>]?$/i.test(label.trim());
   const controls = 'button, input[type="button"], input[type="submit"], input[type="image"], [role="button"]';
   const omit = 'label, button, a, option, legend, select, textarea, nav, script, style, template, [role="checkbox"], [role="radio"], [role="option"], [role="tab"], [role="link"], [role="button"]';
   const drawn = node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
@@ -114,7 +115,7 @@ function makeReceiptReader() {
     if (advanced) return proof === 'strong' && !step && !form;
     return proof === 'strong' || (!step && !form);
   }
-  return { strength, advances, read, merge, accepts };
+  return { strength, forward, aside, read, merge, accepts };
 }
 
 module.exports = { ...makeReceiptReader(), RECEIPT_SOURCE: '(' + makeReceiptReader + ')()' };

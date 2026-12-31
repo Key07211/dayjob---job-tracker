@@ -4,7 +4,7 @@ const block = (code, field) => {
   const question = field && { label: field.label || field.name || field.ref };
   throw Object.assign(new Error(code), { status: 409, ends: 'needs-user', why: code, code, question });
 };
-const { advances } = require('./receipt.cjs');
+const { forward } = require('./receipt.cjs');
 const { randomUUID } = require('node:crypto');
 const { explanation } = require('./review-errors.cjs');
 const { category, sameReadback, readable, questionKey, sameOptions, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
@@ -44,7 +44,7 @@ function reviewAction(page, target) {
     return;
   }
   if (target.choice || ['checkbox', 'radio', 'switch', 'option'].includes(target.role)) return 'choice';
-  if (advances(name)) return 'advance';
+  if (forward(name)) return 'advance';
   if (/^(?:add another\b.*|menu|(?:accept|reject|manage)(?: all)? cookies|再添加.*|菜单)\s*[›»→>]?$/i.test(name.trim())) return;
   if (/\b(?:submit|send|finish|apply(?: now| for this job)?|confirm|complete)\b|提交|发送|投递|确认|完成/i.test(name) ||
       button?.submits) return 'send';

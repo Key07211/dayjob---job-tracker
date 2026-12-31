@@ -325,7 +325,7 @@ test('a way out to the employer\'s site is never a send, whatever its words; a s
 
 test('a submit with or without a preceding click is classified by its submitter in the page and guard', () => {
   const page = { fields: [{}], actions: [{ ref: 'submit', submits: true }], browse: [] };
-  for (const name of ['Next', 'Save and continue', 'Review', 'Preview', 'Back', 'Save', '核对', '继续', 'Submit application']) {
+  for (const name of ['Next', 'Save and continue', 'Review', '核对', '继续', 'Submit application']) {
     const sends = name === 'Submit application';
     for (const click of [true, false]) {
       const { sentAt, advancedAt } = watchPress(name, click);
@@ -335,6 +335,21 @@ test('a submit with or without a preceding click is classified by its submitter 
     assert.equal(guard.reviewAction(page, { name, ref: 'submit' }), sends ? 'send' : 'advance', name);
   }
   assert.equal(watchPress('Apply externally', false).sentAt, 0);
+});
+
+test('aside buttons leave tracking alone and keep the usual guard rules for native submitters', () => {
+  const page = { fields: [{ required: true, value: '' }], browse: [] };
+  for (const name of ['Back', 'Save', 'Preview', '返回', '保存', '预览']) {
+    for (const click of [true, false]) {
+      const { sentAt, advancedAt } = watchPress(name, click);
+      assert.equal(sentAt || advancedAt, 0, name);
+    }
+    for (const submits of [true, false]) {
+      const target = { name, ref: 'button' };
+      page.actions = [{ ref: target.ref, submits }];
+      assert.equal(guard.reviewAction(page, target), submits ? 'send' : undefined, name);
+    }
+  }
 });
 
 test('a separate phoneCountry menu gets the dialing country, the tel field only local digits', () => {

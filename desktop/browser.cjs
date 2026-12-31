@@ -3504,7 +3504,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     }
     if (button === null) { sending = null; return { ...outcome, noButton: true, page: info(tab) }; }
     await settle(tab, 800);
-    const advanced = receipts.advances(button);
+    const advanced = receipts.forward(button);
     const answer = await look(tab);
     const tracked = await afterSend(tab, 'user', null, null, button);
     const confirmed = !!tracked.recorded || (!isWayOut(button) && receipts.accepts(answer, formSeen?.proof, advanced));
@@ -3790,6 +3790,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // consent, and its numbers must be true). The tab keeps both, for the looks that follow; a tool of another run, or
   // of none, that sends there takes the tab over (R2). (The side panel's send, by the user, passes no context.)
   async function afterSend(tab, by, still = null, context = null, label = '') {
+    if (receipts.aside(label)) return {};
     try {
       if (!tabs.includes(tab)) return {};
       if (context) applyingFrom(tab, context);
@@ -3803,7 +3804,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         // A reported click/submit wins over the tool's fallback, in particular
         // when Enter on a field actually pressed the form's Next button.
         const at = sending?.at || Date.now();
-        if (!isWayOut(label)) markPress(tab, at, receipts.advances(label), undefined, by);
+        if (!isWayOut(label)) markPress(tab, at, receipts.forward(label), undefined, by);
         if (context?.batch && tab.lastPress >= at) tab.runSentAt = tab.lastPress;
         // A dialog over the job's own page answers after the request has come back: it is given a little longer.
         // (An application's own run looks as long: it knows its posting.)
@@ -4011,7 +4012,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (ticket) ({ auto, ticket } = await approveForm(tab, 'click', target.name || target.role, context, ticket));
         else auto = await approve(tab, 'click', target.name || target.role, context);
         target = await aim(tab, again);
-        if (sends) await beforeSend(tab, sender(context), context);
+        if (sends && !receipts.aside(target.name)) await beforeSend(tab, sender(context), context);
       }
       // Something else is on top. A real checkbox or radio button is set directly instead (see below); for anything
       // else Dayjob first clears what covers it (see uncover), and leaves it alone if that does not help, since the
@@ -4184,17 +4185,22 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       let auto = false;
       let asked = false;
+      let submitLabel;
       if (pressEnter) {
         checkKeyTarget(contents);
         if (context.batch) await factCheck(tab, context);
         const risk = await page(tab, 'keyRisk', { key: 'Enter' });
         asked = Boolean(risk.risky);
-        if (asked) { auto = await approve(tab, 'enter', risk.name || target.name, context); await beforeSend(tab, sender(context), context); }
+        if (asked) {
+          auto = await approve(tab, 'enter', risk.name || target.name, context);
+          submitLabel = risk.submit?.name;
+          if (!receipts.aside(submitLabel)) await beforeSend(tab, sender(context), context);
+        }
         checkKeyTarget(contents);
         press(contents, 'Enter');
         await settle(tab);
       }
-      const tracked = asked ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
+      const tracked = asked ? await afterSend(standing(context) || tab, sender(context), null, context, submitLabel) : {};
       return result(tab, before, { typed: { ref, name: target.name, value: typed.value, ...(typed.preview ? { valueLength: typed.valueLength, preview: true } : {}) }, ...(suggested ? { suggestions: suggested.suggestions } : {}), ...(asked ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked,
         ...(auto || suggested ? { note: [suggested?.note, auto ? autoNote(context) : ''].filter(Boolean).join(' ') } : {}) }, context);
     },
@@ -4652,7 +4658,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (ticket) ({ auto, ticket } = await approveForm(tab, action, risk.name, context, ticket));
         else auto = await approve(tab, action, risk.name, context);
       }
-      if (sends) await beforeSend(tab, sender(context), context);
+      const submitLabel = risk.submit?.name || risk.name;
+      if (sends && !receipts.aside(submitLabel)) await beforeSend(tab, sender(context), context);
       if (ticket || choice) {
         const verify = async () => {
           const now = await page(tab, 'keyRisk', { key, review });
@@ -4672,7 +4679,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       press(tab.view.webContents, key);
       await settle(tab, 200);
       if (choice) await applicationGuard.finish(tab, context, choice);
-      const tracked = sends ? await afterSend(standing(context) || tab, sender(context), null, context, risk.submit?.name || risk.name) : {};
+      const tracked = sends ? await afterSend(standing(context) || tab, sender(context), null, context, submitLabel) : {};
       if (ticket?.data.operation === 'send') await finishSend(tab, ticket, tracked);
       return result(tab, before, { pressed: key, ...(sends ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked, ...(auto ? { note: autoNote(context) } : {}) }, context);
     },

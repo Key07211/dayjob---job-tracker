@@ -272,6 +272,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
       for (const button of root.querySelectorAll('button, input[type="submit"], input[type="image"], [role="button"]')) {
         if (!visible(button) || disabled(button)) continue;
         const name = clean(button.innerText || button.value || button.getAttribute('aria-label') || '', 80);
+        if (receipts.aside(name)) continue;
         const submits = (button.tagName === 'BUTTON' && (button.type || 'submit') === 'submit') || button.tagName === 'INPUT';
         const score = (form && button.form === form ? 4 : 0) + (submits ? 2 : 0) + (SUBMIT.test(name) && !WAY_OUT.test(name) ? 3 : 0);
         if (score >= 3) candidates.push({ button, name, score });
@@ -409,8 +410,8 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
     let clicked = null;
     function press(button, submit) {
       const words = clean(button?.innerText || button?.value || button?.getAttribute('aria-label') || '', 80);
-      if (WAY_OUT.test(words)) return;
-      const advance = receipts.advances(words);
+      if (WAY_OUT.test(words) || receipts.aside(words)) return;
+      const advance = receipts.forward(words);
       if (!advance && !submit && !(button.type === 'submit' && button.form) && !SENDS.test(words)) return;
       advancedAt = advance ? Date.now() : 0;
       sentAt = advance ? 0 : Date.now();
