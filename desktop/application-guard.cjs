@@ -6,7 +6,7 @@ const block = (code, field) => {
 };
 const { randomUUID } = require('node:crypto');
 const { explanation } = require('./review-errors.cjs');
-const { category, readable, questionKey, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
+const { category, readable, questionKey, sameOptions, matchQuestion, pageIdentity, changedAnswers } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function noteFallback(ctx, reason = 'REVIEW_UNREADABLE') {
@@ -23,7 +23,7 @@ function applicationForm(page) {
 // page that just kept the form after a fetch is still an unconfirmed send.
 function rejectedForm(before, now) {
   if (!now || now.received || now.incomplete || now.password || now.frames?.length || !now.fields.length) return false;
-  const questions = fields => fields.map(f => [f.label, f.kind, f.options]);
+  const questions = fields => fields.map(questionKey);
   const original = questions(before.fields);
   const rejected = fields => same(original, questions(fields)) &&
     (now.validation === true || fields.some(field => field.invalid));
@@ -127,9 +127,10 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     return now;
   }
   function counterpart(now, field) {
-    return matchQuestion(now.fields, field.ref, questionKey(field));
+    return matchQuestion(now.fields, field.ref, questionKey(field), questionKey,
+      candidate => field.options?.length && same(field.options, candidate.options));
   }
-  async function unchanged(tab, ctx, before, edits = []) {
+  async function unchanged(tab, ctx, before, edits = [], phase = 'before') {
     const now = await reread(tab, ctx, before);
     if (now.unreadable) {
       await ctx.current?.();
@@ -146,7 +147,8 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       for (const { ref } of edits) {
         const field = before.fields.find(f => f.ref === ref);
         const live = counterpart(now, field);
-        if (!live || live.value !== field.value || live.disabled !== field.disabled || !same(live.files, field.files))
+        if (!live || live.value !== field.value || live.disabled !== field.disabled || !same(live.files, field.files) ||
+            (phase === 'before' && !sameOptions(live.options, field.options)))
           block('FIELD_EDITED', field);
       }
     }
@@ -163,7 +165,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       throw error;
     });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
-    const checked = await unchanged(tab, ctx, request.data, request.edits);
+    const checked = await unchanged(tab, ctx, request.data, request.edits, request.op);
     if (!checked && !request.data.operation) return { local: true, unreadable: true };
     if (!result?.local && !result?.receipt) block('REVIEW_UNAVAILABLE');
     if (result.local && result.failure) noteFallback(ctx, result.failure);

@@ -7,7 +7,7 @@ const { PICK_SOURCE } = require('./page-pick.cjs');
 const { OVERLAYS_SOURCE } = require('./page-overlays.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const { CODE_SOURCE } = require('./page-code.cjs');
-const { questionKey, matchesProof } = require('./review-fields.cjs');
+const { questionKey, sameOptions, matchesProof } = require('./review-fields.cjs');
 const { INVENTORY_SOURCE } = require('./review-page.cjs');
 const { DATE_SOURCE } = require('./page-date.cjs');
 
@@ -2571,6 +2571,6 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
   });
 }
 
-const source = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE}, ${DATE_SOURCE}, ${INVENTORY_SOURCE}, (() => { ${questionKey} return ${matchesProof}; })()`;
+const source = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE}, ${DATE_SOURCE}, ${INVENTORY_SOURCE}, (() => { ${questionKey} ${sameOptions} return ${matchesProof}; })()`;
 exports.PAGE_SOURCE = source + ')';
 exports.pageInFrame = prefix => source + ', ' + JSON.stringify(prefix) + ')';

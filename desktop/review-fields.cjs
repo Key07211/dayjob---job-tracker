@@ -32,21 +32,30 @@ function readable(field) {
 // Keep this comparison identical in the isolated renderer and the guard.
 function questionKey(field) {
   const label = String(field.label || '').replace(/\s+/g, ' ').trim();
-  const title = ['text', 'textarea'].includes(field.kind)
-    ? label.replace(/\s*[([]?\d+\s*\/\s*\d+\s*(?:characters?)?[)\]]?$/i, '').trim() : label;
-  return JSON.stringify([title || label, field.kind, field.options || []]);
+  const title = label.replace(/\s*[([]?\d+\s*\/\s*\d+\s*(?:characters?)?[)\]]?$/i, '').trim();
+  return JSON.stringify([title || label, field.kind]);
+}
+// Before a write, known rows must still be in order. A closed menu may
+// expose no rows at all, even when it already holds an answer.
+function sameOptions(a, b) {
+  return !a?.length || !b?.length || (a.length === b.length && a.every((row, i) => row === b[i]));
 }
 function matchesProof(current, proof) {
   return !!current && !current.disabled && !current.readOnly &&
-    questionKey(current) === questionKey(proof) && current.value === proof.value;
+    questionKey(current) === questionKey(proof) && current.value === proof.value &&
+    sameOptions(current.options, proof.options);
 }
-// An existing ref disambiguates repeated labels. After a re-render only
-// a unique equivalent question can stand in for the one that was edited.
-function matchQuestion(fields, ref, key, identify = questionKey) {
+// After a re-render only an exact row match can break a tie between
+// questions with the same label and kind. Missing rows are no evidence.
+function matchQuestion(fields, ref, key, identify = questionKey, sameRows) {
   const original = fields.find(f => f.ref === ref);
   if (original) return identify(original) === key ? original : undefined;
   const matches = fields.filter(f => identify(f) === key);
   if (matches.length === 1) return matches[0];
+  if (matches.length > 1 && sameRows) {
+    const exact = matches.filter(sameRows);
+    if (exact.length === 1) return exact[0];
+  }
 }
 
 function pageIdentity(data) {
@@ -83,4 +92,4 @@ function changedAnswers(before, now) {
   return [...new Set([...previous, ...current].filter(row => counts.get(row.key)).map(row => row.label))];
 }
 
-module.exports = { category, readable, questionKey, matchesProof, matchQuestion, pageIdentity, answers, changedAnswers };
+module.exports = { category, readable, questionKey, sameOptions, matchesProof, matchQuestion, pageIdentity, answers, changedAnswers };

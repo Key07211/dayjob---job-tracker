@@ -88,6 +88,48 @@ test('a reviewed replacement compares the full current value, even for a previou
   assert.ok(!fields.matchesProof({ ...choice, options: ['FL', 'CA'] }, choice));
 });
 
+test('only a pending write depends on the order of known rows', async () => {
+  const rows = ['January', 'February', 'March'];
+  const { guard, field, tab, context } = fixture(async ({ op }) => {
+    field.options = op === 'before' ? [...rows] : ['March'];
+    return { receipt: op };
+  });
+  Object.assign(field, { kind: 'choice', label: 'Start month' });
+  const edit = [{ ref: field.ref, value: 'March' }];
+  const closed = { ...field };
+  const start = await guard.begin(tab, context, edit);
+  assert.ok(fields.matchesProof(field, closed));
+  assert.ok(fields.matchesProof({ ...field, options: [] }, field));
+  field.value = 'March';
+  await guard.finish(tab, context, start);
+  assert.deepEqual(field.options, ['March']);
+
+  field.options = [...rows].reverse();
+  assert.equal(fields.matchesProof(field, { ...field, options: rows }), false);
+  await assert.rejects(guard.begin(tab, context, edit), e => e.code === 'FIELD_EDITED');
+});
+
+test('a new ref needs a unique question or a unique exact row match among repeated labels', async () => {
+  const original = { kind: 'choice', label: 'Location', ref: 'old', options: ['London', 'Paris'], value: '' };
+  const page = { document: 1, fields: [original] };
+  const guard = createGuard({
+    current: () => true, profile: () => ({ epoch: 'a', revision: 1, reviewEnabled: true }),
+    inventory: async () => structuredClone(page), review: async ({ op }) => ({ receipt: op }),
+  });
+  const tab = {};
+  async function readback(fields) {
+    page.fields = [original];
+    const start = await guard.begin(tab, {}, [{ ref: 'old', value: 'Paris' }]);
+    page.fields = fields;
+    return guard.finish(tab, {}, start);
+  }
+  const kept = { ...original, ref: 'new', value: 'Paris' };
+  const other = { ...original, ref: 'other', options: ['Paris', 'London'] };
+  assert.deepEqual((await readback([other, kept])).data.fields, [kept]);
+  await assert.rejects(readback([other, { ...kept, options: ['Paris'] }]), /REVIEW_NOT_KEPT/);
+  await assert.rejects(readback([kept, { ...kept, ref: 'copy' }]), /REVIEW_NOT_KEPT/);
+});
+
 test('readback follows edited questions through a re-render and still stops on another document or posting', async () => {
   const field = { ref: 'e1', kind: 'text', label: 'Nickname', value: 'Old', identity: 1 };
   const page = { fields: [field], document: 1, postingId: 'one' };
@@ -138,7 +180,7 @@ test('send renews across read-only ticks and new refs, and rechecks a changed an
 test('the second identical tool failure names the question and tells the assistant to stop retrying', () => {
   const explain = rememberFailures();
   const tab = {};
-  const field = { label: 'Work authorization', kind: 'text', ref: 'e1', value: 'old' };
+  const field = { label: 'Work authorization', kind: 'choice', ref: 'e1', value: 'old' };
   const data = { document: 1, fields: [field, { label: 'Saved', readOnly: true, value: 0 }] };
   function message(input = { ref: 'e1', text: 'private' }, code = 'FIELD_EDITED') {
     const error = new Error(code);
@@ -152,6 +194,7 @@ test('the second identical tool failure names the question and tells the assista
   const stop = /stop retrying.*report/i;
   assert.doesNotMatch(message(), stop);
   data.fields[1].value++;
+  field.options = ['Yes', 'No'];
   assert.match(message(), stop);
   field.value = 'changed';
   assert.doesNotMatch(message(), stop);

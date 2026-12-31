@@ -33,6 +33,7 @@ const scopeOf = p => digest(p.scopes ?? p.eligibility ?? null);
 const signature = data => digest(fields.pageIdentity(data));
 const actual = data => digest([signature(data), data.validation, fields.answers(data)]);
 const question = field => digest(fields.questionKey(field));
+const rowHint = field => field.options?.length ? digest(field.options) : undefined;
 
 // Only an opaque ID leaves this service. Raw values and short-lived
 // comparison digests are never stored in the receipt table.
@@ -107,7 +108,8 @@ export function createReviewPolicy({
     if (after) active.delete(expected);
     const targets = new Map();
     for (const edit of pre ? pre.edits : edits) {
-      const field = pre ? fields.matchQuestion(data.fields, edit.ref, edit.question, question)
+      const field = pre ? fields.matchQuestion(data.fields, edit.ref, edit.question, question,
+        candidate => edit.rowHint && edit.rowHint === rowHint(candidate))
         : data.fields.find(f => f.ref === edit.ref);
       if (!field && pre) throw new HttpError(409, 'REVIEW_NOT_KEPT', { label: edit.label });
       if (!field) return { local: true, failure: 'REVIEW_UNREADABLE', issues: [], deferred: [], warnings: [] };
@@ -232,7 +234,7 @@ export function createReviewPolicy({
       issues, warnings, failure,
       edits: after ? [] : edits.filter(edit => !deferred.includes(edit.ref)).map(edit => {
         const field = data.fields.find(f => f.ref === edit.ref);
-        return { ...edit, question: question(field), label: field.label };
+        return { ...edit, question: question(field), rowHint: rowHint(field), label: field.label };
       }),
     };
     active.set(id, record);

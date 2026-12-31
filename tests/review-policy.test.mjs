@@ -121,6 +121,23 @@ test('edited question receipts survive changed siblings and new refs but still v
     e => e.message === 'REVIEW_NOT_KEPT' && e.extra.label === 'Nickname (3/50)');
 });
 
+test('policy readback accepts a unique re-rendered list with fewer rows and disambiguates repeated labels', async t => {
+  const { policy, who } = setup(t);
+  who.reviewMode = 'smart';
+  const list = { ref: 'e1', label: 'Country', kind: 'choice', options: ['Canada', 'United States'] };
+  const kept = { ...list, ref: 'e3', value: 'Canada' };
+  const other = { ...list, ref: 'e4', value: 'France', options: ['France', 'Japan'] };
+  async function readback(fields) {
+    const data = { ...first(), fields: [list] };
+    const { receipt } = await pre(policy, data, 'Canada');
+    return policy.run({ op: 'after', expected: receipt, data: { ...data, fields } });
+  }
+  assert.ok((await readback([{ ...kept, options: ['Canada'] }])).ready);
+  assert.ok((await readback([other, kept])).ready);
+  await assert.rejects(readback([other, { ...kept, options: ['Canada'] }]), /REVIEW_NOT_KEPT/);
+  await assert.rejects(readback([{ ...kept, value: 'United States' }]), /REVIEW_NOT_KEPT/);
+});
+
 test('an unreadable write stays local at readback and never masks a later verdict on this page', async t => {
   const { policy, who, calls, ledger } = setup(t);
   who.reviewMode = 'smart';
@@ -205,7 +222,8 @@ test('a malformed or ungrounded result, changed question or stale user facts can
   const { policy, who } = setup(t);
   const { receipt } = await pre(policy);
   const data = first();
-  data.fields[0].options.reverse();
+  data.fields[0].label = 'Do you require sponsorship in the US?';
+  data.fields[0].value = 'Yes';
   await assert.rejects(policy.run({ op: 'after', data, expected: receipt }), /REVIEW_NOT_KEPT/);
   who.revision++;
   await assert.rejects(pre(policy), /PROFILE_STALE/);

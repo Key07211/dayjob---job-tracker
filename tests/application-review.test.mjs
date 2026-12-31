@@ -122,6 +122,13 @@ test('only validation or an invalid field on the returned form allows a retry', 
   assert.equal(rejectedForm({ ...before, validation: true }, returned), true);
 });
 
+test('a validated form is still the same form after its menu closes', () => {
+  const list = { label: 'City', kind: 'choice', value: 'London' };
+  const before = { fields: [{ ...list, options: ['London', 'Paris'] }] };
+  assert.equal(rejectedForm(before, { fields: [list], validation: true }), true);
+  assert.equal(rejectedForm(before, { fields: [list], validation: false }), false);
+});
+
 test('settings and MCP patches, including imported profile fields, are available immediately with review off', async t => {
   const { createApp } = await import('../server/app.mjs');
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, log() {}, notify() {},
