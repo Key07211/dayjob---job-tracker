@@ -284,7 +284,7 @@ test('checking Codex sign-in leaves both choices alone and the assistant can swi
   } });
   t.after(() => app.close());
   const result = await call('/api/scoring/status?provider=codex-cli');
-  assert.deepEqual(result.body, { available: false, signedOut: true });
+  assert.deepEqual(result.body, { available: false, signedOut: true, reason: 'signed-out', detail: 'Example' });
   assert.equal((await call('/api/scoring/status')).body.provider, 'claude-cli');
   assert.equal((await call('/api/scoring/status?provider=example')).status, 400);
   assert.equal(app.assistant.settings().engine, 'claude-cli');

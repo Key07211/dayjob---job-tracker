@@ -121,9 +121,9 @@ export function createCodexCliProvider({
     id: 'codex-cli',
     async status(refresh = false) {
       const found = await info(refresh);
-      if (found.signedOut) return { available: false, detail: SIGNED_OUT, signedOut: true };
+      if (found.signedOut) return { available: false, reason: 'signed-out', detail: SIGNED_OUT, signedOut: true };
       const { model } = getSettings().ai;
-      return { available: found.available, detail: found.available ? `Codex ${found.version.replace(/^codex(-cli)?\s*/i, '')}${model ? ` · ${model}` : ''}` : NOT_FOUND };
+      return { available: found.available, ...(!found.available ? { reason: 'not-installed' } : {}), detail: found.available ? `Codex ${found.version.replace(/^codex(-cli)?\s*/i, '')}${model ? ` · ${model}` : ''}` : NOT_FOUND };
     },
     // One prompt in, one JSON object (matching schema) out. use: this call's own model and effort.
     async ask({ system, prompt, schema, signal, use }) {

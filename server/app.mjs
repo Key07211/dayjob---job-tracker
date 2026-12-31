@@ -659,7 +659,7 @@ export async function createApp(options = {}) {
         // Said at once, not after the scores that are waiting their turn.
         try { scoringChoice(repo.getSettings().ai, choice); } catch (error) { throw new HttpError(400, error.message); }
         try { await scorer.score(posting.id, { force: input.force === true, choice, user: true }); }
-        catch (error) { throw new HttpError(error.status || 502, error.message); }
+        catch (error) { throw new HttpError(error.status || 502, error.message, error.reason ? { reason: error.reason } : undefined); }
         return repo.getPosting(posting.id);
       }
       if (match[2] === '/apply' && method === 'POST') {

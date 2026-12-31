@@ -209,9 +209,11 @@ test('an unsupported CLI, built-in action, malformed response or undeclared tool
   }
   const old = program('codex-cli', [codex(go)], { version: '0.100.0' });
   const state = await createAgentEngine(old.config).status();
+  assert.equal(state.reason, 'update');
   assert.equal(state.available, false);
   assert.match(state.detail, /Update/);
   const out = program('codex-cli', [], { signedIn: false });
+  assert.equal((await createAgentEngine(out.config).status()).reason, 'signed-out');
   await assert.rejects(createAgentEngine(out.config).send(sample), /Sign in to Codex/);
   assert.equal(out.calls.length, 0);
 });
@@ -268,7 +270,9 @@ test('local scoring, skill reading and review share the restricted prompt adapte
   const request = { system: 'Check', prompt: '{}', schema: { type: 'object' }, use: { model } };
   assert.deepEqual((await channels.ask(id, request)).value, {});
   await assert.rejects(app.scorer.ask(request), e => e.code === 'agent-tool');
-  assert.equal((await app.scorer.providerStatus(id)).available, false);
+  const unsafe = await app.scorer.providerStatus(id);
+  assert.equal(unsafe.available, false);
+  assert.equal(unsafe.reason, 'unsafe-tools');
   assert.equal(h.calls.length, 4);
   assert.equal(h.deleted.length, 4);
   for (const call of h.calls) {
@@ -278,6 +282,21 @@ test('local scoring, skill reading and review share the restricted prompt adapte
     assert.equal(call.settings.admin.mcp.enabled, false);
     assert.equal(existsSync(call.cwd), false);
   }
+});
+
+test('Gemini CLI remembers a first-reply login failure and can check again without restarting', async () => {
+  const { createGeminiCliProvider } = await import('../server/jobs/scoring/gemini-cli.mjs');
+  let time = 0;
+  const h = program('gemini-cli', [JSON.stringify({ error: { message: 'Authentication required' } }), gemini('{}')]);
+  const provider = createGeminiCliProvider({ ...h.config, clock: () => time });
+  const request = { system: 'Check', prompt: '{}', schema: {} };
+  await assert.rejects(provider.ask(request), error => error.reason === 'signed-out');
+  assert.equal((await provider.status()).reason, 'signed-out');
+  await assert.rejects(provider.ask(request), error => error.reason === 'signed-out');
+  assert.equal(h.calls.length, 1);
+  time += 3000;
+  assert.deepEqual((await provider.ask(request)).value, {});
+  assert.equal((await provider.status()).authenticated, true);
 });
 
 test('single-prompt review uses fresh tool-free CLI sessions and rejects native tool activity', async () => {
@@ -314,6 +333,7 @@ test('single-prompt review uses fresh tool-free CLI sessions and rejects native 
     ? done(null, 'shell_tool stable true', '') : run(cmd, args, opts, done);
   const unavailable = createAgentPrompt(unsupported.config);
   assert.equal((await unavailable.status()).update, true);
+  assert.equal((await unavailable.status()).reason, 'unsafe-tools');
   await assert.rejects(unavailable.ask(request), /Update/);
   assert.equal(unsupported.calls.length, 0);
 });

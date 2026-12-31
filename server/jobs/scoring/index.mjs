@@ -2,6 +2,7 @@ import { createApiProvider } from './anthropic-api.mjs';
 import { createClaudeCliProvider } from './claude-cli.mjs';
 import { createCodexCliProvider } from './codex-cli.mjs';
 import { createGeminiCliProvider } from './gemini-cli.mjs';
+import { serviceStatus, unavailable } from './availability.mjs';
 import { createChatProvider } from './chat-api.mjs';
 import { createOpenAiProvider } from './openai-api.mjs';
 import { effortFor, modelFor, scoringChoice } from './models.mjs';
@@ -42,7 +43,8 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
   let landed = [];
   let landedSeq = 0;
 
-  const provider = () => available[getSettings().ai.provider] || available['claude-cli'];
+  const provider = (id = getSettings().ai.provider) => available[id];
+  const mayRetryLogin = (channel, state, user) => channel?.id === 'claude-cli' && state.signedOut && signIn.mayTry({ user });
   const persist = () => repo.setMeta('scoringPaused', paused ? { at: now().toISOString(), ids: held } : null);
   function hold(ids) {
     held = [...new Set([...held, ...ids])];
@@ -58,7 +60,7 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
 
   async function status(refresh = false) {
     const current = provider();
-    return { provider: current.id, ...(await current.status(refresh)), mode: getSettings().ai.scoreMode, resumes: repo.countResumes(), pending: pending(),
+    return { provider: current?.id ?? getSettings().ai.provider, ...(await serviceStatus(current, refresh)), mode: getSettings().ai.scoreMode, resumes: repo.countResumes(), pending: pending(),
       paused, held: held.length, progress: batches.size ? { done: progress.done.size, total: progress.ids.size } : null, landed };
   }
 
@@ -91,7 +93,7 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
   async function scoreNow(job, call, ai) {
     const { id, force, user } = job;
     const { use, key } = choiceFor(job, ai);
-    const chosen = use ? available[use.provider] : available[ai.provider] || available['claude-cli'];
+    const chosen = provider(use?.provider ?? ai.provider);
     const posting = repo.postingForScoring(id);
     if (!posting) throw new Error('Posting not found.');
     const resume = posting.resumeId ? repo.getResume(posting.resumeId, true) : null;
@@ -102,10 +104,8 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
     }
     call.resumeId = resume.id;
     call.key = key;
-    if (use) {
-      const state = await chosen.status();
-      if (!state.available) throw Object.assign(new Error(state.detail), { status: 409 });
-    }
+    const state = await serviceStatus(chosen);
+    if (!state.available && (use || !mayRetryLogin(chosen, state, user))) throw unavailable(state);
     const { signal } = call.controller;
     signal.throwIfAborted();
     const startedAt = Date.now();
@@ -203,10 +203,11 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
     const report = extra => ({ scored: results.length, failed, skipped: total - results.length - failed, results, ...extra });
     const interrupted = () => report(batch.paused ? { paused: true } : { cancelled: true });
     if (stopped()) return interrupted();
-    const state = await provider().status();
+    const channel = provider();
+    const state = await serviceStatus(channel);
     if (stopped()) return interrupted();
-    if (!state.available && !(state.signedOut && signIn.mayTry({ user }))) {
-      return { scored: 0, failed: 0, skipped: total, reason: state.detail, ...(state.signedOut ? { signedOut: true } : {}) };
+    if (!state.available && !mayRetryLogin(channel, state, user)) {
+      return { scored: 0, failed: 0, skipped: total, reason: state.detail, serviceReason: state.reason, ...(state.signedOut ? { signedOut: true } : {}) };
     }
 
     const stop = () => cancel(batch);
@@ -252,8 +253,8 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
   async function ask({ kind = 'ask', postingId = null, ...request }) {
     closing.signal.throwIfAborted();
     const current = provider();
-    const state = await current.status();
-    if (!state.available && !(state.signedOut && signIn.mayTry())) throw Object.assign(new Error(state.detail), state.signedOut ? { signedOut: true } : {});
+    const state = await serviceStatus(current);
+    if (!state.available && !mayRetryLogin(current, state, false)) throw unavailable(state);
     const startedAt = Date.now();
     closing.signal.throwIfAborted();
     const signal = request.signal ? AbortSignal.any([request.signal, closing.signal]) : closing.signal;
@@ -271,8 +272,9 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, log =
     },
     // Pickers can check a scoring provider without changing the selected one.
     async providerStatus(id, refresh = false) {
-      const state = await available[id]?.status(refresh);
-      return { available: Boolean(state?.available), signedOut: Boolean(state?.signedOut) };
+      const state = await serviceStatus(provider(id), refresh);
+      return { available: Boolean(state.available), signedOut: Boolean(state.signedOut),
+        ...(!state.available ? { reason: state.reason, detail: state.detail } : {}) };
     },
     async close() {
       closing.abort();

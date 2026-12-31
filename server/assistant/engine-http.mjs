@@ -9,6 +9,7 @@ import { AssistantError, estimateTokens, SMALL_SYSTEM_PROMPT, SYSTEM_PROMPT } fr
 import { createToolEngine, tooLong } from './engine-loop.mjs';
 import { functionTools } from './function-tools.mjs';
 import { modelReply } from './model-stream.mjs';
+import { toolSupport } from './tool-support.mjs';
 
 const LABELS = { 'openai-api': 'OpenAI API', 'gemini-api': 'Gemini API', 'compatible-api': 'Other models' };
 const LARGE_GEMINI = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
@@ -127,6 +128,7 @@ export function createHttpEngine({ id, getSettings, fetch = globalThis.fetch, ti
   const responses = id === 'openai-api';
   const gemini = id === 'gemini-api';
   const label = LABELS[id];
+  const support = toolSupport(clock);
   if (!label) throw new Error('Unknown model service.');
   function config(wanted) {
     const { ai } = getSettings();
@@ -143,12 +145,14 @@ export function createHttpEngine({ id, getSettings, fetch = globalThis.fetch, ti
     id, compactAt, clock, maxRounds,
     handoverLimit: model => limits(id, model, config(model).contextSize).window < COMPATIBLE_CONTEXT.full ? 8000 : undefined,
     status(model) {
-      const { problem } = config(model);
-      return { available: !problem, detail: problem || label };
+      const chosen = config(model);
+      if (chosen.problem) return { available: false, reason: chosen.key ? 'other' : 'no-key', detail: chosen.problem };
+      return support.status(chosen.model, chosen.url) || { available: true, detail: label };
     },
     prepare({ system, model: wanted, tools, signal }) {
       const { model, key, url, problem, contextSize } = config(wanted);
       if (problem) throw new AssistantError('no-key', problem);
+      if (support.status(model, url)) throw support.error();
       const { output, images, window } = limits(id, model, contextSize);
       const short = window < COMPATIBLE_CONTEXT.full;
       if (short && system === SYSTEM_PROMPT) system = SMALL_SYSTEM_PROMPT;
@@ -192,6 +196,10 @@ export function createHttpEngine({ id, getSettings, fetch = globalThis.fetch, ti
               });
               if (!response.ok) {
                 const detail = await errorDetail(response);
+                if (functions.declarations.length && [400, 422].includes(response.status)) {
+                  const rejected = support.rejected(model, url, detail);
+                  if (rejected) throw rejected;
+                }
                 const failure = apiFailure(response.status, detail, label, model);
                 if (failure.mendable && mend(session, id, response.status, detail, shown, functions.declarations)) {
                   functions = declare();

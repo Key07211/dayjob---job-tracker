@@ -94,7 +94,7 @@ export function resultUsage(result) {
 // said back yet. It does so at once (Claude Code 2.1.335); one that does not is given up on (see handle).
 const AFTER_MS = 8000;
 
-export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect = detectClaude, stop = stopProcess, idleMs = IDLE_MS, quietMs = QUIET_MS, afterMs = AFTER_MS, probeMs = PROBE_MS, probeAgainMs = PROBE_AGAIN_MS, tmpdir = os.tmpdir, env = process.env }) {
+export function createCliEngine({ getSettings, mcpUrl, signIn, spawn = nodeSpawn, detect = detectClaude, stop = stopProcess, idleMs = IDLE_MS, quietMs = QUIET_MS, afterMs = AFTER_MS, probeMs = PROBE_MS, probeAgainMs = PROBE_AGAIN_MS, tmpdir = os.tmpdir, env = process.env }) {
   const sessions = new Map();
   // The probes that are still asking (see servers), each as the call that ends it.
   const probes = new Set();
@@ -386,8 +386,12 @@ export function createCliEngine({ getSettings, mcpUrl, spawn = nodeSpawn, detect
     id: 'claude-cli',
     async status(refresh = false) {
       const found = await info(refresh);
+      if (found.available && signIn) {
+        await signIn.check({ refresh });
+        if (signIn.signedOut) return { available: false, signedOut: true, reason: 'signed-out', detail: SIGNED_OUT_SENTENCE };
+      }
       return found.available ? { available: true, detail: `Claude Code ${String(found.version || '').replace(/\s*\(Claude Code\)\s*$/, '')}`.trim() }
-        : { available: false, detail: 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.' };
+        : { available: false, reason: 'not-installed', detail: 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.' };
     },
     live: id => sessions.has(id),
     // While one of Dayjob's tools runs for this conversation, the quiet watch stands still: the tool may be waiting
