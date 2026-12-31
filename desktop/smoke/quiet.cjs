@@ -50,8 +50,9 @@ function quietWindow(win, screen, focus) {
 
 // logs: 'needed' when the output is the result (without a reader the run ends), 'extra' when a report file is.
 module.exports = function quiet(app, logs = 'needed', { focus = false } = {}) {
-  // Electron's screen is available only after app readiness.
-  app.on('browser-window-created', (_, win) => quietWindow(win, require('electron').screen, focus));
+  // On a build machine nobody is looking. There the window stays on the display: off it, hover, sizes and frame rates
+  // differ and the layout steps fail. Electron's screen is available only after app readiness.
+  if (!process.env.CI) app.on('browser-window-created', (_, win) => quietWindow(win, require('electron').screen, focus));
   for (const stream of [process.stdout, process.stderr]) stream.on('error', () => { if (logs === 'needed') app.exit(1); });
   process.on('uncaughtException', error => {
     try { fs.writeSync(2, `${error?.stack || error}\n`); } catch { /* no reader */ }

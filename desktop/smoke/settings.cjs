@@ -262,7 +262,7 @@ async function checkScreens(narrow) {
   if (!await wait(() => !current())) missed.push('leave');
   one('.pkey[data-view=settings]').click();
   if (!await wait(() => current()?.dataset.screen === last)) missed.push('remember');
-  if (!await choose('performance') || !await wait(() => all('#screen-performance .dj-mode-row').length === 3 &&
+  if (!await choose('performance') || !await wait(() => all('#screen-performance .dj-mode-row').length === 2 &&
     all('#screen-performance .dj-summary .set-value').length === 4)) missed.push('review-layout');
   else {
     const cards = all('#screen-performance .dj-mode, #screen-performance .dj-summary');

@@ -24,7 +24,20 @@ const form = (inside = '', after = '', first = '') => '<h1>Apply</h1>'
 const frame = (src, width, height, style = '') => `<iframe src="${src}" width="${width}" height="${height}" style="${style}"></iframe>`;
 const many = (count, make) => Array.from({ length: count }, (_, i) => make(i)).join('');
 
-// name: [page, one more answer given on it]
+// A list drawn by the page: its rows exist only while it is open, and typing narrows them.
+const list = label => `<div class="field"><label id="box-label" for="box">${label}</label><div id="control"><span id="chosen"></span>`
+  + '<input id="box" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="box-label" autocomplete="off"></div></div>';
+const listScript = rows => `<script>{
+  const rows = ${JSON.stringify(rows)}, shut = () => { document.getElementById('rows')?.remove(); box.value = ''; box.setAttribute('aria-expanded', 'false'); box.removeAttribute('aria-controls'); };
+  const open = () => { document.getElementById('rows')?.remove(); const ul = document.createElement('ul'); ul.id = 'rows'; ul.setAttribute('role', 'listbox');
+    for (const row of rows.filter(row => row.toLowerCase().includes(box.value.toLowerCase()))) { const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = row;
+      li.onmousedown = event => event.preventDefault(); li.onclick = () => { chosen.textContent = row; window.picked = row; shut(); }; ul.append(li); }
+    control.after(ul); box.setAttribute('aria-expanded', 'true'); box.setAttribute('aria-controls', 'rows'); };
+  box.onmousedown = open; box.oninput = open; box.onblur = shut;
+  box.onkeydown = event => { if (event.key === 'Escape') shut(); else if (event.key === 'ArrowDown') open(); };
+}</script>`;
+
+// name: [page, one more answer given on it, the row its list holds in the end]
 const cases = {
   'plain': [form()],
   'captcha badge': [form('', frame('https://www.google.com/recaptcha/api2/anchor?k=x', 256, 60))],
@@ -52,6 +65,9 @@ const cases = {
     ['type', /^Nickname/, 'Sam'],
   ],
   'a field changes by itself': [form('<label>Saved at<input id="saved" readonly></label>', '<script>let n=0;setInterval(()=>saved.value=String(++n),150)</script>')],
+  'a list with rows only while it is open': [form(list('How did you hear about us?'), listScript(['Friend', 'Job board', 'Other'])),
+    ['select', 'How did you hear about us?', 'Job board'], 'Job board'],
+  'the same list, filled in from the profile': [form(list('Country'), listScript(['Canada', 'United Kingdom', 'United States'])), null, 'United States'],
   'a wrong value is there already': [form('', '', 'Wrong')],
 };
 
@@ -67,7 +83,7 @@ function reviewer({ packet }) {
 async function run(mode, modules) {
   const { db } = modules.openDatabase(':memory:');
   const repo = modules.createRepository(db);
-  repo.updateSettings({ applicant: { firstName: 'Sample', phone: '000' } });
+  repo.updateSettings({ applicant: { firstName: 'Sample', phone: '000', country: 'United States' } });
   const service = modules.createProtection({ db, repo, now: () => new Date(), options: { reviewTransport: async request => reviewer(request) } });
   service.facts.confirm({ choice: 'save', baseRevision: 0, changeId: crypto.randomUUID(),
     value: { country: 'US', authorized: 'yes', now: 'no', future: 'no', indefinite: '' } });
@@ -87,7 +103,7 @@ async function run(mode, modules) {
     return found.ref;
   };
   let id = 0;
-  for (const [name, [body, more]] of Object.entries(cases)) {
+  for (const [name, [body, more, picked]] of Object.entries(cases)) {
     current = `${mode}: ${name}`;
     posts = 0;
     const url = `${origin}/jobs/${mode}-${++id}`;
@@ -100,6 +116,7 @@ async function run(mode, modules) {
     if (more) await step('answer', async () => agent(more[0], { ref: await ref(more[1]), ...(more[0] === 'select' ? { option: more[2] } : { text: more[2] }) }));
     await step('replace', async () => agent('type', { ref: await ref('First name'), text: 'Samuel' }));
     const kept = await page.executeJavaScript("[first.value, permit.selectedOptions[0].text].join()");
+    if (picked && await page.executeJavaScript('window.picked') !== picked) failed.push('list');
     await step('send', async () => agent('click', { ref: await ref('Submit application') }));
     await new Promise(resolve => setTimeout(resolve, 40));
     const result = { kept, posts, failed };
