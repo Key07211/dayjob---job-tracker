@@ -12,6 +12,38 @@ const plan = (label, scope = {}, options = ['No', 'Yes']) => {
   return options[entry?.option];
 };
 
+for (const [key, label, yes, no, unreadable] of [
+  ['workAuthorized', 'Are you legally authorized to work in the US?',
+    ['Yes, I am authorized', 'Yes, I am legally authorized to work in the United States.', 'Yes, I am authorized to work in the U.S.'],
+    ['No, I am not authorized', 'No, I am not legally authorised to work in the United States'],
+    ['No, I am authorized', 'Yes, I am not authorized', 'Yes, I need sponsorship', 'Yes, I am authorized until June']],
+  ['needsSponsorship', 'Do you require sponsorship in the US?',
+    ['Yes, I will require sponsorship now or in the future', 'Yes, I need visa sponsorship', 'I require sponsorship'],
+    ['No, I will not require sponsorship', "No, I don't need employer sponsorship", 'No, I do not require sponsorship now or in the future'],
+    ['Yes, I will not require sponsorship', 'No, I need sponsorship', 'Yes, I am authorized', 'No, I do not need sponsorship unless my visa expires']],
+  ['authorizedWithoutSponsorship', 'Are you authorized to work in the US without sponsorship?',
+    ['Yes, I am authorized to work without sponsorship', 'Yes, I can work in the US without employer sponsorship'],
+    ['No, I am not authorized to work without sponsorship', 'No, I cannot work without visa sponsorship'],
+    ['No, I can work without sponsorship', 'Yes, I cannot work without sponsorship', 'Yes, I am authorized', 'Yes, I require sponsorship']],
+]) test(key + ' accepts a row only when the statement agrees with its leading answer', () => {
+  for (const row of yes) assert.equal(eligibility.optionValue(row, key), 'yes', row);
+  for (const row of no) assert.equal(eligibility.optionValue(row, key), 'no', row);
+  for (const row of [...unreadable, 'Yes, but only with a permit', 'Yes, with sponsorship', 'Yes, if approved', 'No, I am authorized'])
+    assert.equal(eligibility.optionValue(row, key), '', row);
+  for (const [authorized, now] of [['yes', 'no'], ['no', 'yes']]) {
+    const profile = { eligibility: { ...base, authorized, now }, reviewMode: 'smart' };
+    const list = { ref: 'box', kind: 'combo', label, frame: 0, index: 0 };
+    const [pick] = fill.planFill([list], profile).picks;
+    const answer = key === 'needsSponsorship' ? now : authorized;
+    for (const rows of [[yes[0], no[0]], [no[0], yes[0]]]) {
+      const expected = answer === 'yes' ? yes[0] : no[0];
+      assert.equal(rows[fill.rowFor(pick, rows)], expected);
+      assert.equal(plan(label, { authorized, now }, rows), expected);
+    }
+    assert.equal(fill.rowFor(pick, ['Yes, with sponsorship', no[0]]), -1);
+  }
+});
+
 test('a filtered authorization list can verify a kept answer but cannot approve a new pick', () => {
   const profile = { reviewMode: 'smart', eligibility: base, reviewEnabled: false };
   const field = { kind: 'combo', label: 'Are you authorized to work in the US?', options: ['Yes'] };

@@ -206,11 +206,24 @@ function optionValue(option, key) {
     .trim();
   if (/^(yes|是|有|是的)$/.test(value)) return 'yes';
   if (/^(no|否|没有)$/.test(value)) return 'no';
-  const match = /^(?:(yes|no)[,:， ]+)?i (do not |don't |do )?(need|require) (?:visa |employer )?sponsorship$/.exec(value);
-  if (key === 'needsSponsorship' && match) {
-    const stated = match[2]?.includes('n') ? 'no' : 'yes';
-    if (!match[1] || match[1] === stated) return stated;
-  }
+  // A prefix alone does not establish the meaning of a longer row. Match
+  // the entire statement so a condition or a second claim cannot slip in.
+  const lead = /^(yes|no)[,:，–— ]+(.+)$/.exec(value);
+  const statement = lead ? lead[2] : value;
+  const agrees = polarity => !lead || lead[1] === polarity ? polarity : '';
+  const sponsor = /^i (?:(do|will|do not|don't|will not|won't) )?(?:need|require) (?:(?:visa|employer|employment|company) ){0,2}sponsorship(?: now| in the future| now or (?:at any time )?in (?:the )?future)?$/.exec(statement);
+  if (sponsor && key === 'needsSponsorship')
+    return agrees(/not|n't/.test(sponsor[1]) ? 'no' : 'yes');
+  if (!lead || !['workAuthorized', 'authorizedWithoutSponsorship'].includes(key)) return '';
+
+  const without = / (?:without (?:requiring |needing |the need for )?|and (?:i )?(?:do not|don't) (?:need|require) )(?:(?:employer|employment|visa|company) ){0,2}sponsorship$/;
+  const combined = key === 'authorizedWithoutSponsorship';
+  if (without.test(statement) !== combined) return '';
+  const work = statement.replace(without, '').replace(/ in (?:the )?(?:us|usa|united states(?: of america)?|canada|uk|united kingdom|australia|india|germany|china|france|singapore)$/, '');
+  const permit = /^(?:i am|i'm) (not )?(?:legally )?authori[sz]ed(?: to work)?$/.exec(work);
+  if (permit) return agrees(permit[1] ? 'no' : 'yes');
+  const able = /^i (can|cannot|can't|can not) (?:legally )?work$/.exec(work);
+  if (able) return agrees(able[1] === 'can' ? 'yes' : 'no');
   return '';
 }
 function optionIndex(key, wanted, options) {
