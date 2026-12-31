@@ -41,7 +41,7 @@ function setup(t, seed = () => {}) {
 async function switchReview(service, review) {
   const state = await service.manage({ type: 'view' });
   return service.manage({ type: 'policy', nonce: state.nonce, baseRevision: state.profile.revision,
-    settings: { ...state.review, mode: review ? 'independent' : 'basic' } });
+    settings: { ...state.review, mode: review ? 'smart' : 'basic' } });
 }
 
 test('migration leaves the f8daefb applicant usable before any confirmation', t => {
@@ -213,7 +213,7 @@ test('live modes abstain from ambiguous eligibility while legacy inputs retain f
     assert.deepEqual(planFill(fields, active).fills, []);
     for (const field of fields) assert.ok(factVerdict(field, 'Yes', active).missing);
     const { reviewMode, ...profile } = active;
-    assert.equal(reviewMode, enabled ? 'independent' : 'basic');
+    assert.equal(reviewMode, enabled ? 'smart' : 'basic');
     assert.equal(guard.enabled(), enabled);
     assert.deepEqual(planFill(fields, profile).fills.map(f => f.option), enabled ? [] : [1, 1, 0, 0]);
     for (const [i, field] of fields.entries()) {
@@ -349,7 +349,7 @@ test('releasing the same form clears the matching reservation exactly once', asy
   const { service, guard, tab } = setup(t);
   const view = await service.manage({ type: 'view' });
   await service.manage({ type: 'policy', baseRevision: view.profile.revision, nonce: view.nonce,
-    settings: { ...view.review, mode: 'independent' } });
+    settings: { ...view.review, mode: 'smart' } });
   const ctx = {};
   const send = async () => {
     const ticket = await guard.ready(tab, ctx);

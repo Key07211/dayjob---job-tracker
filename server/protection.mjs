@@ -22,9 +22,10 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   let last = null,
     policy;
   const saved = repo.getMeta('applicationReview');
-  if (saved && Object.hasOwn(saved, 'review')) repo.setMeta('applicationReview', readPolicy(saved));
+  if (saved && (Object.hasOwn(saved, 'review') || saved.mode === 'independent'))
+    repo.setMeta('applicationReview', readPolicy(saved));
   const settings = () => readPolicy(repo.getMeta('applicationReview'));
-  const reviewEnabled = () => settings().mode !== 'basic';
+  const reviewEnabled = () => settings().mode === 'smart';
   const channels = createChannels(repo, options, signal);
   const ledger = createLedger(db, now);
   const reviewer = createReviewer({

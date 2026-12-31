@@ -4,20 +4,20 @@ import { openDatabase } from '../server/jobs/db.mjs';
 import { createRepository } from '../server/jobs/repository.mjs';
 import { createProtection } from '../server/protection.mjs';
 import { ASSISTANT_ENGINES, ASSISTANT_PROVIDERS } from '../server/jobs/scoring/models.mjs';
-import { readPolicy } from '../server/review/settings.mjs';
+import { parsePolicy, readPolicy } from '../server/review/settings.mjs';
 import { reviewerModels } from '../server/review/provider.mjs';
 import { authBilling } from '../server/jobs/scoring/claude-cli.mjs';
 import fill from '../desktop/autofill.cjs';
 import { createGuard } from '../desktop/application-guard.cjs';
 
-test('upgrades preserve the independent payer, model and budgets, and corrupt settings cannot enable review', () => {
+test('old review settings upgrade to smart and preserve memory organization settings', () => {
   for (const value of [undefined, false, {}, { review: false }, { mode: 'other' }, { review: 'yes' },
-    { mode: 'smart', daily: -1 }, { mode: 'independent', service: 'other' }, { mode: 'smart', unexpected: true },
-    { mode: 'independent', model: 'unlisted' }])
+    { mode: 'smart', daily: -1 }, { mode: 'other', service: 'other' }, { mode: 'smart', unexpected: true }])
     assert.equal(readPolicy(value).mode, 'basic');
   for (const model of reviewerModels) {
     const converted = readPolicy({ review: true, model, daily: 9, limit: 1 });
-    assert.equal(converted.mode, 'independent');
+    assert.equal(converted.mode, 'smart');
+    assert.equal(converted.organizer, model);
     assert.ok(converted.model === model);
     assert.equal(converted.daily, 9);
     assert.equal(converted.limit, 1);
@@ -26,8 +26,38 @@ test('upgrades preserve the independent payer, model and budgets, and corrupt se
   }
 });
 
+test('only basic and smart can be written, including after upgrading a saved mode', async t => {
+  for (const input of [{ mode: 'independent' }, { review: true }, { review: false }, {}, { mode: 'other' },
+    { mode: 'smart', service: 'unknown' }, { mode: 'smart', model: 'unlisted' }]) {
+    assert.equal(parsePolicy(input), null);
+  }
+  for (const mode of ['basic', 'smart']) assert.equal(parsePolicy({ mode }).mode, mode);
+  for (const saved of [{ mode: 'independent', service: 'openai-api', model: 'gpt-6.3-astra' },
+    { review: true, model: 'gpt-6.3-astra' }]) {
+    const { db } = openDatabase(':memory:');
+    const repo = createRepository(db);
+    const memory = { organize: true, organizer: 'claude-opus-5-6', daily: 8, limit: 1 };
+    repo.setMeta('applicationReview', { ...saved, ...memory });
+    const service = createProtection({ db, repo, now: () => new Date(), options: {
+      reviewTransport: () => assert.fail('migrating settings must not contact a provider'),
+    } });
+    t.after(async () => { await service.close(); db.close(); });
+    const view = await service.manage({ type: 'view' });
+    assert.equal(service.profile().reviewMode, 'smart');
+    assert.deepEqual(view.review, { mode: 'smart', service: 'openai-api', model: 'gpt-6.3-astra', ...memory });
+    assert.deepEqual(repo.getMeta('applicationReview'), view.review);
+    for (const settings of [{ mode: 'independent' }, { review: true }]) {
+      const { nonce, profile } = await service.manage({ type: 'view' });
+      await assert.rejects(service.manage({ type: 'policy', settings, nonce, baseRevision: profile.revision }), /REVIEW_INVALID/);
+    }
+    assert.deepEqual(repo.getMeta('applicationReview'), view.review);
+  }
+  for (const saved of [{ mode: 'independent', service: 'retired' }, { review: true, model: 'retired' }])
+    assert.equal(readPolicy(saved).mode, 'smart');
+});
+
 test('every mode resolves combined authorization and abstains on country and qualified-option mismatches', () => {
-  for (const reviewMode of ['basic', 'smart', 'independent']) {
+  for (const reviewMode of ['basic', 'smart']) {
     const profile = { reviewMode, workAuthorized: 'yes', needsSponsorship: 'no',
       eligibility: { country: 'US', authorized: 'yes', now: 'no', future: 'no' } };
     const fields = ['Are you legally authorized to work in the United States and do not require sponsorship?',
@@ -40,7 +70,7 @@ test('every mode resolves combined authorization and abstains on country and qua
   }
 });
 
-const modes = ['basic', 'smart', 'independent'];
+const modes = ['basic', 'smart'];
 const field = { ref: 'a', kind: 'choice', required: true, label: 'Are you authorized to work in the US?', options: ['No', 'Yes'] };
 function setup(t, options = {}) {
   const { db } = openDatabase(':memory:');
@@ -112,7 +142,7 @@ test('basic detects definite contradictions and changed readback, leaving unread
   assert.equal(h.calls.length, 0);
 });
 
-for (const mode of ['smart', 'independent']) test(mode + ' checks both sponsorship periods against scoped evidence', async t => {
+test('smart checks both sponsorship periods against scoped evidence', async t => {
   const question = { ...field, label: 'Are you able to work in the United States without visa sponsorship now or in the future?' };
   const packets = [];
   const h = setup(t, { reviewTransport: async ({ packet }) => {
@@ -122,10 +152,10 @@ for (const mode of ['smart', 'independent']) test(mode + ' checks both sponsorsh
       answer: q.options[1].id, evidence: packet.facts.map(f => f.id) }] }, usage: { inputTokens: 20, outputTokens: 10 } };
   } });
   await h.permit();
-  await h.manage('policy', { mode });
+  await h.manage('policy', { mode: 'smart' });
   const checked = await h.write({ ...h.page([question]), batch: true });
   assert.deepEqual(checked.issues, []);
-  assert.equal(packets.length, mode === 'smart' ? 1 : 2);
+  assert.deepEqual(packets.map(packet => packet.phase), ['before']);
   for (const packet of packets) {
     assert.deepEqual(packet.facts.map(f => f.key).sort(), ['authorized', 'future', 'now']);
     assert.ok(packet.facts.every(f => f.scope === 'US'));
@@ -135,7 +165,7 @@ for (const mode of ['smart', 'independent']) test(mode + ' checks both sponsorsh
   await pending.manage('decision', { choice: 'save', value: {
     country: 'US', authorized: 'yes', now: 'yes', future: '', indefinite: '',
   } });
-  await pending.manage('policy', { mode });
+  await pending.manage('policy', { mode: 'smart' });
   const data = { ...pending.page([question]), batch: true };
   await assert.rejects(pending.write(data, 'No'), /FACT_MISSING/);
   assert.equal(pending.calls.length, 0);
@@ -177,10 +207,10 @@ for (const mode of modes) test(mode + ' limits calls to important questions and 
   const data = h.page([field, ...privateFields]);
   await h.write(data);
   await h.write(data);
-  const count = modes.indexOf(mode);
+  const count = mode === 'smart' ? 1 : 0;
   assert.equal(h.calls.length, count);
   for (const call of h.calls) {
-    assert.equal(call.provider, mode === 'smart' ? 'claude-cli' : 'gemini-cli');
+    assert.equal(call.provider, 'claude-cli');
     assert.equal(call.packet.questions.length, 1);
     assert.ok(!call.prompt.includes('private'));
     assert.ok(!call.prompt.includes('Gender'));
@@ -191,7 +221,7 @@ for (const mode of modes) test(mode + ' limits calls to important questions and 
   assert.equal(h.calls.length, 2 * count);
 });
 
-for (const mode of ['smart', 'independent']) test(mode + ' falls back on timeout, rate limits, allowance, login and incomplete answers without retrying', async t => {
+test('smart falls back on timeout, rate limits, allowance, login and incomplete answers without retrying', async t => {
   for (const failure of ['timeout', 'rate', 'allowance', 'sign-in', 'incomplete']) {
     const seen = [];
     const h = setup(t, { reviewTimeout: 30, reviewTransport: async ({ provider }) => {
@@ -201,7 +231,7 @@ for (const mode of ['smart', 'independent']) test(mode + ' falls back on timeout
       throw Object.assign(new Error(failure), { status: failure === 'rate' ? 429 : 401 });
     } });
     await h.permit();
-    await h.manage('policy', { mode, service: mode === 'smart' ? 'openai-api' : 'claude-cli' });
+    await h.manage('policy', { mode: 'smart', service: 'openai-api' });
     const data = h.page([field, { ref: 'extra', label: 'Desired salary', kind: 'text', required: true }]);
     const checked = await h.write(data);
     assert.deepEqual(checked.deferred, []);
@@ -296,10 +326,11 @@ test('review uses the selected scoring ask once with a schema, no conversation a
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, log() {}, notify() {},
     providers: { [provider.id]: provider }, detectJobspy: async () => ({ available: false }) });
   t.after(() => app.close());
+  app.repo.setMeta('assistant', { engine: provider.id });
   const service = app.protection;
   const view = await service.manage({ type: 'view' });
   await service.manage({ type: 'policy', nonce: view.nonce, baseRevision: view.profile.revision,
-    settings: { ...view.review, mode: 'independent', service: provider.id } });
+    settings: { ...view.review, mode: 'smart', service: 'claude-cli' } });
   const { epoch, revision } = service.profile();
   const data = { epoch, revision, task: 'test', tab: 1, document: 1, fields: [field] };
   await service.review({ op: 'before', data });
@@ -330,7 +361,7 @@ test('review policy changes are private to the desktop, including after an upgra
     const response = await fetch(origin + '/api/' + route, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': boot.csrfToken, 'X-Dayjob-Client': 'mcp' },
-      body: JSON.stringify({ applicationReview: { mode: 'independent' }, review: { mode: 'smart' } }),
+      body: JSON.stringify({ applicationReview: { mode: 'smart' }, review: { mode: 'smart' } }),
     });
     await response.arrayBuffer();
     assert.equal(app.protection.profile().reviewMode, 'basic');

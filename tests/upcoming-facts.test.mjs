@@ -61,8 +61,8 @@ function checkAnswers(profile, expected) {
   }
 }
 
-// Columns are typed before, typed after, and never typed. In reviewed
-// modes a pre-existing unscoped answer still requires a separate decision.
+// Columns are typed before, typed after, and never typed. With smart
+// review a pre-existing unscoped answer still requires a separate decision.
 for (const mode of ['basic', 'smart']) for (const start of ['', '2027-06-01']) {
   const later = start ? 'upcoming' : 'blank';
   const expected = mode === 'basic' ? {
@@ -94,7 +94,7 @@ for (const mode of ['basic', 'smart']) for (const start of ['', '2027-06-01']) {
 }
 
 test('an upcoming answer fills just the missing field, and removing it preserves today’s answers', t => {
-  for (const mode of ['basic', 'smart', 'independent']) {
+  for (const mode of ['basic', 'smart']) {
     const { facts, profile, save, repo } = setup(t, mode);
     facts.saveSettings({ applicant: { workAuthorized: 'yes' } });
     save(periods.upcoming);
@@ -198,7 +198,7 @@ test('a start month must qualify on the first and an open-ended future window ha
   assert.equal(eligibility.answer(field(permit), profile()), 'yes');
 });
 
-for (const mode of ['basic', 'smart', 'independent']) {
+for (const mode of ['basic', 'smart']) {
   test(mode + ' uses a dated permit for plain questions only, including scheduled autofill and local review', async t => {
     const { profile, repo, review, save } = setup(t, mode);
     save(window);

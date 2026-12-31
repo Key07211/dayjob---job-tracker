@@ -61,10 +61,8 @@ test('working without sponsorship through the future requires both periods to be
       const expected = authorized === 'no' || now === 'yes' || future === 'yes' ? 'no'
         : now === 'no' && future === 'no' ? 'yes' : '';
       assert.equal(eligibility.resolve(q, scope, 'US'), expected);
-      for (const reviewMode of ['smart', 'independent']) {
-        checkAnswer(label, { reviewMode, scopes: [scope], workAuthorized: 'yes', needsSponsorship: 'no' },
-          future ? expected : '');
-      }
+      checkAnswer(label, { reviewMode: 'smart', scopes: [scope], workAuthorized: 'yes', needsSponsorship: 'no' },
+        future ? expected : '');
     }
   }
 });
@@ -102,13 +100,11 @@ test('only explicit alternative periods or future sponsorship qualify for the co
 });
 
 test('scheduled review needs a matching scope and a confirmed future even when flat facts are present', () => {
-  for (const reviewMode of ['smart', 'independent']) {
-    const profile = { reviewMode, reviewEnabled: false, workAuthorized: 'yes', needsSponsorship: 'no' };
-    for (const scopes of [[], [{ ...base, country: 'CA' }], [{ ...base, now: 'yes', future: 'unknown' }]]) {
-      checkAnswer(withoutFuture[0], { ...profile, scopes }, '');
-    }
-    checkAnswer(withoutFuture[0], { ...profile, scopes: [base] }, 'no');
+  const profile = { reviewMode: 'smart', reviewEnabled: false, workAuthorized: 'yes', needsSponsorship: 'no' };
+  for (const scopes of [[], [{ ...base, country: 'CA' }], [{ ...base, now: 'yes', future: 'unknown' }]]) {
+    checkAnswer(withoutFuture[0], { ...profile, scopes }, '');
   }
+  checkAnswer(withoutFuture[0], { ...profile, scopes: [base] }, 'no');
 });
 
 test('a condition, ambiguous polarity, unconfirmed scope or missing evidence never becomes a flat yes/no', () => {

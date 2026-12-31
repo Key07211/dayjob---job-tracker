@@ -4,7 +4,7 @@ import { reviewerModels, legacyService } from './provider.mjs';
 
 const model = z.string().max(100);
 const config = z.object({
-  mode: z.enum(['basic', 'smart', 'independent']),
+  mode: z.enum(['basic', 'smart']),
   service: z.enum(ASSISTANT_ENGINES),
   model,
   organize: z.boolean(),
@@ -15,19 +15,32 @@ const config = z.object({
   && (p.service === 'compatible-api' || !!modelInfo(p.service, p.model))));
 const defaults = { mode: 'basic', service: 'claude-cli', model: '', organize: false, organizer: reviewerModels[0], limit: 2, daily: 10 };
 
+// Only the storage reader accepts retired settings. A new decision must
+// explicitly name a current mode, even when resetting to basic.
 export function parsePolicy(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  if (Object.hasOwn(input, 'review')) {
-    const { review, ...rest } = input;
-    if (typeof review !== 'boolean' || 'mode' in rest || 'service' in rest) return null;
-    const model = rest.model ?? reviewerModels[0];
-    if (!legacyService(model)) return null;
-    input = { ...rest, model, service: legacyService(model), mode: review ? 'independent' : 'basic' };
-  }
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.hasOwn(input, 'mode')) return null;
   const result = config.safeParse({ ...defaults, ...input });
   return result.success ? result.data : null;
 }
-export const readPolicy = input => parsePolicy(input) ?? { ...defaults };
+
+export function readPolicy(input) {
+  if (input?.mode === 'independent' || typeof input?.review === 'boolean') {
+    const { review, ...saved } = input;
+    const mode = saved.mode === 'independent' || review ? 'smart' : 'basic';
+    if (review !== undefined) {
+      saved.model ??= reviewerModels[0];
+      saved.service ??= legacyService(saved.model);
+      saved.organizer ??= saved.model;
+    }
+    // A retired model must not undo the mode upgrade or enable a different
+    // paid organizer. Keep valid organization preferences when possible.
+    return parsePolicy({ ...saved, mode }) ??
+      parsePolicy({ mode, organize: saved.organize ?? false, organizer: saved.organizer ?? defaults.organizer,
+        limit: saved.limit ?? defaults.limit, daily: saved.daily ?? defaults.daily }) ??
+      { ...defaults, mode };
+  }
+  return parsePolicy(input) ?? { ...defaults };
+}
 
 export function assistantChannel(repo) {
   const saved = repo.getMeta('assistant') || {};

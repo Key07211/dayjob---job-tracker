@@ -136,7 +136,7 @@ function resolve(q, facts, jobCountry, reviewMode) {
     case 'without':
       return authorized && now ? (authorized === 'yes' && now === 'no' ? 'yes' : 'no') : '';
     case 'withoutFuture':
-      if (!future && (reviewMode === 'smart' || reviewMode === 'independent')) return '';
+      if (!future && reviewMode === 'smart') return '';
       if (authorized === 'no' || now === 'yes' || future === 'yes') return 'no';
       return authorized && now && future ? 'yes' : '';
     case 'indefinite':
