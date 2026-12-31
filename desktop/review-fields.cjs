@@ -22,7 +22,8 @@ function category(field) {
 // inventory for local checks and for identifying a selected option.
 function readable(field) {
   return !!field?.ref && !field.overflow && !field.readOnly && !field.disabled &&
-    ['choice', 'check', 'radio', 'text', 'textarea', 'file'].includes(field.kind) &&
+    // Autofill describes the same controls as select/combo and checkbox.
+    ['choice', 'select', 'combo', 'check', 'checkbox', 'radio', 'text', 'textarea', 'file'].includes(field.kind) &&
     typeof field.label === 'string' && !!field.label.trim() && field.label.length <= 900 &&
     (!field.options || (Array.isArray(field.options) && field.options.length <= 180 &&
       field.options.every(option => typeof option === 'string' && option.length <= 500))) &&
