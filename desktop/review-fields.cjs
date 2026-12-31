@@ -18,4 +18,14 @@ function category(field) {
   if (['yearsExperience', 'degree', 'graduation', 'gpa'].includes(key)) return 'local';
   return '';
 }
-module.exports = { category };
+// Packet limits apply to a single question. The desktop keeps the full
+// inventory for local checks and for identifying a selected option.
+function readable(field) {
+  return !!field?.ref && !field.overflow && !field.readOnly && !field.disabled &&
+    ['choice', 'check', 'radio', 'text', 'textarea', 'file'].includes(field.kind) &&
+    typeof field.label === 'string' && !!field.label.trim() && field.label.length <= 900 &&
+    (!field.options || (Array.isArray(field.options) && field.options.length <= 180 &&
+      field.options.every(option => typeof option === 'string' && option.length <= 500))) &&
+    String(field.value ?? '').length <= 5000;
+}
+module.exports = { category, readable };

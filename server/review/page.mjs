@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { HttpError } from '../http.mjs';
-import { questions } from './questions.mjs';
+import { questions, reviewFields } from './questions.mjs';
 import scope from '../../desktop/review-fields.cjs';
 import fill from '../../desktop/autofill.cjs';
 import eligibility from '../../desktop/eligibility.cjs';
@@ -36,12 +36,12 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
   const pageKey = (data, profile) => hash([data.tab, data.document, data.url, data.postingId, profile.epoch, profile.revision]);
   async function consult(data, profile, important, phase, signal) {
     const key = hash([phase, data.recheck, channel(), data.tab, data.document, data.url, data.postingId, data.country,
-      profile.epoch, profile.revision, profile.scopes, important.map(({ field: f }) =>
+      profile.epoch, profile.revision, profile.scopes, important.map(f =>
         [f.label, f.options, f.kind, f.required, f.section, f.instruction, phase === 'after' ? f.value : undefined])]);
     const prior = cache.get(key);
     if (prior) return prior;
     async function ask() {
-      const { all, facts } = questions({ ...data, fields: important.map(item => item.field) }, profile);
+      const { all, facts } = questions({ ...data, fields: important }, profile);
       const packet = { country: data.country || '', facts, questions: all.map(({ q, f, matches, actual }) => {
         if (phase === 'before') return q;
         const index = f.options?.indexOf(f.value) ?? -1;
@@ -78,11 +78,12 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     const page = pageKey(data, profile);
     const unattended = data.batch || data.scheduled;
     const basic = { ...profile, jobCountry: data.country, reviewEnabled: false, reviewMode: 'basic', blocked: false };
-    const important = [];
+    const candidates = [];
     let notKept;
     for (const field of data.fields) {
       const { ref, value, required } = field;
       const targeted = targets.has(ref);
+      if (field.readOnly || field.disabled) continue;
       const type = scope.category(field);
       // In a batch the browser already runs factGate on writes and factCheck
       // before sending. Only work authorization and sponsorship need an
@@ -92,7 +93,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         if (!browserOnly) refuse('REVIEW_NOT_KEPT', field);
         notKept ??= field;
       }
-      if (type && type !== 'local' && type !== 'voluntary') important.push({ field });
+      if (type && type !== 'local' && type !== 'voluntary') candidates.push(field);
       if (!type || browserOnly) continue;
       const proposed = targeted && !after ? targets.get(ref) : value;
       // A reviewed future exemption needs confirmed scoped evidence even on local fallback.
@@ -110,7 +111,12 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
           (!result || result.missing || (present(proposed) && !result.ok))) refuse('FACT_MISSING', field);
     }
 
-    let failure = data.nativeValidation ? 'REVIEW_NATIVE_VALIDATION' : pre?.failure || failures.get(page);
+    const important = reviewFields(candidates, targets, data.fields.length > 100);
+    const unreadable = targets.size > 100 || (targets.size
+      ? data.fields.some(f => targets.has(f.ref) && !scope.readable(f))
+      : !data.fields.some(scope.readable));
+    let failure = data.nativeValidation ? 'REVIEW_NATIVE_VALIDATION'
+      : unreadable ? 'REVIEW_UNREADABLE' : pre?.failure || failures.get(page);
     let codes;
     if (mode !== 'basic' && !failure && important.length && (!after || mode === 'independent')) {
       const review = await consult(data, profile, important, after ? 'after' : 'before', signal);
@@ -132,7 +138,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     // it with a verdict about the answers actually kept by the page.
     const issues = codes ? [] : pre?.issues || [];
     for (const [index, code] of (codes || []).entries()) {
-      const { field } = important[index];
+      const field = important[index];
       if (!code) continue;
       if (data.batch && targets.has(field.ref) && code === 'FACT_MISSING') refuse(code, field);
       issues.push({ ref: field.ref, label: field.label, code, required: !!field.required || present(field.value), defer: true });

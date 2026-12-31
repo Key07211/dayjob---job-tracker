@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http.mjs';
+import scope from '../../desktop/review-fields.cjs';
 import eligibility from '../../desktop/eligibility.cjs';
 
 const refuse = code => {
@@ -101,8 +102,15 @@ function sameValue(value, target, key) {
   return String(value).trim() === target.trim();
 }
 
-export function questions(data, profile) {
-  if (!data.fields?.length || data.incomplete || data.fields.length > 100) refuse('FRAME_CHANGED');
+export function reviewFields(fields, targets = new Set(), large = fields.length > 100) {
+  const available = fields.filter(scope.readable);
+  if (!large) return available;
+  const edited = available.filter(f => targets.has(f.ref));
+  const needed = available.filter(f => !targets.has(f.ref) && (f.required || hasValue(f)));
+  return [...edited, ...needed].slice(0, 100);
+}
+
+export function questions(data, profile, targets) {
   const evidence = new Map(),
     all = [],
     refs = new Set();
@@ -119,8 +127,8 @@ export function questions(data, profile) {
       });
     return evidence.get(identity);
   }
-  for (const f of data.fields) {
-    if (!f.ref || refs.has(f.ref) || f.overflow || f.kind === 'secret') refuse('REVIEW_PRIVATE');
+  for (const f of reviewFields(data.fields, targets)) {
+    if (refs.has(f.ref)) refuse('REVIEW_PRIVATE');
     refs.add(f.ref);
     const raw = f.label || '';
     const q = {
@@ -129,9 +137,8 @@ export function questions(data, profile) {
       kind: f.kind,
       required: !!f.required,
       ...(f.section ? { section: sanitize(f.section, profile) } : {}),
-      ...(f.instruction ? { instruction: sanitize(f.instruction, profile) } : {}),
+      ...(f.instruction && f.instruction.length <= 600 ? { instruction: sanitize(f.instruction, profile) } : {}),
     };
-    if (!q.label || (f.options?.length || 0) > 180) refuse('FRAME_CHANGED');
     q.options = (f.options || []).map(option => ({ id: id(), text: sanitize(option, profile) }));
     const info = { f, q, meaning: 'unknown', proof: [], rule: 'unknown', matches: () => false, actual: hasValue(f) };
     const subject = eligibility.question(raw);

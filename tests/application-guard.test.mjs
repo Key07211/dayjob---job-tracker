@@ -24,6 +24,29 @@ function fixture(review) {
   return { guard, profile, tab, context, field };
 }
 
+test('an unrelated frame or an incomplete inventory leaves a readable write under review', async () => {
+  const calls = [];
+  const page = { fields: [{ ref: 'e1', kind: 'text', label: 'Name', value: '' }],
+    frames: ['https://captcha.example/'], incomplete: true, document: 1 };
+  const guard = createGuard({
+    profile: () => ({ epoch: 'boot', revision: 1, reviewEnabled: true, reviewMode: 'smart' }),
+    current: () => true, inventory: async () => structuredClone(page),
+    review: async ({ op }) => { calls.push(op); return { receipt: op }; },
+  });
+  const result = await guard.write({}, {}, [{ ref: 'e1', value: 'Sam' }], async () => {
+    page.fields[0].value = 'Sam';
+    return {};
+  });
+  assert.deepEqual(calls, ['before', 'after']);
+  assert.equal(result.reviewNote, undefined);
+  page.fields = [];
+  for (const ctx of [{}, { batch: {} }, { scheduled: true }]) {
+    const local = await guard.write({}, ctx, [{ ref: 'missing', value: 'Sam' }], async () => ({ typed: true }));
+    assert.ok(local.typed && local.reviewNote);
+  }
+  assert.deepEqual(calls, ['before', 'after']);
+});
+
 test('a form change after reservation but before dispatch releases just that attempt', async () => {
   const calls = [];
   const { guard, profile, tab, context } = fixture(async request => {

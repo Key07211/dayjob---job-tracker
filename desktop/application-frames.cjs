@@ -351,7 +351,15 @@ function applicationFrames(contents, beforeAction = () => {}) {
     if (!['snapshot', 'inventory', 'values', 'dropdowns', 'answers', 'uploaders', 'cardHere', 'unhide', 'fileShown'].includes(method)) return main;
     const frames = await collect();
     for (const doc of frames) {
-      const embedded = await read(doc, method, args);
+      let embedded;
+      try { embedded = await read(doc, method, args); }
+      catch (error) {
+        // Keep the host's readable fields. Writes and navigation still use
+        // the original frame route and its document checks.
+        if (method !== 'inventory') throw error;
+        main.incomplete = true;
+        continue;
+      }
       if (method === 'unhide') continue;
       if (method === 'cardHere' || method === 'fileShown') {
         if (embedded?.card || embedded?.shown) return embedded;

@@ -81,6 +81,34 @@ test('hidden eligibility is checked locally only at send, never sent to a review
     assert.ok(!JSON.stringify(calls).includes('workAuthorized'));
   }
 });
+test('a large or partial inventory reviews the edited and needed questions, with per-action local fallback', async t => {
+  for (const mode of ['smart', 'independent']) {
+    const { policy, who, calls } = setup(t);
+    who.reviewMode = mode;
+    const data = first();
+    data.incomplete = true;
+    const blank = Array.from({ length: 110 }, (_, i) => ({ ref: 'q' + i, kind: 'text', label: 'Salary ' + i }));
+    const odd = [
+      { ref: 'empty', kind: 'text', label: '' },
+      { ref: 'long', kind: 'text', label: 'Salary '.repeat(300) },
+      { ref: 'list', kind: 'choice', label: 'Salary', options: Array(181).fill('x') },
+      { ref: 'other', kind: 'text', label: 'Salary', overflow: true },
+    ];
+    data.fields = [...blank, ...odd, ...data.fields];
+    for (const field of odd) {
+      const local = await policy.run({ op: 'before', data, edits: [{ ref: field.ref, value: 'x' }] });
+      assert.ok(local.local && local.failure);
+    }
+    assert.equal(calls.length, 0);
+    assert.ok((await pre(policy, data)).receipt);
+    assert.deepEqual(calls[0].packet.questions.map(q => q.label), [label]);
+    await assert.rejects(pre(policy, data, 'No'), /REVIEW_MISMATCH/);
+    const { questions } = await import('../server/review/questions.mjs');
+    const { all } = questions(data, who, new Set(['e1']));
+    assert.deepEqual(all.map(item => item.f.ref), ['e1', 'e2']);
+  }
+});
+
 test('blind review is bound to every question, real readback, versions and a one-use send', async t => {
   const { calls, policy } = setup(t);
   const check = await pre(policy);

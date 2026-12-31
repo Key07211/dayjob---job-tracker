@@ -130,12 +130,13 @@ function makeInventory(eligibilityLabel, {
         .filter(Boolean)
         .map(k => element.getRootNode().getElementById?.(k)?.textContent || '')
         .join(' ');
-      if (label.length >= 120 || description.length > 600) {
+      let overflow = false;
+      if (label.length >= 120) {
         // A cropped qualifier or negation is never a safe question.
         const whole =
           element.getAttribute('aria-label') ||
           (element.labels?.length === 1 && !selector && !radio && element.labels[0].innerText);
-        if (!whole || whole.length >= 900 || description.length > 600) incomplete = true;
+        if (!whole || whole.length > 900) overflow = true;
         else meta.label = compact(whole);
       }
       const field = {
@@ -147,7 +148,9 @@ function makeInventory(eligibilityLabel, {
         label: meta.label || label,
         required: !!meta.required,
         disabled: disabled(element),
-        instruction: compact(description),
+        readOnly: !!element.readOnly || element.getAttribute('aria-readonly') === 'true',
+        ...(overflow ? { overflow: true } : {}),
+        instruction: description.length > 600 ? '' : compact(description),
         section: meta.section || '',
       };
       if (radio) {
@@ -168,7 +171,7 @@ function makeInventory(eligibilityLabel, {
         question.options.push(option);
         question.refs.push(ref);
         if (element.checked || element.getAttribute('aria-checked') === 'true') question.value = option;
-        if (question.options.length > 100 || option.length >= 120) incomplete = true;
+        if (option.length >= 120) question.overflow = true;
         continue;
       }
       if (file) {
@@ -179,12 +182,11 @@ function makeInventory(eligibilityLabel, {
         field.options = Array.from(element.options, o => compact(o.text));
         field.optionState = Array.from(element.options, o => [token(o), !!o.disabled, o.value]);
         field.value = element.selectedIndex < 0 || !element.value ? '' : field.options[element.selectedIndex];
-        if (element.multiple || field.options.some(s => s.length > 500)) incomplete = true;
+        if (element.multiple) field.overflow = true;
       } else {
         field.value = field.kind === 'text' ? answerOf(element) : value(element) || '';
         if (meta.options) field.options = meta.options;
       }
-      if (String(field.value || '').length > 5000) incomplete = true;
       field.invalid = !!field.value && (element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false);
       fields.push(field);
     }
@@ -205,7 +207,7 @@ function makeInventory(eligibilityLabel, {
     }
     const received = /\bapplication (?:has been |was )?(?:successfully )?(?:submitted|received|sent)\b|\breceived your application\b|申请已(?:提交|收到)|投递成功/i
       .test((document.body?.innerText || '').slice(0, 30000));
-    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, received, code, incomplete: incomplete || fields.length > 100 };
+    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, received, code, incomplete };
   }
   return inventory;
 }

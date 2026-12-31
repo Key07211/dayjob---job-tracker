@@ -6,7 +6,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { PAGE_SOURCE } = require('./browser-page.cjs');
-const { applicationFrames, embeddedIn, route: frameRef } = require('./application-frames.cjs');
+const { applicationFrames, applicationEmbed, embeddedIn, route: frameRef } = require('./application-frames.cjs');
 const { searchTerms } = require('./search-terms.cjs');
 const { acceptsFile, autofillScript, factVerdict, isTrap, SEND_FACT_KEYS, keyFor, pickCloser, pickFileField, pickSourceItem, pickUploader, planFill, prefillOnly, rowFor, safeFileName, searchFor, SEARCH_KEYS, waitForUpload } = require('./autofill.cjs');
 const { pickOption } = require('./page-pick.cjs');
@@ -1672,7 +1672,24 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // The inventory and confirmation port are private to the two trusted
   // desktop processes. No assistant, web page or MCP call can supply them.
   const { review } = arguments[0];
-  const { createGuard, applicationForm, reviewAction, rejectedForm } = require('./application-guard.cjs');
+  const { createGuard, applicationForm, reviewAction, rejectedForm, noteFallback } = require('./application-guard.cjs');
+  async function reviewInventory(tab, args) {
+    const version = formVersion(tab);
+    const url = tab.view.webContents.getURL();
+    let read;
+    try { read = await page(tab, 'inventory', args); }
+    catch (error) {
+      if (silent(error) || error.status !== 502) throw error;
+    }
+    if (formVersion(tab) !== version || tab.view.webContents.getURL() !== url) fail(409, 'FRAME_CHANGED');
+    if (read) {
+      read.frames = read.frames.filter(src => applicationEmbed(src, url));
+      if (reviewing() && !read.fields.length && (read.frames.length || read.unreadable)) noteFallback(contextOf());
+      return read;
+    }
+    noteFallback(contextOf());
+    return { unreadable: true, fields: [], actions: [], browse: [], frames: [] };
+  }
   const applicationGuard = review && createGuard({
     review, profile:getProfile,
     confirm: () => !autoSubmit,
@@ -1682,11 +1699,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     async inventory(tab, ctx, replacing, sendRef) {
       const contents = tab.view.webContents;
       const version = formVersion(tab);
-      const read = await page(tab,'inventory', { sendRef });
+      const read = await reviewInventory(tab, { sendRef });
       if (reviewing()) await attachmentCheck.inspect(tab, read, replacing);
       const at = contents.getURL();
       if (formVersion(tab) !== version || !read) fail(409,'FRAME_CHANGED');
-      return { fields:read.fields, actions:read.actions, hidden:read.hidden, nativeValidation:read.nativeValidation, validation:read.validation, received:read.received, url:at,
+      return { fields:read.fields, actions:read.actions, unreadable:read.unreadable, hidden:read.hidden, nativeValidation:read.nativeValidation, validation:read.validation, received:read.received, url:at,
         document:version, postingId:tab.applying?.postingId || tab.job?.postingId || '' };
     },
   });
@@ -1703,7 +1720,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   }
   const reviewedPage = state => applicationForm(state) && applicationGuard?.enabled(getProfile(), state);
   async function checkForm(tab) {
-    return applicationGuard?.available() && reviewedPage(await page(tab, 'inventory'));
+    return applicationGuard?.available() && reviewedPage(await reviewInventory(tab));
   }
   const contextOf = () => acting.getStore() || {};
   async function finishSend(tab, ticket, tracked, confirmed = false) {
@@ -1713,7 +1730,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const before = ticket.data;
     if (!confirmed && tabs.includes(tab) && !tab.asleep) {
       const document = formVersion(tab);
-      const now = await page(tab, 'inventory').catch(() => null);
+      const now = await reviewInventory(tab).catch(() => null);
       if (now && tabs.includes(tab) && !tab.asleep && formVersion(tab) === document) {
         confirmed = !!now.received && !before.received && !now.validation;
         validation = rejectedForm(before, now);
@@ -1736,11 +1753,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const group=refs[item.frame]?.fields?.[item.index];
       const radio=field?.kind==='radio';
       const ref=group?.[radio ? item.option : 0];
-      if (!ref) fail(409,'FRAME_CHANGED');
+      if (!ref) { noteFallback(ctx); return; }
       changes.push({ref,value:item.value ?? field.options?.[item.option] ?? item.check});
     }
     for (const pick of picks) changes.push({ref:pick.ref,value:pick.text||pick.answer});
     const relevant = changes.filter(item => fieldForReview(data, item.ref, ctx));
+    if (reviewing() && relevant.length !== changes.length) { noteFallback(ctx); return; }
     if (!relevant.length && !reviewing()) return;
     const checked=await applicationGuard.begin(tab,ctx,applicationGuard.mapEdits(data,relevant),data);
     return {...checked,refs};
@@ -1749,8 +1767,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const run=()=>actions[action](input,ctx);
     if (!applicationGuard?.available() || !tab) return run();
     if (['answers','type','select'].includes(action)) {
-      const read=await page(tab,'inventory');
-      if (!reviewedPage(read)) return run();
+      const read = await reviewInventory(tab);
+      if (!reviewedPage(read)) {
+        if (reviewing() && !read.password && !read.code && read.frames?.length) noteFallback(ctx);
+        return run();
+      }
       const changes = action === 'answers' ? input.answers : [{ ref: input.ref, value: action === 'type' ? input.text : input.option }];
       const edits = changes.filter(change => {
         if (read.browse.includes(change.ref)) return false;
@@ -1759,6 +1780,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             (action === 'type' || category(field) === 'voluntary')) return false;
         return !!field;
       });
+      if (reviewing() && changes.some(change => !read.browse.includes(change.ref) && !fieldForReview(read, change.ref, ctx))) {
+        noteFallback(ctx);
+        return run();
+      }
       if (!edits.length) return run();
       // Keep the scheduled gate's question-specific needs-user reason and
       // do not start a model check for a write this gate already refuses.
@@ -1766,7 +1791,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const separate = input.pressEnter || input.append || (reviewing() && edits.length !== changes.length);
       if (separate && !ctx.batch) fail(409, 'REVIEW_SEPARATE');
       return applicationGuard.write(tab,ctx,edits,async (start, localBatch)=>{
-        if (!start || localBatch) return run();
+        if (!start || localBatch || start.before.unreadable) return run();
         if (separate) fail(409, 'REVIEW_SEPARATE');
         const issue = action !== 'answers' && applicationGuard.deferred(start, input.ref);
         if (issue) refuseAnswer(issue);
@@ -3003,7 +3028,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // A chooser can announce the file at once, then discard it while processing.
   // Verify every filename after taken() has waited. Never retry a hand-off.
   async function attachAtSpot(upload, tab, spot, files, kind) {
-    if (kind && reviewing() && !(await page(tab, 'inventory')).password) {
+    if (kind && reviewing() && !(await reviewInventory(tab)).password) {
       const ref=spot.ref || spot.zone;
       return attachmentCheck.send(tab,kind,ref,spot.name,files.map(f=>({name:f.name,size:f.data.length})),
         ()=>attachAtSpot(upload,tab,spot,files),true);
@@ -3018,7 +3043,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return { ...done, shown: true };
   }
   async function attachField(upload, tab, root, name, args, kind) {
-    if (kind && reviewing() && !(await page(tab, 'inventory')).password) {
+    if (kind && reviewing() && !(await reviewInventory(tab)).password) {
       const inputs=await inFrame(tab,root,name,'references');
       const ref=inputs?.uploads?.[args.index];
       const names=[args,...(args.more||[])].map(f=>({name:f.name,size:Buffer.byteLength(f.data,'base64')}));
@@ -3227,7 +3252,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return state();
   }
 
-  async function autofill(tab, options) { return own(() => autofillNow(tab, options)); }
+  async function autofill(tab, options) {
+    const ctx = contextOf();
+    const outcome = await acting.run(ctx, () => own(() => autofillNow(tab, options)));
+    if (ctx.reviewNote) outcome.reviewNote = ctx.reviewNote;
+    return outcome;
+  }
   async function autofillNow(tab, { submit, resume = 'auto' }) {
     const profile = getProfile() || {};
     if (!['firstName', 'lastName', 'email', 'phone'].some(key => String(profile[key] || '').trim())) {
@@ -3343,7 +3373,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     let button = null;
     let ticket, destination;
     if (reviewing() && await checkForm(tab)) {
-      const state = await page(tab, 'inventory');
+      const state = await reviewInventory(tab);
       const candidates = state.actions.map(button => ({ ...button,
         advance: reviewAction(state, { ref: button.ref, name: button.label }) === 'advance' }));
       for (const { root } of order) {
@@ -3872,7 +3902,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       let auto = false;
       let ticket, choiceCheck;
       if (applicationGuard?.available() && !context.writing && (reviewing() || target.choice || CHOICE_ROLES.includes(target.role))) {
-        const state = await page(tab, 'inventory');
+        const state = await reviewInventory(tab);
         if (input.x != null && reviewedPage(state) && !ref) fail(409, 'REVIEW_SEPARATE');
         const operation = (reviewing() || reviewedPage(state)) && reviewAction(state, target);
         if (operation === 'choice' && fieldForReview(state, ref, context)) {
@@ -4104,7 +4134,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (kind.options) { entry.options = kind.options; if (all && kind.count > kind.options.length) entry.more = kind.count - kind.options.length; continue; }
         if (!kind.opens) { entry.note = `Not a dropdown (${kind.role}).`; continue; }
         if (reviewing()) {
-          const pageState=await page(tab,'inventory');
+          const pageState = await reviewInventory(tab);
           if (reviewAction(pageState, { ref, name: kind.name, role: kind.role }) === 'send') fail(409, 'REVIEW_SEPARATE');
         }
         if (kind.disabled) { entry.note = 'Disabled right now.'; continue; }
@@ -4507,7 +4537,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const risk = await page(tab, 'keyRisk', { key, review });
       let ticket, choice;
       if (review) {
-        const state = await page(tab, 'inventory');
+        const state = await reviewInventory(tab);
         const target = risk.submit || risk;
         const button = state.actions.find(item => item.ref === target.ref);
         if (reviewedPage(state) && !state.browse.includes(risk.ref)) {
@@ -5203,7 +5233,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (box) {
         if (expectedPage && !onPage(tab, expectedPage)) fail(409, 'The form changed. Read it again before filling.');
         let checked;
-        if (reviewing() && applicationForm(await page(tab, 'inventory'))) {
+        if (reviewing() && applicationForm(await reviewInventory(tab))) {
           const refs=await inFrame(tab,roots[box.frame],name,'references');
           const ref=refs?.fields?.[box.index]?.[0];
           if (!ref || box.filled) fail(409,'FIELD_EDITED');
@@ -5481,6 +5511,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           result.page.formVersion = writing && target === acted ? version : formVersion(target);
         }
       }
+      if (call.reviewNote && result && typeof result === 'object') result.reviewNote = call.reviewNote;
       return withoutGoogle(withoutLink(result));
     } catch (error) {
       if (/^(?:REVIEW_\w+|FACT_\w+|FRAME_CHANGED|PROFILE_STALE|ALREADY_SENT|SEND_UNKNOWN|FIELD_EDITED|ATTACHMENT_UNCONFIRMED|TARGET_UNKNOWN)$/.test(error.message)) {

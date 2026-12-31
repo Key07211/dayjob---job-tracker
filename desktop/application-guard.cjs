@@ -8,8 +8,14 @@ const { explanation } = require('./review-errors.cjs');
 const { category } = require('./review-fields.cjs');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+function noteFallback(ctx, reason = 'REVIEW_UNREADABLE') {
+  ctx.reviewNote = reason === 'REVIEW_UNREADABLE' ? 'Basic review used because the question could not be read.'
+    : reason === 'REVIEW_NATIVE_VALIDATION' ? 'Basic review used. The browser checks unseen required fields.'
+    : 'Basic review used (' + reason + ').';
+}
+
 function applicationForm(page) {
-  return !page.password && !page.code && (page.fields.length > 0 || page.incomplete);
+  return !page.password && !page.code && (page.fields.length > 0 || page.incomplete || page.actions?.some(button => button.submits));
 }
 
 // A validation response can replace every node. Match by question, but a
@@ -32,8 +38,7 @@ function reviewAction(page, target) {
   if (page.password || page.code || page.browse.includes(ref)) return;
   const button = page.actions.find(action => action.ref === ref);
   if (!applicationForm(page)) {
-    // An explicit send link with no readable form cannot be verified.
-    if (target.role === 'link' && /\b(?:submit|send) (?:my |your )?application\b|提交申请/i.test(name)) block('REVIEW_INCOMPLETE');
+    if (target.role === 'link' && /\b(?:submit|send) (?:my |your )?application\b|提交申请/i.test(name)) return 'send';
     return;
   }
   if (target.choice || ['checkbox', 'radio', 'switch', 'option'].includes(target.role)) return 'choice';
@@ -67,7 +72,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     active(tab, ctx);
     const owner = String(ctx.run?.key || tab.conversation || tab.id);
     const data = {
-      fields: at.fields,
+      fields: at.fields || [],
       document: at.document,
       url: at.url,
       validation: at.validation,
@@ -86,6 +91,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       if (at.hidden?.length) data.hidden = at.hidden;
       if (at.nativeValidation) data.nativeValidation = true;
     }
+    if (at.unreadable) return { ...data, unreadable: true };
     if (target?.implicit) {
       const input = at.fields.find(field => field.ref === target.ref);
       if (input) data.fields = at.fields.filter(field => field.owner === input.owner);
@@ -133,11 +139,17 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const snapshot = result?.local ? forWrite(request.data, request.edits || []) : request.data;
     await unchanged(tab, ctx, snapshot);
     if (!result?.local && !result?.receipt) block('REVIEW_UNAVAILABLE');
+    if (result.local && result.failure) noteFallback(ctx, result.failure);
     return result;
   }
   async function begin(tab, ctx, edits, snapshot) {
     const page = snapshot || (await read(tab, ctx));
     if (!page) return;
+    if (edits.some(edit => !page.fields.some(f => f.ref === edit.ref))) {
+      noteFallback(ctx);
+      saved.delete(tab);
+      return { data: page, edits: [], before: { local: true, unreadable: true } };
+    }
     const data = enabled() ? page : forWrite(page, edits);
     if (pending.has(tab)) block('REVIEW_PENDING');
     const handle = {};
@@ -161,6 +173,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   }
   async function finish(tab, ctx, start, selected = []) {
     if (!start && !enabled()) return;
+    if (start.before.unreadable) return start.before;
     const data = await reread(tab, ctx, start.data);
     const value = await ask(tab, ctx, { op: 'after', expected: start.before.receipt, local: start.before.local,
       edits: start.edits.filter(edit => !start.before.deferred?.includes(edit.ref)), data, selected });
@@ -234,7 +247,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     return changes.map(change => {
       const { ref } = change;
       const row = snapshot.fields.find(x => x.ref === ref || x.refs?.includes(ref));
-      if (!row) block('FRAME_CHANGED');
+      if (!row) return change;
       if (row.kind === 'radio') {
         if (change.checked === false) block('FACT_MANUAL');
         const value = row.options[row.refs.indexOf(ref)];
@@ -265,10 +278,10 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const checked = localBatch ? start.before : await finish(tab, ctx, start, start.selected);
     if (result && typeof result === 'object') {
       if (checked.issues?.length) result.reviewIssues = checked.issues;
-      if (checked.failure) result.reviewNote = checked.failure;
+      if (ctx.reviewNote) result.reviewNote = ctx.reviewNote;
     }
     return result;
   }
   return { enabled, available, deferred, begin, finish, live, ready, refresh, commit, read, unchanged, write, mapEdits, outcome };
 }
-module.exports = { createGuard, applicationForm, reviewAction, rejectedForm };
+module.exports = { createGuard, applicationForm, reviewAction, rejectedForm, noteFallback };

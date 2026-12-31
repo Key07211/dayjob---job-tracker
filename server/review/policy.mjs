@@ -120,12 +120,17 @@ export function createReviewPolicy({
       const checked = await checks.check({ data, profile: p, targets, after, pre, signal });
       if (scopeOf(current(data, signal)) !== scope) refuse('PROFILE_STALE');
       if (checked.local) {
+        // Losing the reviewer cannot erase a previous attempt.
+        if (!data.basic && data.operation === 'send' && (data.postingId || data.url)) {
+          const earlier = ledger.previous(data);
+          if (earlier) refuse(earlier.state === 'confirmed' ? 'ALREADY_SENT' : 'SEND_UNKNOWN');
+        }
         onResult({ phase: op, code: checked.failure || 'PASS' });
         return checked;
       }
       return issue({ data, op, edits, scope, ...checked });
     }
-    const { all: fields, facts } = questions(data, p);
+    const { all: fields, facts } = questions(data, p, targets);
     const all = fields.filter(item => !item.personal);
     const confirm = data.confirm === true && !data.batch && !data.scheduled;
     if (!confirm && all.some(x => x.missingScope && (x.actual || targets.has(x.f.ref)))) refuse('FACT_SCOPE');
