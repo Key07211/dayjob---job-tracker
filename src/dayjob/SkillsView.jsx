@@ -163,15 +163,19 @@ function SkillPostings({ skill, groups, filters, version, boot, browser, setView
   const [lists, setLists] = useState(null);
   const [error, setError] = useState('');
   const [opened, setOpened] = useState(null);
+  const about = [skill.id, groups.map(group => group.id).join(), filters.state, filters.days, filters.minScore, filters.source];
   useEffect(() => {
-    let cancelled = false;
     setLists(null);
     setOpened(null);
+  }, about);
+  // New data (version) refreshes the list in place: the posting being read stays open.
+  useEffect(() => {
+    let cancelled = false;
     Promise.all(groups.map(group => api(`/api/skills/${encodeURIComponent(skill.id)}/postings${query({ resume: group.id, ...filters })}`)))
       .then(answers => { if (!cancelled) { setLists(answers.map(answer => answer.postings)); setError(''); } })
       .catch(failure => { if (!cancelled) setError(failure.message); });
     return () => { cancelled = true; };
-  }, [skill.id, groups.map(group => group.id).join(), filters.state, filters.days, filters.minScore, filters.source, version]);
+  }, [...about, version]);
   return (
     <aside className="skill-postings" aria-label={t(`提到 ${skill.name} 的岗位`, `Postings that name ${skill.name}`)}>
       <header>

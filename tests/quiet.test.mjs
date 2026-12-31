@@ -4,7 +4,10 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import quiet from '../desktop/smoke/quiet.cjs';
 
-function fixture(t, options) {
+function fixture(t, options, ci) {
+  const before = process.env.CI;
+  t.after(() => { if (before === undefined) delete process.env.CI; else process.env.CI = before; });
+  if (ci) process.env.CI = ci; else delete process.env.CI;
   const app = new EventEmitter();
   const displays = [
     { bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
@@ -91,4 +94,11 @@ test('a focus opt-in still keeps the window transparent and off screen after nat
   assertQuiet(win);
   win.emit('closed');
   assert.equal(screen.listenerCount('display-added'), 0);
+});
+
+test('a build machine keeps its windows on the display, where hover and layout are measured', t => {
+  const { create } = fixture(t, undefined, 'true');
+  const win = create();
+  win.showInactive();
+  assert.deepEqual([win.opacity, win.focusable, win.bounds.x, win.bounds.y], [1, true, 40, 20]);
 });
