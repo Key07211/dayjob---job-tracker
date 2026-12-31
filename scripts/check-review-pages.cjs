@@ -1,0 +1,128 @@
+// Real application pages carry a captcha badge, a cookie notice, a chat box, hidden inputs, fields that change as they
+// are filled. The assistant fills in and sends such a page with 智能审核 on exactly as it does with 基础审核.
+// All traffic is answered inside the test partition; the reviewer is a stand-in.
+const { app, BrowserWindow, session, webContents } = require('electron');
+require('../desktop/smoke/quiet.cjs')(app);
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-review-pages-'));
+app.setPath('userData', dir);
+app.commandLine.appendSwitch('disable-background-networking');
+const origin = 'https://careers.example.test';
+const pages = new Map();
+let posts = 0, wrong = 0, current = 'setup';
+
+const choice = (label, extra = '') => `<label>${label}<select required ${extra}><option value="">Choose</option>`
+  + '<option>No</option><option>Yes</option></select></label>';
+const form = (inside = '', after = '', first = '') => '<h1>Apply</h1>'
+  + '<form onsubmit="event.preventDefault();fetch(\'/submitted\',{method:\'POST\'})">'
+  + `<label>First name<input id="first" required value="${first}"></label>${choice('Are you authorized to work in the US?', 'id="permit"')}`
+  + `${inside}<button>Submit application</button></form><button type="button">Show details</button>${after}`;
+const frame = (src, width, height, style = '') => `<iframe src="${src}" width="${width}" height="${height}" style="${style}"></iframe>`;
+const many = (count, make) => Array.from({ length: count }, (_, i) => make(i)).join('');
+
+// name: [page, one more answer given on it]
+const cases = {
+  'plain': [form()],
+  'captcha badge': [form('', frame('https://www.google.com/recaptcha/api2/anchor?k=x', 256, 60))],
+  'captcha badge, not visible': [form('', frame('https://www.google.com/recaptcha/api2/anchor?k=x', 256, 60, 'visibility:hidden'))],
+  'cookie notice': [form('', frame('https://consent.vendor.test/', 600, 200))],
+  'chat box': [form('', frame('https://chat.vendor.test/', 300, 80))],
+  'video': [form('', frame('https://www.youtube.com/embed/x', 560, 315))],
+  'tiny frame': [form('', frame('https://ads.vendor.test/', 1, 1))],
+  'hidden required list behind a styled one': [form('<select required style="display:none"><option value="1">x</option></select>')],
+  'hidden text with a value': [form('<input style="display:none" name="tz" value="America">')],
+  'hidden consent input': [form('<input type="hidden" name="gdpr_consent" value="1">')],
+  'long help text': [form(`<label>Notes<input aria-describedby="help"></label><p id="help">${'word '.repeat(140)}</p>`)],
+  'more than 100 fields': [form(many(101, i => `<label>Entry ${i}<input></label>`))],
+  'list of 200 schools': [form(`<label>School<select>${many(200, i => `<option>School ${i}</option>`)}</select></label>`)],
+  'an answer brings a new question': [
+    form(choice('Do you have a driver license?', 'onchange="more.innerHTML=\'<label>License note<input></label>\'"') + '<div id="more"></div>'),
+    ['select', 'Do you have a driver license?', 'Yes'],
+  ],
+  'letters are counted': [
+    form('<label>Notes<textarea oninput="count.textContent=this.value.length"></textarea></label><span id="count">0</span>'),
+    ['type', 'Notes', 'Hello there'],
+  ],
+  'a label counts the letters': [
+    form('<label>Nickname<input id="nick" oninput="this.parentNode.firstChild.data=\'Nickname (\'+this.value.length+\'/50)\'"></label>'),
+    ['type', /^Nickname/, 'Sam'],
+  ],
+  'a field changes by itself': [form('<label>Saved at<input id="saved" readonly></label>', '<script>let n=0;setInterval(()=>saved.value=String(++n),150)</script>')],
+  'a wrong value is there already': [form('', '', 'Wrong')],
+};
+
+function reviewer({ packet }) {
+  return { value: { fields: packet.questions.map(q => {
+    const fact = q.label.includes('authorized') && packet.facts.find(item => item.key === 'authorized');
+    return fact
+      ? { id: q.id, meaning: 'authorized', answer: q.options.find(o => o.text === 'Yes').id, evidence: [fact.id], status: 'SUPPORTED' }
+      : { id: q.id, meaning: 'unknown', answer: '', evidence: [], status: 'UNSURE' };
+  }) }, usage: { inputTokens: 1, outputTokens: 1 } };
+}
+
+async function run(mode, modules) {
+  const { db } = modules.openDatabase(':memory:');
+  const repo = modules.createRepository(db);
+  repo.updateSettings({ applicant: { firstName: 'Sample', phone: '000' } });
+  const service = modules.createProtection({ db, repo, now: () => new Date(), options: { reviewTransport: async request => reviewer(request) } });
+  service.facts.confirm({ choice: 'save', baseRevision: 0, changeId: crypto.randomUUID(),
+    value: { country: 'US', authorized: 'yes', now: 'no', future: 'no', indefinite: '' } });
+  const view = await service.manage({ type: 'view' });
+  await service.manage({ type: 'policy', nonce: view.nonce, baseRevision: view.profile.revision, settings: { ...view.review, mode, daily: 500 } });
+  const window = new BrowserWindow({ show: false, width: 1100, height: 800 });
+  const browser = require('../desktop/browser.cjs').createBrowser({ window, appOrigin: 'http://127.0.0.1:4318',
+    settingsFile: path.join(dir, `${mode}.json`), copy: () => ({}), getProfile: service.profile, review: service.review,
+    onApproval: card => browser.answer(card.id, true) });
+  browser.setBounds({ x: 0, y: 0, width: 1040, height: 720 });
+  browser.setAutoTrack(false);
+  browser.setAutoSubmit(false);
+  const agent = (action, input = {}) => browser.agent(action, input, { by: 'assistant', takeover: true, run: { own: true, key: mode, job: 'Sample role' } });
+  const ref = async wanted => {
+    const found = (await agent('read')).elements.find(item => wanted instanceof RegExp ? wanted.test(item.name) : item.name === wanted);
+    assert.ok(found, `no element ${wanted}`);
+    return found.ref;
+  };
+  let id = 0;
+  for (const [name, [body, more]] of Object.entries(cases)) {
+    current = `${mode}: ${name}`;
+    posts = 0;
+    const url = `${origin}/jobs/${mode}-${++id}`;
+    pages.set(url, body);
+    await agent('open', { url });
+    const page = webContents.getAllWebContents().find(item => item.getURL() === url);
+    const failed = [];
+    const step = async (label, work) => { try { await work(); } catch (error) { failed.push(`${label}: ${error.code || error.message.slice(0, 80)}`); } };
+    await step('autofill', () => agent('autofill', { resume: false }));
+    if (more) await step('answer', async () => agent(more[0], { ref: await ref(more[1]), ...(more[0] === 'select' ? { option: more[2] } : { text: more[2] }) }));
+    await step('replace', async () => agent('type', { ref: await ref('First name'), text: 'Samuel' }));
+    const kept = await page.executeJavaScript("[first.value, permit.selectedOptions[0].text].join()");
+    await step('send', async () => agent('click', { ref: await ref('Submit application') }));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const result = { kept, posts, failed };
+    const good = JSON.stringify(result) === JSON.stringify({ kept: 'Samuel,Yes', posts: 1, failed: [] });
+    if (!good) wrong++;
+    console.log(good ? 'ok  ' : 'FAIL', mode, '|', name, good ? '' : JSON.stringify(result));
+  }
+  browser.dispose();
+  window.destroy();
+  await service.close();
+  db.close();
+}
+
+async function main() {
+  const modules = { ...await import('../server/jobs/db.mjs'), ...await import('../server/jobs/repository.mjs'), ...await import('../server/protection.mjs') };
+  await app.whenReady();
+  const network = session.fromPartition('persist:dayjob-browser');
+  for (const protocol of ['http', 'https']) network.protocol.handle(protocol, request => {
+    if (request.url === `${origin}/submitted` && request.method === 'POST') posts++;
+    return new Response(request.method === 'POST' ? '' : pages.get(request.url) || '<p>Another site</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+  });
+  for (const mode of ['basic', 'smart']) await run(mode, modules);
+  assert.equal(wrong, 0, `${wrong} pages were not filled in and sent`);
+}
+app.on('window-all-closed', () => {});
+main().then(() => app.exit(0), error => { console.error('FAILURE', current, error.message); app.exit(1); });
