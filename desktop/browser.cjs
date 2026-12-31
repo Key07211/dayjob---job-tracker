@@ -2677,7 +2677,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   const fieldName = field => String(field.label || field.name || field.placeholder || '').slice(0, 100);
   // The fields of a form for 自动填写, with its boxes that suggest (kind 'combo') told as the page reader tells
   // them: each gets its ref and its selected value from its own reader.
-  async function scanFilled(tab, roots, name) {
+  async function scanFilled(tab, roots, name, values) {
     const fields = await scanForm(tab, roots, name);
     for (const [frame, root] of roots.entries()) {
       const combos = fields.filter(field => field.kind === 'combo' && field.frame === frame);
@@ -2691,6 +2691,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         const seen = Array.isArray(told) ? told[at] : null;
         if (seen?.ref) {
           Object.assign(field, { ref: seen.ref, filled: Boolean(seen.value) });
+          values?.set(seen.ref, seen.value);
           // Some phone pickers have no accessible label other than Search.
           const dial = /^\+\s*(\d{1,3})(?:\s+[A-Z]{2})?$/i.exec(String(seen.value || '').trim());
           if (dial) field.selectedDial = '+' + dial[1];
@@ -3347,7 +3348,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         } else recordDid(tab, recorded, pick.frame, pick.index, 'chose a row', false, 'no option');
       }
       await delay(250);
-      fields = await scanFilled(tab, roots, name);
+      const values = new Map();
+      fields = await scanFilled(tab, roots, name, values);
       // A pick may have found no row, or the widget may have discarded
       // its search text. Only automatic attempts can be left unanswered.
       const skipped = new Set();
@@ -3355,7 +3357,19 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (chosen.includes(item)) continue;
         const current = (item.ref && fields.find(f => f.ref === item.ref)) ||
           fields.find(f => f.frame === item.frame && f.index === item.index && f.kind === item.kind);
-        if (current?.filled) continue;
+        if (current?.filled) {
+          // Basic and batch runs can omit ordinary text from the guard.
+          // A non-empty replacement must still match what we typed.
+          if (item.key === 'coverLetter') {
+            const text = profile.coverLetter.trim();
+            if (!await inFrame(tab, roots[current.frame], name, 'textKept', { index: current.index, text }))
+              refuseAnswer({ code: 'REVIEW_NOT_KEPT', label: item.label });
+          } else if (worded.includes(item) && values.has(current.ref) && values.get(current.ref) !== item.text) {
+            refuseAnswer({ code: 'REVIEW_NOT_KEPT', label: item.label });
+          }
+          continue;
+        }
+        unanswered.add(control(item));
         if (current) unanswered.add(control(current));
         const ref = item.ref || reviewStart?.refs[item.frame]?.fields?.[item.index]?.[0];
         if (ref) skipped.add(ref);
