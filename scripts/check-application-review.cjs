@@ -333,7 +333,7 @@ async function main() {
     assert.deepEqual(result.left.map(f => f.label).sort(), ['City', 'Cover letter']);
     assert.equal(await blank.executeJavaScript('document.querySelector("[name=firstName]").value'), 'Pat');
     await visit(5020 + index, '<label>Cover letter<textarea oninput="this.value=this.value.slice(0,3)"></textarea></label>');
-    await assert.rejects(agent('autofill', { resume: false }), e => e.code === 'REVIEW_NOT_KEPT');
+    assert.deepEqual((await agent('autofill', { resume: false })).left, [{ label: 'Cover letter', kind: 'text', changed: true }]);
   }
   await manage({ type: 'save-profile', applicant: { city: '', coverLetter: '' } });
   console.log('Discarded suggestion text and a cleared automatic cover letter stay unanswered');

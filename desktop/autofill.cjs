@@ -1,5 +1,5 @@
 const eligibility = require('./eligibility.cjs');
-const { sameAnswer } = require('./review-values.cjs');
+const { sameAnswer, keepsWords } = require('./review-values.cjs');
 // 自动填写 (autofill) for application forms in the Dayjob browser. A small
 // script lists each frame's form fields with their labels; the matching to the
 // user's application profile happens here, outside the page, and each frame
@@ -19,7 +19,7 @@ const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const WAY_OUT = /\bapply\s+(externally|(on|at|via|through)\s+(the\s+)?(company|employer|external)(['’]?s)?(\s+(career\s+|careers\s+)?(site|website|page|portal))?)\b|\bexternal\s+application\b|\bview\s+(the\s+|your\s+|my\s+)?application\b|\bcontinue\s+to\b|外部申请|前往申请|跳转申请/i;
 const isWayOut = text => WAY_OUT.test(String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
 
-function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
+function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, keepsWords) {
   if (globalThis[name]) return globalThis[name];
   const hidden = makeHidden();
   let registry = [];
@@ -223,7 +223,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
       const element = group?.[0];
       const changed = () => item.proof && (!globalThis.dayjobPage?.stillApproved(item.proof) || !element.isConnected);
       if (!element?.isConnected) { refused.push(item.index); continue; }
-      if (changed()) { refused.push(item.index); break; }
+      if (changed()) { refused.push(item.index); continue; }
       if (typeof item.value === 'string') {
         const segment = dateSegment(element);
         if (segment) {
@@ -232,7 +232,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
           continue;
         }
         element.focus({ preventScroll: true });
-        if (changed()) { refused.push(item.index); break; }
+        if (changed()) { refused.push(item.index); continue; }
         const set = setter(element);
         if (set) set.call(element, item.value); else element.value = item.value;
         element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: item.value }));
@@ -255,7 +255,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
         group[item.option].click();
         glow(group[item.option].labels?.[0] || group[item.option]);
         filled += 1;
-      }
+      } else refused.push(item.index);
     }
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur?.();
     return { filled, refused };
@@ -621,9 +621,10 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
     const after = fileText(doc);
     return expected.every(({ name, prior }) => !prior && after.includes(name.normalize('NFC')));
   }
-  function textKept({ index, text }) {
+  function textKept({ index, text, completion = false }) {
     const box = registry[index]?.[0];
-    return box?.isConnected && box.tagName === 'TEXTAREA' && box.value === text.replace(/\r\n?/g, '\n');
+    if (!box?.isConnected || box.tagName !== 'TEXTAREA') return false;
+    return completion ? keepsWords(text, box.value) : box.value === text.replace(/\r\n?/g, '\n');
   }
   function references() {
     const identify = item => item?.isConnected ? globalThis.dayjobPage?.reviewRef(item) : null;
@@ -1370,7 +1371,7 @@ function autofillScript(name, method, args) {
   // Only the registry which attached the file can have its receipt. Avoid
   // resending the entire installer on every poll.
   if (method === 'fileKept') return `globalThis[${JSON.stringify(name)}]?.fileKept(${JSON.stringify(args)}) ?? false`;
-  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
+  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}, ${keepsWords}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
 module.exports = { autofillScript, waitForUpload, isWayOut, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };
