@@ -134,7 +134,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       const sample = await local.suggest(input.query, { draft: input.draft === true, signal });
       return { ...view(), sample };
     } else if (input.type === 'policy') {
-      const next = parsePolicy(input.settings);
+      // Changing review mode alone must leave the organizer and its budgets intact.
+      const next = parsePolicy(input.settings, settings());
       if (!next) fail('REVIEW_INVALID');
       repo.setMeta('applicationReview', next);
       last = null;

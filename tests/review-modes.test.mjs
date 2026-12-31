@@ -51,6 +51,9 @@ test('only basic and smart can be written, including after upgrading a saved mod
       await assert.rejects(service.manage({ type: 'policy', settings, nonce, baseRevision: profile.revision }), /REVIEW_INVALID/);
     }
     assert.deepEqual(repo.getMeta('applicationReview'), view.review);
+    const { nonce, profile } = await service.manage({ type: 'view' });
+    const basic = await service.manage({ type: 'policy', settings: { mode: 'basic' }, nonce, baseRevision: profile.revision });
+    assert.deepEqual(basic.review, { ...view.review, mode: 'basic' });
   }
   for (const saved of [{ mode: 'independent', service: 'retired' }, { review: true, model: 'retired' }])
     assert.equal(readPolicy(saved).mode, 'smart');

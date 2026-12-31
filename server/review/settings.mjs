@@ -17,9 +17,9 @@ const defaults = { mode: 'basic', service: 'claude-cli', model: '', organize: fa
 
 // Only the storage reader accepts retired settings. A new decision must
 // explicitly name a current mode, even when resetting to basic.
-export function parsePolicy(input) {
+export function parsePolicy(input, current = defaults) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.hasOwn(input, 'mode')) return null;
-  const result = config.safeParse({ ...defaults, ...input });
+  const result = config.safeParse({ ...current, ...input });
   return result.success ? result.data : null;
 }
 
