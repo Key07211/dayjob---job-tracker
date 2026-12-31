@@ -1,18 +1,37 @@
 // Shared by the isolated autofill and review scripts and by the desktop when
 // it combines frames. Keep the factory self-contained for injection.
 function makeReceiptReader() {
-  const blocked = /\b(?:once|after|when|if|before|until|unless|will (?:be|receive|submit|send|have)|would|may|might|could|should|to be|not|never|no|please|click|ensure|make sure|check whether|failed|unable)\b|n['’]t\b|[?？]|之后|以后|之前|如果|若|当|尚未|未能|没有|还没|未|将|(?<!申)请|点击|失败|是否/iu;
+  // Keep abbreviations such as "Example, Inc. has ..." together. Retain
+  // the question mark so that even a fully worded question is not a receipt.
+  const boundary = /[\r\n!。！]|(?<=[?？])|\.(?=\s+\p{Lu}|\s*[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|\s*$)/u;
+  const blocked = /\b(?:once|after|when|if|before|until|unless|will|would|may|might|could|should|to be|not|never|no|please(?! note\b)|click|ensure|make sure|check whether|failed|unable)\b|n['’]t\b|之后|以后|之前|提交后|投递后|如果|若|当|没有|还没|未|将|(?<!申)请(?!注意)|点击|失败|是否/iu;
   const other = /\b(?:companies|employers|jobs|roles|positions)\s+(?:(?:that|which)\s+)?you\b|(?:你|您)(?:已)?(?:申请|投递)过的(?:公司|企业|岗位|职位)/iu;
-  const strong = /\b(?:application (?:has been |was |is )?(?:successfully )?(?:received|submitted|sent)|(?:received|submitted|sent) your application|successfully applied)\b|申请已(?:被)?(?:成功)?(?:提交|收到|发送)|已(?:成功)?收到(?:您|你)的申请|(?:投递|申请)成功|已成功(?:投递|申请)/iu;
-  const weak = /\b(?:thank(?:s| you) for (?:applying|your application)|you(?:['’]ve| have) applied|application (?:is )?complete)\b|感谢(?:您|你)的(?:申请|投递)/iu;
+  const qualifier = /^\s*(?:(?:when|once|after|if|only|until|unless|before|status|notification)\b|的(?:提示|通知)|之后|以后|后)/iu;
+
+  // A job or employer name can intervene, but only before a finite verb.
+  const submitted = /\bapplication (?:(?:(?:to|for|with|at) .{1,160}? )?(?:has (?:(?:now|already|just) )?been|was|is) )?(?:(?:now|already|just) )?(?:successfully )?(?:received|submitted|sent)\b/giu;
+  const strong = /\b(?:(?:received|submitted|sent) your application|successfully applied)\b|申请已(?:被)?(?:成功)?(?:提交|收到|发送)|已(?:成功)?收到(?:您|你)的申请|(?:投递|申请)成功|已成功(?:投递|申请)/giu;
+  const thanks = /\b(?:thank(?:s| you)(?:, [^,]{1,80},)? for (?:applying|(?:submitting |completing )?your (?:recent )?application)|we appreciate your application)\b|感谢(?:您|你)的(?:申请|投递)/giu;
+  const weak = /\b(?:you(?:['’]ve| have) (?:(?:already|just|now) )?applied|application (?:is )?complete)\b/giu;
+
+  function affirms(line, pattern) {
+    for (const match of line.matchAll(pattern)) {
+      const end = match.index + match[0].length;
+      // A condition before or inside this claim also precedes any later match.
+      // A separate promise or instruction after it can safely be ignored.
+      const through = line.slice(0, end);
+      if (blocked.test(through) || other.test(through)) return false;
+      if (!qualifier.test(line.slice(end))) return true;
+    }
+    return false;
+  }
   function strength(text) {
     let found = '';
-    // Keep the question mark with the sentence it belongs to.
-    for (const part of text.match(/[^.!?。！？\r\n]+[?？]?/gu) || []) {
+    for (const part of text.split(boundary)) {
       const line = part.replace(/\s+/g, ' ').trim();
-      if (blocked.test(line) || other.test(line)) continue;
-      if (strong.test(line)) return 'strong';
-      if (weak.test(line)) found = 'weak';
+      if (!line || /[?？]$/.test(line)) continue;
+      if (affirms(line, submitted) || affirms(line, strong)) return 'strong';
+      if (affirms(line, thanks) || affirms(line, weak)) found = 'weak';
     }
     return found;
   }
