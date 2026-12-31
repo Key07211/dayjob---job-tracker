@@ -77,6 +77,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       document: at.document,
       url: at.url,
       validation: at.validation,
+      validationLabel: at.validationLabel,
       received: at.received,
       actions: target ? (at.actions || []).filter(button => button.ref === target.ref) : [],
       epoch: p.epoch,
@@ -150,7 +151,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const signal = AbortSignal.any([ctx.signal, ctx.late].filter(Boolean));
     const work = review(request, signal).catch(error => {
       if ((ctx.batch || ctx.scheduled || ctx.unattended) && /^FACT_(MISSING|SCOPE)$/.test(error.message))
-        block(error.question ? explanation(error.message, error.question) : error.message);
+        Object.assign(error, { ends: 'needs-user', why: error.question ? explanation(error.message, error.question) : error.message });
       throw error;
     });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
@@ -229,7 +230,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (recheck) data.recheck = recheck;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     let entry = saved.get(tab);
-    if (!entry || entry.consumed || !same(pageIdentity(data), pageIdentity(entry.data)) || recheck ||
+    if (!entry || entry.consumed || data.validation !== entry.data.validation || !same(pageIdentity(data), pageIdentity(entry.data)) || recheck ||
         changedAnswers(data, entry.data).length || Date.now() >= entry.until) {
       try {
         const start = await begin(tab, ctx, [], data);
@@ -242,9 +243,13 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
         throw error;
       }
     }
-    if (!entry.ready || data.validation) block('REVIEW_INCOMPLETE', data.fields.find(f => f.invalid || (f.required && !f.value)));
+    if (!entry.ready || data.validation) {
+      const missing = data.fields.find(f => f.invalid || (f.required && !f.value));
+      block('REVIEW_INCOMPLETE', missing || { label: data.validationLabel });
+    }
     if (entry.earlier && (ctx.batch || ctx.scheduled || ctx.unattended))
-      block('Previous submission #' + entry.earlier.id.slice(0, 8) + ' is unconfirmed. Ask the user whether to send again. [SEND_UNKNOWN]');
+      throw Object.assign(new Error('SEND_UNKNOWN'), { code: 'SEND_UNKNOWN', ends: 'needs-user', status: 409,
+        why: 'Previous submission #' + entry.earlier.id.slice(0, 8) + ' is unconfirmed. Ask the user whether to send again. [SEND_UNKNOWN]' });
     return entry;
   }
   async function refresh(tab, ctx, ticket) {
@@ -294,9 +299,9 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       const row = snapshot.fields.find(x => x.ref === ref || x.refs?.includes(ref));
       if (!row) return change;
       if (row.kind === 'radio') {
-        if (change.checked === false) block('FACT_MANUAL');
+        if (change.checked === false) block('FACT_MANUAL', row);
         const value = row.options[row.refs.indexOf(ref)];
-        if (!value || (change.value != null && change.value !== value)) block('REVIEW_MISMATCH');
+        if (!value || (change.value != null && change.value !== value)) block('REVIEW_MISMATCH', row);
         return { ref: row.ref, value };
       }
       if (row.optionState && typeof change.value === 'string') {

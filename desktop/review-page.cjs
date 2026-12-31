@@ -30,6 +30,7 @@ function makeInventory(eligibilityLabel, {
     const group = new Map();
     let incomplete = false;
     let validation = false;
+    let validationLabel;
     let code = false;
     const compact = value =>
       String(value || '')
@@ -76,8 +77,10 @@ function makeInventory(eligibilityLabel, {
         if (!inForm && !error && !(constraint && /\b(?:phone|mobile|postal|zip)\b/i.test(message))) continue;
         if (error || constraint ||
             /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message))
+        {
           validation = true;
-        else alerts.push(message.slice(0, 500));
+          validationLabel ||= message.match(/\b(?:phone(?: number)?|mobile|postal code|zip(?: code)?)\b/i)?.[0];
+        } else alerts.push(message.slice(0, 500));
       }
     }
     for (const element of nodes) {
@@ -90,7 +93,10 @@ function makeInventory(eligibilityLabel, {
         browse.push(ref);
         continue;
       }
-      if (element.getAttribute('aria-invalid') === 'true' || element.matches(':user-invalid')) validation = true;
+      if (element.getAttribute('aria-invalid') === 'true' || element.matches(':user-invalid')) {
+        validation = true;
+        validationLabel ||= name(element);
+      }
       if (['button', 'link'].includes(type)) {
         actions.push({
           ref,
@@ -207,7 +213,7 @@ function makeInventory(eligibilityLabel, {
     }
     const received = /\bapplication (?:has been |was )?(?:successfully )?(?:submitted|received|sent)\b|\breceived your application\b|申请已(?:提交|收到)|投递成功/i
       .test((document.body?.innerText || '').slice(0, 30000));
-    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, received, code, incomplete };
+    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, validationLabel, received, code, incomplete };
   }
   return inventory;
 }

@@ -113,7 +113,7 @@ class BrowserError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 const fail = (status, message) => { throw new BrowserError(status, message); };
-const { explanation } = require('./review-errors.cjs');
+const { explanation, rememberFailures } = require('./review-errors.cjs');
 const refuseAnswer = issue => { throw Object.assign(new BrowserError(409, explanation(issue.code, issue)), { code: issue.code }); };
 // 页面不应答 (page-answers): a page that does not answer Dayjob in time, or an action that held the browser past
 // its time. silent marks it as Dayjob's own word (the assistant's runs count these, never the model's words).
@@ -1673,6 +1673,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // desktop processes. No assistant, web page or MCP call can supply them.
   const { review } = arguments[0];
   const { createGuard, applicationForm, reviewAction, rejectedForm, noteFallback } = require('./application-guard.cjs');
+  const explainFailure = rememberFailures();
+  const reviewReads = new WeakMap();
   async function reviewInventory(tab, args) {
     const version = formVersion(tab);
     const url = tab.view.webContents.getURL();
@@ -1683,6 +1685,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     }
     if (formVersion(tab) !== version || tab.view.webContents.getURL() !== url) fail(409, 'FRAME_CHANGED');
     if (read) {
+      reviewReads.set(contextOf(), { ...read, document: version, url, revision: getProfile()?.revision });
       read.frames = read.frames.filter(src => applicationEmbed(src, url));
       if (reviewing() && !read.fields.length && (read.frames.length || read.unreadable)) noteFallback(contextOf());
       return read;
@@ -1702,9 +1705,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const read = await reviewInventory(tab, { sendRef });
       if (reviewing()) await attachmentCheck.inspect(tab, read, replacing);
       const at = contents.getURL();
-      if (formVersion(tab) !== version || !read) fail(409,'FRAME_CHANGED');
-      return { fields:read.fields, actions:read.actions, unreadable:read.unreadable, hidden:read.hidden, nativeValidation:read.nativeValidation, validation:read.validation, received:read.received, url:at,
-        document:version, postingId:tab.applying?.postingId || tab.job?.postingId || '' };
+      if (formVersion(tab) !== version) fail(409,'FRAME_CHANGED');
+      return { ...read, url: at, document: version, postingId: tab.applying?.postingId || tab.job?.postingId || '' };
     },
   });
   const reviewing = () => applicationGuard?.enabled();
@@ -3309,11 +3311,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           if (!reviewStart.before.local) for (const item of items) {
             const ref=reviewStart.refs[frame].fields[item.index][0];
             item.proof=reviewStart.data.fields.find(f=>f.ref===ref || f.refs?.includes(ref));
-            if (!item.proof) fail(409,'FRAME_CHANGED');
+            if (!item.proof) refuseAnswer({ code: 'FIELD_EDITED', label: ref });
           }
         }
         const result = await inFrame(tab, root, name, 'fill', items);
-        if (reviewStart && (!result || result.refused?.length || result.filled!==items.length)) fail(409,'FIELD_EDITED');
+        if (reviewStart && (!result || result.refused?.length || result.filled !== items.length)) {
+          const index = result?.refused?.[0] ?? items[0].index;
+          const field = fields.find(f => f.frame === frame && f.index === index);
+          refuseAnswer({ code: 'FIELD_EDITED', label: field && fieldName(field) });
+        }
         for (const item of items) {
           const ok = Boolean(result) && !result.refused?.includes(item.index);
           if (!ok) refused.add(fieldKey(frame, item.index));
@@ -3393,7 +3399,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (!autoSubmit) fail(409, 'REVIEW_CANCELLED');
         await applicationGuard.commit(tab, contextOf(), ticket, 'advance');
         const result = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
-        if (!result?.clicked) fail(409, 'FRAME_CHANGED');
+        if (!result?.clicked) refuseAnswer({ code: 'REVIEW_TARGET_CHANGED', label: destination.reviewed[0].label });
         await settle(tab, 800);
         return { ...outcome, advanced: true, button: result.clicked, page: info(tab) };
       }
@@ -3413,7 +3419,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         sending = null;
         if (['changed', 'no-button'].includes(dispatched?.error)) {
           await applicationGuard.outcome(ticket, { notDispatched: true });
-          fail(409, 'FRAME_CHANGED');
+          refuseAnswer({ code: 'REVIEW_TARGET_CHANGED', label: destination.reviewed[0].label });
         }
         fail(409, 'SEND_UNKNOWN');
       }
@@ -3949,7 +3955,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           const went = await mouse(tab, target, {verify:ticket ? async()=>{
             const last=await aim(tab,{ref});
             if (last.name!==target.name || last.role!==target.role || last.disabled || last.coveredBy ||
-              Math.abs(last.x-target.x)>2 || Math.abs(last.y-target.y)>2) fail(409,'FRAME_CHANGED');
+              Math.abs(last.x-target.x)>2 || Math.abs(last.y-target.y)>2) refuseAnswer({ code: 'REVIEW_TARGET_CHANGED', label: target.name });
             await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
           } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data,choiceCheck.edits) : null});
           await settle(tab);
@@ -4046,7 +4052,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const kind = checked(await page(tab, 'kind', { ref }), ref);
       if (context.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref)) {
         const proof=context.writing.data.fields.find(f=>f.ref===ref);
-        if (!proof) fail(409,'FRAME_CHANGED');
+        if (!proof) refuseAnswer({ code: 'FIELD_EDITED', label: kind.name || ref });
         expected={name:kind.name,role:kind.role,owner:proof.owner,...expected,proof};
       }
       if (kind.trap && text) fail(409, `${ref} (“${kind.name}”) is a box the page put there to catch robots: its label says to leave it empty. Nothing was typed. Leave it as it is and go on with the other fields.`);
@@ -4570,7 +4576,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (ticket || choice) {
         const verify = async () => {
           const now = await page(tab, 'keyRisk', { key, review });
-          if (JSON.stringify(now) !== JSON.stringify(risk)) fail(409, 'FRAME_CHANGED');
+          if (JSON.stringify(now) !== JSON.stringify(risk)) refuseAnswer({ code: 'REVIEW_TARGET_CHANGED', label: risk.name });
         };
         await verify();
         if (ticket) await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
@@ -5520,10 +5526,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (call.reviewNote && result && typeof result === 'object') result.reviewNote = call.reviewNote;
       return withoutGoogle(withoutLink(result));
     } catch (error) {
-      if (/^(?:REVIEW_\w+|FACT_\w+|FRAME_CHANGED|PROFILE_STALE|ALREADY_SENT|SEND_UNKNOWN|FIELD_EDITED|ATTACHMENT_UNCONFIRMED|TARGET_UNKNOWN)$/.test(error.message)) {
-        error.code = error.message;
-        error.message = explanation(error.code, error.question || undefined);
-      }
+      explainFailure(error, standing(call), action, input, reviewReads.get(call));
       throw error;
     } finally {
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An

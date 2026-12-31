@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { explanation, rememberFailures } from '../desktop/review-errors.cjs';
 import fields from '../desktop/review-fields.cjs';
 import { createGuard } from '../desktop/application-guard.cjs';
 function fixture(review) {
@@ -102,6 +103,48 @@ test('send renews across read-only ticks and new refs, and rechecks a changed an
   fields[0].value = 'Paris';
   assert.deepEqual((await guard.refresh(tab, {}, ticket)).changed, ['City']);
   assert.deepEqual(calls, ['before', 'after', 'renew', 'before', 'after']);
+});
+
+test('the second identical tool failure names the question and tells the assistant to stop retrying', () => {
+  const explain = rememberFailures();
+  const tab = {};
+  const field = { label: 'Work authorization', kind: 'text', ref: 'e1', value: 'old' };
+  const data = { document: 1, fields: [field, { label: 'Saved', readOnly: true, value: 0 }] };
+  function message(input = { ref: 'e1', text: 'private' }, code = 'FIELD_EDITED') {
+    const error = new Error(code);
+    error.question = field;
+    explain(error, tab, 'type', input, data);
+    assert.equal(error.code, code);
+    assert.match(error.message, /Work authorization/);
+    assert.ok(!error.message.includes('private'));
+    return error.message;
+  }
+  const stop = /stop retrying.*report/i;
+  assert.doesNotMatch(message(), stop);
+  data.fields[1].value++;
+  assert.match(message(), stop);
+  field.value = 'changed';
+  assert.doesNotMatch(message(), stop);
+  data.document++;
+  assert.doesNotMatch(message(), stop);
+  assert.doesNotMatch(message({ ref: 'e1', text: 'different' }), stop);
+  assert.doesNotMatch(message(undefined, 'REVIEW_NOT_KEPT'), stop);
+  assert.match(explanation('REVIEW_MISMATCH', { label: 'sponsorship', hidden: 'yes' }), /hidden answer "sponsorship: yes".*differs/);
+});
+
+test('a cleared validation message releases the old refusal even when answers did not change', async () => {
+  const page = { document: 1, fields: [{ ref: 'e1', kind: 'text', label: 'City', value: 'London' }],
+    validation: true, validationLabel: 'Phone number' };
+  const guard = createGuard({
+    profile: () => ({ epoch: 'a', revision: 1, reviewEnabled: true }),
+    current: () => true,
+    inventory: async () => structuredClone(page),
+    review: async ({ op, data }) => ({ receipt: op, ready: !data.validation, until: Date.now() + 5000 }),
+  });
+  const tab = {};
+  await assert.rejects(guard.ready(tab, {}), e => e.code === 'REVIEW_INCOMPLETE' && e.question.label === 'Phone number');
+  page.validation = false;
+  assert.ok((await guard.ready(tab, {})).ready);
 });
 
 test('a form change after reservation but before dispatch releases just that attempt', async () => {

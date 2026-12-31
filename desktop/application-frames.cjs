@@ -372,6 +372,7 @@ function applicationFrames(contents, beforeAction = () => {}) {
         main.password ||= embedded.password;
         main.code ||= embedded.code;
         main.validation ||= embedded.validation;
+        main.validationLabel ||= embedded.validationLabel;
         main.received ||= embedded.received;
         for (const key of ['fields','actions','alerts','browse']) main[key].push(...embedded[key]);
         main.frames = main.frames.filter(src => src.split('#')[0] !== doc.href);
