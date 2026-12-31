@@ -364,6 +364,37 @@ for (const mode of modes) test(mode + ' checks the meaning of reviewed writes an
     await assert.rejects(write(value), e => e.code === 'REVIEW_NOT_KEPT' && e.question.label === 'Desired salary');
 });
 
+test('a declined field in answers is reported once and does not invalidate successful siblings', async t => {
+  const h = setup(t);
+  await h.manage('policy', { mode: 'smart' });
+  const page = h.page(['Phone number', 'First name', 'Website'].map((label, i) => ({
+    ref: 'f' + i, label, kind: 'text', value: '',
+  })));
+  const writes = ['4155550100', 'Pat', 'example.org'].map((value, i) => ({ ref: 'f' + i, value }));
+  const after = [];
+  const guard = createGuard({
+    profile: h.service.profile, current: () => true, inventory: async () => structuredClone(page),
+    review: async request => {
+      const result = await h.service.review(request);
+      if (request.op === 'before') page.fields[1].value = 'User';
+      if (request.op === 'after') after.push(request.edits.map(edit => edit.ref));
+      return result;
+    },
+  });
+  const result = await guard.write({ id: 1 }, {}, writes, async start => {
+    assert.equal(guard.deferred(start, 'f1').code, 'FIELD_EDITED');
+    page.fields[0].value = '(415) 555-0100';
+    page.fields[2].value = 'https://example.org';
+    return { answered: 2, failed: 1, answers: [
+      { ref: 'f0', value: page.fields[0].value }, { ref: 'f1', error: 'Edited' }, { ref: 'f2', value: page.fields[2].value },
+    ] };
+  }, new Set());
+  assert.deepEqual(after, [['f0', 'f2']]);
+  assert.equal(result.answered, 2);
+  assert.equal(result.failed, 1);
+  assert.equal(page.fields[1].value, 'User');
+});
+
 test('smart checks both sponsorship periods against scoped evidence', async t => {
   const question = { ...field, label: 'Are you able to work in the United States without visa sponsorship now or in the future?' };
   const packets = [];

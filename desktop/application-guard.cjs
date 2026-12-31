@@ -55,6 +55,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   const available = () => !!review && (enabled() || profile()?.reviewMode === 'basic');
   function deferred(start, ref) {
     const field = start?.data.fields.find(f => f.ref === ref || f.refs?.includes(ref));
+    if (field && start.refused?.has(field.ref)) return { code: 'FIELD_EDITED', label: field.label, ref: field.ref };
     return field && start.before.issues?.find(issue => issue.defer && issue.ref === field.ref);
   }
   const saved = new WeakMap(),
@@ -130,7 +131,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     return matchQuestion(now.fields, field.ref, questionKey(field), questionKey,
       candidate => field.options?.length && same(field.options, candidate.options));
   }
-  async function unchanged(tab, ctx, before, edits = [], phase = 'before') {
+  async function unchanged(tab, ctx, before, edits = [], phase = 'before', refused) {
     const now = await reread(tab, ctx, before);
     if (now.unreadable) {
       await ctx.current?.();
@@ -151,7 +152,10 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
           if (!live || !sameReadback(field, field.value, live.value) || !same(live.files, field.files))
             block('REVIEW_NOT_KEPT', field);
         } else if (!live || live.value !== field.value || live.disabled !== field.disabled ||
-            !same(live.files, field.files) || !sameOptions(live.options, field.options)) block('FIELD_EDITED', field);
+            !same(live.files, field.files) || !sameOptions(live.options, field.options)) {
+          if (!refused) block('FIELD_EDITED', field);
+          refused.add(ref);
+        }
       }
     }
     await ctx.current?.();
@@ -159,7 +163,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (profile()?.revision !== now.revision) block('PROFILE_STALE');
     return true;
   }
-  async function ask(tab, ctx, request) {
+  async function ask(tab, ctx, request, refused) {
     const signal = AbortSignal.any([ctx.signal, ctx.late].filter(Boolean));
     const work = review(request, signal).catch(error => {
       if ((ctx.batch || ctx.scheduled || ctx.unattended) && /^FACT_(MISSING|SCOPE)$/.test(error.message))
@@ -167,13 +171,13 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       throw error;
     });
     const result = await (ctx.hold ? ctx.hold.away(work) : work);
-    const checked = await unchanged(tab, ctx, request.data, request.edits, request.op);
+    const checked = await unchanged(tab, ctx, request.data, request.edits, request.op, refused);
     if (!checked && !request.data.operation) return { local: true, unreadable: true };
     if (!result?.local && !result?.receipt) block('REVIEW_UNAVAILABLE');
     if (result.local && result.failure) noteFallback(ctx, result.failure);
     return result;
   }
-  async function begin(tab, ctx, edits, snapshot) {
+  async function begin(tab, ctx, edits, snapshot, refused) {
     const page = snapshot || (await read(tab, ctx));
     if (!page) return;
     const readableEdits = edits.filter(edit => {
@@ -192,8 +196,8 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     pending.set(tab, handle);
     saved.delete(tab);
     try {
-      const before = await ask(tab, ctx, { op: 'before', data, edits });
-      return { data: before.local ? forWrite(data, edits) : data, before, edits };
+      const before = await ask(tab, ctx, { op: 'before', data, edits }, refused);
+      return { data: before.local ? forWrite(data, edits) : data, before, edits, refused };
     } finally {
       if (pending.get(tab) === handle) pending.delete(tab);
     }
@@ -228,6 +232,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const refs = new Map();
     const skipped = [];
     for (const edit of edits) {
+      // The local action already reported a refused item. It made no
+      // successful write to verify and must not invalidate its siblings.
+      if (start.refused?.has(edit.ref)) {
+        skipped.push(edit.ref);
+        continue;
+      }
       const field = start.data.fields.find(f => f.ref === edit.ref);
       const kept = counterpart(data, field);
       // A failed autofill pick is only a plan. If the page nevertheless
@@ -345,15 +355,22 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       return { ref: row.ref, value: change.value ?? change.checked };
     });
   }
-  async function write(tab, ctx, changes, perform) {
+  async function write(tab, ctx, changes, perform, refused) {
     if (!changes.length) return perform();
     const snapshot = await read(tab, ctx);
     if (!snapshot) return perform();
-    const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot);
+    const start = await begin(tab, ctx, mapEdits(snapshot, changes), snapshot, refused);
     // A failed consultation leaves an ordinary batch write to the original
     // browser action, including its own handling of append and Enter.
     const localBatch = ctx.batch && start.before.local && !start.data.fields.some(field => category(field) === 'sponsorship');
     const result = await perform(start, localBatch);
+    if (refused && result?.answers) {
+      const done = new Set(result.answers.filter(entry => !entry.error).map(entry => entry.ref));
+      for (const edit of start.edits) {
+        const field = start.data.fields.find(f => f.ref === edit.ref);
+        if (!done.has(edit.ref) && !field?.refs?.some(ref => done.has(ref))) refused.add(edit.ref);
+      }
+    }
     const checked = localBatch ? start.before : await finish(tab, ctx, start, start.selected);
     if (result && typeof result === 'object') {
       if (checked.issues?.length) result.reviewIssues = checked.issues;
