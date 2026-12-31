@@ -95,6 +95,8 @@ test('Windows recognizes WinGet and every Codex desktop location through links, 
   const bare = join(bin, 'wrapper.cmd');
   shims.set(bare, '@%LOCALAPPDATA%\\OpenAI\\Codex\\bin\\codex.exe %*');
   assert.deepEqual(await plan(codex, bare), desktop);
+  shims.set(bare, '@call "%SOME_OTHER_PATH%\\codex.exe" %*');
+  assert.deepEqual(await plan(codex, bare), empty);
   const other = join(installed + '-other', 'codex.exe');
   versions.set(other, '0.1.0');
   assert.deepEqual(calls, []);

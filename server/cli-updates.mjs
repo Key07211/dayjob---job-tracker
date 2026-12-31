@@ -44,7 +44,7 @@ function targetOf(file, paths, io, env) {
     let script;
     try { script = io.readFileSync(target, 'utf8'); } catch { break; }
     const folder = paths.dirname(target);
-    const pathsInScript = /"([^"\r\n]+\.(?:c?js|mjs|exe|cmd|bat))"|(?:^|[\s@])([^\s"]+\.(?:c?js|mjs|exe|cmd|bat))(?=\s|$)/ig;
+    const pathsInScript = /"([^"\r\n]+\.(?:c?js|mjs|exe|cmd|bat))"|(?:^|\s)@?([^\s"]+\.(?:c?js|mjs|exe|cmd|bat))(?=\s|$)/ig;
     const files = [...script.matchAll(pathsInScript)].map(([, quoted, bare]) =>
       (quoted || bare).replace(/^%(?:~dp0|dp0%)[\\/]?/i, () => folder + paths.sep)
         .replace(/^%(LOCALAPPDATA|APPDATA|USERPROFILE)%/i, (text, key) => env[key.toUpperCase()] || text));
@@ -94,6 +94,8 @@ export async function installPlan(id, command, { platform = process.platform, en
     if ((real === bin || real.startsWith(key(versions) + '/')) && fsImpl.existsSync(versions)) return self;
   }
   if (id === 'codex-cli') {
+    // An opaque wrapper could be forwarding to the desktop app.
+    if (windows && /\.(cmd|bat)$/i.test(target)) return unknown;
     // "update" alone can be taken as a prompt on older releases.
     const help = await runOnce(file, ['--help'], run);
     if (help.ok && /^\s*update(?:\s|$)/m.test(help.stdout + '\n' + help.stderr)) return self;
