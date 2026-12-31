@@ -89,11 +89,10 @@ async function main() {
     choice: 'save',
     value: { country: 'US', authorized: 'yes', now: 'no', future: 'yes', indefinite: '' },
   });
-  // Exercise a real refusal with review enabled, independently of the
-  // user's opt-out. No review request may escape the fixture process.
+  // Exercise a refusal from the private review port. All provider calls use the fixture.
   let unavailable = false;
   async function availability(off) {
-    await manage({ type: 'policy', settings: { ...prefs, mode: 'independent' } });
+    await manage({ type: 'policy', settings: { ...prefs, mode: 'smart' } });
     unavailable = off;
   }
   browser = createBrowser({
@@ -132,7 +131,7 @@ async function main() {
     '<button>Submit application</button></form>';
   if (process.argv.includes('--matrix')) {
     await confirmScope();
-    await manage({ type: 'policy', settings: { ...prefs, mode: 'independent', daily: 100 } });
+    await availability(false);
     await require('./review-matrix.cjs').matrix({ browser, agent, pages, origin, question, requests, received });
     browser.dispose();
     win.destroy();
@@ -158,13 +157,11 @@ async function main() {
   assert.equal(result.filled.length, 2);
   assert.equal(await page.executeJavaScript('document.querySelector("select").value'), 'Yes');
   assert.equal(await page.executeJavaScript('document.querySelector("input").value'), 'Pat');
-  assert.deepEqual(
-    requests.map(r => r.phase),
-    ['before', 'after']
-  );
+  assert.deepEqual(phases.slice(-2), ['before', 'after']);
+  assert.deepEqual(requests.map(r => r.phase), ['before']);
   assert.ok(!JSON.stringify(requests).includes('Pat'));
   assert.ok(!JSON.stringify(requests).includes('applicant@example.invalid'));
-  console.log('One blind pre-check and one independent readback for the whole page');
+  console.log('One smart pre-check and local readback for the whole page');
   const button = (await agent('read')).elements.find(e => e.name === 'Submit application');
   const attempt = agent('click', { ref: button.ref });
   for (let i = 0; i < 80 && !cards.length; i++) await wait(50);
@@ -321,7 +318,7 @@ async function main() {
   assert.match(local.reviewNote, /basic/i);
   assert.equal(requests.length, priorCalls);
   await agent('autofill', { resume: false });
-  assert.equal(requests.length, priorCalls + 2);
+  assert.deepEqual(requests.slice(priorCalls).map(r => r.phase), ['before']);
   console.log('A replacement survives a re-render and an oversized list falls back for one action');
   const submissions = async (id, html, name, action = 'click') => {
     await visit(id, html);
@@ -499,7 +496,7 @@ async function main() {
   await agent('read');
   const calls = requests.length;
   for (const enabled of [true, false, true]) {
-    await manage({ type: 'policy', settings: { ...prefs, mode: enabled ? 'independent' : 'basic' } });
+    await manage({ type: 'policy', settings: { ...prefs, mode: enabled ? 'smart' : 'basic' } });
     await navigation.executeJavaScript('document.querySelector("input").focus();true');
     for (const key of ['Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageDown', 'PageUp']) {
       assert.equal((await agent('key', { key })).pressed, key);
