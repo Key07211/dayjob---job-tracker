@@ -83,12 +83,20 @@ const cases = {
     form('<label>City<input id="town" role="combobox" aria-autocomplete="list" onchange="if(this.value)this.value=\'San Jose, CA, USA\'"></label>'),
     null, null, "town.value==='San Jose, CA, USA'"],
   'a letter box keeps 20 characters': [form('<label>Cover letter<textarea id="letter" maxlength="20" oninput="this.value=this.value.slice(0,20)"></textarea></label>')],
+  'a start date list without the exact day': [
+    form('<label>When can you start?<select id="start"><option value="">Choose</option><option>Immediately</option><option>Summer 2027</option><option>Fall 2027</option></select></label>'),
+    ['select', 'When can you start?', 'Summer 2027'], null, "start.value==='Summer 2027'"],
+  'a salary list of ranges': [
+    form('<label>Desired salary<select id="band"><option value="">Choose</option><option>$60,000 - $90,000</option><option>$90,000 - $120,000</option></select></label>'),
+    ['select', 'Desired salary', '$90,000 - $120,000'], null, "band.value==='$90,000 - $120,000'"],
   'a wrong value is there already': [form('', '', 'Wrong')],
 };
 
 function reviewer({ packet }) {
   return { value: { fields: packet.questions.map(q => {
     const pay = q.label.includes('salary') && packet.facts.find(item => item.key === 'salary');
+    // No row says exactly what the profile says: the reviewer finds nothing against the row chosen.
+    if (q.options.length && /salary|start/.test(q.label)) return { id: q.id, meaning: 'unknown', answer: '', evidence: [], status: 'SUPPORTED' };
     if (pay) return { id: q.id, meaning: 'salary', answer: pay.id, evidence: [pay.id], status: 'SUPPORTED' };
     const keys = q.label.includes('authorized') ? ['authorized'] : q.label.includes('sponsorship') ? ['now', 'future'] : [];
     const facts = packet.facts.filter(item => keys.includes(item.key));
@@ -102,7 +110,7 @@ function reviewer({ packet }) {
 async function run(mode, modules) {
   const { db } = modules.openDatabase(':memory:');
   const repo = modules.createRepository(db);
-  repo.updateSettings({ applicant: { firstName: 'Sample', phone: '4155550100', country: 'United States', city: 'San Jose', state: 'California', salary: '100000',
+  repo.updateSettings({ applicant: { firstName: 'Sample', phone: '4155550100', country: 'United States', city: 'San Jose', state: 'California', salary: '100000', startDate: '2027-05-18',
     coverLetter: 'Dear team, I would like to join.' } });
   const service = modules.createProtection({ db, repo, now: () => new Date(), options: { reviewTransport: async request => reviewer(request) } });
   service.facts.confirm({ choice: 'save', baseRevision: 0, changeId: crypto.randomUUID(),
