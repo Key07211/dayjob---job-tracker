@@ -6958,6 +6958,7 @@ async function boot() {
     },
   });
   const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
+    cliDiscovery: smoke ? { fetch: null } : undefined,
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
   const desktop = { notify: desktopNotification, letterPdf,
     onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },

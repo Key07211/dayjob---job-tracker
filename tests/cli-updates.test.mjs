@@ -32,7 +32,7 @@ function fixture(platform = 'win32') {
   const ai = {};
   const state = { help: 'Commands:\n  update  Update Codex\n  help' };
   const options = {
-    env, platform, fsImpl, getSettings: () => ({ ai }),
+    env, platform, fsImpl, fetch: null, getSettings: () => ({ ai }),
     run(cmd, args, opts, done) {
       const file = cmd.replace(/^"|"$/g, '');
       calls.push([file, ...args]);
@@ -137,10 +137,10 @@ test('GET lists found CLIs in order and refreshes just the requested CLI without
   };
   const initial = await get('');
   assert.deepEqual(initial, [
-    { id: claude, name: 'Claude Code', version: '2.1.2', ...self(ai.claudeCommand), busy: false },
-    { id: codex, name: 'Codex', version: '0.180.0', ...desktop, busy: false },
-    { id: gemini, name: 'Gemini CLI', version: '0.71.2', ...npm('@google/gemini-cli'), busy: false },
-    { id: agy, name: 'Antigravity', version: '', ...self(ai.antigravityCommand), busy: false },
+    { id: claude, name: 'Claude Code', version: '2.1.2', ...self(ai.claudeCommand), busy: false, newer: '' },
+    { id: codex, name: 'Codex', version: '0.180.0', ...desktop, busy: false, newer: '' },
+    { id: gemini, name: 'Gemini CLI', version: '0.71.2', ...npm('@google/gemini-cli'), busy: false, newer: '' },
+    { id: agy, name: 'Antigravity', version: '', ...self(ai.antigravityCommand), busy: false, newer: '' },
   ]);
   assert.deepEqual(await get('?id=constructor&refresh=1'), []);
   assert.deepEqual(await get('?id=gemini-cli'), [initial[2]]);
@@ -163,6 +163,84 @@ test('GET lists found CLIs in order and refreshes just the requested CLI without
   app.repo.updateSettings({ ai: { antigravityCommand: newer } });
   assert.equal((await port.cliUpdatePlan(agy)).copy, self(newer).command);
   assert.deepEqual(closed, [agy]);
+});
+
+test('Settings returns before the registry answers and a local refresh reuses the tag without changing the plan', async t => {
+  const { options, ai, versions } = installation();
+  const gate = Promise.withResolvers();
+  const requests = [];
+  options.fetch = (url, init) => { requests.push({ url, init }); return gate.promise; };
+  const app = await createApp({ dataDir: ':memory:', startScheduler: false, cliDiscovery: options });
+  t.after(() => app.close());
+  app.repo.updateSettings({ ai });
+  const origin = await app.listen(0);
+  const read = async () => {
+    const response = await fetch(origin + '/api/cli-updates?id=claude-cli&refresh=1');
+    assert.equal(response.status, 200);
+    return (await response.json()).items[0];
+  };
+  const before = await app.cliUpdates.plan(claude);
+  assert.equal(requests.length, 0, 'startup and planning never contact npm');
+  const first = await read();
+  assert.equal(first.newer, '');
+  assert.deepEqual(await read(), first);
+  assert.equal(requests.length, 1);
+  const [{ url, init }] = requests;
+  assert.equal(url, 'https://registry.npmjs.org/-/package/@anthropic-ai%2Fclaude-code/dist-tags');
+  assert.ok(init.signal instanceof AbortSignal);
+  assert.deepEqual({ ...init, signal: undefined }, {
+    method: 'GET', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: undefined,
+    headers: { 'User-Agent': 'node', Accept: 'application/json' },
+  });
+  gate.resolve(Response.json({ latest: '2.1.10', next: '3.0.0' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await read(), { ...first, newer: '2.1.10' });
+  assert.deepEqual(await app.cliUpdates.plan(claude), before);
+  versions.set(ai.claudeCommand, '2.1.10 (Claude Code)');
+  assert.deepEqual(await read(), { ...first, version: '2.1.10' });
+  assert.equal(requests.length, 1);
+});
+
+test('only eligible installations check dist-tags, comparing the numeric part of a prerelease', async () => {
+  const { options, ai, versions, bin, join, links } = installation();
+  const requests = [];
+  options.fetch = async url => {
+    requests.push(decodeURIComponent(url));
+    return Response.json({ latest: '0.181.0' });
+  };
+  versions.set(ai.antigravityCommand, 'agy 1.0.0');
+  versions.set(ai.claudeCommand, 'unknown');
+  const updates = createCliUpdates(options);
+  const first = await updates.list();
+  assert.deepEqual(first.items.map(item => [item.id, item.newer]), [[claude, ''], [codex, ''], [gemini, ''], [agy, '']]);
+  assert.deepEqual(requests, ['https://registry.npmjs.org/-/package/@google/gemini-cli/dist-tags']);
+  ai.claudeCommand = join(bin, 'other.exe');
+  versions.set(ai.claudeCommand, '0.1.0');
+  const installed = ai.codexCommand;
+  ai.codexCommand = join(bin, 'codex.exe');
+  versions.set(ai.codexCommand, 'codex-cli 0.180.0-alpha.5.1');
+  const items = (await updates.list(null, true)).items;
+  assert.equal(items[0].method, 'unknown');
+  assert.equal(items[0].newer, '');
+  assert.equal(items[1].version, '0.180.0');
+  assert.equal(items[2].newer, '0.181.0');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await updates.list(codex)).items[0].newer, '0.181.0');
+  versions.set(ai.codexCommand, 'codex-cli 0.181.0-alpha.5.1');
+  assert.equal((await updates.list(codex, true)).items[0].newer, '');
+  links.set(ai.codexCommand, installed);
+  versions.set(ai.codexCommand, 'codex-cli 0.100.0');
+  assert.equal((await updates.list(codex, true)).items[0].newer, '');
+  assert.deepEqual(requests.slice(1), ['https://registry.npmjs.org/-/package/@openai/codex/dist-tags']);
+});
+
+test('disabling fetch in the smoke config never falls back to the real registry', async t => {
+  const { options } = installation();
+  const fallback = t.mock.method(globalThis, 'fetch', async () => Response.json({ latest: '99.0.0' }));
+  const updates = createCliUpdates(options);
+  await updates.list();
+  assert.ok((await updates.list(null, true)).items.every(item => !item.newer));
+  assert.equal(fallback.mock.callCount(), 0);
 });
 
 test('a changed target under the same path is reclassified on refresh and on the press', async () => {

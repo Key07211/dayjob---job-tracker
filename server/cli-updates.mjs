@@ -9,6 +9,7 @@ import { detectCodex } from './jobs/scoring/codex-cli.mjs';
 import { detectGemini } from './assistant/engine-agent.mjs';
 import { findAntigravity } from './assistant/antigravity.mjs';
 import { environment } from './assistant/agent-common.mjs';
+import { createCliReleases } from './cli-releases.mjs';
 
 const ids = ['claude-cli', 'codex-cli', 'gemini-cli', 'antigravity-cli'];
 const packages = {
@@ -104,7 +105,8 @@ export async function installPlan(id, command, { platform = process.platform, en
 }
 
 export function createCliUpdates({ getSettings, dataDir, closeIdle, platform = process.platform, env = process.env,
-  fsImpl = fs, run = execFile, clock, codex = detectCodex } = {}) {
+  fsImpl = fs, run = execFile, clock, codex = detectCodex, fetch, signal } = {}) {
+  const newer = createCliReleases({ fetch, clock, signal });
   const active = new Map();
   const resets = new Map(ids.map(id => [id, new Set()]));
   const busy = id => Boolean(active.get(id));
@@ -156,7 +158,7 @@ export function createCliUpdates({ getSettings, dataDir, closeIdle, platform = p
       const selected = id == null ? ids : ids.filter(key => key === id);
       const plans = await Promise.all(selected.map(key => read(key, refresh)));
       return { items: plans.filter(Boolean).map(({ id, name, version, method, copy }) =>
-        ({ id, name, version, method, command: copy, busy: busy(id) })) };
+        ({ id, name, version, method, command: copy, busy: busy(id), newer: newer(packages[id], version, method) })) };
     },
     // Private desktop action. Listing or refreshing can never close a
     // conversation or start an updater.

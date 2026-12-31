@@ -79,7 +79,7 @@ export async function createApp(options = {}) {
   const store = createRepository(db, { now });
   const shutdown = new AbortController();
   const cliUpdates = createCliUpdates({ codex: options.detectCodex, ...options.cliDiscovery, dataDir, getSettings: () => store.getSettings(),
-    closeIdle: id => assistant.closeIdle(id) });
+    closeIdle: id => assistant.closeIdle(id), signal: shutdown.signal });
   // All entry points share discovery and sign-in only. Each prompt gets
   // a new process, home and working directory.
   const agentPrompts = { 'antigravity-cli': createAgentPrompt({ ...options.antigravityAgent, cliUpdates,
