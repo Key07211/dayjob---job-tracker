@@ -24,13 +24,17 @@ if (smokeArg >= 0 && (!smokeOutput || !path.isAbsolute(smokeOutput))) {
   app.exit(1);
 }
 const smoke = Boolean(smokeOutput);
-if (smoke) require('./smoke/quiet.cjs')(app, 'extra');
 // The smoke in parts (scripts/verify-windows-build.ps1): --smoke-part <name> runs one part alone, in the profile
 // beside its own report; without it every part runs in one process, in this order. The families are the built-in
 // browser's (smokeBrowser); app is the rest: language, frame, guide, update, music, JobSpy and closing the window.
 const { SMOKE_FAMILIES, SMOKE_REQUIRED } = smoke || process.argv.includes('--smoke-part') ? require('./smoke/manifest.cjs') : {};
 const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
+if (smoke) {
+  // These smoke steps exercise keyboard input or switch focus between views.
+  const focus = !smokePart || ['app', 'forms', 'accounts', 'lists', 'assistant', 'schedules', 'records'].includes(smokePart);
+  require('./smoke/quiet.cjs')(app, 'extra', { focus });
+}
 const backendSmoke = smoke && smokePart === 'backend';
 let smokeOwner;
 if (smokePartArg >= 0 && !['app', 'backend', 'settings', 'application-review', ...SMOKE_FAMILIES].includes(smokePart)) {

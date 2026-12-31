@@ -1,7 +1,7 @@
 // Real Electron DOM and private review service. All requests are intercepted
 // in a fresh, temporary partition. No model or employer is contacted.
 const { app, BrowserWindow, session, webContents } = require('electron');
-require('../desktop/smoke/quiet.cjs')(app);
+require('../desktop/smoke/quiet.cjs')(app, 'needed', { focus: true });
 const { createBrowser } = require('../desktop/browser.cjs');
 const path = require('node:path');
 const fs = require('node:fs');

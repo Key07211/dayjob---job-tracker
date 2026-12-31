@@ -1,7 +1,7 @@
 // The browser runs its normal assistant actions. Intercept all site traffic
 // inside the test partition and count only requests to the sample endpoint.
 const { app, BrowserWindow, session, webContents } = require('electron');
-require('../desktop/smoke/quiet.cjs')(app);
+require('../desktop/smoke/quiet.cjs')(app, 'needed', { focus: true });
 const { execFileSync } = require('node:child_process');
 const { createRequire } = require('node:module');
 const { compileFunction } = require('node:vm');
