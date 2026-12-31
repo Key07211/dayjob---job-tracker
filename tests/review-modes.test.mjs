@@ -145,6 +145,57 @@ test('basic detects definite contradictions and changed readback, leaving unread
   assert.equal(h.calls.length, 0);
 });
 
+for (const mode of modes) test(mode + ' accepts rows appearing after a profile pick and narrowing during readback', async t => {
+  const h = setup(t);
+  await h.manage('policy', { mode });
+  const list = { ref: 'a', kind: 'choice', label: 'Country', value: '' };
+  const guard = createGuard({
+    profile: h.service.profile, current: () => true,
+    inventory: async () => structuredClone(h.page([list])),
+    review: async request => {
+      const result = await h.service.review(request);
+      if (request.op === 'after') list.options = ['United States'];
+      return result;
+    },
+  });
+  const tab = {};
+  const start = await guard.begin(tab, {}, [{ ref: 'a', value: 'US' }]);
+  list.options = ['Canada', 'United Kingdom', 'United States'];
+  list.value = 'United States';
+  const result = await guard.finish(tab, {}, start, [{ ref: 'a', selected: 'United States' }]);
+  assert.equal(result.ready, true);
+  assert.equal(!!result.local, mode === 'basic');
+  assert.equal(h.calls.length, 0);
+});
+
+test('smart review reuses the verdict across list changes but asks about a new question', async t => {
+  const h = setup(t);
+  await h.permit();
+  await h.manage('policy', { mode: 'smart' });
+  const list = { ...field, value: 'Yes' };
+  const page = h.page([list]);
+  const tab = { id: page.tab };
+  const guard = createGuard({
+    profile: h.service.profile, review: h.service.review, current: () => true,
+    inventory: async () => structuredClone(page),
+  });
+  const start = await guard.begin(tab, {}, [{ ref: list.ref, value: 'Yes' }]);
+  list.options = ['Yes'];
+  assert.ok((await guard.finish(tab, {}, start)).ready);
+  const send = await guard.ready(tab, {});
+  assert.deepEqual(send.issues, []);
+  assert.equal(h.calls.length, 1);
+  delete list.options;
+  const renewed = await guard.refresh(tab, {}, send);
+  assert.equal(renewed.changed, undefined);
+  list.options = ['Yes', 'No'];
+  await guard.commit(tab, {}, renewed.ticket, 'send');
+  assert.equal(h.calls.length, 1);
+  page.fields.push({ ref: 'b', kind: 'text', label: 'Desired salary' });
+  await guard.begin(tab, {}, []);
+  assert.equal(h.calls.length, 2);
+});
+
 test('smart checks both sponsorship periods against scoped evidence', async t => {
   const question = { ...field, label: 'Are you able to work in the United States without visa sponsorship now or in the future?' };
   const packets = [];

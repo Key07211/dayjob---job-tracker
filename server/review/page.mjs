@@ -32,9 +32,11 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
   const cache = new Map(), failures = new Map();
   const pageKey = (data, profile) => hash([data.tab, data.document, data.url, data.postingId, profile.epoch, profile.revision]);
   async function consult(data, profile, important, signal) {
+    // Menus can open, close or filter between the edit and the send.
+    // Keep rows in the first packet, but reuse its verdict for the same question.
     const key = hash([data.recheck, channel(), data.tab, data.document, data.url, data.postingId, data.country,
       profile.epoch, profile.revision, profile.scopes, important.map(f =>
-        [f.label, f.options, f.kind, f.required, f.section, f.instruction])]);
+        [scope.questionKey(f), f.required, f.section, f.instruction])]);
     const prior = cache.get(key);
     if (prior) return prior;
     async function ask() {
