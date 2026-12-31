@@ -28,4 +28,15 @@ function readable(field) {
       field.options.every(option => typeof option === 'string' && option.length <= 500))) &&
     String(field.value ?? '').length <= 5000;
 }
-module.exports = { category, readable };
+// Keep this comparison identical in the isolated renderer and the guard.
+function questionKey(field) {
+  const label = String(field.label || '').replace(/\s+/g, ' ').trim();
+  const title = ['text', 'textarea'].includes(field.kind)
+    ? label.replace(/\s*[([]?\d+\s*\/\s*\d+\s*(?:characters?)?[)\]]?$/i, '').trim() : label;
+  return JSON.stringify([title || label, field.kind, field.options || []]);
+}
+function matchesProof(current, proof) {
+  return !!current && !current.disabled && !current.readOnly &&
+    questionKey(current) === questionKey(proof) && current.value === proof.value;
+}
+module.exports = { category, readable, questionKey, matchesProof };

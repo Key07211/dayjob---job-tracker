@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fields from '../desktop/review-fields.cjs';
 import { createGuard } from '../desktop/application-guard.cjs';
 function fixture(review) {
   const field = { ref: 'e1', kind: 'text', label: 'First name', value: '' };
@@ -45,6 +46,15 @@ test('an unrelated frame or an incomplete inventory leaves a readable write unde
     assert.ok(local.typed && local.reviewNote);
   }
   assert.deepEqual(calls, ['before', 'after']);
+});
+
+test('a reviewed replacement compares the full current value, even for a previously invalid input', () => {
+  const proof = { kind: 'text', label: 'Nickname', value: 'wrong', invalid: true };
+  assert.ok(fields.matchesProof({ ...proof, label: 'Nickname (5/50)', identity: 2 }, proof));
+  for (const value of ['manual', '', 'wrong ']) assert.ok(!fields.matchesProof({ ...proof, value }, proof));
+  assert.ok(!fields.matchesProof({ ...proof, label: 'Last name' }, proof));
+  const choice = { kind: 'choice', label: 'Location', value: 'CA', options: ['CA', 'FL'] };
+  assert.ok(!fields.matchesProof({ ...choice, options: ['FL', 'CA'] }, choice));
 });
 
 test('a form change after reservation but before dispatch releases just that attempt', async () => {

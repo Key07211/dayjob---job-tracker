@@ -17,6 +17,7 @@ function explanation(code, { label, key, expected, hidden } = {}) {
     REVIEW_MISMATCH: `For ${question}, ${fact || 'the proposed answer conflicts with the profile or its review'}. Check the profile and ask the user to update it if it is out of date.`,
     FACT_MISSING: `The profile has no confirmed answer for ${question}. Ask the user or update the profile before trying again.`,
     FACT_MANUAL: `The profile cannot answer ${question} automatically. Ask the user to answer it.`,
+    FIELD_EDITED: `The value or choices for ${question} changed before the write. Read the question again and preserve the user's edit.`,
     REVIEW_NOT_KEPT: `The form did not keep the answer to ${question}. Read it again and ask the user to verify the answer against the profile.`,
     FRAME_CHANGED: 'The application form changed. Read it again before trying this action.',
     PROFILE_STALE: 'The application profile changed. Read the latest profile before answering again.',

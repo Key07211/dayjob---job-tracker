@@ -2064,6 +2064,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       'not-select': `${ref} is a ${result.role}, not a dropdown. Click it, then click the option you want.`,
       'no-option': `No option like that in ${ref}. Options: ${(result.options || []).join(' | ')}`,
     };
+    if (result?.error === 'FIELD_EDITED') refuseAnswer({ code: 'FIELD_EDITED', label: result.name || ref });
     if (result?.error) fail(result.error === 'missing' ? 404 : 409, messages[result.error] || result.error);
     return result;
   }
@@ -4070,7 +4071,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const target = checked(await page(tab, 'focus', { ref, append }), ref);
       const contents = tab.view.webContents;
       if (expected) {
-        if (!target.focused || (!target.empty && !expected.proof?.invalid) || context.unread?.()) fail(409, 'The form changed. Read it again before filling.');
+        if (context.unread?.()) fail(409, 'REVIEW_CANCELLED');
+        // The renderer compares proof.value and writes in the same task.
+        if (!target.focused || (!target.empty && !expected.proof)) refuseAnswer({ code: 'FIELD_EDITED', label: target.name });
         if (context.current) await context.current();
       }
       await enterText(tab, ref, text, append, expected);
@@ -4205,9 +4208,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             // A field which was empty in browser_read might have been edited
             // by the user (or populated by a resume parser) in the meantime.
             const live = await page(tab, 'read', { ref, guarded: true });
+            const proof = context.writing && !context.writing.before.local && fieldForReview(context.writing.data, ref);
             const changed = live.error || live.otherChosen || (expected?.checked != null && expected.checked !== live.checked)
               || expected?.radioGroup?.id !== live.radioGroup?.id || expected?.radioGroup?.label !== live.radioGroup?.label
-              || (live.value && (!kind.select || !/^(select|choose|please|--|—|请选择)/i.test(live.value)));
+              || (!proof && live.value && (!kind.select || !/^(select|choose|please|--|—|请选择)/i.test(live.value)));
             if (changed || !expected || kind.name !== expected.name || kind.role !== expected.role || (kind.risky && !kind.editable) || kind.trap || kind.disabled
                 || !onPage(tab, guard.page)) {
               entry.error = 'The form changed. Read it again before filling.';
@@ -5236,10 +5240,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (reviewing() && applicationForm(await reviewInventory(tab))) {
           const refs=await inFrame(tab,roots[box.frame],name,'references');
           const ref=refs?.fields?.[box.index]?.[0];
-          if (!ref || box.filled) fail(409,'FIELD_EDITED');
-          checked=await applicationGuard.begin(tab,context,[{ref,value:text}]);
+          if (ref) checked = await applicationGuard.begin(tab, context, [{ ref, value: text }]);
+          else noteFallback(context);
         }
-        const write = await inFrame(tab, roots[box.frame], name, 'fill', [{ index: box.index, value: text }]);
+        const proof = checked && !checked.before.local && fieldForReview(checked.data, checked.edits[0].ref);
+        const write = await inFrame(tab, roots[box.frame], name, 'fill', [{ index: box.index, value: text, proof }]);
         if (write?.filled !== 1 || !(await inFrame(tab, roots[box.frame], name, 'textKept', { index: box.index, text }))) {
           fail(409, 'The form did not keep the cover letter. Check the current page.');
         }
