@@ -896,12 +896,14 @@ const range = text => {
   return [numbers[0], numbers[1] ?? numbers[0]];
 };
 
+const byValue = key => key === 'salary' || key === 'startDate';
+const hasDigit = text => /\p{Nd}/u.test(text);
+
 // Which option answers the question, or -1.
 function optionFor(key, answer, options, review = true, country) {
   const list = options.map(option => norm(option));
   const pick = test => list.findIndex((option, index) => option && test(option, index));
   if (review && eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options, country);
-  if (key === 'salary' || key === 'startDate') return options.findIndex(option => sameAnswer(option, answer));
   if (YES_NO_KEYS.includes(key)) {
     if (answer === 'yes') return pick(option => /^(yes|是)\b/.test(option) || option === '是');
     if (answer === 'no') return pick(option => /^(no|否)\b/.test(option) || option === '否');
@@ -955,9 +957,13 @@ function optionFor(key, answer, options, review = true, country) {
     const year = /\b(19|20)\d\d\b/.exec(answer)?.[0];
     return year ? pick(option => option === year) : -1;
   }
-  const exact = pick(option => option === value);
+  const exact = byValue(key) ? options.findIndex(option => sameAnswer(option, answer)) : pick(option => option === value);
   if (exact >= 0) return exact;
-  return value.length >= 3 ? pick(option => option.length >= 3 && (option.includes(value) || value.includes(option))) : -1;
+  // "Immediately available" can match "Immediately". Never infer an
+  // amount, band or date from a substring of a numeric answer or row.
+  if (value.length < 3 || (byValue(key) && hasDigit(answer))) return -1;
+  return pick((option, index) => option.length >= 3 && (!byValue(key) || !hasDigit(options[index])) &&
+    (option.includes(value) || value.includes(option)));
 }
 
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -1093,14 +1099,14 @@ function factVerdict(field, value, profile = {}, { kept = false } = {}) {
     const expected = options[index] || (answer === 'yes' ? 'Yes' : 'No');
     return { key, ok: eligibility.optionValue(value, key, country) === answer, missing: false, expected };
   }
-  if (key === 'salary' || key === 'startDate')
-    return { key, ok: sameAnswer(value, answer), missing: false, expected: answer };
   const given = norm(value);
   const options = Array.isArray(field.options) ? field.options.map(option => String(option || '')) : [];
   if (options.length) {
     const index = optionFor(key, answer, options, review);
     if (index < 0) return { key, ok: false, missing: true };
     const expected = options[index];
+    // A numeric prefix can point to a different amount even if unique.
+    if (byValue(key)) return { key, ok: sameAnswer(value, expected), missing: false, expected };
     const want = norm(expected);
     // The option itself, or the start of its words when no other option starts so.
     const ok = given === want || (given.length > 0 && want.startsWith(given) && options.filter(option => norm(option).startsWith(given)).length === 1);
@@ -1112,7 +1118,7 @@ function factVerdict(field, value, profile = {}, { kept = false } = {}) {
     return { key, ok: answer === 'yes' ? yes && !no : no && !yes, missing: false, expected: answer === 'yes' ? 'Yes' : 'No' };
   }
   if (key.startsWith('eeo')) return { key, ok: answer === 'decline' && DECLINE.test(given), missing: false, expected: 'decline to answer' };
-  return { key, ok: given === norm(answer), missing: false, expected: answer };
+  return { key, ok: byValue(key) ? sameAnswer(value, answer) : given === norm(answer), missing: false, expected: answer };
 }
 
 function planFill(fields, profile) {
