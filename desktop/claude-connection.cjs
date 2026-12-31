@@ -106,17 +106,31 @@ function plainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-const agentNames = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini CLI']]);
+const agentNames = new Map([['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini']]);
+const notFound = {
+  claude: 'Neither Claude Code nor Claude Desktop was found.',
+  codex: 'Codex was not found.',
+  gemini: 'Neither Gemini CLI nor Antigravity was found.',
+};
 
 function agentTargets(agent, env = process.env, options = {}) {
   if (agent === 'claude') return claudeTargets(env, options);
   if (!agentNames.has(agent)) throw new Error('Unsupported agent.');
   const home = env.USERPROFILE || env.HOME || options.homedir || os.homedir();
-  // GEMINI_CLI_HOME replaces the home directory. CODEX_HOME names the settings folder itself.
-  const directory = agent === 'codex' ? env.CODEX_HOME || path.join(home, '.codex')
-    : path.join(env.GEMINI_CLI_HOME || home, '.gemini');
-  return [{ id: agent, label: agentNames.get(agent), installed: isDirectory(options.fsImpl || fs, directory),
-    configPath: path.join(directory, agent === 'codex' ? 'config.toml' : 'settings.json') }];
+  const io = options.fsImpl || fs;
+  if (agent === 'codex') {
+    const directory = env.CODEX_HOME || path.join(home, '.codex');
+    return [{ id: agent, label: 'Codex', installed: isDirectory(io, directory), configPath: path.join(directory, 'config.toml') }];
+  }
+  // Both clients can create .gemini. Only the CLI follows GEMINI_CLI_HOME.
+  const settings = path.join(env.GEMINI_CLI_HOME || home, '.gemini', 'settings.json');
+  const profile = path.join(home, '.gemini');
+  const installed = isDirectory(io, path.join(profile, 'antigravity'))
+    || Boolean(env.LOCALAPPDATA && isDirectory(io, path.join(env.LOCALAPPDATA, 'Programs', 'antigravity')));
+  return [
+    { id: 'gemini', label: 'Gemini CLI', configPath: settings, installed: isFile(io, settings) },
+    { id: 'antigravity', label: 'Antigravity', configPath: path.join(profile, 'config', 'mcp_config.json'), installed },
+  ];
 }
 
 // check() never writes. ensure() may only add a missing entry or repoint
@@ -225,7 +239,7 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
   async function run(ensure) {
     const clients = targets().map(target => inspect(target, ensure));
     if (!clients.some(client => client.state !== 'unavailable')) {
-      return publish('unavailable', clients, agent === 'claude' ? 'Neither Claude Code nor Claude Desktop was found.' : `${name} was not found.`);
+      return publish('unavailable', clients, notFound[agent]);
     }
     const configured = clients.filter(client => client.state === 'configured');
     if (configured.length) {

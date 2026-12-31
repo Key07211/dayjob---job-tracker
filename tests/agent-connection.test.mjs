@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { agentTargets, createAgentConnection, registerAgentIpc, probeDayjob } from '../desktop/claude-connection.cjs';
 
-const names = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini CLI' };
+const names = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 const serviceUrl = 'http://127.0.0.1:4318';
 const desired = {
   command: 'C:\\New Folder\\app.exe',
@@ -48,14 +48,17 @@ test('home overrides use the settings directory for one client and the parent of
   assert.equal((await codex.check()).state, 'missing');
   assert.equal((await gemini.check()).state, 'unavailable');
   fs.mkdirSync(path.join(override, '.gemini'));
+  assert.equal((await gemini.check()).state, 'unavailable');
+  fs.writeFileSync(path.join(override, '.gemini', 'settings.json'), '{}');
   for (const [connection, id, configPath] of [
     [codex, 'codex', path.join(override, 'config.toml')],
     [gemini, 'gemini', path.join(override, '.gemini', 'settings.json')],
   ]) {
     assert.equal((await connection.check()).state, 'missing');
-    assert.equal(fs.existsSync(configPath), false);
+    assert.equal(fs.existsSync(configPath), id === 'gemini');
     const ready = await connection.ensure();
-    assert.deepEqual(ready.clients, [{ id, label: names[id], configPath, registered: true, state: 'ready' }]);
+    assert.deepEqual(ready.clients[0], { id, label: id === 'gemini' ? 'Gemini CLI' : names[id], configPath, registered: true, state: 'ready' });
+    if (id === 'gemini') assert.equal(ready.clients[1].state, 'unavailable');
     assert.equal(fs.existsSync(configPath), true);
   }
   assert.deepEqual(fs.readdirSync(home), ['alternate']);
@@ -68,13 +71,16 @@ for (const [agent, name] of Object.entries(names)) {
     assert.equal(connection.getStatus().checkedAt, null);
     const absent = await connection.ensure();
     assert.equal(absent.state, 'unavailable');
-    assert.equal(absent.message, agent === 'claude' ? 'Neither Claude Code nor Claude Desktop was found.' : name + ' was not found.');
+    assert.equal(absent.message, { claude: 'Neither Claude Code nor Claude Desktop was found.',
+      gemini: 'Neither Gemini CLI nor Antigravity was found.', codex: 'Codex was not found.' }[agent]);
     assert.deepEqual(fs.readdirSync(home), []);
     fs.mkdirSync(path.join(home, '.' + agent));
+    if (agent === 'gemini') fs.writeFileSync(file, '{}');
     const missing = await connection.check();
     assert.equal(missing.state, 'missing');
     assert.equal(missing.message, 'Dayjob has not been registered in ' + name + '.');
-    assert.equal(fs.existsSync(file), false);
+    if (agent === 'gemini') assert.equal(read(), '{}');
+    else assert.equal(fs.existsSync(file), false);
     assert.equal(probes.length, 0);
     const state = await connection.ensure();
     assert.equal(state.state, 'ready');
@@ -99,7 +105,8 @@ for (const [agent, name] of Object.entries(names)) {
     assert.equal((await connection.ensure()).state, 'ready');
     assert.equal((await connection.check()).state, 'ready');
     assert.equal(read(), saved);
-    assert.equal(fs.existsSync(backup), false);
+    if (agent === 'gemini') assert.equal(read(backup), '{}');
+    else assert.equal(fs.existsSync(backup), false);
     const failed = await create({ probe: async () => { throw Error(); } }).check();
     assert.equal(failed.state, 'error');
     assert.equal(failed.registered, true);
@@ -275,6 +282,82 @@ test('Gemini JSON keeps unrelated bytes and backs up before adding or repointing
   }
 });
 
+for (const location of ['profile', 'programs']) {
+  test('an Antigravity ' + location + ' install alone uses the user profile and preserves an empty or missing file', async t => {
+    const { home, create, processEnv, file } = fixture(t, 'gemini');
+    processEnv.LOCALAPPDATA = path.join(home, 'local');
+    processEnv.GEMINI_CLI_HOME = path.join(home, 'separate');
+    const profile = path.join(home, '.gemini');
+    const config = path.join(profile, 'config', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    const connection = create();
+    if (location === 'profile') fs.writeFileSync(config, '');
+    assert.equal((await connection.ensure()).state, 'unavailable');
+    fs.mkdirSync(location === 'profile' ? path.join(profile, 'antigravity') :
+      path.join(processEnv.LOCALAPPDATA, 'Programs', 'antigravity'), { recursive: true });
+    assert.equal((await connection.check()).state, 'missing');
+    assert.equal(fs.existsSync(config), location === 'profile');
+    const result = await connection.ensure();
+    assert.equal(result.state, 'ready');
+    assert.equal(result.clients[0].state, 'unavailable');
+    assert.deepEqual(result.clients[1], { id: 'antigravity', label: 'Antigravity', configPath: config, registered: true, state: 'ready' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(config)).mcpServers.dayjob, desired);
+    if (location === 'profile') assert.equal(fs.statSync(config + '.dayjob-backup').size, 0);
+    else assert.equal(fs.existsSync(config + '.dayjob-backup'), false);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.existsSync(processEnv.GEMINI_CLI_HOME), false);
+  });
+}
+
+test('Gemini combines client results, prioritising ready, then conflict, then error, then missing', async t => {
+  const { home, set, read, create, probes } = fixture(t, 'gemini');
+  const config = path.join(home, '.gemini', 'config', 'mcp_config.json');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'));
+  const conflict = '{"mcpServers":{"dayjob":{"command":"other"}}}';
+  const comment = '// comment\n{}';
+  const connection = create();
+  set('{}');
+  fs.writeFileSync(config, comment);
+  const error = await connection.check();
+  assert.equal(error.state, 'error');
+  assert.equal(error.clients[1].message, 'unreadable');
+  set(conflict);
+  assert.equal((await connection.ensure()).state, 'conflict');
+  assert.equal(fs.readFileSync(config, 'utf8'), comment);
+  assert.equal(fs.existsSync(config + '.dayjob-backup'), false);
+  const original = '{"keep" : 1, "mcpServers":{"dayjob":' + JSON.stringify(old) + '}}';
+  fs.writeFileSync(config, original);
+  const mixed = await connection.ensure();
+  assert.equal(mixed.state, 'ready');
+  assert.deepEqual(mixed.clients.map(c => c.state), ['conflict', 'ready']);
+  assert.equal(read(), conflict);
+  assert.equal(fs.readFileSync(config + '.dayjob-backup', 'utf8'), original);
+  assert.ok(fs.readFileSync(config, 'utf8').startsWith('{"keep" : 1, '));
+  assert.deepEqual(JSON.parse(fs.readFileSync(config)).mcpServers.dayjob, desired);
+  set('{}');
+  assert.deepEqual((await connection.ensure()).clients.map(c => c.state), ['ready', 'ready']);
+  assert.equal(probes.length, 2);
+  fs.writeFileSync(config, conflict);
+  assert.deepEqual((await connection.ensure()).clients.map(c => c.state), ['ready', 'conflict']);
+  assert.equal(fs.readFileSync(config, 'utf8'), conflict);
+});
+
+test('Antigravity registration refuses a concurrently created file', async t => {
+  const { home, create } = fixture(t, 'gemini');
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const config = path.join(home, '.gemini', 'config', 'mcp_config.json');
+  let reads = 0;
+  const connection = create({ fsImpl: { ...fs, readFileSync(name, ...args) {
+    if (name === config && ++reads === 2) fs.writeFileSync(config, '{}');
+    return fs.readFileSync(name, ...args);
+  } } });
+  const state = await connection.ensure();
+  assert.equal(state.state, 'error');
+  assert.equal(state.clients[1].message, 'write-failed');
+  assert.equal(fs.readFileSync(config, 'utf8'), '{}');
+});
+
 test('a connect queued during a read-only check still repoints an old bridge just once', async t => {
   const { create, set, backup, read, probes } = fixture(t, 'gemini');
   const original = JSON.stringify({ mcpServers: { dayjob: old } });
@@ -307,6 +390,7 @@ test('a failed backup prevents replacement, including for an empty file', async 
 test('the main process checks only the initial client, validates every IPC call and refuses portable registration', async t => {
   const { options, home, probes, processEnv } = fixture(t);
   for (const id of Object.keys(names)) fs.mkdirSync(path.join(home, '.' + id));
+  fs.writeFileSync(path.join(home, '.gemini', 'settings.json'), '{}');
   fs.mkdirSync(path.join(processEnv.APPDATA, 'Claude'), { recursive: true });
   const handlers = new Map();
   const sender = {};
@@ -341,7 +425,10 @@ test('the main process checks only the initial client, validates every IPC call 
   for (const [id, name] of Object.entries(names)) {
     assert.equal((await bridge.checkAgent(id)).state, 'missing');
     assert.throws(() => bridge.connectAgent(id), { message: 'portable ' + name });
-    assert.ok(bridge.getAgentStatus(id).clients.every(c => !fs.existsSync(c.configPath)));
+    for (const c of bridge.getAgentStatus(id).clients) {
+      if (c.id === 'gemini') assert.equal(fs.readFileSync(c.configPath, 'utf8'), '{}');
+      else assert.equal(fs.existsSync(c.configPath), false);
+    }
   }
   delete processEnv.PORTABLE_EXECUTABLE_DIR;
   assert.equal(probes.length, 0);
