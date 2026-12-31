@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http.mjs';
+import { sameAnswer } from '../../desktop/review-values.cjs';
 import scope from '../../desktop/review-fields.cjs';
 import eligibility from '../../desktop/eligibility.cjs';
 
@@ -103,6 +104,7 @@ const hasValue = field => !['', null, undefined, false].includes(field.value);
 const yesNo = s => /^(?:yes|no|是|否)$/i.test(s);
 function sameValue(value, target, key) {
   if (typeof target !== 'string' || !target.trim()) return false;
+  if (key === 'salary' || key === 'startDate') return sameAnswer(value, target);
   if (key === 'phone') return String(value).replace(/\D/g, '') === target.replace(/\D/g, '');
   if (['github', 'website', 'linkedin'].includes(key)) return String(value).replace(/\/$/, '') === target.replace(/\/$/, '');
   return String(value).trim() === target.trim();
@@ -223,7 +225,7 @@ export function questions(data, profile, targets) {
             );
             if (choices.length === 1) {
               info.answer = choices[0].id;
-              info.matches = v => v === choices[0].text;
+              info.matches = v => sameValue(v, choices[0].text, key);
             }
           } else {
             info.answer = item.id;

@@ -1,4 +1,5 @@
 const eligibility = require('./eligibility.cjs');
+const { sameAnswer } = require('./review-values.cjs');
 // 自动填写 (autofill) for application forms in the Dayjob browser. A small
 // script lists each frame's form fields with their labels; the matching to the
 // user's application profile happens here, outside the page, and each frame
@@ -899,6 +900,7 @@ function optionFor(key, answer, options, review = true, country) {
   const list = options.map(option => norm(option));
   const pick = test => list.findIndex((option, index) => option && test(option, index));
   if (review && eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options, country);
+  if (key === 'salary' || key === 'startDate') return options.findIndex(option => sameAnswer(option, answer));
   if (YES_NO_KEYS.includes(key)) {
     if (answer === 'yes') return pick(option => /^(yes|是)\b/.test(option) || option === '是');
     if (answer === 'no') return pick(option => /^(no|否)\b/.test(option) || option === '否');
@@ -1090,6 +1092,8 @@ function factVerdict(field, value, profile = {}, { kept = false } = {}) {
     const expected = options[index] || (answer === 'yes' ? 'Yes' : 'No');
     return { key, ok: eligibility.optionValue(value, key, country) === answer, missing: false, expected };
   }
+  if (key === 'salary' || key === 'startDate')
+    return { key, ok: sameAnswer(value, answer), missing: false, expected: answer };
   const given = norm(value);
   const options = Array.isArray(field.options) ? field.options.map(option => String(option || '')) : [];
   if (options.length) {
