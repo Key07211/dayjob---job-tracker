@@ -133,15 +133,20 @@ function managedGemini({ env, platform, fsImpl }) {
   return Boolean(env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || fsImpl.existsSync(path.join(system, 'settings.json')));
 }
 
-async function findGemini(configured, probe, { env, platform, fsImpl }) {
-  if (managedGemini({ env, platform, fsImpl }))
-    return { available: false, reason: 'managed', detail: 'Managed Gemini CLI settings detected. Use an approved API connection.' };
+export function detectGemini(configured, { run, env, platform, fsImpl }) {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   const candidates = configured
     ? [configured]
     : platform === 'win32'
-      ? ['gemini.exe', 'gemini.cmd', ...(env.APPDATA ? [path.join(env.APPDATA, 'npm', 'gemini.cmd')] : [])]
+      ? ['gemini.exe', 'gemini.cmd', ...(env.APPDATA ? [paths.join(env.APPDATA, 'npm', 'gemini.cmd')] : [])]
       : ['gemini', '/usr/local/bin/gemini', '/opt/homebrew/bin/gemini'];
-  const found = await detectCommand(candidates, { run: probe, exists: fsImpl.existsSync });
+  return detectCommand(candidates, { run, exists: fsImpl.existsSync, isAbsolute: paths.isAbsolute });
+}
+
+async function findGemini(configured, probe, { env, platform, fsImpl }) {
+  if (managedGemini({ env, platform, fsImpl }))
+    return { available: false, reason: 'managed', detail: 'Managed Gemini CLI settings detected. Use an approved API connection.' };
+  const found = await detectGemini(configured, { run: probe, env, platform, fsImpl });
   if (!found.available)
     return { available: false, reason: 'not-installed', detail: 'Gemini CLI was not found. Install it and sign in, or set GEMINI_BIN.' };
   const help = await runOnce(found.command, ['--help'], probe);
@@ -274,6 +279,7 @@ export function createAgentPrompt({
   env = process.env,
   platform = process.platform,
   dataDir,
+  cliUpdates,
   clock,
   stop = stopProcess,
   timeoutMs = 360000,
@@ -297,6 +303,7 @@ export function createAgentPrompt({
       return { available: false, command, reason: 'signed-out', signedOut: true, detail: codexLogin };
     return { available: true, command, detail: 'Codex', billing: 'subscription' };
   }, { exists: fsImpl.existsSync, clock, platform });
+  cliUpdates?.onRefresh(id, lookup.reset);
   function find(signal, refresh = false) {
     const configured = gemini ? env.GEMINI_BIN : agy ? getSettings().ai.antigravityCommand : getSettings().ai.codexCommand;
     return lookup.get(configured || '', { signal, refresh });

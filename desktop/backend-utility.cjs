@@ -106,6 +106,7 @@ const link = channel(epoch, message => parent.postMessage(message), {
   applied: input => client.track.applied(input),
   saveLastCheck: at => client.saveLastCheck(at),
   saveAttempt: value => client.saveAttempt(value),
+  cliUpdatePlan: id => client.cliUpdatePlan(id),
   signInPlan: () => client.signInPlan(),
   watchSignIn: () => { client.watchSignIn(); },
   async runNow() { await client.runNow(); },

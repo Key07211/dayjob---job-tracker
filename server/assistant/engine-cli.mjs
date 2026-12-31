@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { needsShell, stopProcess } from '../jobs/scoring/cli-process.mjs';
-import { detectClaude } from '../jobs/scoring/claude-cli.mjs';
+import { claudeLookup, detectClaude } from '../jobs/scoring/claude-cli.mjs';
 import { MCP_SERVER_NAME } from './mcp-http.mjs';
 import { AssistantError } from './prompt.mjs';
 import { isSignedOut, SIGNED_OUT_SENTENCE } from '../claude-sign-in.mjs';
@@ -94,16 +94,11 @@ export function resultUsage(result) {
 // said back yet. It does so at once (Claude Code 2.1.335); one that does not is given up on (see handle).
 const AFTER_MS = 8000;
 
-export function createCliEngine({ getSettings, mcpUrl, signIn, spawn = nodeSpawn, detect = detectClaude, stop = stopProcess, idleMs = IDLE_MS, quietMs = QUIET_MS, afterMs = AFTER_MS, probeMs = PROBE_MS, probeAgainMs = PROBE_AGAIN_MS, tmpdir = os.tmpdir, env = process.env }) {
+export function createCliEngine({ getSettings, mcpUrl, signIn, cliUpdates, spawn = nodeSpawn, detect = detectClaude, stop = stopProcess, idleMs = IDLE_MS, quietMs = QUIET_MS, afterMs = AFTER_MS, probeMs = PROBE_MS, probeAgainMs = PROBE_AGAIN_MS, tmpdir = os.tmpdir, env = process.env }) {
   const sessions = new Map();
   // The probes that are still asking (see servers), each as the call that ends it.
   const probes = new Set();
-  let cached = null;
-  async function info(refresh = false) {
-    const configured = getSettings().ai.claudeCommand || '';
-    if (!cached || refresh || cached.configured !== configured) cached = { configured, result: await detect(configured) };
-    return cached.result;
-  }
+  const info = claudeLookup(getSettings, detect, cliUpdates);
 
   function end(id, session = sessions.get(id)) {
     if (!session) return;
@@ -407,6 +402,18 @@ export function createCliEngine({ getSettings, mcpUrl, signIn, spawn = nodeSpawn
       if (session?.turn) deliver(session);
     },
     close: id => end(id),
+    // taskkill is asynchronous on Windows. Wait for the actual exit before
+    // handing the file to the updater, even when several chats are open.
+    async closeIdle() {
+      await Promise.all([...sessions].map(([id, session]) => {
+        if (session.turn || session.closed) return;
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Claude Code did not close. Try again.')), 5000);
+          session.child.once('close', () => { clearTimeout(timer); resolve(); });
+          end(id, session);
+        });
+      }));
+    },
     closeAll() {
       for (const id of [...sessions.keys()]) end(id);
       for (const finish of [...probes]) finish(null);

@@ -18,6 +18,7 @@ function backendClient(service) {
     resumes: { pick: async input => repo.pickResumeFile(input), file: async id => repo.getResumeFile(id) },
     transcripts: { pick: async input => service.transcripts.pick(input), file: async id => service.transcripts.file(id) },
     track: { applied: input => service.trackApplied(input), posting: url => service.postingAt(url) },
+    cliUpdatePlan: id => service.cliUpdates.plan(id),
     signInPlan: () => service.claudeSignIn.plan(),
     watchSignIn: () => service.claudeSignIn.watch(),
     runNow: () => service.scheduler.runNow(),

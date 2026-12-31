@@ -202,7 +202,7 @@ const titleOf = text => { const line = text.replace(/\s+/g, ' ').trim(); return 
 // usageDir: the folder of the token bills (bill.mjs; none: no bills are written). tokenCounter: { ready(), count({ model,
 // text, signal }) } that counts tool results for a bill on the Claude API engine (by default the API's own, see
 // engine-api.mjs, except when the engines are stand-ins); countTimeoutMs: how long counting may take.
-export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, agentPrompts, mailbox = null, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
+export function createAssistant({ schedules = null, checkOne = async () => null, keepAwake = () => () => {}, db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, baseUrl, engines, agentPrompts, cliUpdates, mailbox = null, browser = null, companies = null, letters = null, transcripts = null, onSettings = () => {}, onCheckSettings = () => {}, feedbackDir = null, usageDir = null, tokenCounter, countTimeoutMs, notify = () => {}, signIn = null, now = () => new Date(), log = console.warn }) {
   let mailConsent = new AbortController();
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
@@ -214,12 +214,20 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const store = createConversationStore(db);
   const runStore = createRunStore(db);
   const getSettings = () => repo.getSettings();
-  const available = engines || {
-    'claude-cli': createCliEngine({ getSettings, signIn, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
+  const channels = engines || {
+    'claude-cli': createCliEngine({ getSettings, signIn, cliUpdates, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
     'anthropic-api': createApiEngine({ getSettings }),
-    ...Object.fromEntries(PLANNER_IDS.map(id => [id, createAgentEngine({ id, getSettings, agent: agentPrompts?.[id] })])),
+    ...Object.fromEntries(PLANNER_IDS.map(id => [id, createAgentEngine({ id, getSettings, cliUpdates, agent: agentPrompts?.[id] })])),
     ...Object.fromEntries(['openai-api', 'gemini-api', 'compatible-api'].map(id => [id, createHttpEngine({ id, getSettings })])),
   };
+  // Includes helper, mail and compaction turns as well as the main reply.
+  const available = { ...channels };
+  for (const [id, engine] of Object.entries(channels)) {
+    if (cliUpdates && id.endsWith('-cli') && engine) {
+      available[id] = Object.create(engine);
+      available[id].send = request => cliUpdates.during(id, () => engine.send(request));
+    }
+  }
   // 申请账单: what each application cost, as CSV files beside the feedback file. The applications from before there
   // were bills are added once.
   const bills = createBills({ dir: usageDir, english, now, log, ...(countTimeoutMs ? { timeoutMs: countTimeoutMs } : {}) });
@@ -1772,6 +1780,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
 
   return {
     http, tools, store, settings, memory, feedback, startApplication,
+    closeIdle(id) {
+      const engine = available[id];
+      return engine?.closeIdle ? engine.closeIdle() : engine?.closeAll?.();
+    },
     // 申请状态检查: startCheck starts one now, stopCheck stops it. When it runs by itself is up to its schedule on
     // the 定时 page (jobs/schedules.mjs).
     checks, startCheck, stopCheck, checkView,

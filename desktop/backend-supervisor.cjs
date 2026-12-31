@@ -88,6 +88,7 @@ function backendSupervisor({ mode, local, utility, onState = () => {} }) {
     letterPath: id => invoke(c => c.letterPath(id)),
     resumes: attachment('resumes'), transcripts: attachment('transcripts'),
     track: { applied: input => invoke(c => c.track.applied(input)), posting: url => invoke(c => c.track.posting(url)) },
+    cliUpdatePlan: id => invoke(c => c.cliUpdatePlan(id)),
     signInPlan: () => invoke(c => c.signInPlan()),
     watchSignIn: () => invoke(c => c.watchSignIn()),
     runNow: () => invoke(c => c.runNow()),

@@ -153,6 +153,7 @@ async function startBackend({ fork, desktop, config, onExit, env, signal: lifeti
     letterPath: id => call('letterPath', id),
     resumes: attachment('resume'), transcripts: attachment('transcript'),
     track: { applied: input => call('applied', input), posting: url => call('posting', url) },
+    cliUpdatePlan: id => call('cliUpdatePlan', id),
     signInPlan: () => call('signInPlan'),
     watchSignIn: () => call('watchSignIn'),
     runNow: () => call('runNow', null, { timeout: 3600000 }),
