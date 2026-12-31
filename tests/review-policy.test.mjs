@@ -51,6 +51,36 @@ function setup(t, mutate = x => x) {
 }
 const pre = (policy, data = first(), answer = 'Yes') =>
   policy.run({ op: 'before', data, edits: [{ ref: 'e1', value: answer }] });
+
+test('hidden eligibility is checked locally only at send, never sent to a reviewer or used over a visible equivalent', async t => {
+  for (const mode of ['smart', 'independent']) {
+    const { policy, who, calls } = setup(t, ({ fields }) => ({
+      fields: fields.map(row => ({ ...row, meaning: 'authorized', evidence: row.evidence.slice(0, 1) })),
+    }));
+    who.reviewMode = mode;
+    const data = first();
+    data.fields = data.fields.slice(1);
+    data.hidden = [{ label: 'needs_sponsorship', value: 'yes' }];
+    const check = () => policy.run({ op: 'before', data });
+    assert.ok((await check()).receipt);
+    data.operation = 'advance';
+    assert.ok((await check()).receipt);
+    data.operation = 'send';
+    await assert.rejects(check(), e => e.message === 'REVIEW_MISMATCH' &&
+      e.extra.label === 'needs_sponsorship' && e.extra.hidden === 'yes');
+    data.hidden[0].value = 'no';
+    assert.ok((await check()).receipt);
+    who.eligibility = null;
+    await assert.rejects(check(), e => e.message === 'FACT_MISSING' && e.extra.hidden === 'no');
+    assert.equal(calls.length, 0);
+    who.eligibility = { country: 'US', authorized: 'yes', now: 'no' };
+    data.hidden = [{ label: 'workAuthorized', value: 'no' }];
+    data.fields.push({ ...first().fields[0], label: 'Are you authorized to work in the US?' });
+    assert.ok((await check()).receipt);
+    assert.equal(calls.length, 1);
+    assert.ok(!JSON.stringify(calls).includes('workAuthorized'));
+  }
+});
 test('blind review is bound to every question, real readback, versions and a one-use send', async t => {
   const { calls, policy } = setup(t);
   const check = await pre(policy);

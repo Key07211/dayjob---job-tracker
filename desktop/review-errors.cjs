@@ -1,6 +1,9 @@
-// Page text is data. Never copy an answer or an arbitrary backend error
-// into a tool diagnostic.
-function explanation(code, { label, key, expected } = {}) {
+// Page text is data. Only a binary hidden verdict can name an answer.
+function explanation(code, { label, key, expected, hidden } = {}) {
+  if (hidden === 'yes' || hidden === 'no') {
+    const reason = code === 'FACT_MISSING' ? 'the profile has no confirmed answer' : 'it differs from the profile';
+    return `The page would send a hidden answer "${String(label).replace(/\s+/g, ' ').slice(0, 180)}: ${hidden}" and ${reason}. Ask the user to check the form. [${code}]`;
+  }
   const question = label ? '“' + String(label).replace(/\s+/g, ' ').slice(0, 180) + '”' : 'this question';
   const yes = /^(yes|是)$/i.test(expected);
   const binary = /^(yes|no|是|否)$/i.test(expected);

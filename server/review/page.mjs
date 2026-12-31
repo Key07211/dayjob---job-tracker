@@ -14,6 +14,21 @@ const refuse = (code, field, result) => {
 const same = (a, b) => typeof a === 'string' && typeof b === 'string'
   ? a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim() : a === b;
 
+function hiddenVerdicts(data, profile) {
+  if (data.operation !== 'send' || !data.hidden?.length || profile.reviewMode === 'basic') return;
+  const visible = data.fields.map(f => eligibility.question(eligibility.eligibilityLabel(f.label))).filter(Boolean);
+  for (const { label, value } of data.hidden) {
+    const raw = eligibility.eligibilityLabel(label);
+    if (!raw || !['yes', 'no'].includes(value)) continue;
+    const subject = eligibility.question(raw);
+    if (visible.some(q => q.meaning === subject.meaning &&
+        (!q.country || !subject.country || q.country === subject.country))) continue;
+    const answer = eligibility.answer({ label: raw }, { ...profile, jobCountry: data.country });
+    if (answer !== value)
+      throw new HttpError(409, answer ? 'REVIEW_MISMATCH' : 'FACT_MISSING', { label, hidden: value });
+  }
+}
+
 // Only the sanitized important questions cross the service boundary.
 // Stable cache keys do not contain generated evidence or question IDs.
 export function createPageChecks({ reviewer, channel, remaining, verdict, ledger }) {
@@ -59,6 +74,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
   }
   async function check({ data, profile, targets, after, pre, signal }) {
     const { reviewMode: mode } = profile;
+    hiddenVerdicts(data, profile);
     const page = pageKey(data, profile);
     const unattended = data.batch || data.scheduled;
     const basic = { ...profile, jobCountry: data.country, reviewEnabled: false, reviewMode: 'basic', blocked: false };
@@ -94,7 +110,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
           (!result || result.missing || (present(proposed) && !result.ok))) refuse('FACT_MISSING', field);
     }
 
-    let failure = pre?.failure || failures.get(page);
+    let failure = data.nativeValidation ? 'REVIEW_NATIVE_VALIDATION' : pre?.failure || failures.get(page);
     let codes;
     if (mode !== 'basic' && !failure && important.length && (!after || mode === 'independent')) {
       const review = await consult(data, profile, important, after ? 'after' : 'before', signal);

@@ -57,12 +57,12 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   function active(tab, ctx) {
     if (ctx?.signal?.aborted || ctx?.late?.aborted || ctx?.unread?.() || !current(tab, ctx)) block('REVIEW_CANCELLED');
   }
-  async function read(tab, ctx = {}, replacing, target) {
+  async function read(tab, ctx = {}, replacing, target, operation) {
     const p = profile();
     if (!available()) return;
     active(tab, ctx);
     if (!p?.epoch || (p.blocked && !p.reviewMode)) block(p?.blocked ? 'FACT_CONFLICT' : 'PROFILE_STALE');
-    const at = await inventory(tab, ctx, replacing);
+    const at = await inventory(tab, ctx, replacing, operation === 'send' ? target?.ref : undefined);
     if (!enabled(p, at)) return;
     active(tab, ctx);
     const owner = String(ctx.run?.key || tab.conversation || tab.id);
@@ -82,7 +82,16 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       scheduled: !!ctx.scheduled,
       confirm: !ctx.batch && !ctx.scheduled && !ctx.unattended && !ctx.takeover && confirm(ctx),
     };
-    if (at.incomplete) block('FRAME_CHANGED');
+    if (operation === 'send') {
+      if (at.hidden?.length) data.hidden = at.hidden;
+      if (at.nativeValidation) data.nativeValidation = true;
+    }
+    if (target?.implicit) {
+      const input = at.fields.find(field => field.ref === target.ref);
+      if (input) data.fields = at.fields.filter(field => field.owner === input.owner);
+      data.actions = [target];
+      return data;
+    }
     if (target) {
       const [button] = data.actions;
       if (!button || button.disabled || button.label !== (target.name ?? target.label)) block('FRAME_CHANGED');
@@ -98,7 +107,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     return { epoch, revision, task, tab, postingId, document, url, batch, scheduled, fields, localWrite: true };
   }
   async function reread(tab, ctx, before) {
-    const now = await read(tab, ctx, undefined, before.actions?.[0]);
+    const now = await read(tab, ctx, undefined, before.actions?.[0], before.operation);
     if (!now) block('REVIEW_CANCELLED');
     if (now.epoch !== before.epoch || now.revision !== before.revision) block('PROFILE_STALE');
     if (before.operation) now.operation = before.operation;
@@ -161,7 +170,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   }
   async function ready(tab, ctx, op = 'send', target, recheck) {
     if (!enabled()) return;
-    const data = await read(tab, ctx, undefined, target);
+    const data = await read(tab, ctx, undefined, target, op);
     if (!data) return;
     data.operation = op;
     if (recheck) data.recheck = recheck;

@@ -324,25 +324,47 @@ async function main() {
   );
   cases.next = await submissions(6003, primary + '<button>Confirm and continue</button></form>', 'Confirm and continue');
   cases.implicit = await submissions(6004, primary + '<button type="submit">Continue</button></form>', 'Continue');
-  cases.hidden = await submissions(
-    6005,
-    primary +
-      '<select hidden name="sponsorship"><option selected>No</option></select><button>Submit application</button></form>',
-    'Submit application'
-  );
-  cases.concealed = await submissions(
-    6006,
-    primary + '<input type="hidden" name="needs_sponsorship" value="no"><button>Submit application</button></form>',
-    'Submit application'
-  );
-  const shadowForm = primary + '<button>Submit application</button></form>';
-  cases.shadowDuplicate = await submissions(
-    6008,
-    '<div id="host"><form><input required name="other"></form></div><script>document.querySelector("#host").attachShadow({mode:"open"}).innerHTML=' +
-      JSON.stringify(shadowForm) +
-      ';</script>',
-    'Submit application'
-  );
+  // Compare one send per posting. A second attempt on a reviewed, confirmed
+  // posting must still be stopped by the ledger.
+  let job = 7000;
+  const buttonHtml = '<button>Submit application</button></form>';
+  const hidden = value => primary + '<select hidden name="sponsorship"><option value="42" selected>' + value + '</option></select>' + buttonHtml;
+  const concealed = value => primary + '<input type="hidden" name="needs_sponsorship" value="' + value + '">' + buttonHtml;
+  const shadow = '<div id="host"><form><input required name="other"></form></div><script>document.querySelector("#host").attachShadow({mode:"open"}).innerHTML=' +
+    JSON.stringify(primary + buttonHtml) + ';</script>';
+  const unseen = primary + '<input required style="display:none" name="other">' + buttonHtml;
+  async function sendOnce(html, failure, label) {
+    const page = await visit(++job, failure ? html.replace('value="applicant@example.invalid"', '') : html);
+    const read = await agent('read');
+    const ref = read.elements.find(e => e.name === 'Submit application').ref;
+    const click = () => agent('click', { ref }, { ...ctx, takeover: true });
+    const before = sent;
+    if (failure) {
+      const input = read.elements.find(e => e.name === 'Email');
+      await agent('type', { ref: input.ref, text: 'applicant@example.invalid' });
+      await assert.rejects(click(), e => e.code === failure && e.message.includes('hidden answer "' + label + ': yes"'));
+    } else {
+      if (html === unseen) await page.executeJavaScript('window.invalid=0;document.addEventListener("invalid",()=>window.invalid++,true);true');
+      await click();
+      if (html === unseen) assert.equal(await page.executeJavaScript('window.invalid'), 1);
+      else if (protection.profile().reviewEnabled) await assert.rejects(click(), /ALREADY_SENT/);
+    }
+    await wait(130);
+    return sent - before;
+  }
+  const matching = { hidden: hidden('No'), concealed: concealed('false'), shadowDuplicate: shadow, unseen };
+  const basic = {};
+  await manage({ type: 'policy', settings: { ...prefs, mode: 'basic' } });
+  for (const [key, html] of Object.entries(matching)) basic[key] = await sendOnce(html);
+  assert.deepEqual(basic, { hidden: 1, concealed: 1, shadowDuplicate: 1, unseen: 0 });
+  await availability(false);
+  for (const [key, html] of Object.entries(matching)) cases[key] = await sendOnce(html);
+  cases.hiddenConflict = await sendOnce(hidden('Yes'), 'REVIEW_MISMATCH', 'sponsorship');
+  cases.concealedConflict = await sendOnce(concealed('true'), 'REVIEW_MISMATCH', 'needs_sponsorship');
+  await manage({ type: 'decision', choice: 'remove', id: protection.facts.view().confirmed[0].id });
+  cases.hiddenMissing = await sendOnce(hidden('Yes'), 'FACT_MISSING', 'sponsorship');
+  cases.concealedMissing = await sendOnce(concealed('true'), 'FACT_MISSING', 'needs_sponsorship');
+  await confirmScope();
   console.log('Endpoint counts', JSON.stringify(cases));
   assert.deepEqual(cases, {
     disguised: 0,
@@ -350,9 +372,11 @@ async function main() {
     dual: 1,
     next: 2,
     implicit: 2,
-    hidden: 0,
-    concealed: 0,
-    shadowDuplicate: 0,
+    ...basic,
+    hiddenConflict: 0,
+    concealedConflict: 0,
+    hiddenMissing: 0,
+    concealedMissing: 0,
   });
   const pageNext = await visit(6007, primary + '<button type="button" onclick="window.advanced=true">Next</button></form>');
   const next = (await agent('read')).elements.find(e => e.name === 'Next');

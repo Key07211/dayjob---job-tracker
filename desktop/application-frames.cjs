@@ -358,6 +358,8 @@ function applicationFrames(contents, beforeAction = () => {}) {
         continue;
       }
       if (method === 'inventory') {
+        if (embedded.hidden?.length) (main.hidden ||= []).push(...embedded.hidden);
+        main.nativeValidation ||= embedded.nativeValidation;
         main.incomplete ||= embedded.incomplete;
         main.password ||= embedded.password;
         main.code ||= embedded.code;

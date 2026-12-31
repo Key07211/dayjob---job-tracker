@@ -1679,14 +1679,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     current: (tab, ctx) => connected && !disposed && agentControl && tabs.includes(tab)
       && !tab.asleep && !tab.view.webContents.isDestroyed() && !tab.view.webContents.isLoadingMainFrame()
       && (ctx.run?.own ? standing(ctx) === tab : active === tab),
-    async inventory(tab, ctx, replacing) {
+    async inventory(tab, ctx, replacing, sendRef) {
       const contents = tab.view.webContents;
       const version = formVersion(tab);
-      const read = await page(tab,'inventory');
+      const read = await page(tab,'inventory', { sendRef });
       if (reviewing()) await attachmentCheck.inspect(tab, read, replacing);
       const at = contents.getURL();
-      if (formVersion(tab) !== version || !read || (reviewing() && read.frames.length)) fail(409,'FRAME_CHANGED');
-      return { fields:read.fields, actions:read.actions, incomplete:reviewing() && read.incomplete, validation:read.validation, received:read.received, url:at,
+      if (formVersion(tab) !== version || !read) fail(409,'FRAME_CHANGED');
+      return { fields:read.fields, actions:read.actions, hidden:read.hidden, nativeValidation:read.nativeValidation, validation:read.validation, received:read.received, url:at,
         document:version, postingId:tab.applying?.postingId || tab.job?.postingId || '' };
     },
   });
@@ -4520,7 +4520,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             if (issue) refuseAnswer(issue);
           } else if (reviewing()) {
             const op = risk.implicit ? 'send' : button && reviewAction(state, target);
-            if (op === 'send' || op === 'advance') ticket = await applicationGuard.ready(tab, context, op, button && target);
+            if (op === 'send' || op === 'advance') ticket = await applicationGuard.ready(tab, context, op, (button || risk.implicit) && target);
           }
         }
       }

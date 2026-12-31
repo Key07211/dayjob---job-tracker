@@ -220,4 +220,20 @@ function optionIndex(key, wanted, options) {
   return index >= 0 && index === values.lastIndexOf(wanted) && values.includes(invert(wanted)) ? index : -1;
 }
 const keys = ['workAuthorized', 'needsSponsorship', 'authorizedWithoutSponsorship', 'eligibilityReview'];
-module.exports = { question, resolve, answer, scopeFor, optionIndex, optionValue, keys };
+// Forms often store a binary answer under a machine name instead of the question text.
+function eligibilityLabel(raw) {
+  const label = String(raw || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim();
+  if (/consent|privacy|signature|salary|compensation|terms|token|password|secret|同意|隐私|薪资/i.test(label)) return '';
+  if (/^(?:visa |employer )?sponsorship$/i.test(label)) return 'Need sponsorship';
+  if (/^work authori[sz]ed$/i.test(label)) return 'Authorized to work';
+  const q = question(label);
+  return q && q !== deny ? label : '';
+}
+
+// Use the same classifier in the isolated reader before accessing a hidden value.
+const LABEL_SOURCE = `(() => {
+  const text = ${text}, deny = {}, asksNow = ${asksNow};
+  ${question}
+  return ${eligibilityLabel};
+})()`;
+module.exports = { question, resolve, answer, scopeFor, optionIndex, optionValue, keys, eligibilityLabel, LABEL_SOURCE };

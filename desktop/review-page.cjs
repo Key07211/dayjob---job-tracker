@@ -1,6 +1,6 @@
 // Executed only in the isolated page world. This inventory never goes to
 // the conversational model. Separate live references from display labels.
-function makeInventory({
+function makeInventory(eligibilityLabel, {
   roots,
   controls,
   refFor,
@@ -22,7 +22,7 @@ function makeInventory({
     if (!tokens.has(element)) tokens.set(element, ++next);
     return tokens.get(element);
   }
-  function inventory() {
+  function inventory({ sendRef } = {}) {
     const { found, frames } = roots(),
       fields = [],
       actions = [],
@@ -45,19 +45,6 @@ function makeInventory({
     const consequential =
       /sponsor|eligib|authorized|authori[sz]ation|work.?permit|visa|citizen|salary|compensation|consent|signature|担保|签证|工作许可|薪资|授权|同意/i;
     for (const root of found) {
-      // Hidden inputs can be included in a native submit. Do not read,
-      // expose or forward their values. Flag critical hidden fields and
-      // non-empty form controls omitted by the interactive page reader.
-      for (const input of root.querySelectorAll('input,select,textarea')) {
-        if (input.disabled || !input.form || nodes.has(input) || input.type === 'file') continue;
-        const signature = [input.name, input.id, input.getAttribute('aria-label'), input.autocomplete].join(' ');
-        if (
-          consequential.test(signature) ||
-          (input.type !== 'hidden' &&
-            (input.required || (['radio', 'checkbox'].includes(input.type) ? input.checked : !!input.value)))
-        )
-          incomplete = true;
-      }
       for (const form of root.querySelectorAll('form')) {
         const inputs = Array.from(form.elements);
         if (!inputs.some(e => e.type === 'search' || e.getAttribute('role') === 'searchbox') &&
@@ -201,10 +188,26 @@ function makeInventory({
       field.invalid = !!field.value && (element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false);
       fields.push(field);
     }
+    // Only a send can inspect the submitting form's hidden eligibility answers.
+    // Native validity tells us about unseen required fields without reading them.
+    const hidden = [];
+    let nativeValidation = false;
+    const submitter = sendRef && [...nodes].find(node => refFor(node) === sendRef);
+    if (submitter?.form) for (const input of submitter.form.elements) {
+      if (nodes.has(input) || input.matches(':disabled') || shown(input)) continue;
+      if (input.required && input.willValidate && input.validity.valueMissing) nativeValidation = true;
+      if (!input.matches('input,select') || /^(file|password|submit|image|reset|button)$/.test(input.type)) continue;
+      if (['radio', 'checkbox'].includes(input.type) && !input.checked) continue;
+      const label = [input.getAttribute('aria-label'), input.name, input.id].find(eligibilityLabel);
+      if (!label || !input.value) continue;
+      const value = [input.selectedOptions?.[0]?.text, input.value].map(compact).find(v => /^(yes|no|true|false)$/i.test(v));
+      if (value) hidden.push({ label, value: /^(yes|true)$/i.test(value) ? 'yes' : 'no' });
+    }
     const received = /\bapplication (?:has been |was )?(?:successfully )?(?:submitted|received|sent)\b|\breceived your application\b|申请已(?:提交|收到)|投递成功/i
       .test((document.body?.innerText || '').slice(0, 30000));
-    return { fields, actions, alerts, frames, browse, validation, received, code, incomplete: incomplete || fields.length > 100 };
+    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, received, code, incomplete: incomplete || fields.length > 100 };
   }
   return inventory;
 }
-module.exports = { INVENTORY_SOURCE: '(' + makeInventory.toString() + ')' };
+const { LABEL_SOURCE } = require('./eligibility.cjs');
+module.exports = { INVENTORY_SOURCE: '(' + makeInventory + ').bind(null, ' + LABEL_SOURCE + ')' };
