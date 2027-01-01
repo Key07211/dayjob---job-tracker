@@ -225,6 +225,57 @@ test('smart review reuses the verdict across list changes but asks about a new q
   assert.equal(h.calls.length, 2);
 });
 
+test('smart review leaves required agreements and signatures to the switch on write and send', async t => {
+  const reviewed = [];
+  const h = setup(t, { reviewTransport: async ({ packet }) => {
+    reviewed.push(...packet.questions.map(q => q.label));
+    return { value: { fields: packet.questions.map(q =>
+      ({ id: q.id, meaning: 'manual', status: 'MANUAL', evidence: [], answer: '' })) }, usage: { inputTokens: 20, outputTokens: 10 } };
+  } });
+  await h.manage('policy', { mode: 'smart' });
+  const fields = [
+    { ref: 'a', kind: 'check', label: 'I agree to the privacy policy', required: true },
+    { ref: 'b', kind: 'text', label: 'Electronic signature', required: true },
+  ];
+  const edits = [{ ref: 'a', value: true }, { ref: 'b', value: 'Sample Applicant' }];
+  const tab = { id: 1 };
+  const guard = createGuard({ profile: h.service.profile, review: h.service.review, current: () => true,
+    inventory: async () => structuredClone(h.page(fields)) });
+  const start = await guard.begin(tab, {}, edits);
+  assert.deepEqual(start.before.deferred, []);
+  fields.forEach((f, i) => { f.value = edits[i].value; });
+  assert.ok((await guard.finish(tab, {}, start)).ready);
+  const ticket = await guard.ready(tab, { batch: {} });
+  assert.deepEqual(ticket.issues, []);
+  await guard.commit(tab, { batch: {} }, ticket, 'send');
+  await guard.outcome(ticket, { notDispatched: true });
+  assert.deepEqual(reviewed, []);
+
+  const pending = await guard.begin(tab, {}, edits);
+  h.repo.setMeta('assistant', { acceptTerms: false });
+  await assert.rejects(guard.live(tab, {}, pending), /PROFILE_STALE/);
+  const off = await guard.begin(tab, {}, edits);
+  assert.deepEqual(off.before.deferred, ['a', 'b']);
+  assert.deepEqual(reviewed, fields.map(f => f.label));
+  assert.deepEqual((await guard.ready(tab, { batch: {} })).issues.filter(i => i.required).map(i => i.ref), ['a', 'b']);
+  await assert.rejects(guard.begin(tab, { batch: {} }, edits), /FACT_MISSING/);
+});
+
+test('smart review keeps optional opt-ins and factual declarations out of required agreements', async t => {
+  const h = setup(t);
+  await h.manage('policy', { mode: 'smart' });
+  const labels = ['I agree to receive marketing emails', 'I certify that I have a work permit',
+    'I certify that I have no criminal record', 'I declare I have no relatives at the company',
+    'I agree to the terms and certify I have no non-compete'];
+  const fields = labels.map((label, i) => ({ ref: 'q' + i, kind: 'check', required: i > 0, label }));
+  fields.push({ ref: 'terms', kind: 'check', required: true, label: 'I accept the terms' },
+    { ref: 'data', kind: 'check', required: true, label: 'I consent to processing of my application data' },
+    { ref: 'true', kind: 'check', required: true, label: 'I certify that my answers are true' });
+  const before = await h.service.review({ op: 'before', data: h.page(fields), edits: fields.map(f => ({ ref: f.ref, value: true })) });
+  assert.deepEqual(before.issues.map(i => i.label), labels);
+  assert.deepEqual(h.calls[0].packet.questions.map(q => q.label), labels);
+});
+
 test('batch readback checks the kept authorization answer when filtering hides the opposite row', async t => {
   const h = setup(t);
   await h.permit();

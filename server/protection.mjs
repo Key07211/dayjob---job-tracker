@@ -54,7 +54,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   });
   const local = createLocalModels({ db, repo, directory: options.dataDir });
   repo.facts.suggest = local.suggest;
-  const profile = () => ({ ...facts.applicationProfile(), reviewEnabled: reviewEnabled(), reviewMode: settings().mode, epoch });
+  const profile = () => ({ ...facts.applicationProfile(), reviewEnabled: reviewEnabled(), reviewMode: settings().mode,
+    acceptTerms: repo.getMeta('assistant')?.acceptTerms !== false, epoch });
   const remaining = data => {
     const used = repo.facts?.spent?.(data.task);
     const limit = data.batch ? BATCH_LIMITS.cost : data.scheduled ? TASK_LIMITS.cost : Infinity;

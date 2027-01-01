@@ -29,8 +29,8 @@ const refuse = code => {
 const digest = source => createHash('sha256').update(JSON.stringify(source)).digest('hex');
 const sameSet = (a, b) => a.length === b.length && new Set(b).size === b.length && a.every(x => b.includes(x));
 const lifetime = 5 * 60_000;
-// Effective dates can cross midnight without an event or a new revision.
-const scopeOf = p => digest(p.scopes ?? p.eligibility ?? null);
+// Effective dates and the terms switch can change without a new profile revision.
+const scopeOf = p => digest([p.scopes ?? p.eligibility, p.acceptTerms !== false]);
 const signature = data => digest(fields.pageIdentity(data));
 const actual = data => digest([signature(data), data.validation, fields.answers(data)]);
 const question = field => digest(fields.questionKey(field));
