@@ -601,7 +601,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // see engine-api.mjs): the ones its earlier turns used, and the ones the new message is about. A wrong guess
   // costs little either way: one call to load a group, or a group that came along unused.
   const WANTS = {
-    apply: /投|申请|应聘|网申|浏览器|网页|网站|页面|链接|登录|注册|求职信|表单|读取|加进|加入|加到|添加|handshake|apply|application|browser|web ?page|website|\bsite\b|\bform\b|sign[ -]?(in|up)|log[ -]?in|cover letter|https?:\/\/|www\.|\badd\b.*\bjobs?\b|\bjobs? (on|from)\b/i,
+    apply: /投|申请|应聘|网申|浏览器|网页|网站|页面|链接|登录|注册|求职信|表单|读取|加进|加入|加到|添加|handshake|apply|application|\bprofile\b|browser|web ?page|website|\bsite\b|\bform\b|sign[ -]?(in|up)|log[ -]?in|cover letter|https?:\/\/|www\.|\badd\b.*\bjobs?\b|\bjobs? (on|from)\b/i,
     searches: /搜索|关键词|抓取|公司|关注|招聘页|search|keyword|fetch|compan|follow|job board|greenhouse|lever|ashby/i,
     schedules: /定时|每天|每周|工作日|周末|每隔|每.{0,3}小时|提醒|摘要|自动|schedule|every (day|morning|evening|week|\d+ ?h)|daily|weekly|weekday|remind|digest|automatic/i,
   };

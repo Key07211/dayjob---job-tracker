@@ -1681,7 +1681,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   const GROUPS = {
     apply: { about: 'working in the Dayjob browser and applying to a job there (open_application and every browser_ tool: open, read, click, type, select, autofill, sign in, create '
       + 'an account, fetch a code sent by mail, attach the resume, a transcript, cover letter), start_applications for several jobs at once, report_application for how one went, add_postings, which puts jobs read on a '
-      + 'web page (a careers site, a job board) into Today, handshake_jobs, which reads jobs on Handshake (company, facts and the whole description) into Today, and update_profile, which saves an answer the user gave into the application profile',
+      + 'web page (a careers site, a job board) into Today, handshake_jobs, which reads jobs on Handshake (company, facts and the whole description) into Today, and update_profile, which fills the application profile from resumes or edits it on request',
       has: tool => tool.tier === 'browser' || ['update_profile', 'report_application', 'list_application_runs', 'add_postings', 'handshake_jobs', 'list_transcripts'].includes(tool.name) },
     searches: { about: 'what Dayjob fetches every day (list_searches, save_search and run_search for saved searches; find_company_board and follow_company for a company\'s own job board)',
       has: tool => ['list_searches', 'save_search', 'run_search', 'find_company_board', 'follow_company'].includes(tool.name) },
