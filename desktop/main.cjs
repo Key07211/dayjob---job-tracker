@@ -5638,7 +5638,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const at = (host, route) => `http://g${host}.localhost:${site.address().port}${route}`;
       const jobs = { sent: ['sent', at('sent', '/groups/form?k=sent&to=thanks')], unsure: ['unsure', at('unsure', '/groups/form?k=unsure&to=saved')],
         hand: ['hand', at('hand', '/groups/form?k=hand&to=thanks')], room1: ['room', at('room', '/groups/form?k=room1&to=saved')],
-        room2: ['room', at('room', '/groups/form?k=room2&to=saved')], room3: ['room', at('room', '/groups/form?k=room3&to=saved')] };
+        room2: ['room', at('room', '/groups/form?k=room2&to=saved')], room3: ['room', at('room', '/groups/form?k=room3&to=saved')],
+        talk1: ['talk', at('talk', '/groups/form?k=talk1&to=thanks')], talk2: ['talk', at('talk', '/groups/form?k=talk2&to=thanks')] };
       const ids = {};
       for (const [key, [what, jobUrl]] of Object.entries(jobs)) {
         ids[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-groups-${key}`, title: `Group ${what} analyst`, company: `Group ${key} Co`,
@@ -5648,7 +5649,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const setStatus = service.db.prepare('UPDATE postings SET status = ? WHERE id = ?');
       for (const row of aside) setStatus.run('dismissed', row.id);
       for (const key of ['sent', 'unsure', 'hand']) service.repo.setPostingStatus(ids[key], 'saved');
-      for (const key of ['room1', 'room2', 'room3']) setStatus.run('dismissed', ids[key]);
+      for (const key of ['room1', 'room2', 'room3', 'talk1', 'talk2']) setStatus.run('dismissed', ids[key]);
       const postings = () => service.db.prepare('SELECT COUNT(*) AS n FROM postings').get().n;
       const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       const tabAt = test => window.contentView.children.find(child => test(child.webContents?.getURL() || ''))?.webContents || null;
@@ -5782,20 +5783,20 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const other = contextFor('other', true);
         const firstAt = at('first', '/groups/saved');
         const firstPage = (await browser.agent('open', { url: firstAt }, first)).page;
-        const secondPage = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
+        const secondPage = (await browser.agent('open', { url: jobs.talk1[1] }, second)).page;
         const stillPlain = () => strip().some(item => item.id === restoredPlain.id && item.url === plainAt && !item.conversation);
         steps.convGroups = stillPlain() && firstPage.group === 'conv-first' && secondPage.group === 'conv-second' && strip().some(item => item.id === firstPage.id && item.url === firstAt)
           || JSON.stringify(strip());
         browser.endReply('first');
         browser.setAutoTrack(true);
-        const send = async () => {
+        const send = async address => {
           // A plain chat has no posting key. Give its form the three visible fields required for automatic tracking.
-          await tabAt(url => url === jobs.sent[1]).executeJavaScript(`document.querySelector('form').insertAdjacentHTML('afterbegin',
+          await tabAt(url => url === address).executeJavaScript(`document.querySelector('form').insertAdjacentHTML('afterbegin',
             '<label>Email <input type="email" name="email"></label><label>Phone <input type="tel" name="phone"></label>'); true`);
           await browser.agent('read', {}, second);
           return browser.agent('click', { text: 'Submit application' }, second);
         };
-        const sentAgain = await send();
+        const sentFirst = await send(jobs.talk1[1]);
         const keptDuring = browser.keptNow().tabs.some(item => item.conversation === 'second');
         browser.endReply('second');
         const shownStill = strip().some(item => item.id === secondPage.id);
@@ -5807,10 +5808,11 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         browser.nameGroup('first', { name: '', keep: false });
         const retracted = !onDisk().includes('Kept question');
         browser.command('switch', firstPage.id);
-        steps.convSentCloses = Boolean(sentAgain.recorded && keptDuring && shownStill && !strip().some(item => item.id === secondPage.id) && strip().some(item => item.id === firstPage.id))
-          || JSON.stringify({ sentAgain, keptDuring, shownStill, strip: strip() });
-        const next = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
-        const submitted = await send();
+        steps.convSentCloses = Boolean(sentFirst.recorded && keptDuring && shownStill && !strip().some(item => item.id === secondPage.id) && strip().some(item => item.id === firstPage.id))
+          || JSON.stringify({ sentFirst, keptDuring, shownStill, strip: strip() });
+        // A job that was sent is never sent again, so the next one is another job.
+        const next = (await browser.agent('open', { url: jobs.talk2[1] }, second)).page;
+        const submitted = await send(jobs.talk2[1]);
         browser.endReply('second');
         const takenAt = at('taken', '/groups/saved');
         browser.go(takenAt);
