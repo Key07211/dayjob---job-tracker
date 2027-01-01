@@ -7,7 +7,7 @@ import { createApp } from '../server/app.mjs';
 import { buildRecommendPrompt, checkBoards, normalizeRecommendations, RECOMMEND_SCHEMA } from '../server/jobs/recommend.mjs';
 import { fakeHttp, fixture } from './helpers.mjs';
 
-const RESUME = `Jane Doe, Berkeley CA. Data analyst intern. ${'Python, SQL, Tableau, A/B tests, dashboards. '.repeat(10)}`;
+const RESUME = `Jane Doe, Pinehaven CA. Data analyst intern. ${'Python, SQL, Tableau, A/B tests, dashboards. '.repeat(10)}`;
 const REPLY = {
   summary: '数据分析方向，应届。',
   searches: [

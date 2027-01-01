@@ -99,7 +99,7 @@ test('an update that did not install is reported on the next start and made read
 });
 
 test('only what runs from this install, other than Dayjob and its helpers, is stopped', async () => {
-  const dir = 'C:\\Users\\Yuanjin Li\\AppData\\Local\\Programs\\Dayjob';
+  const dir = 'X:\\Example Installs\\Dayjob';
   const exe = `${dir}\\Dayjob.exe`;
   const processes = [
     { pid: 10, parent: 1, path: exe, command: `"${exe}"` },

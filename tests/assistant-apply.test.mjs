@@ -171,7 +171,7 @@ gate('the assistant works dropdowns and choices a page draws itself with the mou
         : { clicked: { ref: input.ref, role: 'combobox', name: 'Code', expanded: true }, appeared: rows, appearedCount: 239, notice: 'What appeared is named by the website.' }),
     hover: input => ({ hovered: { ref: 'e18', role: 'span', name: input.text }, appeared: [{ ref: 'e40', role: 'link', name: 'Get help with this form' }] }),
     select: input => ({ selected: { ref: input.ref, name: 'Code', value: '+1 United States', shows: '+1' } }),
-    answers: input => ({ answered: 2, failed: 1, answers: [{ ref: 'e2', name: 'First Name', value: 'Yuan' }, { ref: 'e7', name: 'Degree', value: "Master's Degree" },
+    answers: input => ({ answered: 2, failed: 1, answers: [{ ref: 'e2', name: 'First Name', value: 'Jane' }, { ref: 'e7', name: 'Degree', value: "Master's Degree" },
       { ref: 'e9', name: 'School', error: 'No option like “Hogwarts” in e9 (“School”).' }].slice(0, input.answers.length) }),
   });
   const { app, chat, engines } = await start({ browser });
@@ -206,8 +206,8 @@ gate('the assistant works dropdowns and choices a page draws itself with the mou
   assert.equal(browser.calls.length, 5);
   // Several fields in one call: each answer goes to the browser by its ref, as a value or as checked, and the
   // answer says how each field stands, the one that failed with why.
-  const many = await chat('call:browser_answers {"answers":[{"ref":"e2","value":"Yuan"},{"ref":"e7","value":"Master\'s"},{"ref":"e9","value":"Hogwarts"}]}', chosen.id);
-  assert.deepEqual(browser.calls[5], { action: 'answers', input: { answers: [{ ref: 'e2', value: 'Yuan' }, { ref: 'e7', value: "Master's" }, { ref: 'e9', value: 'Hogwarts' }] }, context: browser.calls[5].context });
+  const many = await chat('call:browser_answers {"answers":[{"ref":"e2","value":"Jane"},{"ref":"e7","value":"Master\'s"},{"ref":"e9","value":"Hogwarts"}]}', chosen.id);
+  assert.deepEqual(browser.calls[5], { action: 'answers', input: { answers: [{ ref: 'e2', value: 'Jane' }, { ref: 'e7', value: "Master's" }, { ref: 'e9', value: 'Hogwarts' }] }, context: browser.calls[5].context });
   assert.deepEqual(many.tool.label, ['答了 2 项，1 项没答上', 'Answered 2 fields; 1 not answered']);
   assert.equal(many.tool.step, 'questions');
   assert.equal(many.tool.tier, 'browser');
@@ -215,7 +215,7 @@ gate('the assistant works dropdowns and choices a page draws itself with the mou
   // An answer needs its field's ref and something to answer with; neither reaches the browser otherwise.
   await chat('call:browser_answers {"answers":[{"ref":"e2"}]}', chosen.id);
   assert.match(engines[engineId].results[8].value.error, /value .* or checked/);
-  await chat('call:browser_answers {"answers":[{"ref":"#first","value":"Yuan"}]}', chosen.id);
+  await chat('call:browser_answers {"answers":[{"ref":"#first","value":"Jane"}]}', chosen.id);
   assert.match(engines[engineId].results[9].value.error, /Invalid input/);
   assert.equal(browser.calls.length, 6);
   assert.match(app.assistant.tools.get('browser_answers').description, /Answer several fields of a form in one call/);
@@ -227,7 +227,7 @@ gate('the assistant learns a form\'s dropdowns before it answers them, and text 
   const browser = fakeBrowser({
     options: input => ({ dropdowns: input.refs ? lists.filter(item => input.refs.includes(item.ref)) : lists }),
     type: input => (input.ref === 'e7' ? { selected: { ref: 'e7', name: 'How did you hear about us?', value: 'Job board or social media' }, note: 'e7 is a dropdown, so Dayjob chose the option that reads like what you typed.' }
-      : { typed: { ref: input.ref, name: 'School', value: input.text }, suggestions: ['University of California, Berkeley', 'Berkeley College'] }),
+      : { typed: { ref: input.ref, name: 'School', value: input.text }, suggestions: ['Example University, Pinehaven', 'Pinehaven College'] }),
   });
   const { app, chat, engines } = await start({ browser });
   t.after(() => app.close());
@@ -247,9 +247,9 @@ gate('the assistant learns a form\'s dropdowns before it answers them, and text 
   assert.deepEqual(typed.tool.label, ['选了“How did you hear about us?”：Job board or social media', 'Chose Job board or social media for “How did you hear about us?”']);
   assert.equal(typed.tool.step, 'questions');
   // A box that suggests as you type says what it suggests.
-  const suggested = await chat('call:browser_type {"ref":"e9","text":"Berkeley"}', all.id);
+  const suggested = await chat('call:browser_type {"ref":"e9","text":"Pinehaven"}', all.id);
   assert.deepEqual(suggested.tool.label, ['填了“School”', 'Filled in “School”']);
-  assert.deepEqual(engines[engineId].results[4].value.suggestions, ['University of California, Berkeley', 'Berkeley College']);
+  assert.deepEqual(engines[engineId].results[4].value.suggestions, ['Example University, Pinehaven', 'Pinehaven College']);
   // The tools and the prompt say how a field's kind is told and that dropdowns are chosen from.
   const tools = app.assistant.tools;
   assert.match(tools.get('browser_read').description, /opens-list.*suggests-list.*never typed in/s);
