@@ -247,23 +247,26 @@ test('the profile is read from the whole resume and old profiles move to lists',
     notify: () => {}, log: () => {}, detectJobspy: async () => ({ available: false }), providers: { 'claude-cli': provider } });
   const url = await app.listen(0);
   const { csrfToken } = await (await fetch(`${url}/api/bootstrap`)).json();
-  const extract = async () => {
-    const response = await fetch(`${url}/api/applicant/extract`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', 'x-dayjob-token': csrfToken } });
+  const fill = async () => {
+    const response = await fetch(`${url}/api/applicant/fill`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', 'x-dayjob-token': csrfToken } });
     return { status: response.status, body: await response.json() };
   };
   try {
-    assert.equal((await extract()).status, 409, 'needs a resume');
+    assert.deepEqual(await fill(), { status: 409, body: { error: 'Upload a resume first.' } });
     app.repo.addResume({ name: 'cv.txt', mime: 'text/plain', size: 1, text: 'Yuan Li\nyuan@example.com · 510-555-0100\nUC Berkeley, MEng IEOR 2026\nAcme, Data Analyst 2023–2025' });
-    const read = await extract();
+    const read = await fill();
     assert.equal(read.status, 200);
     assert.equal(read.body.ai, true);
-    assert.deepEqual([read.body.profile.email, read.body.profile.phone], ['yuan@example.com', '510-555-0100'], 'contact details the AI left out still come from the text');
-    assert.equal(read.body.profile.experience[0].company, 'Acme');
+    assert.deepEqual([read.body.after.email, read.body.after.phone], [PROFILE.email, '510-555-0100'], 'contact details the AI left out still come from the text');
+    assert.equal(read.body.after.experience[0].company, reply.experience[0].company);
+    assert.deepEqual(app.repo.getSettings().applicant, { ...DEFAULT_APPLICANT, ...read.body.after });
     assert.match(asked[0].prompt, /<resume name="cv.txt">[\s\S]*Acme, Data Analyst/);
     assert.equal(asked[0].schema, PROFILE_SCHEMA);
     available = false;
-    const basic = await extract();
-    assert.deepEqual([basic.body.ai, basic.body.profile.firstName, basic.body.profile.education], [false, 'Yuan', []]);
+    app.repo.updateSettings({ applicant: DEFAULT_APPLICANT });
+    const basic = await fill();
+    assert.deepEqual([basic.body.ai, basic.body.after.firstName, basic.body.education.added], [false, PROFILE.firstName, []]);
+    assert.deepEqual(app.repo.getSettings().applicant.education, []);
     assert.match(basic.body.reason, /Claude Code was not found/);
 
     // A profile saved by 0.11 or earlier opens with its school and job as entries.

@@ -251,6 +251,7 @@ const EXACT = {
   'The assistant is still answering.': '助手还在回答，等它说完，或者先点停止。',
   'This can no longer be undone.': '这一步已经不能撤销了。',
   'This was changed again afterwards, so it cannot be put back automatically.': '这一条之后又被改过，不能自动恢复了。',
+  'Give the same application profile fields before and after the change.': '请提供修改前后对应的申请资料字段。',
   'Conversation not found.': '找不到这段对话：它没有被保留，或者已经删除。',
   'Application not found.': '找不到这条投递。',
   'Search not found.': '找不到这个搜索。',
