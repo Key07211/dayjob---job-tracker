@@ -76,7 +76,9 @@ async function matrix({ browser, agent, pages, origin, question, requests, recei
   }
   assert.equal(received.length, count);
   assert.equal(complete, count);
-  assert.equal(requests.length, count * 4);
+  // Only step one contains an eligibility question. Step two is email-only.
+  assert.equal(requests.length, count);
+  assert.ok(requests.every(packet => packet.phase === 'before'));
   console.log(JSON.stringify({ roles: complete, reviews: requests.length, received: received.length }));
 }
 module.exports = { matrix };

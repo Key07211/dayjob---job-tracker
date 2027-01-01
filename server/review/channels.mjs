@@ -1,7 +1,7 @@
 import { createAgentPrompt } from '../assistant/engine-agent.mjs';
 import { KEY_SERVICE } from '../jobs/scoring/prices.mjs';
 import { ASSISTANT_ENGINES, PLANNER_IDS } from '../jobs/scoring/models.mjs';
-import { assistantChannel, resolveChannel } from './settings.mjs';
+import { assistantChannel } from './settings.mjs';
 import { legacyService } from './provider.mjs';
 import { reasonFor } from '../jobs/scoring/availability.mjs';
 
@@ -12,8 +12,7 @@ export function createChannels(repo, options, signal) {
       createAgentPrompt({ dataDir: options.dataDir, ...options.reviewAgent, id, getSettings: () => repo.getSettings() })]));
   function select(policy, organize = false) {
     if (organize) return { service: legacyService(policy.organizer), model: policy.organizer };
-    if (policy.mode === 'smart') return assistantChannel(repo);
-    return resolveChannel(repo, policy.service, policy.model);
+    return assistantChannel(repo);
   }
   async function status(service, stop = signal) {
     if (KEY_SERVICE[service]) return { billing: 'api', available: true };

@@ -14,7 +14,7 @@ test('a job\'s link says which site it is from and which posting it is', () => {
   // Handshake: the id in the path, whatever else the link carries; the link is kept without its query.
   assert.deepEqual(webJob('https://app.joinhandshake.com/job-search/9912345?page=1&per_page=25#top'),
     { site: 'handshake', externalId: '9912345', jobUrl: 'https://app.joinhandshake.com/job-search/9912345' });
-  assert.deepEqual(webJob('https://berkeley.joinhandshake.com/stu/jobs/9912345/apply'), { site: 'handshake', externalId: '9912345', jobUrl: 'https://berkeley.joinhandshake.com/stu/jobs/9912345' });
+  assert.deepEqual(webJob('https://pinehaven.joinhandshake.com/stu/jobs/9912345/apply'), { site: 'handshake', externalId: '9912345', jobUrl: 'https://pinehaven.joinhandshake.com/stu/jobs/9912345' });
   assert.equal(webJob('https://app.joinhandshake.com/jobs/9912345').externalId, '9912345');
   // A Handshake page that is no job is still Handshake's, told apart by its address.
   const list = webJob('https://app.joinhandshake.com/stu/postings?query=analyst');

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http.mjs';
+import { sameAnswer } from '../../desktop/review-values.cjs';
+import scope from '../../desktop/review-fields.cjs';
 import eligibility from '../../desktop/eligibility.cjs';
 
 const refuse = code => {
@@ -58,6 +60,20 @@ const personOnly =
 const personalChoice = /\b(?:agree|consent|acknowledge|certify|attest|terms|marketing|privacy|voluntary|self.identification|disability|veteran|gender|sex|sexual orientation|race|racial|hispanic|latin[ox]|ethnic\w*|optional disclosure)\b|自愿|同意|性别|性取向|种族|退伍|残疾/i;
 const secret =
   /password|passcode|password reset|验证码|密码|verification (?:code|link)|信用卡|card number|银行|captcha|one.time (?:password|code)|\botp\b/i;
+
+// A required check alone says nothing about what is being certified.
+const personalFact = /\b(?:work permit|visa|citizen\w*|criminal|convict\w*|felony|relatives?|family member|related to|non[ -]?compete|conflict of interest|at least \d+|years old)\b|工作许可|签证|犯罪|亲属|竞业/i;
+const agreement = /\b(?:privacy|terms|user agreement|data processing|process(?:ing)?\b.*\b(?:data|information)|(?:answers?|information|details)\b.*\b(?:true|truthful|accurate|correct))\b|隐私|条款|处理.*(?:数据|信息)|(?:信息|回答|资料).*属实/i;
+const bareAgreement = /^(?:(?:i )?(?:agree|accept|consent|acknowledge)|同意)[.!。]?$/i;
+const signature = /\b(?:signature|initials|date signed|sign here|type (?:your )?(?:full )?name to sign)\b|签名|签署日期|签字/i;
+export function requiredAgreement(field) {
+  if (!field.required) return false;
+  const text = [field.label, field.instruction].filter(Boolean).join(' ');
+  if (eligibility.question(text) || personalFact.test(text) || /marketing|newsletter|\bsms\b|talent community|营销|订阅|短信|人才库/i.test(text)) return false;
+  if (field.kind === 'text' || field.kind === 'textarea') return signature.test(text);
+  return ['check', 'checkbox'].includes(field.kind) && (agreement.test(text) || bareAgreement.test(normalize(text)));
+}
+
 function profileValue(key, profile) {
   if (key === 'fullName') return profile.firstName && profile.lastName ? profile.firstName + ' ' + profile.lastName : '';
   if (key === 'currentCompany') {
@@ -68,13 +84,19 @@ function profileValue(key, profile) {
     return profile.education?.length === 1 ? profile.education[0][key] : '';
   return profile[key];
 }
+const unsafe = text => text.length > 900 || secret.test(text) ||
+  /https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]*){7,}/i.test(text);
 function sanitize(value, profile) {
-  let s = String(value || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (s.length > 900 || secret.test(s)) refuse('REVIEW_PRIVATE');
-  if (/https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]*){7,}/i.test(s)) refuse('REVIEW_PRIVATE');
+  const s = String(value || '').replace(/\s+/g, ' ').trim();
+  if (unsafe(s)) refuse('REVIEW_PRIVATE');
   return redact(s, profile);
+}
+
+// Skip an unsafe question before forming a packet, so it cannot prevent
+// a different, readable question from getting its own verdict.
+export function canAsk(field) {
+  return scope.readable(field) && ![field.label, field.section, ...(field.options || []),
+    field.instruction?.length <= 600 && field.instruction].some(value => value && unsafe(value));
 }
 function redact(s, profile) {
   for (const key of privateKey) {
@@ -96,13 +118,21 @@ const hasValue = field => !['', null, undefined, false].includes(field.value);
 const yesNo = s => /^(?:yes|no|是|否)$/i.test(s);
 function sameValue(value, target, key) {
   if (typeof target !== 'string' || !target.trim()) return false;
+  if (key === 'salary' || key === 'startDate') return sameAnswer(value, target);
   if (key === 'phone') return String(value).replace(/\D/g, '') === target.replace(/\D/g, '');
   if (['github', 'website', 'linkedin'].includes(key)) return String(value).replace(/\/$/, '') === target.replace(/\/$/, '');
   return String(value).trim() === target.trim();
 }
 
-export function questions(data, profile) {
-  if (!data.fields?.length || data.incomplete || data.fields.length > 100) refuse('FRAME_CHANGED');
+export function reviewFields(fields, targets = new Set(), large = fields.length > 100) {
+  const available = fields.filter(scope.readable);
+  if (!large) return available;
+  const edited = available.filter(f => targets.has(f.ref));
+  const needed = available.filter(f => !targets.has(f.ref) && (f.required || hasValue(f)));
+  return [...edited, ...needed].slice(0, 100);
+}
+
+export function questions(data, profile, targets) {
   const evidence = new Map(),
     all = [],
     refs = new Set();
@@ -119,8 +149,8 @@ export function questions(data, profile) {
       });
     return evidence.get(identity);
   }
-  for (const f of data.fields) {
-    if (!f.ref || refs.has(f.ref) || f.overflow || f.kind === 'secret') refuse('REVIEW_PRIVATE');
+  for (const f of reviewFields(data.fields, targets)) {
+    if (refs.has(f.ref)) refuse('REVIEW_PRIVATE');
     refs.add(f.ref);
     const raw = f.label || '';
     const q = {
@@ -129,13 +159,15 @@ export function questions(data, profile) {
       kind: f.kind,
       required: !!f.required,
       ...(f.section ? { section: sanitize(f.section, profile) } : {}),
-      ...(f.instruction ? { instruction: sanitize(f.instruction, profile) } : {}),
+      ...(f.instruction && f.instruction.length <= 600 ? { instruction: sanitize(f.instruction, profile) } : {}),
     };
-    if (!q.label || (f.options?.length || 0) > 180) refuse('FRAME_CHANGED');
     q.options = (f.options || []).map(option => ({ id: id(), text: sanitize(option, profile) }));
     const info = { f, q, meaning: 'unknown', proof: [], rule: 'unknown', matches: () => false, actual: hasValue(f) };
     const subject = eligibility.question(raw);
-    if (personalChoice.test(raw)) {
+    if (requiredAgreement(f)) {
+      if (profile.acceptTerms !== false) info.personal = true;
+      else info.meaning = 'manual';
+    } else if (personalChoice.test(raw) && !subject && !personalFact.test(raw)) {
       // The existing browser consent and scheduled self-identification
       // checks own these choices. Never ask a reviewer to choose for someone.
       info.personal = true;
@@ -145,7 +177,9 @@ export function questions(data, profile) {
       info.rule = 'sponsorship';
       const region = subject.country || data.country || '';
       if (!region) info.missingScope = true;
-      const scope = region && eligibility.scopeFor(raw, profile, region);
+      // Match autofill's scope selection. Without a named country only
+      // a single applicable confirmation can supply the answer.
+      const scope = !profile.blocked && eligibility.scopeFor(raw, profile, region, subject);
       if (scope && data.country && data.country !== scope.country) refuse('FACT_CONFLICT');
       const answer = eligibility.resolve(subject, scope, region, profile.reviewMode);
       info.known = !!answer;
@@ -160,10 +194,15 @@ export function questions(data, profile) {
         for (const key of keys)
           if (['yes', 'no'].includes(scope[key])) info.proof.push(fact(key, scope[key], scope.country, scope).id);
       }
-      const index = eligibility.optionIndex(subject.key, answer, f.options || []);
+      // The site may not render its rows until the first click. These
+      // options exist only in the packet and never prescribe a DOM row.
+      if (answer && !q.options.length && ['choice', 'combo', 'select', 'text', 'textarea'].includes(f.kind))
+        q.options = ['Yes', 'No'].map(text => ({ id: id(), text }));
+      const rows = f.options?.length ? f.options : q.options.map(option => option.text);
+      const index = eligibility.optionIndex(subject.key, answer, rows, scope?.country);
       if (index >= 0) {
         info.answer = q.options[index].id;
-        info.matches = v => v === f.options[index];
+        info.matches = v => eligibility.optionValue(v, subject.key, scope?.country) === answer;
       }
     } else if (f.kind === 'file') {
       info.meaning = 'attachment';
@@ -203,7 +242,7 @@ export function questions(data, profile) {
             );
             if (choices.length === 1) {
               info.answer = choices[0].id;
-              info.matches = v => v === choices[0].text;
+              info.matches = v => sameValue(v, choices[0].text, key);
             }
           } else {
             info.answer = item.id;

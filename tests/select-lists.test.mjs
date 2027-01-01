@@ -15,9 +15,9 @@ const { PAGE_SOURCE } = require('../desktop/browser-page.cjs');
 
 test('a list that is searched is looked in for shorter parts of the answer', () => {
   // The whole answer first (by the caller), then what stands before its first comma, bracket or dash, then its most telling word.
-  assert.deepEqual(searchTerms('University of California, Berkeley'), ['University of California', 'Berkeley']);
+  assert.deepEqual(searchTerms('Example University, Pinehaven'), ['Example University', 'Pinehaven']);
   assert.deepEqual(searchTerms('San Jose, CA'), ['San Jose']);
-  assert.deepEqual(searchTerms('Stanford University'), ['Stanford']);
+  assert.deepEqual(searchTerms('Meadowridge University'), ['Meadowridge']);
   assert.deepEqual(searchTerms('Massachusetts Institute of Technology (MIT)'), ['Massachusetts Institute of Technology', 'MIT']);
   // Nothing shorter worth a search.
   assert.deepEqual(searchTerms('Master of Science'), []);
@@ -31,14 +31,14 @@ test('of the rows a search found, the first that starts with the words wins; in 
   assert.equal(pickOption(places, 'San Francisco', true), 0, 'the site lists its best match first');
   assert.equal(pickOption(places, 'San Francisco'), 3, 'unranked: the shortest');
   // A row that reads just so still wins, and so does the only row that holds every word.
-  assert.equal(pickOption(['Berkeley College', 'Berkeley'], 'Berkeley', true), 1);
-  assert.equal(pickOption(['Acupuncture and Integrative Medicine College - Berkeley', 'Berkeley College', 'University of California - Berkeley'], 'University of California, Berkeley', true), 2);
+  assert.equal(pickOption(['Pinehaven College', 'Pinehaven'], 'Pinehaven', true), 1);
+  assert.equal(pickOption(['Sample Arts and Science College - Pinehaven', 'Pinehaven College', 'Example University - Pinehaven'], 'Example University, Pinehaven', true), 2);
 });
 
 test('several answers in one call are checked before they reach the browser', () => {
   assert.ok(BROWSER_ACTIONS.includes('answers') && BROWSER_ACTIONS.includes('options'));
-  assert.deepEqual(browserInput('answers', { answers: [{ ref: 'e2', value: 'Yuan' }, { ref: 'e5', checked: true }, { ref: 'e7', value: '', checked: null }] }),
-    { answers: [{ ref: 'e2', value: 'Yuan' }, { ref: 'e5', checked: true }, { ref: 'e7', value: '' }] });
+  assert.deepEqual(browserInput('answers', { answers: [{ ref: 'e2', value: 'Jane' }, { ref: 'e5', checked: true }, { ref: 'e7', value: '', checked: null }] }),
+    { answers: [{ ref: 'e2', value: 'Jane' }, { ref: 'e5', checked: true }, { ref: 'e7', value: '' }] });
   assert.throws(() => browserInput('answers', {}), /one to 40/);
   assert.throws(() => browserInput('answers', { answers: [] }), /one to 40/);
   assert.throws(() => browserInput('answers', { answers: Array.from({ length: 41 }, () => ({ ref: 'e1', value: 'x' })) }), /one to 40/);
@@ -62,39 +62,39 @@ test('a place is the row that agrees with what else is known of it', () => {
   assert.equal(placeRow(rows, { city: 'San Jose', state: '', country: 'Costa Rica' }), 0);
   // Nothing else known: no guess between two San Joses; a single row is taken.
   assert.equal(placeRow(rows, { city: 'San Jose', state: '', country: '' }), -1);
-  assert.equal(placeRow(['Berkeley, California, United States'], { city: 'Berkeley', state: '', country: '' }), 0);
+  assert.equal(placeRow(['Pinehaven, California, United States'], { city: 'Pinehaven', state: '', country: '' }), 0);
   // A state that no row names: none, even when the country fits.
   assert.equal(placeRow(rows, { city: 'San Jose', state: 'TX', country: 'United States' }), -1);
   assert.equal(placeRow(['San Jose, CA'], { city: 'San Jose', state: 'California', country: 'United States' }), 0);
   assert.equal(placeRow(rows, { city: '', state: 'CA', country: '' }), -1);
   // A school is listed the list's own way: the row that holds every word of the answer.
-  const schools = ['Acupuncture and Integrative Medicine College - Berkeley', 'Berkeley College', 'University of California - Berkeley'];
-  assert.equal(rowFor({ key: 'school', answer: 'University of California, Berkeley' }, schools), 2);
-  assert.equal(rowFor({ key: 'school', answer: 'Tsinghua University' }, schools), -1);
+  const schools = ['Sample Arts and Science College - Pinehaven', 'Pinehaven College', 'Example University - Pinehaven'];
+  assert.equal(rowFor({ key: 'school', answer: 'Example University, Pinehaven' }, schools), 2);
+  assert.equal(rowFor({ key: 'school', answer: 'Maplecrest University' }, schools), -1);
   assert.equal(rowFor({ key: 'workAuthorized', answer: 'yes' }, ['Yes', 'No']), 0);
   assert.equal(rowFor({ key: 'eduStart', answer: '08' }, ['January', 'July', 'August']), 2);
   assert.equal(searchFor({ key: 'city', answer: 'San Jose', place: { city: 'San Jose', state: 'CA', country: '' } }), 'San Jose');
-  assert.equal(searchFor({ key: 'school', answer: 'Tsinghua University' }), 'Tsinghua University');
+  assert.equal(searchFor({ key: 'school', answer: 'Maplecrest University' }), 'Maplecrest University');
 });
 
 test('autofill chooses in a box that keeps a row of its list, and types only what is free text', () => {
   let next = 0;
   const field = (label, extra = {}) => ({ index: next++, frame: 0, kind: 'text', type: 'text', label, name: '', id: '', placeholder: '', autocomplete: '', required: false, filled: false, section: '', ...extra });
   const combo = (label, extra = {}) => field(label, { kind: 'combo', ref: `e${next + 100}`, ...extra });
-  const profile = { firstName: 'Yuan', lastName: 'Li', email: 'yuan@example.com', phone: '+1 510 555 0100', city: 'San Jose', state: 'CA', country: 'China', workAuthorized: 'yes', needsSponsorship: 'no',
-    declineEeo: true, startDate: 'June 2026', education: [{ school: 'University of California, Berkeley', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }], experience: [] };
+  const profile = { firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com', phone: '+1 510 555 0100', city: 'San Jose', state: 'CA', country: 'China', workAuthorized: 'yes', needsSponsorship: 'no',
+    declineEeo: true, startDate: 'June 2026', education: [{ school: 'Example University, Pinehaven', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }], experience: [] };
   const fields = [field('First Name'), combo('Country', { section: 'Phone' }), field('Phone'), combo('Location (City)'), combo('School', { section: 'Education' }), combo('Degree', { section: 'Education' }),
     combo('Start date month', { section: 'Education' }), field('Start date year', { type: 'number', section: 'Education' }), combo('Are you currently authorized to work in the United States?'),
     combo('Gender'), combo('Preferred first name'), combo('Do you require sponsorship?', { ref: undefined }), combo('Country of residence', { filled: true })];
   const { fills, used, picks } = planFill(fields, profile);
   const labelOf = item => fields.find(entry => entry.index === item.index).label;
   // Free text goes in as before, also into a box that suggests when its answer is no choice (a name).
-  assert.deepEqual(fills.map(item => [labelOf(item), item.value]), [['First Name', 'Yuan'], ['Phone', '+1 510 555 0100'], ['Start date year', '2024'], ['Preferred first name', 'Yuan']]);
+  assert.deepEqual(fills.map(item => [labelOf(item), item.value]), [['First Name', 'Jane'], ['Phone', '+1 510 555 0100'], ['Start date year', '2024'], ['Preferred first name', 'Jane']]);
   assert.deepEqual(used.map(item => [item.key, item.kind]), [['firstName', 'text'], ['phone', 'text'], ['eduStart', 'text'], ['preferredName', 'combo']]);
   // A choice is handed to the mouse, by the box's ref: the country beside the phone is the number's (+1), the
   // city comes with the state and country that tell it apart, a month as the profile holds it.
   assert.deepEqual(picks.map(item => [item.label, item.key, item.answer]), [['Country', 'country', 'United States'], ['Location (City)', 'city', 'San Jose'],
-    ['School', 'school', 'University of California, Berkeley'], ['Degree', 'degree', 'Master of Science'], ['Start date month', 'eduStart', '08'],
+    ['School', 'school', 'Example University, Pinehaven'], ['Degree', 'degree', 'Master of Science'], ['Start date month', 'eduStart', '08'],
     ['Are you currently authorized to work in the United States?', 'workAuthorized', 'yes'], ['Gender', 'eeoGender', 'decline']]);
   assert.deepEqual(picks[1].place, { city: 'San Jose', state: 'CA', country: 'China' });
   assert.ok(picks.every(item => /^e\d+$/.test(item.ref)));
@@ -154,7 +154,7 @@ test('self-identification questions are told by what they ask, and a place or sc
   // What a box that suggests gets when its list has no row for the answer: words, where the answer can stand as
   // words (a place), and nothing where only a row of the list is an answer (yes / no, self-identification).
   const combo = (label, index) => ({ index, frame: 0, kind: 'combo', ref: `e${index}`, type: 'text', label, name: '', id: '', placeholder: '', autocomplete: '', required: false, filled: false, section: '' });
-  const profile = { firstName: 'Yuan', email: 'yuan@example.com', city: 'San Jose', state: 'CA', country: 'United States', workAuthorized: 'yes', declineEeo: true };
+  const profile = { firstName: 'Jane', email: 'jane@example.com', city: 'San Jose', state: 'CA', country: 'United States', workAuthorized: 'yes', declineEeo: true };
   const picks = planFill([combo('Where are you based?', 1), combo('Are you authorized to work in the United States?', 2), combo('Gender', 3)], profile).picks;
   assert.deepEqual(picks.map(item => [item.key, item.text, item.kind]), [['location', 'San Jose, CA', 'combo'], ['workAuthorized', undefined, 'combo'], ['eeoGender', undefined, 'combo']]);
 });

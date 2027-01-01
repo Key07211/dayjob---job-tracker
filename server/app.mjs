@@ -34,6 +34,7 @@ import { skillSnapshots } from './jobs/skill-snapshots.mjs';
 import { createSkills } from './jobs/skills.mjs';
 import { createSkillReader, estimate as skillsEstimate } from './jobs/skill-model.mjs';
 import { contactFromResume, extractProfile } from './jobs/applicant.mjs';
+import { saveProfile, undoProfile } from './profile/edits.mjs';
 import { extractResumeText, MAX_RESUME_BYTES, resumeFileType, sameResume } from './jobs/resume.mjs';
 import { COVER_LETTER_FOLDER, createCoverLetters, MAX_SAMPLES, SAMPLE_MAX } from './jobs/cover-letters.mjs';
 import { createTranscripts, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPTS, TRANSCRIPT_FOLDER } from './jobs/transcripts.mjs';
@@ -765,14 +766,22 @@ export async function createApp(options = {}) {
         throw new HttpError(error.status || 502, error.message);
       } finally { recommending = null; }
     }
-    // The application profile from the whole resume, for the user to check
-    // in the form; nothing is saved here.
-    if (pathname === '/api/applicant/extract' && method === 'POST') {
+    if (pathname === '/api/applicant/fill' && method === 'POST') {
+      if (readingProfile) throw new HttpError(409, 'The AI is already reading the resume; wait for it to finish.');
       const resumes = repo.listResumes().map(resume => repo.getResume(resume.id, true));
       if (!resumes.length) throw new HttpError(409, 'Upload a resume first.');
-      if (readingProfile) throw new HttpError(409, 'The AI is already reading the resume; wait for it to finish.');
       readingProfile = extractProfile({ resumes, scorer, log });
-      try { return await readingProfile; } finally { readingProfile = null; }
+      try {
+        const { profile, ai, reason = '' } = await readingProfile;
+        const { change, settings } = saveProfile(repo, profile, { skipUnverified: true });
+        if (settings) await options.onSettings?.(settings);
+        return { ai, reason, ...change };
+      } finally { readingProfile = null; }
+    }
+    if (pathname === '/api/applicant/undo' && method === 'POST') {
+      const settings = undoProfile(repo, input);
+      await options.onSettings?.(settings);
+      return { undone: true };
     }
     // Closing the suggestions keeps them, so they can be shown again; the
     // next suggestions start open.

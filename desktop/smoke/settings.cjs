@@ -262,7 +262,7 @@ async function checkScreens(narrow) {
   if (!await wait(() => !current())) missed.push('leave');
   one('.pkey[data-view=settings]').click();
   if (!await wait(() => current()?.dataset.screen === last)) missed.push('remember');
-  if (!await choose('performance') || !await wait(() => all('#screen-performance .dj-mode-row').length === 3 &&
+  if (!await choose('performance') || !await wait(() => all('#screen-performance .dj-mode-row').length === 2 &&
     all('#screen-performance .dj-summary .set-value').length === 4)) missed.push('review-layout');
   else {
     const cards = all('#screen-performance .dj-mode, #screen-performance .dj-summary');
@@ -324,17 +324,17 @@ exports.settingsScreens = async function settingsScreens({ window, ui, until, ou
       }
       // Exercise the same private settings bridge as a user. These changes
       // never open an application or contact a model.
-      for (const [index, mode] of [[1, 'smart'], [2, 'independent'], [0, 'basic']]) {
+      for (const [index, mode] of [[1, 'smart'], [0, 'basic']]) {
         const radio = "document.querySelectorAll('#screen-performance input[name=review-mode]')[" + index + "]";
         await ui(radio + '?.click(); true');
         const ready = await until(() => ui(`Boolean(${radio}?.checked && !${radio}.disabled &&
           document.querySelector('#screen-performance [data-tier=ultra][aria-checked=true]') &&
-          document.querySelectorAll('#screen-performance .dj-reviewer input[type=number]').length === ${index === 2 ? 2 : 0})`), 5000);
+          document.querySelectorAll('#screen-performance input[name=review-mode]').length === 2)`), 5000);
         if (!ready) misses.push({ narrow, missed: ['review-' + mode] });
         if (!index) break;
         await ui(`document.querySelector('#screen-performance .dj-summary')?.scrollIntoView({block:'end', behavior:'instant'}); true`);
         await settle();
-        if (await ui("Array.from(document.querySelectorAll('#screen-performance .dj-mode, #screen-performance .dj-reviewer, #screen-performance .dj-summary')).some(n => n.scrollWidth > n.clientWidth + 1)"))
+        if (await ui("Array.from(document.querySelectorAll('#screen-performance .dj-mode, #screen-performance .dj-summary')).some(n => n.scrollWidth > n.clientWidth + 1)"))
           misses.push({ narrow, missed: ['review-overflow-' + mode] });
         fs.writeFileSync(path.join(path.dirname(output), 'settings-' + (narrow ? 'narrow' : 'wide') + '-' + mode + '.png'),
           (await window.webContents.capturePage(rect)).toPNG());

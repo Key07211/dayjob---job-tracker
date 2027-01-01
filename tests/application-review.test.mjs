@@ -41,7 +41,7 @@ function setup(t, seed = () => {}) {
 async function switchReview(service, review) {
   const state = await service.manage({ type: 'view' });
   return service.manage({ type: 'policy', nonce: state.nonce, baseRevision: state.profile.revision,
-    settings: { ...state.review, mode: review ? 'independent' : 'basic' } });
+    settings: { ...state.review, mode: review ? 'smart' : 'basic' } });
 }
 
 test('migration leaves the f8daefb applicant usable before any confirmation', t => {
@@ -118,6 +118,13 @@ test('only validation or an invalid field on the returned form allows a retry', 
     assert.equal(rejectedForm(before, { ...returned, ...change }), false);
   }
   assert.equal(rejectedForm({ ...before, validation: true }, returned), true);
+});
+
+test('a validated form is still the same form after its menu closes', () => {
+  const list = { label: 'City', kind: 'choice', value: 'London' };
+  const before = { fields: [{ ...list, options: ['London', 'Paris'] }] };
+  assert.equal(rejectedForm(before, { fields: [list], validation: true }), true);
+  assert.equal(rejectedForm(before, { fields: [list], validation: false }), false);
 });
 
 test('settings and MCP patches, including imported profile fields, are available immediately with review off', async t => {
@@ -211,7 +218,7 @@ test('live modes abstain from ambiguous eligibility while legacy inputs retain f
     assert.deepEqual(planFill(fields, active).fills, []);
     for (const field of fields) assert.ok(factVerdict(field, 'Yes', active).missing);
     const { reviewMode, ...profile } = active;
-    assert.equal(reviewMode, enabled ? 'independent' : 'basic');
+    assert.equal(reviewMode, enabled ? 'smart' : 'basic');
     assert.equal(guard.enabled(), enabled);
     assert.deepEqual(planFill(fields, profile).fills.map(f => f.option), enabled ? [] : [1, 1, 0, 0]);
     for (const [i, field] of fields.entries()) {
@@ -271,7 +278,7 @@ function reviewPage(t, field, decide) {
   return { data, before, after, policy, ledger };
 }
 
-test('a narrative is checked for contradictions before and after writing without requiring a matching fact', async t => {
+test('a narrative is checked once for contradictions and its readback is verified locally', async t => {
   const field = { label: 'Why are you interested in this role?', required: true };
   const phases = [];
   const draft = 'I enjoy solving problems.';
@@ -283,7 +290,10 @@ test('a narrative is checked for contradictions before and after writing without
   });
   const pre = await before(draft);
   assert.ok((await after(pre.receipt, draft)).ready);
-  assert.deepEqual(phases, ['before', 'after']);
+  assert.deepEqual(phases, ['before']);
+  const changed = reviewPage(t, field, () => ({ meaning: 'open', status: 'SUPPORTED' }));
+  const checked = await changed.before(draft);
+  await assert.rejects(changed.after(checked.receipt, 'A different answer.'), /REVIEW_NOT_KEPT/);
   const conflict = reviewPage(t, field, () => ({ meaning: 'open', status: 'CONFLICT' }));
   conflict.data.confirm = true;
   await assert.rejects(conflict.before(draft), /REVIEW_MISMATCH/);
@@ -349,7 +359,7 @@ test('releasing the same form clears the matching reservation exactly once', asy
   const { service, guard, tab } = setup(t);
   const view = await service.manage({ type: 'view' });
   await service.manage({ type: 'policy', baseRevision: view.profile.revision, nonce: view.nonce,
-    settings: { ...view.review, mode: 'independent' } });
+    settings: { ...view.review, mode: 'smart' } });
   const ctx = {};
   const send = async () => {
     const ticket = await guard.ready(tab, ctx);

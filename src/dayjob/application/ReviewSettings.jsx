@@ -303,7 +303,7 @@ export function ReviewSettings({ active = false, control }) {
   const [typed, setTyped] = useState({});
   const view = useReviewMode(state, active, t);
   if (!view) return null;
-  const { copy, rows, policy, summary, services, models, working, custom } = view;
+  const { copy, rows, policy, summary, working } = view;
   const patch = change => void Promise.resolve(view.patch(change)).then(result => { if (result) flashSaved(); });
   const limits = { limit: 25, daily: 500 };
   const amount = key => typed[key] ?? String(policy[key]);
@@ -320,21 +320,11 @@ export function ReviewSettings({ active = false, control }) {
             label={rows[mode][0]} tag={mode === 'smart' ? copy.recommended : null} sub={rows[mode][1]} note={rows[mode][2]} />
         ))}
       </Group>
-      {policy.mode === 'independent' ? (
-        <Group className="dj-reviewer" title={copy.model} tip={copy.limits}>
-          <Row label={t('服务', 'Service')}>
-            <Select aria-label={copy.service} value={policy.service} disabled={working} onChange={event => patch({ service: event.target.value })}>
-              {services.filter(s => !s.disabled || s.service === policy.service).map(s => <option key={s.service} value={s.service}>{s.name}</option>)}
-            </Select>
-          </Row>
-          <Row label={t('模型', 'Model')}>
-            <Select aria-label={copy.model} value={policy.model} disabled={working} onChange={event => patch({ model: event.target.value })}>
-              <option value="">{custom || copy.defaultModel}</option>
-              {policy.model && !models.some(m => m.id === policy.model) && <option value={policy.model}>{policy.model}</option>}
-              {models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </Select>
-          </Row>
-          {['limit', 'daily'].map(key => (
+      <div className="set-stack dj-summary" aria-live="polite">
+        <Group>{summary.slice(0, 2).map(([label, text]) => <Row key={label} label={label}><Value>{text}</Value></Row>)}</Group>
+        <Group>{summary.slice(2).map(([label, text]) => <Row key={label} label={label}><Value>{text}</Value></Row>)}
+          <SwitchRow checked={policy.organize} disabled={working} onChange={event => patch({ organize: event.target.checked })} label={copy.organize} tip={copy.notes} />
+          {policy.organize && ['limit', 'daily'].map(key => (
             <Field key={key} label={copy[key]}>
               <input type="number" min="0.01" max={limits[key]} step="0.01" value={amount(key)} disabled={working}
                 onChange={event => setTyped(now => ({ ...now, [key]: event.target.value }))} onBlur={() => send(key)}
@@ -342,15 +332,9 @@ export function ReviewSettings({ active = false, control }) {
             </Field>
           ))}
         </Group>
-      ) : null}
-      <div className="set-stack dj-summary" aria-live="polite">
-        <Group>{summary.slice(0, 2).map(([label, text]) => <Row key={label} label={label}><Value>{text}</Value></Row>)}</Group>
-        <Group>{summary.slice(2).map(([label, text]) => <Row key={label} label={label}><Value>{text}</Value></Row>)}
-          <SwitchRow checked={policy.organize} disabled={working} onChange={event => patch({ organize: event.target.checked })} label={copy.organize} tip={copy.notes} />
-        </Group>
       </div>
     </Columns>
-    {policy.mode !== 'basic' && view.update.length > 0 && <p className="notice error">{view.update.join(' · ')} · {copy.update}</p>}
+    {policy.mode !== 'basic' && view.update && <p className="notice error">{view.update} · {copy.update}</p>}
     {policy.mode !== 'basic' && view.signedOut && <p className="notice error">{copy.signIn}</p>}
     {!control && state.failure && <p className="notice error" role="alert">{reasonText(state.failure, t)}</p>}
   </>;
@@ -370,7 +354,7 @@ export function ReviewStatus({ active = true, detail = false }) {
   };
   // Nothing to check or to decide: nothing to show.
   const reviewed = review.mode !== 'basic';
-  if (!(reviewed && (last || issues.blocked.length)) && !issues.pending.length && review.mode !== 'independent' && !review.organize) return null;
+  if (!(reviewed && (last || issues.blocked.length)) && !issues.pending.length && !review.organize) return null;
   return (
     <div className={detail ? 'set-sheet dj-review' : 'dj-review'}>
       <h3>{t('投递核对', 'Application checks')}</h3>
@@ -386,9 +370,9 @@ export function ReviewStatus({ active = true, detail = false }) {
           {!last.issues?.length && <p>{last.code === 'PASS' ? t('核对通过', 'Check passed') : reasonText(last.code, t)}</p>}
         </div>
       )}
-      {(review.mode === 'independent' || review.organize) && <>
+      {review.organize && <>
       <p>
-        {t('今日审核剩余额度', 'Review budget remaining today')} · ${left.toFixed(3)} / ${review.daily}
+        {t('今日整理记忆剩余额度', 'Budget for organizing notes left today')} · ${left.toFixed(3)} / ${review.daily}
       </p>
       {usage.unknown > 0 && (
         <p className="warn">{t('有费用待核实，按预留额计算。', 'Unresolved charges count against the limit.')}</p>

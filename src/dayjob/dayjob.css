@@ -1005,6 +1005,20 @@ button.skill-row:hover { background: var(--soft); }
 .entry-remove { position: absolute; top: 8px; right: 8px; }
 .entry-add { align-self: flex-start; }
 
+/* Filled in from the resume: what was done, and where the two differ, one row each with both answers to press. */
+.profile-fields { display: contents; border: 0; }
+.profile-fill { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.profile-filled { flex: 1 1 0; min-width: 0; margin: 0; font-size: 13px; color: var(--muted); }
+.profile-kept { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.profile-kept li { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; padding: 10px 12px; font-size: 13px; }
+.profile-kept li + li { border-top: 1px solid var(--line); }
+.profile-kept strong { grid-column: 1 / -1; font-weight: 600; overflow-wrap: anywhere; }
+.profile-kept button { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; text-align: left; font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.profile-kept button:hover:not(:disabled) { background: var(--green-soft); }
+.profile-kept button:disabled { opacity: .5; cursor: default; }
+.profile-kept small { color: var(--muted); }
+.profile-kept span { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+
 /* ---------- password vault ---------- */
 .vault-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .vault-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; font-size: 13.5px; }

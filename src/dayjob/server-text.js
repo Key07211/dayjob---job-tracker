@@ -22,9 +22,14 @@ const reasons={
   REVIEW_PENDING:['该页正在审核。','A review of this page is in progress.'],
   REVIEW_NOT_KEPT:['网站没有保留答案，请手动核对。','The site did not keep the answer.'],
   REVIEW_NO_SEND:['此操作没有发送权限。','This action cannot send an application.'],
+  REVIEW_UNREADABLE:['有的问题读不出来，已使用基础审核。','A question could not be read. Basic review was used.'],
+  REVIEW_NATIVE_VALIDATION:['页面有看不到的必填项，由网站自己检查。','The page has unseen required fields. The site checks them.'],
+  REVIEW_TARGET_CHANGED:['按钮或字段已移动或不可用，请重新核对。','The button or field moved or is disabled. Check again.'],
+  REVIEW_ANSWERS_CHANGED:['审核后答案有变化，请核对后再提交。','An answer changed after the review. Check it before sending.'],
+  REVIEW_EXPIRED:['本次审核已过期，请重新核对。','This review expired. Check again.'],
   PROFILE_STALE:['资料已变化，请刷新后核对。','Your profile changed. Refresh and check it again.'],
-  FIELD_EDITED:['检测到已有答案，未覆盖。','An existing answer was preserved.'],
-  FRAME_CHANGED:['页面、选项或资料已变化，请重新核对。','The page, options or profile changed. Check again.'],
+  FIELD_EDITED:['填写前答案有变化，未覆盖。','The answer changed before the write. It was preserved.'],
+  FRAME_CHANGED:['页面或岗位已变化，请重新核对。','The page or the job changed. Check again.'],
   FACT_SCOPE:['请先核对岗位所在国家，不能从居住地址推断。','Verify the job country. Home addresses are not evidence.'],
   FACT_MANUAL:['这项声明需要你本人决定。','Make this declaration yourself.'],
   FACT_CONFLICT:['资料有冲突或待确认，请先核对。','Check conflicting or pending profile facts.'],
@@ -254,6 +259,11 @@ const EXACT = {
   'The assistant is still answering.': '助手还在回答，等它说完，或者先点停止。',
   'This can no longer be undone.': '这一步已经不能撤销了。',
   'This was changed again afterwards, so it cannot be put back automatically.': '这一条之后又被改过，不能自动恢复了。',
+  'Give the same application profile fields before and after the change.': '请提供修改前后对应的申请资料字段。',
+  'Give both n and was to change or remove a school or job.': '修改或删除一段经历时，请同时提供编号和原来的学校或公司名称。',
+  'The school or company at that number has changed. Read get_profile again.': '这个编号对应的学校或公司已变更，请让助手重新读取申请资料。',
+  'A resume fill cannot remove a school or job without permission to replace it.': '未授权覆盖时，从简历填写不能删除已有的教育或工作经历。',
+  'A school or job needs at least one text field. Use remove to delete it.': '每段经历至少要填写一项文字内容。要删除这段经历，请使用删除操作。',
   'Conversation not found.': '找不到这段对话：它没有被保留，或者已经删除。',
   'Application not found.': '找不到这条投递。',
   'Search not found.': '找不到这个搜索。',
@@ -285,6 +295,7 @@ const EXACT = {
     '什么都没做：定时任务从不在网站上提交、发送或创建任何东西。',
   'createdBy must be user or assistant.': '定时的创建者只能是你或助手。',
   'enabled must be true or false.': '开关只能是开或关。',
+  'acceptTerms must be true or false.': '“自动同意必填条款”只能是开或关。',
   'There can be at most 20 schedules. Remove one first.': '最多 20 个定时。请先移除一个。',
   'This schedule came with Dayjob: it can be paused, not removed.': '这个定时是 Dayjob 自带的，只能暂停，不能移除。',
   'The time to run once has already passed.': '这个一次性定时的时间已经过了。',
@@ -324,6 +335,8 @@ const EXACT = {
   'The Dayjob browser is part of the Dayjob desktop app. Ask the user to open Dayjob from the Start menu.': 'Dayjob 浏览器只在桌面版里有。',
   'This posting has no link to open.': '这个岗位没有可以打开的链接。',
   'Give at least one field to save.': '没有要保存的内容。',
+  'Automated replies cannot change the profile or memory.': '自动回复不能修改申请资料或记忆。',
+  'Strict review blocks changes to the profile or memory in application runs or while a page is open in this chat.': '严格审核下，在投递任务中或这段对话有网页打开时，不能修改申请资料或记忆。',
 };
 
 const FOUND = { Suggestion: '推荐', Posting: '岗位', Application: '投递记录', Search: '搜索', Company: '公司', Resume: '简历', Run: '抓取记录', Notification: '通知', Note: '记忆', Schedule: '定时' };
@@ -338,6 +351,8 @@ const RULE_TEXT = {
 };
 
 const PATTERNS = [
+  [/^These fields were not found in the saved resumes: (.+)\.$/, (all, keys) => `已保存的简历中找不到这些内容：${keys}。没有修改申请资料。`],
+  [/^Only the user can supply these fields: (.+)\.$/, (all, keys) => `这些内容需要你亲自提供：${keys}。`],
   [/^Codex was not found\.$/, () => '没有找到 Codex。'],
   [/^Neither Gemini CLI nor Antigravity was found\.$/, () => '没有找到 Gemini CLI 或 Antigravity。'],
   [/^Registered in (Codex|Gemini), but the Dayjob MCP health check failed\. Keep Dayjob running and retry\.$/, (all, name) => `已经写入 ${name} 配置，但 Dayjob MCP 检查没有通过。请保持 Dayjob 运行后重试。`],

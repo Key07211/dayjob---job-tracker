@@ -91,7 +91,7 @@ test('the assistant reports its engines, its models and tools that stay away fro
   t.after(() => app.close());
   const { status, body } = await call('/api/assistant');
   assert.equal(status, 200);
-  assert.deepEqual(body.settings, { engine: 'claude-cli', models: { 'claude-cli': '', 'anthropic-api': '', 'codex-cli': '', 'gemini-cli': '', 'antigravity-cli': '', 'openai-api': '', 'gemini-api': '', 'compatible-api': '' }, apply: 'confirm', parallel: 3, mailCodes: false, helper: 'claude-haiku-5-5' });
+  assert.deepEqual(body.settings, { engine: 'claude-cli', models: { 'claude-cli': '', 'anthropic-api': '', 'codex-cli': '', 'gemini-cli': '', 'antigravity-cli': '', 'openai-api': '', 'gemini-api': '', 'compatible-api': '' }, apply: 'confirm', acceptTerms: true, parallel: 3, mailCodes: false, helper: 'claude-haiku-5-5' });
   assert.equal(body.browser, false, 'no Dayjob browser outside the desktop app');
   assert.equal(body.engines['claude-cli'].available, true);
   assert.equal(body.engines['anthropic-api'].available, true);
@@ -112,6 +112,19 @@ test('the assistant reports its engines, its models and tools that stay away fro
     assert.equal(definition.input_schema.additionalProperties, false, definition.name);
     assert.ok(definition.description.length > 20, definition.name);
   }
+});
+
+test('required terms default to on for older settings and stay off across other changes', async t => {
+  const { app, call } = await start();
+  t.after(() => app.close());
+  app.repo.setMeta('assistant', { apply: 'takeover' });
+  const patch = body => call('/api/assistant/settings', { method: 'PATCH', body });
+  assert.equal((await call('/api/assistant')).body.settings.acceptTerms, true);
+  assert.equal((await patch({ acceptTerms: false })).body.acceptTerms, false);
+  assert.equal((await patch({ apply: 'confirm' })).body.acceptTerms, false);
+  for (const acceptTerms of ['false', 1, null]) assert.equal((await patch({ acceptTerms })).status, 400);
+  assert.equal((await call('/api/assistant')).body.settings.acceptTerms, false);
+  assert.equal((await patch({ acceptTerms: true })).body.acceptTerms, true);
 });
 
 test('a message streams a reply with its tool call, and the pane never gets tool data', async t => {
@@ -440,7 +453,7 @@ test('switching the engine or its model hands the conversation to the new one', 
   assert.equal(engines['claude-cli'].seen.length, 1);
 
   assert.deepEqual((await call('/api/assistant/settings', { method: 'PATCH', body: { engine: 'anthropic-api' } })).body,
-    { engine: 'anthropic-api', models: { 'claude-cli': '', 'anthropic-api': '', 'codex-cli': '', 'gemini-cli': '', 'antigravity-cli': '', 'openai-api': '', 'gemini-api': '', 'compatible-api': '' }, apply: 'confirm', parallel: 3, mailCodes: false, helper: 'claude-haiku-5-5' });
+    { engine: 'anthropic-api', models: { 'claude-cli': '', 'anthropic-api': '', 'codex-cli': '', 'gemini-cli': '', 'antigravity-cli': '', 'openai-api': '', 'gemini-api': '', 'compatible-api': '' }, apply: 'confirm', acceptTerms: true, parallel: 3, mailCodes: false, helper: 'claude-haiku-5-5' });
   const second = await chat('two', first.id);
   assert.equal(second.events[0].engine, 'anthropic-api');
   assert.equal(second.reply.engine, 'anthropic-api');

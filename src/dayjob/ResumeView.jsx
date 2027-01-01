@@ -1,7 +1,7 @@
 import { ProfileFields } from './application/ReviewSettings.jsx';
 import { desktopReview, useControl } from './application/control.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Download, FileUp, LoaderCircle, Paperclip, Plus, Sparkles, Trash2, UserRound } from 'lucide-react';
+import { CheckCircle2, Download, FileUp, LoaderCircle, Paperclip, Plus, Sparkles, Trash2, Undo2, UserRound } from 'lucide-react';
 import { api } from '../api.js';
 import { formatTime } from './format.js';
 import { useI18n } from '../i18n.jsx';
@@ -20,6 +20,7 @@ import { EMPTY_EDUCATION, EMPTY_EXPERIENCE, MAX_EDUCATION, MAX_EXPERIENCE, month
 import { Tip } from './Tip.jsx';
 import { Fold } from './Fold.jsx';
 import { holdReason, profileChanged, profileSummary } from './fold-rules.js';
+import { entryLabel, fillSummary, sameEntries, takeResume } from './profile-fill.js';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -163,11 +164,8 @@ const EXPERIENCE_INPUTS = [['company', '公司', 'Company', 160], ['title', '职
 let entryCount = 0;
 const withKey = entry => ({ ...entry, _key: `entry-${(entryCount += 1)}` });
 const withKeys = applicant => ({ ...applicant, education: (applicant.education || []).map(withKey), experience: (applicant.experience || []).map(withKey) });
-const sameName = (a, b) => {
-  const x = String(a || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const y = String(b || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  return Boolean(x && y) && (x === y || (Math.min(x.length, y.length) >= 4 && (x.includes(y) || y.includes(x))));
-};
+const FIELD_LABELS = Object.fromEntries([...PROFILE_GROUPS.flatMap(group => group.fields), ...QUESTIONS.fields].map(([key, zh, en]) => [key, [zh, en]]));
+const ENTRY_LABELS = Object.fromEntries([...EDUCATION_INPUTS, ...EXPERIENCE_INPUTS, ['summary', '工作内容', 'What you did'], ['current', '目前在职', 'I work here now']].map(([key, zh, en]) => [key, [zh, en]]));
 
 function ProfileField({ name, rule, type, placeholder, value, onChange, disabled }) {
   const { t } = useI18n();
@@ -241,57 +239,77 @@ function ProfileEntries({ kind, items, setItems, inputs, blank, max, legend, add
 function ApplicantProfile({ boot, reload, pointed }) {
   const { t } = useI18n();
   const control = useControl();
-  const reviewing = ['smart', 'independent'].includes(control.data?.review.mode);
+  const reviewing = control.data?.review.mode === 'smart';
   const card = useRef(null);
   const stored = useMemo(() => withKeys(boot.settings.applicant), [boot.settings.applicant]);
   const { form, edit, set: setField, saved: clearSaved } = useSettingsDraft(stored);
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [fill, setFill] = useState(null);
   const [saved, flashSaved] = useSaved();
-  const set = (key, value) => { setField(key, value); setMessage(''); };
-  const setList = kind => change => { edit(current => ({ [kind]: change(current[kind]) })); setMessage(''); };
+  const set = setField;
+  // The schools (or jobs) are saved as one list. The assistant may change them while an edit
+  // waits here, so an edit remembers the list it started from.
+  const from = useRef({});
+  const [behind, setBehind] = useState([]);
+  const setList = kind => change => {
+    from.current[kind] ??= boot.settings.applicant[kind];
+    edit(current => ({ [kind]: change(current[kind]) }));
+  };
 
-  // The AI reads every resume. What it finds goes into empty boxes, and
-  // schools and jobs not listed yet are added, for the user to check and save.
+  // The AI reads every resume. Dayjob puts what it finds into the empty boxes and
+  // saves it; a box that already says something else is listed, to pick from.
   async function fromResume() {
     setError('');
-    setMessage('');
+    setFill(null);
     setReading(true);
     try {
-      const { profile, ai, reason } = await api('/api/applicant/extract', { method: 'POST', body: {} });
-      const filled = Object.entries(profile).filter(([key, value]) => typeof value === 'string' && value && !String(form[key] || '').trim());
-      const merge = (current, found, same, max) => {
-        const next = current.map(item => {
-          const match = found.find(entry => same(item, entry));
-          return match ? { ...item, ...Object.fromEntries(Object.entries(match).filter(([key, value]) => value && !item[key])) } : item;
-        });
-        const added = found.filter(entry => !current.some(item => same(item, entry))).slice(0, Math.max(0, max - current.length)).map(withKey);
-        return { list: [...next, ...added], added };
-      };
-      const education = merge(form.education, profile.education || [], (a, b) => sameName(a.school, b.school), 6);
-      const experience = merge(form.experience, profile.experience || [], (a, b) => sameName(a.company, b.company) && (!a.title || !b.title || sameName(a.title, b.title)), 10);
-      edit({ ...Object.fromEntries(filled), education: education.list, experience: experience.list });
-      const fresh = [...education.added, ...experience.added].map(entry => entry._key);
+      const result = await api('/api/applicant/fill', { method: 'POST', body: {} });
+      await reload();
+      setFill(result);
       requestAnimationFrame(() => {
-        typeIn(card.current.querySelectorAll(filled.map(([key]) => `[name="${key}"]`).join(',') || ':not(*)'));
-        fresh.forEach((key, index) => unfold(card.current.querySelector(`[data-entry="${key}"]`), index * 80));
+        const boxes = names => (names.length ? [...(card.current?.querySelectorAll(names.map(name => `[name="${name}"]`).join(',')) || [])] : []);
+        const first = { education: 'school', experience: 'company' };
+        const entries = how => Object.entries(first).flatMap(([list, field]) => boxes(result[list][how].map(n => `${list}.${n - 1}.${field}`)));
+        typeIn([...boxes(result.filled), ...entries('completed')]);
+        entries('added').forEach((box, index) => unfold(box.closest('.profile-entry'), index * 80));
       });
-      const count = filled.length + education.added.length + experience.added.length;
-      setMessage(!ai ? t(`AI 现在用不了（${serverText(reason)}），只读出了联系方式${filled.length ? `，填入 ${filled.length} 项` : ''}。`, `The AI is not available (${reason}), so only contact details were read${filled.length ? `: ${filled.length} filled in` : ''}.`)
-        : count ? t(`读完了简历：填入 ${filled.length} 项，新增 ${education.added.length} 段教育、${experience.added.length} 段工作经历。检查后点保存。`,
-          `Read your resume: ${filled.length} filled in, ${education.added.length} schools and ${experience.added.length} jobs added. Check them, then save.`)
-          : t('简历里的内容都已经填好了。', 'Everything in your resume is already filled in.'));
     } catch (failure) { setError(serverText(failure.message)); } finally { setReading(false); }
+  }
+  async function undoFill() {
+    setError('');
+    setBusy(true);
+    try {
+      await api('/api/applicant/undo', { method: 'POST', body: { before: fill.before, after: fill.after } });
+      await reload();
+      setFill(null);
+    } catch (failure) { setError(serverText(failure.message)); } finally { setBusy(false); }
+  }
+  // One difference settled: what is stored stays, or the resume's words replace it.
+  const settle = item => setFill(current => current && { ...current, kept: current.kept.filter(other => other !== item) });
+  async function useResume(item) {
+    const applicant = takeResume(boot.settings.applicant, item);
+    if (!applicant) { settle(item); return; }
+    setError('');
+    setBusy(true);
+    try {
+      const { applicant: now } = await api('/api/settings', { method: 'PATCH', body: { applicant } });
+      const [key] = Object.keys(applicant);
+      const old = boot.settings.applicant[key];
+      setFill(current => current && { ...current, before: { [key]: old, ...current.before }, after: { ...current.after, [key]: now[key] } });
+      settle(item);
+      await reload();
+    } catch (failure) { setError(serverText(failure.message)); } finally { setBusy(false); }
   }
   async function save(event) {
     event.preventDefault();
     setBusy(true);
     setError('');
-    setMessage('');
+    const applicant = changes(stored, form);
+    const late = ['education', 'experience'].filter(kind => applicant[kind] && from.current[kind] && !sameEntries(from.current[kind], boot.settings.applicant[kind]));
+    if (late.length && !behind.length) { setBehind(late); setBusy(false); return; }
     try {
-      const applicant = changes(stored, form);
       if (reviewing) {
         const manage = desktopReview();
         const { nonce } = await manage({ type: 'view' });
@@ -299,6 +317,9 @@ function ApplicantProfile({ boot, reload, pointed }) {
       } else await api('/api/settings', { method: 'PATCH', body: { applicant } });
       await reload();
       clearSaved();
+      from.current = {};
+      setBehind([]);
+      setFill(null);
       flashSaved();
     } catch (failure) { setError(serverText(failure.message)); } finally { setBusy(false); }
   }
@@ -312,12 +333,40 @@ function ApplicantProfile({ boot, reload, pointed }) {
       </div>
     </fieldset>
   );
+  const discard = () => {
+    edit(Object.fromEntries(behind.map(kind => [kind, stored[kind]])));
+    behind.forEach(kind => { delete from.current[kind]; });
+    setBehind([]);
+  };
+  const unsaved = profileChanged(form, stored);
+  useEffect(() => { if (!unsaved) { from.current = {}; setBehind([]); } }, [unsaved]);
+  const shown = value => (typeof value === 'boolean' ? t(...(value ? ['是', 'Yes'] : ['否', 'No'])) : value || '—');
   return (
     <form className="card-section" id="applicant" ref={card} onSubmit={save}>
       <Fold name="applicant" title={<><UserRound size={18} />{t('申请资料', 'Application profile')}</>} summary={profileSummary(form)} want={pointed}
-        hold={holdReason({ unsaved: profileChanged(form, stored), busy: reading || busy, error: Boolean(error) })}
+        hold={holdReason({ unsaved, busy: reading || busy, error: Boolean(error) })}
         tip={<Tip>{t('在 Dayjob 浏览器里点“自动填写”时，Dayjob 按申请表上的问题把这些内容填进空着的格子。申请表有简历栏时，会一并附上和岗位最匹配的那份简历的原件。只保存在这台电脑上；提交前的检查始终由你来。',
         'When you click “Autofill” in the Dayjob browser, Dayjob puts these into the empty boxes of an application form by their questions. When the form has a resume field, the file of the resume that fits the job goes in with them. They stay on this computer; the final check is always yours.')}</Tip>}>
+      <div className="profile-fill">
+        <button type="button" className="button" data-fx="sparkle" onClick={fromResume} disabled={!boot.resumes.length || reading || busy || unsaved}
+          title={!boot.resumes.length ? t('先上传简历', 'Upload a resume first') : unsaved ? t('先保存修改', 'Save your changes first') : undefined}>
+          {reading ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}{reading ? t('正在读简历…', 'Reading your resume…') : t('按简历填写', 'Fill in from my resume')}
+        </button>
+        {fill ? <p className="profile-filled" role="status">{t(...fillSummary(fill, serverText))}</p> : null}
+        {fill && Object.keys(fill.before).length ? <button type="button" className="button small" onClick={undoFill} disabled={busy || unsaved}><Undo2 size={14} />{t('撤销', 'Undo')}</button> : null}
+      </div>
+      {fill?.kept.length ? (
+        <ul className="profile-kept" aria-label={t('简历里写得不一样的', 'Different in your resume')}>
+          {fill.kept.map(item => (
+            <li key={`${item.list || ''}.${item.n || ''}.${item.key}`}>
+              <strong>{entryLabel(item, t(...((item.list ? ENTRY_LABELS : FIELD_LABELS)[item.key] || [item.key, item.key])), boot.settings.applicant)}</strong>
+              <button type="button" onClick={() => settle(item)} disabled={busy}><small>{t('现在的', 'Saved')}</small><span>{shown(item.stored)}</span></button>
+              <button type="button" onClick={() => useResume(item)} disabled={busy || unsaved}><small>{t('简历里', 'Resume')}</small><span>{shown(item.resume)}</span></button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <fieldset className="profile-fields" disabled={reading}>
       {PROFILE_GROUPS.map(group)}
       <ProfileEntries kind="education" items={form.education} setItems={setList('education')} inputs={EDUCATION_INPUTS} blank={EMPTY_EDUCATION} max={MAX_EDUCATION}
         legend={t('教育经历', 'Education')} addText={t('添加教育经历', 'Add a school')} />
@@ -330,13 +379,12 @@ function ApplicantProfile({ boot, reload, pointed }) {
       </label>
       <label className="check"><input type="checkbox" checked={form.declineEeo} onChange={event => set('declineEeo', event.target.checked)} />
         {t('性别、种族、退伍军人、残障等自愿填写的问题，选“不愿透露”', 'Answer voluntary self-identification questions (gender, race, veteran, disability) with “decline to answer”')}</label>
+      </fieldset>
       {error ? <p className="notice error" onClick={() => setError('')}>{error}</p> : null}
-      {message ? <p className="notice">{message}</p> : null}
+      {behind.length ? <p className="notice">{t('这部分刚被助手改过。再点保存会用你这里的内容替换。', 'The assistant has just changed this part. Saving again replaces it with yours.')}{' '}
+        <button type="button" className="link" onClick={discard}>{t('用助手改的', 'Keep the assistant’s')}</button></p> : null}
       <div className="form-actions">
-        <button type="button" className="button" data-fx="sparkle" onClick={fromResume} disabled={!boot.resumes.length || reading} title={boot.resumes.length ? undefined : t('先上传简历', 'Upload a resume first')}>
-          {reading ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}{reading ? t('正在读简历…', 'Reading your resume…') : t('读简历填写', 'Fill in from my resume')}
-        </button>
-        <button type="submit" className="button primary" disabled={busy}><SavedLabel saved={saved}>{t('保存', 'Save')}</SavedLabel></button>
+        <button type="submit" className="button primary" disabled={busy || reading}><SavedLabel saved={saved}>{t('保存', 'Save')}</SavedLabel></button>
       </div>
       </Fold>
     </form>

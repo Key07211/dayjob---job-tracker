@@ -51,8 +51,120 @@ function setup(t, mutate = x => x) {
 }
 const pre = (policy, data = first(), answer = 'Yes') =>
   policy.run({ op: 'before', data, edits: [{ ref: 'e1', value: answer }] });
-test('blind review is bound to every question, real readback, versions and a one-use send', async t => {
-  const { calls, policy } = setup(t);
+
+test('hidden eligibility is checked locally only at send, never sent to a reviewer or used over a visible equivalent', async t => {
+  const { policy, who, calls } = setup(t, ({ fields }) => ({
+    fields: fields.map(row => ({ ...row, meaning: 'authorized', evidence: row.evidence.slice(0, 1) })),
+  }));
+  who.reviewMode = 'smart';
+  const data = first();
+  data.fields = data.fields.slice(1);
+  data.hidden = [{ label: 'needs_sponsorship', value: 'yes' }];
+  const check = () => policy.run({ op: 'before', data });
+  assert.ok((await check()).receipt);
+  data.operation = 'advance';
+  assert.ok((await check()).receipt);
+  data.operation = 'send';
+  await assert.rejects(check(), e => e.message === 'REVIEW_MISMATCH' &&
+    e.extra.label === 'needs_sponsorship' && e.extra.hidden === 'yes');
+  data.hidden[0].value = 'no';
+  assert.ok((await check()).receipt);
+  who.eligibility = null;
+  await assert.rejects(check(), e => e.message === 'FACT_MISSING' && e.extra.hidden === 'no');
+  assert.equal(calls.length, 0);
+  who.eligibility = { country: 'US', authorized: 'yes', now: 'no' };
+  data.hidden = [{ label: 'workAuthorized', value: 'no' }];
+  data.fields.push({ ...first().fields[0], label: 'Are you authorized to work in the US?' });
+  assert.ok((await check()).receipt);
+  assert.equal(calls.length, 1);
+  assert.ok(!JSON.stringify(calls).includes('workAuthorized'));
+});
+test('a large or partial inventory reviews the edited and needed questions, with per-action local fallback', async t => {
+  const { policy, who, calls } = setup(t);
+  who.reviewMode = 'smart';
+  const data = first();
+  data.incomplete = true;
+  const blank = Array.from({ length: 110 }, (_, i) => ({ ref: 'q' + i, kind: 'text', label: 'Salary ' + i }));
+  const odd = [
+    { ref: 'empty', kind: 'text', label: '' },
+    { ref: 'long', kind: 'text', label: 'Salary '.repeat(300) },
+    { ref: 'list', kind: 'choice', label: 'Salary', options: Array(181).fill('x') },
+    { ref: 'other', kind: 'text', label: 'Salary', overflow: true },
+  ];
+  data.fields = [...blank, ...odd, ...data.fields];
+  for (const field of odd) {
+    const local = await policy.run({ op: 'before', data, edits: [{ ref: field.ref, value: 'x' }] });
+    assert.ok(local.local && local.failure);
+  }
+  assert.equal(calls.length, 0);
+  assert.ok((await pre(policy, data)).receipt);
+  assert.deepEqual(calls[0].packet.questions.map(q => q.label), [label]);
+  await assert.rejects(pre(policy, data, 'No'), /REVIEW_MISMATCH/);
+  const { questions } = await import('../server/review/questions.mjs');
+  const { all } = questions(data, who, new Set(['e1']));
+  assert.deepEqual(all.map(item => item.f.ref), ['e1', 'e2']);
+});
+
+test('ordinary rewrites survive changed siblings and new refs but still verify a claimed write and the document', async t => {
+  const { policy, who } = setup(t);
+  who.reviewMode = 'smart';
+  const data = first();
+  data.fields[0] = { ref: 'e1', label: 'Nickname', kind: 'text', value: 'Old' };
+  const check = await pre(policy, data, 'Sam');
+  data.fields = [{ ref: 'other', kind: 'text', label: 'City', value: 'London' },
+    { ref: 'fresh', kind: 'text', label: 'Nickname (3/50)', value: 'Sam' }];
+  const after = { op: 'after', data, expected: check.receipt };
+  await assert.rejects(policy.run({ ...after, data: { ...data, postingId: 'other' } }), /FRAME_CHANGED/);
+  assert.ok((await policy.run(after)).receipt);
+  const next = await policy.run({ op: 'before', data, edits: [{ ref: 'fresh', value: 'New' }] });
+  assert.ok((await policy.run({ ...after, expected: next.receipt })).ready);
+  const empty = await policy.run({ op: 'before', data, edits: [{ ref: 'fresh', value: 'New' }] });
+  data.fields[1].value = '';
+  await assert.rejects(policy.run({ ...after, expected: empty.receipt }),
+    e => e.message === 'REVIEW_NOT_KEPT' && e.extra.label === 'Nickname (3/50)');
+});
+
+test('policy readback accepts a unique re-rendered list with fewer rows and disambiguates repeated labels', async t => {
+  const { policy, who } = setup(t);
+  who.reviewMode = 'smart';
+  const list = { ref: 'e1', label: 'Country', kind: 'choice', options: ['Canada', 'United States'] };
+  const kept = { ...list, ref: 'e3', value: 'Canada' };
+  const other = { ...list, ref: 'e4', value: 'France', options: ['France', 'Japan'] };
+  async function readback(fields) {
+    const data = { ...first(), fields: [list] };
+    const { receipt } = await pre(policy, data, 'Canada');
+    return policy.run({ op: 'after', expected: receipt, data: { ...data, fields } });
+  }
+  assert.ok((await readback([{ ...kept, options: ['Canada'] }])).ready);
+  assert.ok((await readback([other, kept])).ready);
+  await assert.rejects(readback([other, { ...kept, options: ['Canada'] }]), /REVIEW_NOT_KEPT/);
+  assert.ok((await readback([{ ...kept, value: 'Canada (CA)' }])).ready);
+  await assert.rejects(readback([{ ...kept, value: '' }]), /REVIEW_NOT_KEPT/);
+});
+
+test('an unreadable write stays local at readback and never masks a later verdict on this page', async t => {
+  const { policy, who, calls, ledger } = setup(t);
+  who.reviewMode = 'smart';
+  const data = first();
+  data.fields.push({ ref: 'odd', kind: 'text', label: 'Salary at https://example.org', value: '' });
+  const edits = [{ ref: 'e1', value: 'Yes' }];
+  data.fields[0].overflow = true;
+  const before = await policy.run({ op: 'before', data, edits });
+  assert.ok(before.local);
+  data.fields[0].overflow = false;
+  data.fields[0].value = 'Yes';
+  const after = await policy.run({ op: 'after', data, edits, local: before.local });
+  assert.ok(after.local);
+  assert.equal(calls.length, 0);
+  assert.ok((await pre(policy, data)).receipt);
+  assert.deepEqual(calls[0].packet.questions.map(q => q.label), [label]);
+  ledger.reserve(data);
+  await assert.rejects(policy.run({ op: 'before', data: { ...data, operation: 'send', fields: [] } }), /SEND_UNKNOWN/);
+});
+
+test('smart review binds one blind check to local readback, versions and a one-use send', async t => {
+  const { calls, policy, who } = setup(t);
+  who.reviewMode = 'smart';
   const check = await pre(policy);
   assert.equal(calls[0].packet.questions[0].label, label);
   assert.ok(!JSON.stringify(calls[0]).includes('sample@example.invalid'));
@@ -61,16 +173,15 @@ test('blind review is bound to every question, real readback, versions and a one
   const data = first();
   data.fields[0].value = 'Yes';
   const review = await policy.run({ op: 'after', data, expected: check.receipt });
-  assert.equal(calls.length, 2);
-  assert.ok(calls[1].packet.questions[0].actual);
+  assert.deepEqual(calls.map(c => c.phase), ['before']);
   assert.equal(review.ready, true);
   const send = { op: 'send', data, receipt: review.receipt };
   await assert.rejects(policy.run({ ...send, data: { ...data, tab: 'other' } }), /FRAME_CHANGED/);
   await assert.rejects(policy.run({ ...send, data: { ...data, document: 2 } }), /FRAME_CHANGED/);
   await assert.rejects(policy.run({ ...send, data: { ...data, task: 'other' } }), /FRAME_CHANGED/);
   assert.ok((await policy.run(send)).intent);
-  await assert.rejects(policy.run(send), /FRAME_CHANGED|SEND_UNKNOWN/);
-  assert.equal(calls.length, 2);
+  await assert.rejects(policy.run(send), /REVIEW_EXPIRED/);
+  assert.equal(calls.length, 1);
 });
 
 test('a wrong plan or readback stops just that attempt', async t => {
@@ -115,8 +226,9 @@ test('a malformed or ungrounded result, changed question or stale user facts can
   const { policy, who } = setup(t);
   const { receipt } = await pre(policy);
   const data = first();
-  data.fields[0].options.reverse();
-  await assert.rejects(policy.run({ op: 'after', data, expected: receipt }), /FRAME_CHANGED/);
+  data.fields[0].label = 'Do you require sponsorship in the US?';
+  data.fields[0].value = 'Yes';
+  await assert.rejects(policy.run({ op: 'after', data, expected: receipt }), /REVIEW_NOT_KEPT/);
   who.revision++;
   await assert.rejects(pre(policy), /PROFILE_STALE/);
 });
@@ -126,14 +238,17 @@ test('the same wrong option cannot pass by agreement between a reviewer and a pr
     return x;
   });
   await assert.rejects(pre(policy, first(), 'No'), /REVIEW_/);
-  const bad = setup(t, (x, phase) => {
-    if (phase === 'after') x.fields[1].evidence = [];
+  const bad = setup(t, x => {
+    x.fields[0].evidence = [];
     return x;
   });
-  const { receipt } = await pre(bad.policy);
-  const data = first();
-  data.fields[0].value = 'Yes';
-  await assert.rejects(bad.policy.run({ op: 'after', data, expected: receipt }), /REVIEW_MISMATCH/);
+  bad.who.reviewMode = 'smart';
+  const before = await pre(bad.policy);
+  assert.deepEqual(before.deferred, ['e1']);
+  assert.equal(before.issues[0].code, 'REVIEW_MISMATCH');
+  const after = await bad.policy.run({ op: 'after', data: first(), expected: before.receipt });
+  assert.deepEqual(after.issues, before.issues);
+  assert.deepEqual(bad.calls.map(c => c.phase), ['before']);
 });
 
 test('the guard never uploads contact strings, password hints or reset links hidden in labels', async t => {
@@ -224,14 +339,15 @@ test('a profile can expire without a new edit. A pending write and an existing r
   assert.equal(b.ledger.status().pending.length, 0);
 });
 
-test('the same pre-check cannot trigger another paid readback or authorize a second write', async t => {
-  const { policy, calls } = setup(t);
+test('the same smart pre-check cannot authorize a second write or call the reviewer again', async t => {
+  const { policy, calls, who } = setup(t);
+  who.reviewMode = 'smart';
   const { receipt } = await pre(policy);
   const data = first();
   data.fields[0].value = 'Yes';
   const after = { op: 'after', expected: receipt, data };
   const replies = await Promise.allSettled([policy.run(after), policy.run(after)]);
   assert.equal(replies.filter(r => r.status === 'fulfilled').length, 1);
-  assert.equal(calls.length, 2);
-  assert.throws(() => policy.live(receipt, first()), /FRAME_CHANGED/);
+  assert.equal(calls.length, 1);
+  assert.throws(() => policy.live(receipt, first()), /REVIEW_EXPIRED/);
 });

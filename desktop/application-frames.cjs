@@ -1,6 +1,7 @@
 // Same-site and known application embeds. The page reader must run in its own
 // isolated world in the actual frame, including out-of-process iframes.
 // A tab-local ref belongs to one document. It cannot be used after navigation.
+const receipts = require('./receipt.cjs');
 const { pageInFrame } = require('./browser-page.cjs');
 const { getDomain } = require('tldts');
 
@@ -351,18 +352,32 @@ function applicationFrames(contents, beforeAction = () => {}) {
     if (!['snapshot', 'inventory', 'values', 'dropdowns', 'answers', 'uploaders', 'cardHere', 'unhide', 'fileShown'].includes(method)) return main;
     const frames = await collect();
     for (const doc of frames) {
-      const embedded = await read(doc, method, args);
+      let embedded;
+      try { embedded = await read(doc, method, args); }
+      catch (error) {
+        // Keep the host's readable fields. Writes and navigation still use
+        // the original frame route and its document checks.
+        if (method !== 'inventory') throw error;
+        main.incomplete = true;
+        continue;
+      }
       if (method === 'unhide') continue;
       if (method === 'cardHere' || method === 'fileShown') {
         if (embedded?.card || embedded?.shown) return embedded;
         continue;
       }
       if (method === 'inventory') {
+        if (embedded.hidden?.length) (main.hidden ||= []).push(...embedded.hidden);
+        main.nativeValidation ||= embedded.nativeValidation;
         main.incomplete ||= embedded.incomplete;
         main.password ||= embedded.password;
         main.code ||= embedded.code;
         main.validation ||= embedded.validation;
-        main.received ||= embedded.received;
+        main.validationLabel ||= embedded.validationLabel;
+        if (embedded.evidence) {
+          receipts.merge(main.evidence ||= {}, embedded.evidence);
+          main.received = receipts.accepts(main.evidence);
+        }
         for (const key of ['fields','actions','alerts','browse']) main[key].push(...embedded[key]);
         main.frames = main.frames.filter(src => src.split('#')[0] !== doc.href);
         main.frames.push(...embedded.frames);
