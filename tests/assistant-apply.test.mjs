@@ -171,7 +171,7 @@ gate('the assistant works dropdowns and choices a page draws itself with the mou
         : { clicked: { ref: input.ref, role: 'combobox', name: 'Code', expanded: true }, appeared: rows, appearedCount: 239, notice: 'What appeared is named by the website.' }),
     hover: input => ({ hovered: { ref: 'e18', role: 'span', name: input.text }, appeared: [{ ref: 'e40', role: 'link', name: 'Get help with this form' }] }),
     select: input => ({ selected: { ref: input.ref, name: 'Code', value: '+1 United States', shows: '+1' } }),
-    answers: input => ({ answered: 2, failed: 1, answers: [{ ref: 'e2', name: 'First Name', value: 'Yuan' }, { ref: 'e7', name: 'Degree', value: "Master's Degree" },
+    answers: input => ({ answered: 2, failed: 1, answers: [{ ref: 'e2', name: 'First Name', value: 'Jane' }, { ref: 'e7', name: 'Degree', value: "Master's Degree" },
       { ref: 'e9', name: 'School', error: 'No option like “Hogwarts” in e9 (“School”).' }].slice(0, input.answers.length) }),
   });
   const { app, chat, engines } = await start({ browser });
@@ -206,8 +206,8 @@ gate('the assistant works dropdowns and choices a page draws itself with the mou
   assert.equal(browser.calls.length, 5);
   // Several fields in one call: each answer goes to the browser by its ref, as a value or as checked, and the
   // answer says how each field stands, the one that failed with why.
-  const many = await chat('call:browser_answers {"answers":[{"ref":"e2","value":"Yuan"},{"ref":"e7","value":"Master\'s"},{"ref":"e9","value":"Hogwarts"}]}', chosen.id);
-  assert.deepEqual(browser.calls[5], { action: 'answers', input: { answers: [{ ref: 'e2', value: 'Yuan' }, { ref: 'e7', value: "Master's" }, { ref: 'e9', value: 'Hogwarts' }] }, context: browser.calls[5].context });
+  const many = await chat('call:browser_answers {"answers":[{"ref":"e2","value":"Jane"},{"ref":"e7","value":"Master\'s"},{"ref":"e9","value":"Hogwarts"}]}', chosen.id);
+  assert.deepEqual(browser.calls[5], { action: 'answers', input: { answers: [{ ref: 'e2', value: 'Jane' }, { ref: 'e7', value: "Master's" }, { ref: 'e9', value: 'Hogwarts' }] }, context: browser.calls[5].context });
   assert.deepEqual(many.tool.label, ['答了 2 项，1 项没答上', 'Answered 2 fields; 1 not answered']);
   assert.equal(many.tool.step, 'questions');
   assert.equal(many.tool.tier, 'browser');
@@ -215,7 +215,7 @@ gate('the assistant works dropdowns and choices a page draws itself with the mou
   // An answer needs its field's ref and something to answer with; neither reaches the browser otherwise.
   await chat('call:browser_answers {"answers":[{"ref":"e2"}]}', chosen.id);
   assert.match(engines[engineId].results[8].value.error, /value .* or checked/);
-  await chat('call:browser_answers {"answers":[{"ref":"#first","value":"Yuan"}]}', chosen.id);
+  await chat('call:browser_answers {"answers":[{"ref":"#first","value":"Jane"}]}', chosen.id);
   assert.match(engines[engineId].results[9].value.error, /Invalid input/);
   assert.equal(browser.calls.length, 6);
   assert.match(app.assistant.tools.get('browser_answers').description, /Answer several fields of a form in one call/);
@@ -227,7 +227,7 @@ gate('the assistant learns a form\'s dropdowns before it answers them, and text 
   const browser = fakeBrowser({
     options: input => ({ dropdowns: input.refs ? lists.filter(item => input.refs.includes(item.ref)) : lists }),
     type: input => (input.ref === 'e7' ? { selected: { ref: 'e7', name: 'How did you hear about us?', value: 'Job board or social media' }, note: 'e7 is a dropdown, so Dayjob chose the option that reads like what you typed.' }
-      : { typed: { ref: input.ref, name: 'School', value: input.text }, suggestions: ['University of California, Berkeley', 'Berkeley College'] }),
+      : { typed: { ref: input.ref, name: 'School', value: input.text }, suggestions: ['Example University, Pinehaven', 'Pinehaven College'] }),
   });
   const { app, chat, engines } = await start({ browser });
   t.after(() => app.close());
@@ -247,9 +247,9 @@ gate('the assistant learns a form\'s dropdowns before it answers them, and text 
   assert.deepEqual(typed.tool.label, ['选了“How did you hear about us?”：Job board or social media', 'Chose Job board or social media for “How did you hear about us?”']);
   assert.equal(typed.tool.step, 'questions');
   // A box that suggests as you type says what it suggests.
-  const suggested = await chat('call:browser_type {"ref":"e9","text":"Berkeley"}', all.id);
+  const suggested = await chat('call:browser_type {"ref":"e9","text":"Pinehaven"}', all.id);
   assert.deepEqual(suggested.tool.label, ['填了“School”', 'Filled in “School”']);
-  assert.deepEqual(engines[engineId].results[4].value.suggestions, ['University of California, Berkeley', 'Berkeley College']);
+  assert.deepEqual(engines[engineId].results[4].value.suggestions, ['Example University, Pinehaven', 'Pinehaven College']);
   // The tools and the prompt say how a field's kind is told and that dropdowns are chosen from.
   const tools = app.assistant.tools;
   assert.match(tools.get('browser_read').description, /opens-list.*suggests-list.*never typed in/s);
@@ -434,12 +434,14 @@ gate('an answer the user gave is kept in the application profile, and taking it 
   await chat('call:get_profile {}');
   assert.equal(engines[engineId].results[0].value.profile.firstName, 'Example');
   const saved = await chat('call:update_profile {"salary":"120000","needsSponsorship":"no"}');
-  assert.deepEqual(engines[engineId].results[1].value, { saved: { salary: '120000', needsSponsorship: 'no' } });
+  assert.deepEqual(engines[engineId].results[1].value, { saved: { salary: '120000', needsSponsorship: 'no' },
+    filled: ['needsSponsorship', 'salary'], kept: [], skipped: [], education: { added: [], completed: [] }, experience: { added: [], completed: [] } });
   assert.equal(app.repo.getSettings().applicant.salary, '120000');
   assert.equal(app.repo.getSettings().applicant.firstName, 'Example', 'fields left out stay as they are');
   assert.equal(saved.tool.undoable, true);
-  assert.deepEqual([...saved.tool.label].map(text => text.replace(/^[^：:]+[：:]\s*/, '').split(/、|, /).sort().join('+')), ['needsSponsorship+salary', 'needsSponsorship+salary']);
-  assert.match(saved.tool.label[1], /^Saved to the application profile: /);
+  assert.deepEqual(saved.tool.label, ['更新申请资料：需要签证担保、期望薪资', 'Updated the application profile: need for visa sponsorship, expected salary']);
+  assert.match(saved.tool.detail, /90000 → 120000/);
+  assert.match(saved.tool.detail, /需要签证担保/);
   assert.deepEqual(told, ['120000'], 'the desktop app hears of it, so the browser fills with the new answer');
 
   assert.equal((await call(`/api/assistant/conversations/${saved.id}/undo`, { method: 'POST', body: { actionId: saved.tool.id } })).status, 200);
@@ -456,9 +458,26 @@ gate('an answer the user gave is kept in the application profile, and taking it 
   await chat('call:update_profile {}');
   assert.match(engines[engineId].results.at(-1).value.error, /at least one field/);
   await chat('call:update_profile {"coverLetter":"Dear team"}');
+  assert.equal(engines[engineId].results.at(-1).value.saved.coverLetter, 'Dear team');
+  assert.equal(app.repo.getSettings().applicant.coverLetter, 'Dear team');
+  await chat('call:update_profile ' + JSON.stringify({ coverLetter: 'x'.repeat(5001) }));
   assert.match(engines[engineId].results.at(-1).value.error, /Invalid input/);
   await chat('call:update_profile {"password":"x"}');
   assert.match(engines[engineId].results.at(-1).value.error, /Invalid input/);
+});
+
+gate('a reopened conversation that read a page still needs a new chat for profile edits', async t => {
+  const { app, call, chat } = await start({ browser: fakeBrowser({ read: { elements: [], text: 'Sample page' } }) });
+  t.after(() => app.close());
+  const first = await chat('call:browser_read {}');
+  assert.ok(first.tool.ok);
+  const path = '/api/assistant/conversations/' + first.id;
+  assert.equal((await call(path + '/keep', { method: 'POST', body: { keep: true } })).status, 200);
+  assert.equal((await call(path + '/close', { method: 'POST' })).status, 200);
+  assert.equal((await call(path)).status, 200);
+  const result = await chat('call:update_profile {"declineEeo":false}', first.id);
+  assert.match(result.tool.error, /new chat/);
+  assert.equal(app.repo.getSettings().applicant.declineEeo, true);
 });
 
 gate('the steps of an application are read off the tools the assistant used', () => {

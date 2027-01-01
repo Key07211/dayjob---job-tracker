@@ -177,13 +177,18 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
   }
   // A compatibility projection saved yesterday can already have expired.
   // Compute what the assistant may rely on from the live snapshot.
-  function forAssistant() {
+  function forAssistant({ forEdit = false } = {}) {
     const status = current();
     const profile = liveApplicant(status, true);
     if (!reviewEnabled() && !status.dated) return { profile };
-    for (const key of status.unverified) delete profile[key];
+    const unconfirmed = {};
+    for (const key of status.unverified) {
+      if (forEdit) unconfirmed[key] = profile[key];
+      delete profile[key];
+    }
     return {
       profile,
+      ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}),
       profileRevision: status.revision,
       eligibility: status.blocked ? [] : [...status.scopes, ...status.upcomingScopes],
       ...(!status.blocked && status.upcomingScopes.length ? {

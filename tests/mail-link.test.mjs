@@ -178,7 +178,7 @@ test('the secret parts of a link are hidden wherever they turn up, not only in t
   }
   assert.deepEqual(secretParts('https://a.example.com/x?u=AbCdEfGh&lang=english&n=lowercaseword'), ['AbCdEfGh']);
   assert.deepEqual(secretParts('https://a.example.com/x?authToken=abcdefgh&X-Amz-Signature=qwertyui&code=qwerty&sig=short'), ['abcdefgh', 'qwertyui', 'qwerty']);
-  assert.deepEqual(secretParts('https://a.example.com/x?keyword=analyst&postcode=berkeley&author=someone&state=plainword'), []);
+  assert.deepEqual(secretParts('https://a.example.com/x?keyword=analyst&postcode=pinehaven&author=someone&state=plainword'), []);
   assert.deepEqual(secretParts('https://a.example.com/x#access_token=abcdefgh&state=plainword'), ['abcdefgh']);
   assert.deepEqual(secretParts('https://a.example.com/x?ref=campaign2026&id=lowercasewordslong'), ['campaign2026', 'lowercasewordslong']);
   const browser = source('desktop/browser.cjs');
