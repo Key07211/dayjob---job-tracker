@@ -466,6 +466,20 @@ gate('an answer the user gave is kept in the application profile, and taking it 
   assert.match(engines[engineId].results.at(-1).value.error, /Invalid input/);
 });
 
+gate('a reopened conversation that read a page still needs a new chat for profile edits', async t => {
+  const { app, call, chat } = await start({ browser: fakeBrowser({ read: { elements: [], text: 'Sample page' } }) });
+  t.after(() => app.close());
+  const first = await chat('call:browser_read {}');
+  assert.ok(first.tool.ok);
+  const path = '/api/assistant/conversations/' + first.id;
+  assert.equal((await call(path + '/keep', { method: 'POST', body: { keep: true } })).status, 200);
+  assert.equal((await call(path + '/close', { method: 'POST' })).status, 200);
+  assert.equal((await call(path)).status, 200);
+  const result = await chat('call:update_profile {"declineEeo":false}', first.id);
+  assert.match(result.tool.error, /new chat/);
+  assert.equal(app.repo.getSettings().applicant.declineEeo, true);
+});
+
 gate('the steps of an application are read off the tools the assistant used', () => {
   const tool = (name, step, facts, extra = {}) => ({ name, ok: true, step, facts, ...extra });
   assert.equal(applyRun([]), null);

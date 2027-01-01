@@ -311,7 +311,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
 
   // ---------- conversations ----------
-  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {}, flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, task: null, pin: null, listeners: new Set(), pending: [], heeders: new Set(), asks: new Map() });
+  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [],
+    memo: { readPage: row.turns.some(turn => turn.tools?.some(tool => tool.ok && ['browser_read', 'browser_look'].includes(tool.name))) },
+    flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, task: null, pin: null, listeners: new Set(), pending: [], heeders: new Set(), asks: new Map() });
   function release(conversation) {
     conversation.flight?.abort();
     for (const engine of Object.values(available)) engine.close(conversation.id);

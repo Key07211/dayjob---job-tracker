@@ -35,9 +35,12 @@ export const TIERS = ['read', 'undoable', 'browser'];
 export const APPLY_STEPS = ['open', 'login', 'fill', 'resume', 'questions', 'confirm', 'record'];
 export const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', 'resume', 'settings'];
 
+const automated = context => context?.batch || context?.check || context?.scheduled || context?.helper;
 function checkProfileEdit(context) {
-  if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
-    throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
+  if (context?.memo?.page || context?.memo?.readPage)
+    throw new HttpError(409, 'This chat has read a web page. Ask the user to repeat the request in a new chat to change the profile or memory.');
+  if (context?.run?.own || automated(context))
+    throw new HttpError(409, 'Applications, schedules, checks and helpers cannot change the profile or memory.');
 }
 
 const id = z.string().min(1).max(200);
@@ -124,6 +127,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       if (outcome?.page) delete outcome.page.favicon;
       if (context?.memo) {
         const memo = context.memo;
+        // A page can still be in the conversation after a tab is closed.
+        if (action === 'read' || action === 'look') memo.readPage = true;
         if (action === 'read' && !context.helper) memo.planPage = planPage(outcome);
         else if (!['options', 'values', 'look'].includes(action)) delete memo.planPage;
         if (action === 'open' || (action === 'tabs' && input.action && input.action !== 'list')) {
@@ -568,7 +573,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: profileShape,
       label: profileLabel,
       run({ from = 'user', replace = false, ...input }, context) {
-        if (repo.facts?.reviewEnabled?.() !== false || from === 'resume' || replace
+        if (repo.facts?.reviewEnabled?.() !== false || automated(context) || from === 'resume' || replace
           || ['education', 'experience', 'coverLetter', 'declineEeo'].some(key => Object.hasOwn(input, key))) checkProfileEdit(context);
         if (!Object.values(input).some(value => !Array.isArray(value) || value.length)) throw new HttpError(400, 'Give at least one field to save.');
         const { change, settings } = saveProfile(repo, input, { from, replace });

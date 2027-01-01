@@ -131,3 +131,29 @@ test('strict review withholds newly edited critical fields and one tool call cre
   assert.equal(facts.revision(), start + 2);
   assert.deepEqual(facts.current().unverified, []);
 });
+
+for (const strict of [false, true]) test((strict ? 'strict' : 'basic') + ' review protects profile edits after reading a page', async t => {
+  const { tools, update, writes } = setup(t, strict);
+  const context = { memo: {} };
+  assert.ok((await tools.run('browser_read', {}, context)).ok);
+  assert.ok((await tools.run('browser_open', { url: 'https://jobs.example.test' }, context)).ok);
+  for (const input of [{ coverLetter: '' }, { declineEeo: false }, { from: 'resume', city: 'West' }, { replace: true, salary: '1' },
+    { education: [{ school: 'Example' }] }, { experience: [{ company: 'Example Co' }] }]) {
+    const outcome = await update(input, context);
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.error, /ask the user.*new chat/i);
+  }
+  assert.equal(writes.length, 0);
+  assert.equal((await update({ salary: '1' }, context)).ok, !strict);
+  assert.ok((await update({ coverLetter: 'Hello' }, { memo: {} })).ok);
+});
+
+test('schedules, batches, status checks and helpers cannot change the profile', async t => {
+  const { update, writes } = setup(t);
+  for (const context of [{ scheduled: true }, { batch: {} }, { check: true }, { helper: true }]) {
+    for (const input of [{ experience: [{ company: 'Example Co' }] }, { salary: '1' }]) {
+      assert.equal((await update(input, context)).ok, false);
+    }
+  }
+  assert.deepEqual(writes, []);
+});

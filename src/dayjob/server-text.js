@@ -326,6 +326,8 @@ const EXACT = {
   'The Dayjob browser is part of the Dayjob desktop app. Ask the user to open Dayjob from the Start menu.': 'Dayjob 浏览器只在桌面版里有。',
   'This posting has no link to open.': '这个岗位没有可以打开的链接。',
   'Give at least one field to save.': '没有要保存的内容。',
+  'This chat has read a web page. Ask the user to repeat the request in a new chat to change the profile or memory.': '这段对话读过网页。要修改申请资料或记忆，请新开一段对话，再说一遍你的要求。',
+  'Applications, schedules, checks and helpers cannot change the profile or memory.': '投递、定时任务、状态检查和跑腿助手不能修改申请资料或记忆。',
 };
 
 const FOUND = { Suggestion: '推荐', Posting: '岗位', Application: '投递记录', Search: '搜索', Company: '公司', Resume: '简历', Run: '抓取记录', Notification: '通知', Note: '记忆', Schedule: '定时' };
