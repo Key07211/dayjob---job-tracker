@@ -39,12 +39,11 @@ test('fill reads once at a time, merges into the latest profile, skips a repeat 
       experience: [{ company: 'Example Co', title: 'Editor', summary: 'Proofread reports.' }] });
   }
   const before = { lastName: '', education: [school], experience: [] };
-  const after = { lastName: 'Doe', education: [{ ...school, major: 'Art' }],
+  const after = { lastName: 'Doe', education: [school, { ...school, degree: 'BA', major: 'Art' }],
     experience: [{ ...EMPTY_EXPERIENCE, company: 'Example Co', title: 'Editor', summary: 'Proofread reports.' }] };
-  const kept = [{ key: 'firstName', stored: 'Jo', resume: 'Jane' },
-    { list: 'education', n: 1, name: 'Example College', key: 'degree', stored: 'MA', resume: 'BA' }];
+  const kept = [{ key: 'firstName', stored: 'Jo', resume: 'Jane' }];
   assert.deepEqual(await pending, { status: 200, body: { ai: true, reason: '', filled: ['lastName'], kept, before, after,
-    education: { added: [], completed: [1] }, experience: { added: [1], completed: [] } } });
+    education: { added: [2], completed: [] }, experience: { added: [1], completed: [] } } });
   assert.deepEqual(writes, [{ ...DEFAULT_SETTINGS.applicant, firstName: 'Jo', ...after }]);
   const repeat = await post('fill');
   assert.deepEqual(repeat.body, { ai: true, reason: '', filled: [], kept, before: {}, after: {},
