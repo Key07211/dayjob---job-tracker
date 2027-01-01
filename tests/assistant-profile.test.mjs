@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createTools } from '../server/assistant/tools.mjs';
+import { createFacts } from '../server/profile/facts.mjs';
+import { EMPTY_EDUCATION, EMPTY_EXPERIENCE } from '../server/jobs/applicant.mjs';
+import { memoryRepo } from './helpers.mjs';
+
+function setup(t, strict = false) {
+  const { repo, db } = memoryRepo();
+  const facts = createFacts({ repo, db, reviewEnabled: () => strict });
+  t.after(() => { facts.close(); db.close(); });
+  const writes = [];
+  const browser = { run: async () => ({ text: 'Sample page', elements: [], page: { title: 'Example' } }) };
+  const tools = createTools({ repo: { ...repo, updateSettings: facts.saveSettings }, browser, onSettings: settings => writes.push(settings.applicant) });
+  const update = (input, context = {}) => tools.run('update_profile', input, context);
+  const profile = () => repo.getSettings().applicant;
+  return { tools, repo, facts, writes, profile, update };
+}
+
+test('one tool call adds, changes and removes numbered entries and its undo preserves unrelated later answers', async t => {
+  const { repo, tools, writes, profile, update } = setup(t);
+  const school = { ...EMPTY_EDUCATION, school: 'Example College', degree: 'BA' };
+  const jobs = ['Old Co', 'Example Co'].map(company => ({ ...EMPTY_EXPERIENCE, company, title: 'Writer', end: '2022' }));
+  repo.updateSettings({ applicant: { education: [school], experience: jobs, salary: '10' } });
+  const before = profile();
+  const { result: { profile: read } } = await tools.run('get_profile', {});
+  assert.deepEqual(read.education, [{ ...school, n: 1 }]);
+  assert.deepEqual(read.experience.map(job => job.n), [1, 2]);
+  const saved = await update({ salary: '20', declineEeo: false, education: [{ n: 1, was: school.school, major: 'Art' }],
+    experience: [{ n: 1, was: 'Old Co', remove: true }, { company: 'Next Co', start: 'Aug 2024', current: true, end: '2025' },
+      { n: 2, was: 'Example Co', summary: 'Proofread reports.' }] });
+  assert.ok(saved.ok, saved.error);
+  assert.deepEqual(saved.result.education, { added: [], completed: [1] });
+  assert.deepEqual(saved.result.experience, { added: [1], completed: [2] });
+  assert.deepEqual(writes, [{ ...before, salary: '20', declineEeo: false, education: [{ ...school, major: 'Art' }],
+    experience: [{ ...EMPTY_EXPERIENCE, company: 'Next Co', start: '2024-08', current: true }, { ...jobs[1], summary: 'Proofread reports.' }] }]);
+  for (const text of ['Old Co', 'Next Co', 'Proofread reports.', 'Art', '10 → 20']) assert.ok(saved.detail.includes(text), text);
+  assert.match(saved.label[1], /3 jobs/);
+  repo.updateSettings({ applicant: { city: 'West' } });
+  await saved.undo();
+  assert.deepEqual(profile(), { ...before, city: 'West' });
+  assert.equal(writes.length, 2);
+});
+
+test('missing or stale entry names, malformed changes and overflow never save a partial edit', async t => {
+  const { repo, tools, update, profile, writes } = setup(t);
+  const education = Array.from({ length: 6 }, (_, i) => ({ ...EMPTY_EDUCATION, school: 'Example ' + i }));
+  repo.updateSettings({ applicant: { education, experience: [{ ...EMPTY_EXPERIENCE, company: 'Example Co' }] } });
+  const before = profile();
+  for (const stale of [{ education: [{ n: 2, was: 'Example 0', major: 'Art' }] },
+    { experience: [{ n: 1, was: 'Example', remove: true }] }, { experience: [{ n: 2, was: 'Example Co', title: 'Editor' }] }]) {
+    assert.throws(() => tools.get('update_profile').run({ salary: '1', ...stale }, {}), { status: 409 });
+  }
+  for (const change of [{ experience: [{ n: 1, title: 'New' }] }, { experience: [{ remove: true }] },
+    { education: [{ n: 0, was: 'Example 0' }] }, { education: [{ school: 'Seventh' }] },
+    { experience: [{ company: 'Example Co', password: 'x' }] }, { education: [{}] }]) {
+    const outcome = await update({ salary: '1', ...change });
+    assert.equal(outcome.ok, false, JSON.stringify(change));
+  }
+  assert.deepEqual(profile(), before);
+  assert.deepEqual(writes, []);
+});
+
+test('a changed job blocks the entire undo, even when the scalar and another job are untouched', async t => {
+  const { repo, update, profile } = setup(t);
+  const saved = await update({ salary: '20', experience: [{ company: 'Example Co' }, { company: 'Other Co' }] });
+  assert.deepEqual(saved.label, ['更新申请资料：期望薪资、2 段工作经历', 'Updated the application profile: expected salary, 2 jobs']);
+  const [first, second] = profile().experience;
+  repo.updateSettings({ applicant: { experience: [first, { ...second, title: 'Analyst' }] } });
+  assert.throws(() => saved.undo(), { status: 409, message: /changed again/ });
+  assert.equal(profile().salary, '20');
+  assert.equal(profile().experience[1].title, 'Analyst');
+});
+
+test('resume edits check all saved text, fill gaps once, report conflicts and replace only when asked', async t => {
+  const { repo, profile, update, writes } = setup(t);
+  repo.updateSettings({ applicant: { firstName: 'Jo', experience: [{ ...EMPTY_EXPERIENCE, company: 'Example Co', location: 'East' }] } });
+  for (const text of ['Jane Doe\n(202) 555-0100\nwww.example.test/jane\nExample  College\nGPA 3.8 / 4.0',
+    'Example Co\nStaff Writer\nProofread reports.']) repo.addResume({ name: 'sample.txt', mime: 'text/plain', size: 1, text });
+  const input = { from: 'resume', firstName: 'Jane', lastName: 'DOE', phone: '2025550100', website: 'https://example.test/Jane',
+    education: [{ school: 'Example College', gpa: '3.8/4.0' }], experience: [{ company: 'Example Co', title: 'Staff Writer',
+      location: 'West', summary: 'Proofread reports.' }] };
+  const saved = await update(input);
+  assert.ok(saved.ok, saved.error);
+  assert.deepEqual(saved.result.kept, [{ key: 'firstName', stored: 'Jo', resume: 'Jane' },
+    { list: 'experience', n: 1, name: 'Example Co', key: 'location', stored: 'East', resume: 'West' }]);
+  assert.deepEqual(saved.result.filled, ['lastName', 'phone', 'website']);
+  assert.deepEqual(saved.result.education, { added: [1], completed: [] });
+  assert.deepEqual(saved.result.experience, { added: [], completed: [1] });
+  assert.match(saved.label[1], /and 1 more$/);
+  assert.equal(profile().experience[0].summary, 'Proofread reports.');
+  const repeat = await update(input);
+  assert.equal(repeat.changed, false);
+  assert.equal(repeat.undo, null);
+  assert.equal(writes.length, 1);
+  const replaced = await update({ ...input, replace: true });
+  assert.deepEqual(replaced.result.kept, []);
+  assert.equal(profile().firstName, 'Jane');
+  assert.equal(profile().experience.length, 1);
+  assert.equal(profile().experience[0].location, 'West');
+  assert.equal(writes.length, 2);
+});
+
+test('resume refusals name every unsupported field and every answer reserved for the user', t => {
+  const { repo, tools, writes } = setup(t);
+  repo.addResume({ name: 'sample.txt', mime: 'text/plain', size: 1, text: 'Jane Doe\nExample Co\n3.85\n202 555 0100' });
+  const refuse = (input, keys) => assert.throws(() => tools.get('update_profile').run({ from: 'resume', replace: true, city: 'West', ...input }, {}),
+    error => error.status === 400 && keys.every(key => error.message.includes(key)));
+  const decisions = { workAuthorized: 'yes', needsSponsorship: 'no', salary: '1', startDate: 'Now',
+    willingToRelocate: 'no', heardFrom: 'Referral', declineEeo: false, coverLetter: 'Hello' };
+  refuse(decisions, Object.keys(decisions));
+  const unsupported = { firstName: 'Jan', lastName: 'Roe', preferredName: 'Jo', email: 'missing', phone: '2025550101',
+    website: 'wrong.example.test', github: 'example.test/wrong', linkedin: 'missing' };
+  refuse({ ...unsupported, education: [{ school: 'Unknown', gpa: '3.8' }], experience: [{ company: 'Other Co', title: 'Editor' }] },
+    [...Object.keys(unsupported), 'school', 'gpa', 'company', 'title']);
+  assert.deepEqual(writes, []);
+});
+
+test('strict review withholds newly edited critical fields and one tool call creates one revision', async t => {
+  const { tools, facts, profile, update } = setup(t, true);
+  const start = facts.revision();
+  const saved = await update({ from: 'user', salary: '10', coverLetter: 'x'.repeat(5000),
+    education: [{ school: 'Example College' }], experience: [{ company: 'Example Co' }] });
+  assert.ok(saved.ok, saved.error);
+  assert.equal(facts.revision(), start + 1);
+  assert.equal(profile().coverLetter.length, 5000);
+  const read = (await tools.run('get_profile', {})).result;
+  assert.ok(read.confirmationRequired);
+  for (const key of ['salary', 'coverLetter', 'education', 'experience']) assert.equal(key in read.profile, false);
+  await saved.undo();
+  assert.equal(facts.revision(), start + 2);
+  assert.deepEqual(facts.current().unverified, []);
+});

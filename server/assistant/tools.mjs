@@ -4,7 +4,8 @@ import { ambiguousResume } from '../jobs/keywords.mjs';
 import { transaction } from '../jobs/db.mjs';
 import { APPLICATION_STATUSES } from '../jobs/repository.mjs';
 import { SITE_IDS } from '../jobs/scrapers/index.mjs';
-import { APPLICANT_FIELDS } from '../jobs/applicant.mjs';
+import { CHANGED, saveProfile, undoProfile } from '../profile/edits.mjs';
+import { profileDetail, profileLabel, profileShape } from './profile.mjs';
 import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSER_OPTIONS_MAX, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
 import { planPage, profileOffer, resolveProfile } from './local-fill.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
@@ -43,16 +44,12 @@ const id = z.string().min(1).max(200);
 // 同时申请: how many postings one start_applications call takes.
 export const BATCH_MAX = 15;
 const when = z.string().max(40).describe('ISO 8601 with a time zone offset, for example 2026-11-12T09:30:00-08:00.');
-const CHANGED = 'This was changed again afterwards, so it cannot be put back automatically.';
 // A search is still as the assistant left it when everything the user can edit is the same; having run in between does not count.
 const searchShape = search => (search ? JSON.stringify({ ...search, updatedAt: undefined, lastRunAt: undefined }) : '');
 const DESCRIPTION_CAP = 8000;
 const RESUME_CAP = 24000;
 const LETTER_CAP = 6000;
 const ref = z.string().regex(/^e\d{1,7}$/).describe('An element ref from browser_read, such as e12.');
-// What the user can be asked once and Dayjob then fills in by itself: the application profile's plain answers.
-const PROFILE_KEYS = Object.keys(APPLICANT_FIELDS).filter(key => key !== 'coverLetter');
-const profileShape = Object.fromEntries(PROFILE_KEYS.map(key => [key, (Array.isArray(APPLICANT_FIELDS[key]) ? z.enum(['yes', 'no', '']) : z.string().max(APPLICANT_FIELDS[key])).optional()]));
 const siteOf = url => { try { return new URL(url).host.replace(/^www\./, ''); } catch { return ''; } };
 const short = (text, max = 60) => { const line = String(text || '').replace(/\s+/g, ' ').trim(); return line.length > max ? `${line.slice(0, max)}…` : line; };
 
@@ -546,11 +543,14 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'get_profile', tier: 'read', view: 'resume',
       description: 'Read the user\'s application profile (申请资料): the answers Dayjob fills into application forms, such as name, contact details, links, education, work history, '
-        + 'work authorization, expected salary, start date, and a general cover letter. Use it to answer a form\'s questions; never invent what it does not say.',
+        + 'work authorization, expected salary, start date, and a general cover letter. Schools and jobs have numbers (n) for update_profile. Never invent missing answers.',
       shape: { focus:z.string().min(3).max(800).optional().describe('Topic of an optional work-history question. Return up to three relevant experiences. Omit for the complete profile.') },
       label: () => ['看了申请资料', 'Read the application profile'],
       async run({focus}, context) {
         const snapshot = repo.facts?.forAssistant?.() || { profile: repo.getSettings().applicant };
+        for (const list of ['education', 'experience']) {
+          if (snapshot.profile[list]) snapshot.profile[list] = snapshot.profile[list].map((item, i) => ({ ...item, n: i + 1 }));
+        }
         if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: snapshot };
         if (!repo.facts?.suggest || !snapshot.profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
         const selection = await repo.facts.suggest(focus, { signal: context.signal });
@@ -562,24 +562,22 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
     {
       name: 'update_profile', tier: 'undoable', view: 'resume',
-      description: 'Save answers the user just gave you into the application profile, so Dayjob fills them in by itself next time (for example salary, startDate, workAuthorized, '
-        + 'needsSponsorship, willingToRelocate, heardFrom, linkedin). Only what the user said in this conversation, in their words; fields left out stay as they are. '
-        + 'Yes / no fields take "yes", "no" or "".',
+      description: 'Update the shared application profile. From "user" (default), change only what was requested. From "resume", copy facts and verbatim bullets, '
+        + 'completing matches and keeping filled fields unless the user asks to replace them (replace:true). Leave personal decisions to the user. '
+        + 'Add a school or job without n. To edit or remove, give its original n and was (exact school or company from get_profile), plus changed fields or remove:true.',
       shape: profileShape,
-      label: input => [`记进申请资料：${Object.keys(input).join('、')}`, `Saved to the application profile: ${Object.keys(input).join(', ')}`],
-      run(input, context) {
-        if (repo.facts?.reviewEnabled?.() !== false) checkProfileEdit(context);
-        if (!Object.keys(input).length) throw new HttpError(400, 'Give at least one field to save.');
-        const before = repo.getSettings().applicant;
-        const { applicant } = settingsPatch({ applicant: input });
-        const after = repo.updateSettings({ applicant: { ...before, ...applicant } });
-        onSettings(after);
-        const saved = Object.fromEntries(Object.keys(applicant).map(key => [key, after.applicant[key]]));
-        return { result: { saved }, changed: true, undo() {
-          const current = repo.getSettings().applicant;
-          if (Object.keys(saved).some(key => current[key] !== saved[key])) throw new HttpError(409, CHANGED);
-          onSettings(repo.updateSettings({ applicant: { ...current, ...Object.fromEntries(Object.keys(saved).map(key => [key, before[key]])) } }));
-        } };
+      label: profileLabel,
+      run({ from = 'user', replace = false, ...input }, context) {
+        if (repo.facts?.reviewEnabled?.() !== false || from === 'resume' || replace
+          || ['education', 'experience', 'coverLetter', 'declineEeo'].some(key => Object.hasOwn(input, key))) checkProfileEdit(context);
+        if (!Object.values(input).some(value => !Array.isArray(value) || value.length)) throw new HttpError(400, 'Give at least one field to save.');
+        const { change, settings } = saveProfile(repo, input, { from, replace });
+        const { before, after: saved, ...report } = change;
+        const result = { ...report, saved };
+        if (!settings) return { result };
+        onSettings(settings);
+        return { result, changed: true, detail: profileDetail(input, change),
+          undo: () => onSettings(undoProfile(repo, { before, after: saved })) };
       },
     },
   ];

@@ -434,12 +434,14 @@ gate('an answer the user gave is kept in the application profile, and taking it 
   await chat('call:get_profile {}');
   assert.equal(engines[engineId].results[0].value.profile.firstName, 'Example');
   const saved = await chat('call:update_profile {"salary":"120000","needsSponsorship":"no"}');
-  assert.deepEqual(engines[engineId].results[1].value, { saved: { salary: '120000', needsSponsorship: 'no' } });
+  assert.deepEqual(engines[engineId].results[1].value, { saved: { salary: '120000', needsSponsorship: 'no' },
+    filled: ['needsSponsorship', 'salary'], kept: [], education: { added: [], completed: [] }, experience: { added: [], completed: [] } });
   assert.equal(app.repo.getSettings().applicant.salary, '120000');
   assert.equal(app.repo.getSettings().applicant.firstName, 'Example', 'fields left out stay as they are');
   assert.equal(saved.tool.undoable, true);
-  assert.deepEqual([...saved.tool.label].map(text => text.replace(/^[^：:]+[：:]\s*/, '').split(/、|, /).sort().join('+')), ['needsSponsorship+salary', 'needsSponsorship+salary']);
-  assert.match(saved.tool.label[1], /^Saved to the application profile: /);
+  assert.deepEqual(saved.tool.label, ['更新申请资料：需要签证担保、期望薪资', 'Updated the application profile: need for visa sponsorship, expected salary']);
+  assert.match(saved.tool.detail, /90000 → 120000/);
+  assert.match(saved.tool.detail, /需要签证担保/);
   assert.deepEqual(told, ['120000'], 'the desktop app hears of it, so the browser fills with the new answer');
 
   assert.equal((await call(`/api/assistant/conversations/${saved.id}/undo`, { method: 'POST', body: { actionId: saved.tool.id } })).status, 200);
@@ -456,6 +458,9 @@ gate('an answer the user gave is kept in the application profile, and taking it 
   await chat('call:update_profile {}');
   assert.match(engines[engineId].results.at(-1).value.error, /at least one field/);
   await chat('call:update_profile {"coverLetter":"Dear team"}');
+  assert.equal(engines[engineId].results.at(-1).value.saved.coverLetter, 'Dear team');
+  assert.equal(app.repo.getSettings().applicant.coverLetter, 'Dear team');
+  await chat('call:update_profile ' + JSON.stringify({ coverLetter: 'x'.repeat(5001) }));
   assert.match(engines[engineId].results.at(-1).value.error, /Invalid input/);
   await chat('call:update_profile {"password":"x"}');
   assert.match(engines[engineId].results.at(-1).value.error, /Invalid input/);

@@ -48,13 +48,41 @@ function checkResume(repo, input) {
   if (missing.length) throw new HttpError(400, 'These fields were not found in the saved resumes: ' + missing.join(', ') + '.');
 }
 
+function checkEntries(stored, input, overwrite) {
+  for (const [list, name] of [['education', 'school'], ['experience', 'company']]) {
+    for (const { n, was, remove, ...fields } of input[list] || []) {
+      if (n === undefined ? (was !== undefined || remove) : was === undefined) {
+        throw new HttpError(400, 'Give both n and was to change or remove a school or job.');
+      }
+      if (n !== undefined && stored[list][n - 1]?.[name] !== was) {
+        throw new HttpError(409, 'The school or company at that number has changed. Read get_profile again.');
+      }
+      if (remove && !overwrite) throw new HttpError(400, 'A resume fill cannot remove a school or job without permission to replace it.');
+      if (!remove && !Object.keys(fields).length) throw new HttpError(400, 'Give at least one field to save.');
+    }
+  }
+}
+
 // Read the latest profile after extraction. A single patch gives the review
 // service one revision and leaves unrelated answers and confirmations alone.
 export function saveProfile(repo, input, { from = 'resume', replace = false } = {}) {
-  if (from === 'resume') checkResume(repo, input);
   const stored = repo.getSettings().applicant;
+  checkEntries(stored, input, from === 'user' || replace);
+  if (from === 'resume') checkResume(repo, input);
   const change = mergeProfile(stored, input, { from, replace });
   const patch = settingsPatch({ applicant: change.after });
+  for (const key of Object.keys(change.after)) {
+    const value = patch.applicant[key];
+    if (Array.isArray(value) && value.length !== change.after[key].length) {
+      throw new HttpError(400, 'A school or job needs at least one text field. Use remove to delete it.');
+    }
+    if (isDeepStrictEqual(stored[key], value)) {
+      delete change.before[key];
+      delete patch.applicant[key];
+      if (Array.isArray(value)) change[key] = { added: [], completed: [] };
+      else change.filled = change.filled.filter(field => field !== key);
+    }
+  }
   change.after = patch.applicant;
   const settings = Object.keys(change.after).length ? repo.updateSettings(patch) : null;
   return { change, settings };
