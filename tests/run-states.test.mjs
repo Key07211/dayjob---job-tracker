@@ -587,15 +587,21 @@ test('an explicit retry can use a pending intent without consuming it on read', 
   assert.equal(ledger.previous({postingId:job.id}).id,intent);
 });
 
-test('failed preflight lets the assistant retry without another user turn', async t => {
-  const browser = fakeBrowser({answers:{open:()=>{throw new Error('offline');}}});
+test('a failed preflight falls back to chat and a later retry keeps its real ending', async t => {
+  const browser = fakeBrowser({ answers: { open: () => { throw new Error('offline'); } } });
   browser.preflight = true;
-  const { add, apply, runOf, over, engine } = await start(t,{browser});
-  const job=add('offline');
+  const { add, apply, runOf, over, engine, talk } = await start(t, { browser });
+  const job = add('offline');
   await apply(job);
   await over(job);
+  const run = await runOf(job);
   assert.match(engine.seen[0].text, /retry/i);
-  assert.notEqual((await runOf(job)).outcome, 'needs-user');
+  assert.notEqual(run.outcome, 'needs-user');
+  browser.answers.open = ({url}) => ({page: {url}, status: 410, facts: {applyOpen: false}});
+  engine.plan = () => [{call: ['open_application', {id: job.id}]}];
+  const reply = await talk('Try the link again', run.id);
+  assert.equal(reply.turns.at(-1).endReason.outcome, 'gone');
+  assert.equal((await runOf(job)).dropped, true);
 });
 
 test('a site incident keeps prior results and does not prevent opening the next listing', async t => {

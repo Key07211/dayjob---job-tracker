@@ -1243,6 +1243,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         else if (typeof used.cost === 'number' && used.cost >= TASK_LIMITS.cost) endTask(conversation, 'limit', 'cost');
       }
     };
+    function interrupted() {
+      const end = turn.endReason || automaticEnd(conversation.run?.forced || conversation.task);
+      if (end) turn.endReason = end;
+      else if (manualStops.has(controller)) {
+        turn.stopped = true;
+        conversation.notes.push('The user stopped your previous reply before it finished.');
+      } else turn.endReason = automaticEnd({ outcome: 'interrupted' });
+    }
     // Whether the reply as a whole has been put down with the rest of the AI usage.
     let counted = false;
     let attempted = false;
@@ -1370,12 +1378,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     } catch (error) {
       if (controller.signal.aborted) {
         engine?.close(conversation.id);
-        const end = turn.endReason || automaticEnd(run?.forced || conversation.task);
-        if (end) turn.endReason = end;
-        else if (manualStops.has(controller)) {
-          turn.stopped = true;
-          conversation.notes.push('The user stopped your previous reply before it finished.');
-        } else turn.endReason = automaticEnd({ outcome: 'interrupted' });
+        interrupted();
       } else {
         const known = error instanceof AssistantError;
         if (!known) log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
@@ -1422,10 +1425,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         }
         if (controller.signal.aborted) {
           conversation.memo.report = null;
-          if (manualStops.has(controller)) {
-            turn.stopped = true;
-            conversation.notes.push('The user stopped your previous reply before it finished.');
-          } else turn.endReason = automaticEnd(run.forced || { outcome: 'interrupted' });
+          interrupted();
         }
       }
       conversation.flight = null;
