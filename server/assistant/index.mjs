@@ -267,6 +267,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const model = id => (typeof saved.models?.[id] === 'string' ? saved.models[id] : '');
     return { engine: ENGINES.includes(saved.engine) ? saved.engine : 'claude-cli', models: Object.fromEntries(ENGINES.map(id => [id, model(id)])),
       apply: APPLY_MODES.includes(saved.apply) ? saved.apply : 'confirm',
+      acceptTerms: saved.acceptTerms !== false,
       parallel: Number.isInteger(saved.parallel) && saved.parallel >= PARALLEL.min && saved.parallel <= PARALLEL.max ? saved.parallel : PARALLEL.default,
       // 邮箱验证码: whether Dayjob may read a verification code from the user's mail. Off until the user says so.
       mailCodes: saved.mailCodes === true,
@@ -290,6 +291,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (input.parallel !== undefined && !(Number.isInteger(input.parallel) && input.parallel >= PARALLEL.min && input.parallel <= PARALLEL.max)) {
       throw new HttpError(400, `parallel must be a whole number from ${PARALLEL.min} to ${PARALLEL.max}.`);
     }
+    if (input.acceptTerms !== undefined && typeof input.acceptTerms !== 'boolean') throw new HttpError(400, 'acceptTerms must be true or false.');
     if (input.mailCodes !== undefined && typeof input.mailCodes !== 'boolean') throw new HttpError(400, 'mailCodes must be true or false.');
     let helper = input.helper ?? current.helper;
     if (input.helper !== undefined && input.helper !== 'off' && !helperChoice(input.helper, current.engine)) throw new HttpError(400, 'Choose a helper model and its service.');
@@ -300,7 +302,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const selected = helperChoice(helper, current.engine);
     const claudeHelper = selected && PROVIDERS[selected.engine].family !== 'claude' ? claudeReader(current) : null;
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
-      mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
+      acceptTerms: input.acceptTerms ?? current.acceptTerms, mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
     if (current.mailCodes && input.mailCodes === false) {
       mailConsent.abort();
       mailConsent = new AbortController();

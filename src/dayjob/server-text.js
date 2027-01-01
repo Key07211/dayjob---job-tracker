@@ -287,6 +287,7 @@ const EXACT = {
     '什么都没做：定时任务从不在网站上提交、发送或创建任何东西。',
   'createdBy must be user or assistant.': '定时的创建者只能是你或助手。',
   'enabled must be true or false.': '开关只能是开或关。',
+  'acceptTerms must be true or false.': '“自动同意必填条款”只能是开或关。',
   'There can be at most 20 schedules. Remove one first.': '最多 20 个定时。请先移除一个。',
   'This schedule came with Dayjob: it can be paused, not removed.': '这个定时是 Dayjob 自带的，只能暂停，不能移除。',
   'The time to run once has already passed.': '这个一次性定时的时间已经过了。',
