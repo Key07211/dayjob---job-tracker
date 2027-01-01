@@ -124,8 +124,8 @@ test('resume edits check all saved text, fill gaps once, report conflicts and re
   assert.equal(writes.length, 2);
 });
 
-test('resume refusals name every unsupported field and every answer reserved for the user', t => {
-  const { repo, tools, writes } = setup(t);
+test('resume refusals name every unsupported field and every answer reserved for the user', async t => {
+  const { repo, tools, writes, update, profile } = setup(t);
   repo.addResume({ name: 'sample.txt', mime: 'text/plain', size: 1, text: 'Jane Doe\nExample Co\n3.85\n202 555 0100' });
   const refuse = (input, keys) => assert.throws(() => tools.get('update_profile').run({ from: 'resume', replace: true, city: 'West', ...input }, {}),
     error => error.status === 400 && keys.every(key => error.message.includes(key)));
@@ -136,7 +136,27 @@ test('resume refusals name every unsupported field and every answer reserved for
     website: 'wrong.example.test', github: 'example.test/wrong', linkedin: 'missing' };
   refuse({ ...unsupported, education: [{ school: 'Unknown', gpa: '3.8' }], experience: [{ company: 'Other Co', title: 'Editor' }] },
     [...Object.keys(unsupported), 'school', 'gpa', 'company', 'title']);
+  const rejected = await update({ from: 'resume', firstName: 'Jane', city: 'West', experience: [{ company: 'Example Co', title: 'Editor' }] });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /experience\[1\]\.title/);
+  assert.equal(profile().firstName, '');
+  assert.equal(profile().city, '');
   assert.deepEqual(writes, []);
+});
+
+test('a resume tool call reports overflow but still completes a matching job at capacity', async t => {
+  const { repo, update, profile } = setup(t);
+  const experience = Array.from({ length: 10 }, (_, i) => ({ ...EMPTY_EXPERIENCE, company: 'Studio ' + i }));
+  repo.updateSettings({ applicant: { experience } });
+  repo.addResume({ name: 'sample.txt', mime: 'text/plain', size: 1, text: 'Example Co\nStudio 3\nEditor' });
+  const input = { from: 'resume', experience: [{ company: 'Example Co' }, { company: 'Studio 3', title: 'Editor' }] };
+  const saved = await update(input);
+  assert.deepEqual(saved.result.skipped, [{ list: 'experience', name: 'Example Co', full: true }]);
+  assert.deepEqual(saved.result.experience, { added: [], completed: [4] });
+  assert.equal(profile().experience.length, 10);
+  const again = await update(input);
+  assert.deepEqual(again.result.skipped, saved.result.skipped);
+  assert.equal(again.changed, false);
 });
 
 test('strict review withholds newly edited critical fields and one tool call creates one revision', async t => {

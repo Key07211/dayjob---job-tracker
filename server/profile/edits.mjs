@@ -30,21 +30,39 @@ function appearsIn(texts, key, value) {
   return texts.some(text => match.test(text));
 }
 
-function checkResume(repo, input) {
+function checkResume(repo, input, skipUnverified) {
   const forbidden = Object.keys(input).filter(key => !RESUME_FIELDS.includes(key) && !['education', 'experience'].includes(key));
   if (forbidden.length) throw new HttpError(400, 'Only the user can supply these fields: ' + forbidden.join(', ') + '.');
   const texts = repo.listResumes().map(({ id }) => folded(repo.getResume(id, true).text));
   if (!texts.length) throw new HttpError(409, 'Upload a resume first.');
-  const missing = [];
-  function check(item, keys, prefix = '') {
-    for (const key of keys) {
-      if (item[key]?.trim() && !appearsIn(texts, key, item[key])) missing.push(prefix + key);
-    }
+  const missing = [], skipped = [];
+  const verified = { ...input };
+  const unsupported = (item, key) => item[key]?.trim() && !appearsIn(texts, key, item[key]);
+  for (const key of ['firstName', 'lastName', 'preferredName', 'email', 'phone', 'linkedin', ...LINK_FIELDS]) {
+    if (!unsupported(input, key)) continue;
+    missing.push(key);
+    skipped.push({ key });
+    delete verified[key];
   }
-  check(input, ['firstName', 'lastName', 'preferredName', 'email', 'phone', 'linkedin', ...LINK_FIELDS]);
-  input.education?.forEach((entry, i) => check(entry, ['school', 'gpa'], 'education[' + (i + 1) + '].'));
-  input.experience?.forEach((entry, i) => check(entry, ['company', 'title'], 'experience[' + (i + 1) + '].'));
-  if (missing.length) throw new HttpError(400, 'These fields were not found in the saved resumes: ' + missing.join(', ') + '.');
+  for (const [list, identity, field] of [['education', 'school', 'gpa'], ['experience', 'company', 'title']]) {
+    if (!input[list]) continue;
+    verified[list] = input[list].flatMap((entry, i) => {
+      const name = entry[identity];
+      const invalid = [identity, field].filter(key => unsupported(entry, key));
+      for (const key of invalid) missing.push(`${list}[${i + 1}].${key}`);
+      if (invalid.includes(identity) || (skipUnverified && !name)) {
+        skipped.push({ list, name, key: identity });
+        return [];
+      }
+      if (!invalid.length) return [entry];
+      skipped.push({ list, name, key: field });
+      const copy = { ...entry };
+      delete copy[field];
+      return [copy];
+    });
+  }
+  if (!skipUnverified && missing.length) throw new HttpError(400, 'These fields were not found in the saved resumes: ' + missing.join(', ') + '.');
+  return { verified, skipped };
 }
 
 function checkEntries(stored, input, overwrite) {
@@ -64,11 +82,12 @@ function checkEntries(stored, input, overwrite) {
 
 // Read the latest profile after extraction. A single patch gives the review
 // service one revision and leaves unrelated answers and confirmations alone.
-export function saveProfile(repo, input, { from = 'resume', replace = false } = {}) {
+export function saveProfile(repo, input, { from = 'resume', replace = false, skipUnverified = false } = {}) {
   const stored = repo.getSettings().applicant;
   checkEntries(stored, input, from === 'user' || replace);
-  if (from === 'resume') checkResume(repo, input);
-  const change = mergeProfile(stored, input, { from, replace });
+  const { verified, skipped } = from === 'resume' ? checkResume(repo, input, skipUnverified) : { verified: input, skipped: [] };
+  const change = mergeProfile(stored, verified, { from, replace });
+  change.skipped = [...skipped, ...change.skipped];
   const patch = settingsPatch({ applicant: change.after });
   for (const key of Object.keys(change.after)) {
     const value = patch.applicant[key];

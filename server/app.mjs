@@ -773,7 +773,7 @@ export async function createApp(options = {}) {
       readingProfile = extractProfile({ resumes, scorer, log });
       try {
         const { profile, ai, reason = '' } = await readingProfile;
-        const { change, settings } = saveProfile(repo, profile);
+        const { change, settings } = saveProfile(repo, profile, { skipUnverified: true });
         if (settings) await options.onSettings?.(settings);
         return { ai, reason, ...change };
       } finally { readingProfile = null; }

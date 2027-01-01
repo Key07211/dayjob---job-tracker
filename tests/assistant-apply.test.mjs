@@ -435,7 +435,7 @@ gate('an answer the user gave is kept in the application profile, and taking it 
   assert.equal(engines[engineId].results[0].value.profile.firstName, 'Example');
   const saved = await chat('call:update_profile {"salary":"120000","needsSponsorship":"no"}');
   assert.deepEqual(engines[engineId].results[1].value, { saved: { salary: '120000', needsSponsorship: 'no' },
-    filled: ['needsSponsorship', 'salary'], kept: [], education: { added: [], completed: [] }, experience: { added: [], completed: [] } });
+    filled: ['needsSponsorship', 'salary'], kept: [], skipped: [], education: { added: [], completed: [] }, experience: { added: [], completed: [] } });
   assert.equal(app.repo.getSettings().applicant.salary, '120000');
   assert.equal(app.repo.getSettings().applicant.firstName, 'Example', 'fields left out stay as they are');
   assert.equal(saved.tool.undoable, true);

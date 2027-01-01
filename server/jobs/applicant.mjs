@@ -199,7 +199,7 @@ export function mergeProfile(stored, incoming, { from = 'resume', replace = fals
   const resume = from === 'resume';
   const overwrite = !resume || replace;
   const result = { filled: [], education: { added: [], completed: [] }, experience: { added: [], completed: [] },
-    kept: [], before: {}, after: {} };
+    kept: [], skipped: [], before: {}, after: {} };
   const { filled, kept, before, after } = result;
   const profile = { ...stored };
   for (const key of resume ? RESUME_FIELDS : [...Object.keys(APPLICANT_FIELDS), 'declineEeo']) {
@@ -222,7 +222,10 @@ export function mergeProfile(stored, incoming, { from = 'resume', replace = fals
       if (change.remove) continue;
       let row = change.n ? numbered[change.n - 1] : resume && matches.get(change);
       if (!row) {
-        if (resume && rows.length >= limit) continue;
+        if (resume && rows.length >= limit) {
+          result.skipped.push({ list, name: change[name] || '', full: true });
+          continue;
+        }
         row = { item: { ...empty }, kept: [] };
         rows.push(row);
       }
@@ -270,7 +273,7 @@ export const PROFILE_SCHEMA = {
     yearsExperience: string('Whole years of full-time work, counted from the dates; "" when the resume does not make it clear.'),
     education: {
       type: 'array',
-      description: `Every school, newest first, at most ${MAX_EDUCATION}.`,
+      description: 'Every degree or period of study, newest first.',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -283,7 +286,7 @@ export const PROFILE_SCHEMA = {
     },
     experience: {
       type: 'array',
-      description: `Every job and internship, newest first, at most ${MAX_EXPERIENCE}.`,
+      description: 'Every job and internship, newest first.',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -318,7 +321,8 @@ const clean = (value, max, lines = false) => {
 const dateOf = value => monthOf(clean(value, 40)) ?? (/\b(?:19|20)\d\d\b/.exec(clean(value, 40))?.[0] || '');
 const PRESENT = /^(present|current|now|today|ongoing|至今|现在|目前)$/i;
 
-// The AI's reply, cut to the profile's limits; entries without a name are dropped.
+// Bound the fields here. The merge needs every entry to match existing rows
+// and report which new ones would exceed the profile's list limits.
 export function normalizeProfile(value) {
   if (!value || typeof value !== 'object') throw new Error('The AI reply is not a JSON object.');
   const profile = {};
@@ -331,12 +335,12 @@ export function normalizeProfile(value) {
   profile.education = (Array.isArray(value.education) ? value.education : []).map(item => ({
     school: clean(item?.school, 160), degree: clean(item?.degree, 100), major: clean(item?.major, 160),
     start: dateOf(item?.start), end: dateOf(item?.end), gpa: clean(item?.gpa, 20),
-  })).filter(item => item.school).slice(0, MAX_EDUCATION);
+  })).filter(item => item.school);
   profile.experience = (Array.isArray(value.experience) ? value.experience : []).map(item => {
     const current = item?.current === true || PRESENT.test(clean(item?.end, 20));
     return { company: clean(item?.company, 160), title: clean(item?.title, 160), location: clean(item?.location, 120),
       start: dateOf(item?.start), end: current ? '' : dateOf(item?.end), current, summary: clean(item?.summary, 2000, true) };
-  }).filter(item => item.company || item.title).slice(0, MAX_EXPERIENCE);
+  }).filter(item => item.company || item.title);
   return profile;
 }
 

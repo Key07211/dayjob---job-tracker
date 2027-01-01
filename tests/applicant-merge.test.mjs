@@ -14,7 +14,7 @@ test('a fill completes matching entries and reports final numbers after newer en
   });
   assert.deepEqual(result, {
     filled: ['lastName'], education: { added: [], completed: [1] }, experience: { added: [1], completed: [2] },
-    kept: [
+    skipped: [], kept: [
       { key: 'firstName', stored: 'Jane', resume: 'Jo' },
       { list: 'experience', n: 2, name: 'Example Co', key: 'company', stored: 'Example Co', resume: 'Example Co.' },
       { list: 'experience', n: 2, name: 'Example Co', key: 'location', stored: 'West', resume: 'East' },
@@ -33,7 +33,7 @@ test('equivalent spellings, blank resume fields and personal decisions make no c
     website: 'www.example.test', linkedin: 'https://example.test/in/jane/', workAuthorized: 'yes', coverLetter: 'Hello',
     education: [{ school: 'East  college', degree: '' }],
     experience: [{ company: 'example co', summary: 'Drafts. Edits.', current: false }] });
-  assert.deepEqual(result, { filled: [], kept: [], before: {}, after: {},
+  assert.deepEqual(result, { filled: [], kept: [], skipped: [], before: {}, after: {},
     education: { added: [], completed: [] }, experience: { added: [], completed: [] } });
 });
 
@@ -48,6 +48,7 @@ test('a fill leaves room for matches even at the list limits and drops identical
   assert.deepEqual(result.experience, { added: [1], completed: [] });
   assert.equal(result.after.experience[0].title, 'Editor');
   assert.equal(result.after.experience.length, 10);
+  assert.deepEqual(result.skipped, [{ list: 'education', name: 'Other', full: true }, { list: 'experience', name: 'Other', full: true }]);
 });
 
 function fillTwice(stored, incoming) {

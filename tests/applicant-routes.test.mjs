@@ -42,11 +42,11 @@ test('fill reads once at a time, merges into the latest profile, skips a repeat 
   const after = { lastName: 'Doe', education: [school, { ...school, degree: 'BA', major: 'Art' }],
     experience: [{ ...EMPTY_EXPERIENCE, company: 'Example Co', title: 'Editor', summary: 'Proofread reports.' }] };
   const kept = [{ key: 'firstName', stored: 'Jo', resume: 'Jane' }];
-  assert.deepEqual(await pending, { status: 200, body: { ai: true, reason: '', filled: ['lastName'], kept, before, after,
+  assert.deepEqual(await pending, { status: 200, body: { ai: true, reason: '', filled: ['lastName'], kept, skipped: [], before, after,
     education: { added: [2], completed: [] }, experience: { added: [1], completed: [] } } });
   assert.deepEqual(writes, [{ ...DEFAULT_SETTINGS.applicant, firstName: 'Jo', ...after }]);
   const repeat = await post('fill');
-  assert.deepEqual(repeat.body, { ai: true, reason: '', filled: [], kept, before: {}, after: {},
+  assert.deepEqual(repeat.body, { ai: true, reason: '', filled: [], kept, skipped: [], before: {}, after: {},
     education: { added: [], completed: [] }, experience: { added: [], completed: [] } });
   assert.equal(writes.length, 1);
   repo.updateSettings({ applicant: { city: 'West' } });
@@ -72,12 +72,49 @@ test('undo checks whole lists and scalars together and accepts only matching set
   assert.equal(writes.length, 1);
 });
 
-test('unsubstantiated extracted names, links, titles and grades reject the entire fill', async t => {
+test('the page skips unsupported fields and whole entries with unsupported names, saving the rest together', async t => {
   const { post, writes, repo } = await start(t, () => ({ lastName: 'Do', website: 'example.test', city: 'West',
-    education: [{ school: 'Example College', gpa: '4.0' }], experience: [{ company: 'Example Co', title: 'Editor in Chief' }] }));
+    education: [{ school: 'Example College', gpa: '4.0', major: 'Art' }, { school: 'Unknown College', degree: 'BA' }],
+    experience: [{ company: 'Example Co', title: 'Editor in Chief', summary: 'Proofread reports.' },
+      { company: 'Unknown Co', title: 'Editor' }] }));
   const { status, body } = await post('fill');
-  assert.equal(status, 400);
-  for (const field of ['lastName', 'website', 'gpa', 'title']) assert.ok(body.error.includes(field));
+  assert.equal(status, 200);
+  assert.deepEqual(body.skipped, [{ key: 'lastName' }, { key: 'website' },
+    { list: 'education', name: 'Example College', key: 'gpa' }, { list: 'education', name: 'Unknown College', key: 'school' },
+    { list: 'experience', name: 'Example Co', key: 'title' }, { list: 'experience', name: 'Unknown Co', key: 'company' }]);
+  assert.deepEqual(body.filled, ['firstName', 'city']);
+  assert.deepEqual(body.kept, []);
+  assert.deepEqual(body.after, { firstName: 'Jane', city: 'West',
+    education: [{ ...EMPTY_EDUCATION, school: 'Example College', major: 'Art' }],
+    experience: [{ ...EMPTY_EXPERIENCE, company: 'Example Co', summary: 'Proofread reports.' }] });
+  assert.deepEqual(writes, [{ ...DEFAULT_SETTINGS.applicant, ...body.after }]);
+  assert.deepEqual((await post('fill')).body.after, {});
+  assert.equal(writes.length, 1);
+  assert.equal((await post('undo', { before: body.before, after: body.after })).status, 200);
   assert.deepEqual(repo.getSettings().applicant, DEFAULT_SETTINGS.applicant);
+});
+
+test('the page reports full lists even when every proposed addition is skipped and nothing is saved', async t => {
+  const { post, writes, repo } = await start(t, () => ({ education: [{ school: 'Example College' }],
+    experience: [{ company: 'Example Co', title: 'Editor' }] }));
+  repo.updateSettings({ applicant: { firstName: 'Jane', lastName: 'Doe',
+    education: Array.from({ length: 6 }, (_, i) => ({ ...EMPTY_EDUCATION, school: 'School ' + i })),
+    experience: Array.from({ length: 10 }, (_, i) => ({ ...EMPTY_EXPERIENCE, company: 'Studio ' + i })) } });
+  const { status, body } = await post('fill');
+  assert.equal(status, 200);
+  assert.deepEqual(body.skipped, [{ list: 'education', name: 'Example College', full: true },
+    { list: 'experience', name: 'Example Co', full: true }]);
+  assert.deepEqual(body.before, {});
+  assert.deepEqual(body.after, {});
   assert.deepEqual(writes, []);
+});
+
+test('the page reports overflow from a single extraction instead of truncating before the merge', async t => {
+  const schools = Array.from({ length: 7 }, (_, i) => 'School ' + i);
+  const { post, repo } = await start(t, () => ({ education: schools.map(school => ({ school })) }));
+  repo.addResume({ name: 'schools.txt', mime: 'text/plain', size: 1, text: schools.join('\n') });
+  const { body } = await post('fill');
+  assert.deepEqual(body.skipped, [{ list: 'education', name: 'School 6', full: true }]);
+  assert.equal(body.after.education.length, 6);
+  assert.deepEqual((await post('fill')).body.after, {});
 });
