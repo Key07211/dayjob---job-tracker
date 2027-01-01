@@ -15,6 +15,7 @@ import { DateField, Select, TimeField } from './groove/Picker.jsx';
 import { ViewDate } from './ViewDate.jsx';
 import { Tip } from './Tip.jsx';
 import { assistant } from './assistant/store.js';
+import { isParked, missingLabels, parkedText } from './assistant/parked.js';
 import { emit } from './groove/bus.js';
 
 // 定时: everything Dayjob runs by itself, one row each: what it does, when (the rule in words), when it runs next,
@@ -62,7 +63,7 @@ const draftOf = rule => ({
 // 定时投递: what a batch's options are while the form holds them (numbers as typed).
 const batchDraftOf = options => ({ ...BATCH_DEFAULTS, ...(options || {}), access: options?.access === 'full' ? 'full' : 'limited' });
 const batchOptionsOf = draft => ({ count: Number(draft.count), scope: draft.scope, minScore: Number(draft.minScore), perCompany: Number(draft.perCompany),
-  budget: Number(draft.budget), signUp: Boolean(draft.signUp), access: draft.access === 'full' ? 'full' : 'limited' });
+  budget: Number(draft.budget), perApplication: Number(draft.perApplication), signUp: Boolean(draft.signUp), access: draft.access === 'full' ? 'full' : 'limited' });
 // The words of a try's outcome on a run's list.
 const OUTCOME_WORDS = { submitted: ['投出', 'Sent'], unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你', 'Needs you'], failed: ['没成', 'Did not go through'],
   closed: ['已关闭', 'Closed'], stopped: ['已停止', 'Stopped'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], skipped: ['跳过', 'Skipped'], unclear: ['没成', 'Did not go through'],
@@ -71,6 +72,7 @@ const OUTCOME_WORDS = { submitted: ['投出', 'Sent'], unconfirmed: ['待核实'
 // how the user settled it (已核实; 没投出 · 可再试), and a try that ended without sending but whose job has an
 // application since (the user finished it by hand in its tab, A13) says so too; its outcome stays as it was.
 const tryWords = (item, t) => {
+  if (isParked(item)) return t(...STATUS_WORDS.parked);
   if (!item.outcome) return t(...STATUS_WORDS.working);
   if (item.outcome === 'unconfirmed' && item.application && !item.application.toCheck) return t('已核实', 'Confirmed');
   if (item.outcome === 'unconfirmed' && !item.application && item.again) return t('没投出 · 可再试', 'Not sent · may try again');
@@ -89,8 +91,8 @@ export function BatchConfirm({ options, onYes, onNo, busy }) {
       <strong>{t('确认定时投递？', 'Confirm scheduled applying?')}</strong>
       {options ? <p>{batchText(options, lang)}</p> : null}
       {options?.access === 'full' ? <p className="batch-confirm-full">{batchFullText(lang)}</p> : null}
-      <p>{t('到时间 Dayjob 会以你的名义直接提交申请，不再逐个问你，也没有人在旁边看；不管助手的“手动确认 / 全权接管”开关怎么设。遇到人机验证、测评、学校或公司的单点登录、付款、或者资料里没有答案的必填问题，就停下留给你。',
-        'At its time Dayjob sends applications in your name without asking you about each one, with nobody watching, whatever the assistant\'s “Ask me / Full takeover” switch says. A human check, an assessment, a school\'s or a company\'s single sign-on, a payment, or a required question your profile does not answer is left for you.')}</p>
+      <p>{t('到时间 Dayjob 会以你的名义直接提交申请，不再逐个问你，也没有人在旁边看；不管助手的“手动确认 / 全权接管”开关怎么设。遇到人机验证、测评、学校或公司的单点登录、付款、或者资料里没有答案的必填问题，就先放在一边等你处理，接着投下一个；你处理完，它自己接着投。',
+        'At its time Dayjob sends applications in your name without asking you about each one, with nobody watching, whatever the assistant\'s “Ask me / Full takeover” switch says. A human check, an assessment, a school\'s or a company\'s single sign-on, a payment, or a required question your profile does not answer waits for you while it goes on with the next job; once you have dealt with it, it goes on with that one.')}</p>
       <p className="hint">{batchLimitsText(lang)}</p>
       <div className="form-actions">
         <button type="button" className="button" onClick={onNo}>{t('取消', 'Cancel')}</button>
@@ -112,6 +114,9 @@ function BatchRuns({ schedule, browserGroups = [], setView = null }) {
     .then(([full, list]) => { setRuns(full.runs.filter(run => run.state !== 'skipped' && run.state !== 'missed')); setTries(list.tries); setOpen(current => current ?? full.runs[0]?.id ?? null); })
     .catch(failure => setError(serverText(failure.message)));
   useEffect(() => { void load(); }, [schedule.lastResult?.finishedAt, schedule.running]);
+  // One that waits for the user goes on by itself once the step is done, also after its run is over.
+  const waiting = tries.some(isParked);
+  useEffect(() => (waiting ? pollAfter(load, 15000) : undefined), [waiting]);
   const again = async item => {
     try { await api(`/api/schedules/tries/${item.id}/again`, { method: 'POST' }); await load(); } catch (failure) { setError(serverText(failure.message)); }
   };
@@ -120,6 +125,8 @@ function BatchRuns({ schedule, browserGroups = [], setView = null }) {
   const checked = async (item, how) => {
     try { await api(`/api/applications/${encodeURIComponent(item.application.id)}/${how}`, { method: 'POST', body: {} }); await load(); } catch (failure) { setError(serverText(failure.message)); }
   };
+  // 继续: one that waited for a step of the user's goes on where it stood.
+  const goOn = async item => { await assistant.resumeRun(item.conversationId); await load(); };
   const openConversation = async id => { assistant.setOpen(true); await assistant.refreshRuns?.(); void assistant.openRun(id); };
   // 标签页分组: a run's group in the browser (desktop/browser.cjs; its id from batch.mjs), while it has tabs.
   const groupLeft = run => browserGroups.find(group => group.id === (run.result?.group || `run-${schedule.id}-${run.id}`)) || null;
@@ -147,10 +154,10 @@ function BatchRuns({ schedule, browserGroups = [], setView = null }) {
             {open === run.id ? (
               <ul className="batch-tries">
                 {mine.length ? mine.map(item => (
-                  <li key={item.id} data-outcome={item.outcome || 'running'}>
+                  <li key={item.id} data-outcome={item.outcome || (isParked(item) ? 'parked' : 'running')}>
                     <span className="batch-try-job">{item.job || item.site}</span>
-                    <em className={`batch-try-outcome ${item.outcome || 'running'} ${item.status || ''}`}>{tryWords(item, t)}</em>
-                    {item.reason ? <small>{item.reason}</small> : null}
+                    <em className={`batch-try-outcome ${item.outcome || (isParked(item) ? 'parked' : 'running')} ${item.status || ''}`}>{tryWords(item, t)}</em>
+                    {isParked(item) ? <small>{[parkedText(item.parked, t), ...missingLabels(item.parked)].join(' · ')}</small> : item.reason ? <small>{item.reason}</small> : null}
                     {item.did?.length ? <small className="batch-try-did">{item.did.map(word => t(...(BATCH_DID_WORDS[word] || [word, word]))).join(t('，', ', '))}</small> : null}
                     {item.outcome === 'unconfirmed' && item.application?.toCheck ? (
                       <span className="batch-try-check">
@@ -159,6 +166,7 @@ function BatchRuns({ schedule, browserGroups = [], setView = null }) {
                       </span>
                     ) : null}
                     <span className="batch-try-actions">
+                      {isParked(item) && item.conversationId ? <button className="icon-button" data-go-on={item.id} title={t('继续：让助手接着申请', 'Continue: have the assistant go on applying')} onClick={() => goOn(item)}><Play size={14} /></button> : null}
                       {item.conversationId && item.outcome !== 'closed' ? <button className="icon-button" title={t('打开这个申请', 'Open this application')} onClick={() => openConversation(item.conversationId)}><MessageSquare size={14} /></button> : null}
                       {item.outcome && item.outcome !== 'submitted' && item.outcome !== 'unconfirmed' && !item.again && !item.application
                         ? <button className="icon-button" title={t('让定时投递以后再试这个岗位', 'Let scheduled applying try this job again')} onClick={() => again(item)}><RotateCcw size={14} /></button> : null}
@@ -283,8 +291,8 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
         {kindNow === 'apply_batch' ? (
           <>
             <label>{t('每次投出', 'Send per run')}<input type="number" name="count" min={BATCH_OPTIONS.count.least} max={BATCH_OPTIONS.count.most} value={batch.count} onChange={event => setBatchPart('count', event.target.value)} />
-              <Tip>{t(`${BATCH_OPTIONS.count.least} 到 ${BATCH_OPTIONS.count.most} 个。投出（含“待核实”）够这个数就停；最多试这个数再加一半个岗位。`,
-                `${BATCH_OPTIONS.count.least} to ${BATCH_OPTIONS.count.most}. It stops once this many are sent (“to check” ones count too); it tries at most this many and half as many again.`)}</Tip></label>
+              <Tip>{t(`${BATCH_OPTIONS.count.least} 到 ${BATCH_OPTIONS.count.most} 个。投出（含“待核实”）够这个数就停；最多试这个数的三倍，已关闭、跳过和出错的不算。`,
+                `${BATCH_OPTIONS.count.least} to ${BATCH_OPTIONS.count.most}. It stops once this many are sent (“to check” ones count too); it tries at most three times as many, not counting closed, skipped and broken ones.`)}</Tip></label>
             <div className="field-group scope-picks" role="group" aria-label={t('从哪些岗位里挑', 'Which jobs it picks from')}>
               <span className="field-label">{t('从哪些岗位里挑', 'Which jobs it picks from')}</span>
               {Object.entries(BATCH_SCOPE_NAMES).map(([item, words]) => (
@@ -300,6 +308,9 @@ function ScheduleForm({ initial, onSaved, onCancel }) {
             <label>{t('每次预算（美元）', 'Budget per run (dollars)')}<input type="number" name="budget" min={BATCH_OPTIONS.budget.least} max={BATCH_OPTIONS.budget.most} value={batch.budget} onChange={event => setBatchPart('budget', event.target.value)} />
               <Tip>{t(`${BATCH_OPTIONS.budget.least} 到 ${BATCH_OPTIONS.budget.most}。正在填的申请花的也算；到了就不再开始新的。Claude Code 按 API 价格计入预算。预算无法限制价格未知的助手或跑腿调用。`,
                 `${BATCH_OPTIONS.budget.least} to ${BATCH_OPTIONS.budget.most}. What the ones under way spend counts too; once it is reached no new one starts. Claude Code counts at API prices. The budget cannot limit assistant or helper calls with unknown prices.`)}</Tip></label>
+            <label>{t('每个岗位最多花（美元）', 'At most per job (dollars)')}<input type="number" name="perApplication" step="0.5" min={BATCH_OPTIONS.perApplication.least} max={BATCH_OPTIONS.perApplication.most} value={batch.perApplication} onChange={event => setBatchPart('perApplication', event.target.value)} />
+              <Tip>{t(`${BATCH_OPTIONS.perApplication.least} 到 ${BATCH_OPTIONS.perApplication.most}。一个岗位花到这个数就停下，接着投下一个。`,
+                `${BATCH_OPTIONS.perApplication.least} to ${BATCH_OPTIONS.perApplication.most}. A job that has used this much is stopped and the next one starts.`)}</Tip></label>
             <div className="field-group batch-access" role="radiogroup" aria-label={t('权限', 'Access')}>
               <span className="field-label">{t('权限', 'Access')}</span>
               {[['limited', ['限制', 'Limited']], ['full', ['全部', 'Full']]].map(([value, words]) => (

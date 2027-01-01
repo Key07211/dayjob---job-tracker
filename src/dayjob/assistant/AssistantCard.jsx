@@ -3,6 +3,7 @@ import { useI18n } from '../../i18n.jsx';
 import { APPLY_STEPS, applyRun } from './apply.js';
 import { Gramophone } from './Gramophone.jsx';
 import { assistant, useAssistant } from './store.js';
+import { isParked } from './parked.js';
 
 // The assistant's own place in the sidebar: its gramophone, its name, and the two ways to talk with it: a small
 // chat at the side of the window, or the whole page. The form that is open is lit; pressing it again closes the
@@ -21,11 +22,14 @@ export function AssistantCard({ form, asking = false, onForm, large = true }) {
   useEffect(() => { void assistant.refresh(); }, []);
   const turns = conversation?.turns || [];
   const run = applyRun(turns);
-  const under = runs.filter(entry => entry.state !== 'done').length;
+  const parked = runs.filter(isParked).length;
+  const under = runs.filter(entry => entry.state !== 'done').length - parked;
   const applying = run && run.turn >= turns.length - 3 && run.reached < APPLY_STEPS.indexOf('record') && (busy || asking);
   const state = asking ? t('等你确认', 'Waiting for you')
     : applying ? t(`正在投递 ${Math.min(run.reached + 2, APPLY_STEPS.length)}/${APPLY_STEPS.length}`, `Applying ${Math.min(run.reached + 2, APPLY_STEPS.length)}/${APPLY_STEPS.length}`)
       : phase === 'thinking' ? t('在想…', 'Thinking…') : phase === 'speaking' ? t('在回答…', 'Answering…') : phase === 'tool' ? t('在操作…', 'Working…') : phase === 'compacting' ? t('在压缩上文…', 'Compacting…')
+        // 等待处理: applications that wait for a step of the user's.
+        : parked ? t(`${parked} 个等待处理`, `${parked} waiting for you`)
         // 同时申请: applications going on in the background, whatever the chat shows.
         : under ? t(`${under} 个申请进行中`, `${under} ${under === 1 ? 'application' : 'applications'} under way`) : '';
   const toggle = wanted => onForm(form === wanted ? 'closed' : wanted);

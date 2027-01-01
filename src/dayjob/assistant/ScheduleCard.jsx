@@ -68,7 +68,7 @@ export function ScheduleCard({ ask }) {
       {shown?.kind === 'apply_batch' ? (
         <>
           {shown.options?.access === 'full' ? <p className="asst-schedule-full">{batchFullText(lang)}</p> : null}
-          <p className="asst-schedule-sends">{t('到时间会以你的名义直接提交申请，不再逐个问你，也没有人在旁边看。遇到人机验证、测评、学校或公司的单点登录、或者资料里没有答案的必填问题，就停下留给你。',
+          <p className="asst-schedule-sends">{t('到时间会以你的名义直接提交申请，不再逐个问你，也没有人在旁边看。遇到人机验证、测评、学校或公司的单点登录、或者资料里没有答案的必填问题，就先放在一边等你处理，接着投下一个。',
             'At its time it sends applications in your name without asking you about each one, with nobody watching. A human check, an assessment, a school\'s or a company\'s single sign-on, or a required question your profile does not answer is left for you.')}</p>
           <p className="asst-schedule-limits">{batchLimitsText(lang)}</p>
         </>

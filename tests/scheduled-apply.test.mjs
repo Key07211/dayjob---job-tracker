@@ -601,7 +601,7 @@ test('a try that never ended (Dayjob was closed) is put down as stopped, and the
   assert.match(resultText({ state: 'skipped', reason: 'still-running' }, 'zh'), /上一次还在运行/);
   assert.match(message('zh', 'batchDone', { ...result, name: '每日投递' }).body, /^投出 14 · 待核实 1 · 需要你 4 · 没成 2 · \$6\.10/);
   // The limits, said as the rules keep them, with the cost under Claude Code too.
-  assert.match(batchLimitsText('zh'), new RegExp(`${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟`));
+  assert.match(batchLimitsText('zh'), new RegExp(`最多工作 ${BATCH_LIMITS.minutes} 分钟（等你处理的时间不算）`));
   assert.match(batchLimitsText('en'), /Claude Code engine the cost counts/);
 });
 
