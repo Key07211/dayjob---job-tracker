@@ -73,6 +73,8 @@ export function ApplyButton({ item, approvals = [], onError = () => {} }) {
   const [starting, setStarting] = useState(false);
   const run = runs.find(entry => entry.postingId === item.id);
   const job = [item.company, item.title].filter(Boolean).join(' · ');
+  // A job found closed, or gone: another try looks at its page first.
+  const again = t('重新检查并申请', 'Check again and apply');
   async function start() {
     setStarting(true);
     onError('');
@@ -89,14 +91,15 @@ export function ApplyButton({ item, approvals = [], onError = () => {} }) {
           <span className="detail-apply-text"><small>{status === 'working' ? t('助手 · 工作中', 'Assistant · Working') : t('助手', 'Assistant')}</small><strong><StatusIcon look={look} size={14} />{t(...words)}</strong></span>
         </button>
         {status === 'unfinished' ? <ResumeButton run={run} /> : null}
+        {status === 'gone' ? <button type="button" className="button run-resume" disabled={starting} onClick={start} aria-label={`${again}${t('：', ': ')}${job}`}><RotateCcw size={14} />{again}</button> : null}
       </span>
     );
   }
   return (
     <button type="button" className="detail-apply" disabled={starting} onClick={start}
-      title={t('让助手在 Dayjob 浏览器里申请这个岗位，可以同时让它申请几个', 'Have the assistant apply to this job in the Dayjob browser; several can run at once')} aria-label={t(`让助手申请：${job}`, `Have the assistant apply: ${job}`)}>
+      title={t('让助手在 Dayjob 浏览器里申请这个岗位，可以同时让它申请几个', 'Have the assistant apply to this job in the Dayjob browser; several can run at once')} aria-label={item.closedAt ? `${again}${t('：', ': ')}${job}` : t(`让助手申请：${job}`, `Have the assistant apply: ${job}`)}>
       <Gramophone scale={1} />
-      <span className="detail-apply-text"><strong>{t('让助手申请', 'Apply for me')}</strong></span>
+      <span className="detail-apply-text"><strong>{item.closedAt ? again : t('让助手申请', 'Apply for me')}</strong></span>
     </button>
   );
 }

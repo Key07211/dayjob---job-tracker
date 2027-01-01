@@ -9,11 +9,6 @@ const OUTCOMES = { unconfirmed: ['助手说已提交，但没有看到确认页�
   window: ['Dayjob 的窗口没有显示', 'The Dayjob window was not shown'], interrupted: ['已中断', 'Interrupted'], gone: ['岗位已关闭或撤下', 'The job is closed or removed'] };
 // Dayjob's own reasons of interrupted and window only say the outcome again, so those show the outcome's words alone.
 const OWN_WORDS = new Set(['interrupted', 'window']);
-// What Dayjob's check of a posting says when it leaves the decision to the user.
-const REASONS = {
-  'Another saved listing may match. Check its identity before applying.': ['已保存的另一个岗位可能和它是同一个。投递前请先核对。', 'Another saved listing may match. Check its identity before applying.'],
-  'The posting changed during the check. Review it before applying.': ['检查期间这个岗位有了变化。投递前请先看一遍。', 'The posting changed during the check. Review it before applying.'],
-};
 const HTTP = { 404: ['岗位页面返回 404（找不到页面）', 'its page returned 404 (not found)'], 410: ['岗位页面返回 410（页面已删除）', 'its page returned 410 (page removed)'] };
 const LONGEST = 300;
 
@@ -38,7 +33,6 @@ function readable(text, t) {
 function detailOf({ outcome, reason }, t) {
   const said = String(reason || '').replace(/\s+/g, ' ').trim();
   if (!said || OWN_WORDS.has(outcome)) return '';
-  if (Object.hasOwn(REASONS, said)) return t(...REASONS[said]);
   if (outcome === 'gone') {
     const code = /(?:^|[^\d.,#$])(404|410)(?![\d.,]*\d)/.exec(said)?.[1];
     if (code) return t(...HTTP[code]);

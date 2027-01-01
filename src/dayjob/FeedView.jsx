@@ -247,11 +247,11 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
     setSelected(item.id);
     setMenu(current => ({ n: (current?.n || 0) + 1, item, row, at: keyboard ? { x: box.left + 56, y: box.top + 34 } : { x: event.clientX, y: event.clientY } }));
   }
-  // 让助手申请: for every job that can still be applied to, where there is a Dayjob browser to do it in. The button is
+  // 让助手申请: for every job not applied to yet, where there is a Dayjob browser to do it in. The button is
   // at the top of the job's details and in this menu; a row shows only how an application the assistant has stands.
   const { runs } = useAssistant();
   const approvals = browser?.approvals || [];
-  const canApply = item => hasBrowser && !item.application && !item.closedAt && Boolean(item.jobUrl);
+  const canApply = item => hasBrowser && !item.application && Boolean(item.jobUrl);
   const applying = item => canApply(item) && runs.some(run => run.postingId === item.id);
   useEffect(() => { if (hasBrowser) void assistant.refreshRuns(); }, []);
   const menuItems = item => {
@@ -264,7 +264,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
         run: () => { setSelected(item.id); setApplyAsk(current => ({ id: item.id, n: (current?.n || 0) + 1 })); } },
       ...(canApply(item) ? [runs.some(run => run.postingId === item.id && run.state !== 'done')
         ? { id: 'assistant-run', icon: <Send size={15} />, label: t('看助手的申请进度', 'See the assistant\'s application'), run: () => assistant.openRun(runs.find(run => run.postingId === item.id).id) }
-        : { id: 'assistant-apply', icon: <Send size={15} />, label: t('让助手申请', 'Have the assistant apply'), hint: t('助手在 Dayjob 浏览器里替你申请，可以同时申请几个', 'The assistant applies in the Dayjob browser; several can run at once'),
+        : { id: 'assistant-apply', icon: <Send size={15} />, label: item.closedAt ? t('重新检查并申请', 'Check again and apply') : t('让助手申请', 'Have the assistant apply'), hint: t('助手在 Dayjob 浏览器里替你申请，可以同时申请几个', 'The assistant applies in the Dayjob browser; several can run at once'),
           run: () => { setScoringMessage(''); assistant.apply(item.id).catch(failure => setScoringMessage(failure.message)); } }] : []),
       { id: 'open', icon: <Globe size={15} />, label: t('打开原帖', 'Open posting'), fx: 'open',
         run: () => (hasBrowser ? openInBrowser(item.jobUrl, setView) : window.open(item.jobUrl, '_blank', 'noreferrer')) },

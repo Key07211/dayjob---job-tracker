@@ -302,8 +302,8 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
             </p>
             {facts.length ? <p className="facts">{facts.map(fact => <span key={fact}>{fact}</span>)}</p> : null}
           </div>
-          {/* 让助手申请: for a job that can still be applied to, where there is a Dayjob browser to do it in. */}
-          {hasBrowser && !posting.application && !posting.closedAt && posting.jobUrl ? <ApplyButton item={posting} approvals={approvals} onError={setError} /> : null}
+          {/* 让助手申请, where there is a Dayjob browser to do it in. A closed job has its page checked again first. */}
+          {hasBrowser && !posting.application && posting.jobUrl ? <ApplyButton item={posting} approvals={approvals} onError={setError} /> : null}
         </div>
         {posting.closedAt ? <p className="banner closed"><CalendarClock size={15} />{closedText(posting, t)}</p> : null}
         <div className="detail-actions">
