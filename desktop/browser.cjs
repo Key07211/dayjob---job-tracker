@@ -3242,12 +3242,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return state();
   }
 
-  async function autofill(tab, options) {
-    const ctx = contextOf();
-    try { return await own(() => autofillNow(tab, options, ctx)); }
-    finally { if (ctx.dispatchTicket) await applicationGuard.outcome(ctx.dispatchTicket, {}); }
-  }
-  async function autofillNow(tab, { submit, resume = 'auto' }, ctx) {
+  async function autofill(tab, options) { return own(() => autofillNow(tab, options)); }
+  async function autofillNow(tab, { submit, resume = 'auto' }) {
     const profile = getProfile() || {};
     if (!['firstName', 'lastName', 'email', 'phone'].some(key => String(profile[key] || '').trim())) {
       fail(409, 'The application profile (申请资料) is empty. Ask the user to fill it in under Resume & profile in Dayjob first.');
@@ -3356,6 +3352,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       || [attachment, transcript].some(item => (item?.reason === 'by-hand' && item.needed !== false)
         || item?.reason === 'unverified' || item?.shown === false || item?.leftOpen);
     if (!submit || left.length || waits || refused.size) return { ...outcome, page: info(tab) };
+    const ctx = contextOf();
+    try { return await submitFilled(tab, ctx, roots, fields, name, outcome, formSeen); }
+    finally { if (ctx.dispatchTicket) await applicationGuard.outcome(ctx.dispatchTicket, {}); }
+  }
+  async function submitFilled(tab, ctx, roots, fields, name, outcome, formSeen) {
     // The form's button is in the frame that holds most of its fields.
     const order = roots.map((root, frame) => ({ root, count: fields.filter(field => field.frame === frame).length }))
       .filter(item => item.count).sort((a, b) => b.count - a.count);
@@ -3370,7 +3371,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (candidate?.ref) {
           const button = candidates.find(action => action.ref === candidate.ref);
           const op = button.advance ? 'advance' : 'send';
-          ticket = await applicationGuard.ready(tab, contextOf(), op, button);
+          ticket = await applicationGuard.ready(tab, ctx, op, button);
           destination = { root, reviewed: [button] };
           break;
         }
@@ -3378,14 +3379,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!destination) return { ...outcome, noButton: true, page: info(tab) };
       if (ticket?.data.operation === 'advance') {
         if (!autoSubmit) fail(409, 'REVIEW_CANCELLED');
-        await applicationGuard.commit(tab, contextOf(), ticket, 'advance');
+        await applicationGuard.commit(tab, ctx, ticket, 'advance');
         const result = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
         if (!result?.clicked) fail(409, 'FRAME_CHANGED');
         await settle(tab, 800);
         return { ...outcome, advanced: true, button: result.clicked, page: info(tab) };
       }
       if (ticket?.deferred?.length && !ticket.earlier) return { ...outcome, reviewIssues: ticket.issues, page: info(tab) };
-      if (ticket?.earlier) ({ ticket } = await approveForm(tab, 'click', destination.reviewed[0].label, contextOf(), ticket));
+      if (ticket?.earlier) ({ ticket } = await approveForm(tab, 'click', destination.reviewed[0].label, ctx, ticket));
     }
     // 投递留档: the page as it stands before Dayjob sends it.
     if (recordsDir && track && autoTrack) tab.before = { at: Date.now(), pdf: await pagePdf(tab) };
@@ -3394,7 +3395,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     sending = { tab, by: 'user', until: Date.now() + 20000 };
     if (ticket) {
       if (!autoSubmit) fail(409, 'REVIEW_CANCELLED');
-      await applicationGuard.commit(tab, contextOf(), ticket, ticket.data.operation);
+      await applicationGuard.commit(tab, ctx, ticket, ticket.data.operation);
       const dispatched = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
       if (!dispatched?.clicked) {
         sending = null;
@@ -3943,14 +3944,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         const dialog = await noDialog(tab);
         let asked = false;
         try {
+          if (sends && !ticket && !choiceCheck) await localSend(tab, context, target);
           const went = await mouse(tab, target, {verify:ticket ? async()=>{
             const last=await aim(tab,{ref});
             if (last.name!==target.name || last.role!==target.role || last.disabled || last.coveredBy ||
               Math.abs(last.x-target.x)>2 || Math.abs(last.y-target.y)>2) fail(409,'FRAME_CHANGED');
             await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
-          } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data)
-            : sends && applicationGuard ? async () => { ticket = await localSend(tab, context, target); } : null});
+          } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data) : null});
           await settle(tab);
+          ticket ||= context.dispatchTicket;
           const fresh = tabs.filter(item => !had.has(item)).at(-1);
           if (fresh) empty = await arrived(fresh);
           // A link the page moved from under the press is pressed once more (see pressedOff).
@@ -4107,7 +4109,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         await settle(tab);
       }
       const tracked = asked ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
-      if (context.dispatchTicket) await finishSend(tab, context.dispatchTicket, tracked);
       return result(tab, before, { typed: { ref, name: target.name, value: typed.value, ...(typed.preview ? { valueLength: typed.valueLength, preview: true } : {}) }, ...(suggested ? { suggestions: suggested.suggestions } : {}), ...(asked ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked,
         ...(auto || suggested ? { note: [suggested?.note, auto ? autoNote(context) : ''].filter(Boolean).join(' ') } : {}) }, context);
     },
@@ -5508,6 +5509,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const version = writing ? formVersion(acted) : null;
       const result = await hold.race(() => own(() => acting.run(call, () => controlledAction(acted,action,input,call))));
       if (result === 'late') failSilent(`the browser did not finish ${action} in ${Math.round(allowed / 1000)} seconds; it was stopped.`);
+      if (action === 'type' && call.dispatchTicket) await finishSend(acted, call.dispatchTicket, result);
       if (context.batch) await stopSigns(standing(call));
       // 重设登录, 邮件里的验证链接: the address of the page a link from a mail led to goes back without its secret.
       if (context.by === 'assistant' && result.page?.id) {
