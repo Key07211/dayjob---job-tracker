@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { transaction } from '../jobs/db.mjs';
+import { jobKeys } from '../jobs/posting-url.mjs';
 import { HttpError } from '../http.mjs';
 
 const refuse = code => {
@@ -7,45 +8,9 @@ const refuse = code => {
 };
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-// Stable IDs bind aliases. Never use a company/title similarity or the
-// current task ID as an application identity.
-function aliases({ postingId, url, postingUrl, applyUrl }, linksOnly = false) {
-  const keys = new Set();
-  if (String(postingId ?? '').trim()) keys.add('posting:' + String(postingId).trim());
-  let fallback;
-  for (const address of [postingUrl, applyUrl, url]) {
-    if (!address) continue;
-    let link;
-    try {
-      link = new URL(address);
-    } catch {
-      continue;
-    }
-    if (!/^https?:$/.test(link.protocol)) continue;
-    const query = [...link.searchParams].filter(([key]) =>
-      /^(?:gh_jid|job_?id|job|reqid|jobreqid|requisitionid|career_job_req_id|jk|requisition|positionid)$/i.test(key)
-    );
-    if (link.pathname === '/embed/job_app' && link.hostname.endsWith('.greenhouse.io')) {
-      for (const k of ['for', 'token']) if (link.searchParams.has(k)) query.push([k, link.searchParams.get(k)]);
-    }
-    const path = link.pathname.replace(/\/+$/, '');
-    const parts = path.replace(/\/(?:apply|application|submit|review|step[-_]?\d+)$/i, '');
-    // A tab may have only a named path. Ignore fragments and transient
-    // query parameters. A shared /apply endpoint cannot link two postings.
-    if (address === url && path) fallback = 'path:' + link.origin + (parts || path);
-    if (
-      !query.length &&
-      !/\/(?:jobs?|positions?|view|posting|requisition|careers?|roles?)\/[^/]+/i.test(parts) &&
-      !/\/(?:\d{4,}|[a-f0-9-]{20,})\b/i.test(parts)
-    )
-      continue;
-    keys.add('link:' + link.origin + parts + '?' + new URLSearchParams(query.sort()));
-  }
-  if (linksOnly) return [...keys];
-  if (!keys.size && fallback) keys.add(fallback);
-  if (!keys.size) refuse('TARGET_UNKNOWN');
-  return [...keys].map(digest);
-}
+// Only live dispatches block another sender. A lost reply persists as pending
+// across restarts and is rechecked before an explicit retry.
+const dispatches = new WeakMap();
 
 export function createLedger(db, now = () => new Date()) {
   const q = sql => db.prepare(sql);
@@ -56,40 +21,84 @@ export function createLedger(db, now = () => new Date()) {
       ON CONFLICT(rule) DO UPDATE SET hits=hits+1,reason=excluded.reason,updated_at=excluded.updated_at,
       blocked=0`).run(rule, reason, stamp());
   }
-  function previous(target) {
-    for (const alias of aliases(target)) {
-      const row = q(`SELECT id, state, created_at FROM submission_attempts
-          JOIN submission_aliases ON intent=id WHERE alias=?`).get(alias);
-      if (row) return row;
-    }
-  }
-  // A manually tracked application has no submission alias. A second import
-  // of that exact destination can also belong to a different duplicate group.
-  // Narrow to the same path in SQL, then compare the normal stable job keys
-  // (including any requisition in the query). Shared /apply pages have no key.
-  // A receipt-only migration snapshot may not include the job-link columns.
+  if (!dispatches.has(db)) dispatches.set(db, new Set());
+  const sending = dispatches.get(db);
+  // Receipt-only migration fixtures may not include the posting-link columns.
   const hasLinks = q("SELECT 1 FROM pragma_table_info('postings') WHERE name='apply_url'").get();
-  const destination = hasLinks && q("SELECT COALESCE(NULLIF(apply_url,''),job_url) AS url FROM postings WHERE id=?");
-  const recorded = hasLinks && q(`SELECT COALESCE(NULLIF(p.apply_url,''),p.job_url) AS url
-    FROM applications a JOIN postings p ON p.id=a.posting_id
-    WHERE a.posting_id<>? AND instr(COALESCE(NULLIF(p.apply_url,''),p.job_url),?)=1`);
-  function recordedElsewhere({ postingId, applyUrl, postingUrl, url }) {
-    const address = applyUrl || (postingId && destination?.get(postingId)?.url) || postingUrl || url;
-    if (!address) return false;
-    if (!hasLinks || typeof address !== 'string') refuse('TARGET_UNKNOWN');
-    const path = address.split(/[?#]/, 1)[0].replace(/\/+$/, '');
-    const key = link => aliases({ applyUrl: link }, true)[0];
-    const identity = key(address);
-    if (!identity) return false;
-    return recorded.all(postingId || '', path).some(row => key(row.url) === identity);
+  const posting = hasLinks && q('SELECT job_url,apply_url,company FROM postings WHERE id=?');
+  const tracked = hasLinks && q(`SELECT a.posting_id, a.to_check_at, a.company,
+    COALESCE(NULLIF(a.job_url,''),NULLIF(p.apply_url,''),p.job_url) AS url
+    FROM applications a LEFT JOIN postings p ON p.id=a.posting_id`);
+  const stampOf = q('SELECT total_changes() AS local, data_version AS external FROM pragma_data_version');
+  let revision, records;
+  // Build the tracking index once per database revision, not once per candidate.
+  function applications() {
+    const { local, external } = stampOf.get();
+    const current = local + ':' + external;
+    if (revision === current) return records;
+    const index = new Map();
+    for (const row of tracked.iterate()) {
+      const keys = jobKeys(row.url, row.company);
+      if (row.posting_id) keys.push('posting:' + row.posting_id);
+      for (const key of keys) {
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push(row);
+      }
+    }
+    if (!db.isTransaction) { revision = current; records = index; }
+    return index;
+  }
+  function links({ postingId, applyUrl, postingUrl, url, company }, legacy) {
+    const row = postingId && posting?.get(postingId);
+    const address = applyUrl || row?.apply_url || postingUrl || row?.job_url || url;
+    return jobKeys(address, row?.company || company, { legacy });
+  }
+  function aliases(target, legacy = false) {
+    const keys = new Set(links(target, legacy));
+    if (target.postingId) keys.add('posting:' + target.postingId);
+    // A generic form step shared by unrelated jobs isn't an alias.
+    for (const address of [target.postingUrl, target.url]) {
+      for (const key of jobKeys(address, null, { legacy, transient: true })) keys.add(key);
+    }
+    return [...keys].map(digest);
+  }
+  const receipt = q(`SELECT id,state,created_at FROM submission_attempts
+    JOIN submission_aliases ON intent=id WHERE alias=?`);
+  function previous(target) {
+    let pending;
+    for (const alias of aliases(target, true)) {
+      const row = receipt.get(alias);
+      if (!row) continue;
+      if (row.state === 'confirmed' || sending.has(row.id)) return row;
+      pending = row;
+    }
+    return pending;
+  }
+  function recorded(target, otherOnly = false) {
+    if (!hasLinks) return null;
+    const keys = links(target), index = applications();
+    if (target.postingId && !otherOnly) keys.push('posting:' + target.postingId);
+    let pending = false;
+    for (const key of keys) for (const row of index.get(key) || []) {
+      if (otherOnly && target.postingId && row.posting_id === target.postingId) continue;
+      if (!row.to_check_at) return 'confirmed';
+      pending = true;
+    }
+    return pending ? 'pending' : null;
+  }
+  const recordedElsewhere = target => recorded(target, true) === 'confirmed';
+  function state(target) {
+    const match = previous(target);
+    if (sending.has(match?.id)) return 'sending';
+    return match?.state === 'confirmed' ? 'confirmed' : recorded(target) || match?.state || null;
   }
   function reserve(target, retry) {
-    const keys = aliases(target);
-    return transaction(db, () => {
-      if (recordedElsewhere(target)) refuse('ALREADY_SENT');
+    const intent = transaction(db, () => {
+      const keys = aliases(target);
+      if (recorded(target) === 'confirmed') refuse('ALREADY_SENT');
       const match = previous(target);
       if (match?.state === 'confirmed') refuse('ALREADY_SENT');
-      if (match?.id !== retry) refuse('SEND_UNKNOWN');
+      if (sending.has(match?.id) || match?.id !== retry) refuse('SEND_UNKNOWN');
       if (match) {
         if (target.batch || target.scheduled) refuse('SEND_UNKNOWN');
         q("UPDATE submission_attempts SET state='cleared', updated_at=? WHERE id=?").run(stamp(), retry);
@@ -99,7 +108,7 @@ export function createLedger(db, now = () => new Date()) {
       const id = randomUUID();
       q('INSERT INTO submission_attempts(id,target,state,created_at,updated_at,posting_id) VALUES(?,?,?,?,?,?)').run(
         id,
-        keys[0],
+        keys[0] || id,
         'pending',
         stamp(),
         stamp(),
@@ -108,6 +117,8 @@ export function createLedger(db, now = () => new Date()) {
       for (const alias of keys) q('INSERT INTO submission_aliases VALUES(?,?)').run(alias, id);
       return id;
     });
+    sending.add(intent);
+    return intent;
   }
   function reconcile(id, decision) {
     if (!['sent', 'not-sent'].includes(decision)) refuse('SEND_UNKNOWN');
@@ -121,9 +132,12 @@ export function createLedger(db, now = () => new Date()) {
       if (updated.changes !== 1) refuse('SEND_UNKNOWN');
       if (state === 'cleared') q('DELETE FROM submission_aliases WHERE intent=?').run(id);
     });
+    sending.delete(id);
   }
   return {
     incident,
+    state,
+    unconfirmed: id => sending.delete(id),
     recordedElsewhere,
     previous,
     reserve,

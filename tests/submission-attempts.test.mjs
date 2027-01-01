@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -40,7 +41,12 @@ test('five senders, changed query, a lost reply and two restarts share one pendi
   ledger.confirmed(second);
   assert.throws(() => ledger.reconcile(second, 'not-sent'), /SEND_UNKNOWN/);
   assert.throws(() => ledger.reserve(job), /ALREADY_SENT/);
-  assert.throws(() => ledger.reserve({ url: 'https://example.test/' }), /TARGET_UNKNOWN/);
+  for (const url of [undefined, false, 'about:blank', 'https://example.test/', 'broken']) {
+    assert.equal(ledger.recordedElsewhere({ url }), false);
+    const anonymous = ledger.reserve({ url });
+    assert.equal(ledger.previous({ url }), undefined);
+    ledger.confirmed(anonymous);
+  }
 });
 
 test('even a legacy quarantine cannot block concurrent applications', () => {
@@ -80,4 +86,19 @@ test('a pending send shows the right posting without disclosing its URL, and pro
   db.prepare("DELETE FROM postings WHERE id='role-1'").run();
   assert.equal(ledger.status().pending.length, 1);
   assert.throws(() => ledger.reserve({ postingId: 'role-1' }), /SEND_UNKNOWN/);
+});
+
+test('0.89 link and path receipts survive normalization and shared form steps do not cross jobs', t => {
+  const { db } = openDatabase(':memory:');
+  t.after(() => db.close());
+  const ledger = createLedger(db);
+  for (const [url, key] of [['https://www.site.test/jobs/82/', 'link:https://www.site.test/jobs/82?'],
+    ['https://site.test/join/design/review', 'path:https://site.test/join/design']]) {
+    const old = createHash('sha256').update(key).digest('hex');
+    db.prepare("INSERT INTO submission_attempts VALUES(?,?,'confirmed','','',NULL)").run(old, old);
+    db.prepare('INSERT INTO submission_aliases VALUES(?,?)').run(old, old);
+    assert.throws(() => ledger.reserve({ url }), /ALREADY_SENT/);
+  }
+  const url = 'https://common.test/form/wizard';
+  for (const id of ['1','2']) ledger.confirmed(ledger.reserve({ url, postingId:id, applyUrl:'https://common.test/jobs/'+id }));
 });

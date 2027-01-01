@@ -147,6 +147,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     return view();
   }
   async function review(input, stop) {
+    if (input.op === 'reserve') return { intent: ledger.reserve(input.data, input.retry) };
+    if (input.op === 'unconfirmed') return ledger.unconfirmed(input.intent);
     if (input.op === 'confirmed') return ledger.confirmed(input.intent);
     if (input.op === 'validation' || input.op === 'not-dispatched') return ledger.reconcile(input.intent, 'not-sent');
     if (!reviewEnabled() && (!input.data || !['before', 'after'].includes(input.op))) return { disabled: true };

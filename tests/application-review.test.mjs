@@ -77,14 +77,14 @@ test('a stable application path or posting identifies a send without a recognize
   assert.throws(() => ledger.reserve({ url: 'https://example.test/join/design/apply/?utm_source=two' }), /SEND_UNKNOWN/);
   ledger.confirmed(intent);
   assert.throws(() => ledger.reserve({ url: 'https://example.test/join/design/apply' }), /ALREADY_SENT/);
-  assert.throws(() => ledger.reserve({ url: 'about:blank' }), /TARGET_UNKNOWN/);
+  assert.equal(ledger.previous({ url: 'about:blank' }), undefined);
   assert.ok(ledger.reserve({ url: 'https://example.test/apply' }));
   await switchReview(service, true);
   const ctx = { run: { postingId: 'detached' } };
   await guard.commit(tab, ctx, await guard.ready(tab, ctx), 'send');
 });
 
-test('a hand-entered tracker record allows review and the ledger still prevents repeat sends', async t => {
+test('a hand-entered tracker record allows review but not another send', async t => {
   const { service, repo, db, guard, tab } = setup(t);
   db.prepare(`INSERT INTO postings(id,site,external_id,title,company,job_url,first_seen_at,last_seen_at)
     VALUES ('draft','example','draft','Role','','https://example.test/join/design','1','1')`).run();
@@ -92,9 +92,7 @@ test('a hand-entered tracker record allows review and the ledger still prevents 
   await switchReview(service, true);
   const ctx = { run: { postingId: 'draft' } };
   const ticket = await guard.ready(tab, ctx);
-  await guard.commit(tab, ctx, ticket, 'send');
-  await guard.outcome(ticket, { confirmed: true });
-  await assert.rejects(async () => guard.commit(tab, ctx, await guard.ready(tab, ctx), 'send'), /ALREADY_SENT/);
+  await assert.rejects(guard.commit(tab, ctx, ticket, 'send'), /ALREADY_SENT/);
 });
 
 test('an automatically recorded receipt still protects an application sent before review was enabled', async t => {
@@ -321,6 +319,7 @@ test('only explicit retry approval can replace the named unresolved send', async
   await switchReview(service, true);
   const ledger = createLedger(db);
   const previous = ledger.reserve({ url: 'https://example.test/jobs/123' });
+  ledger.unconfirmed(previous);
   for (const context of [{ batch: {} }, { scheduled: true }, { unattended: true }]) {
     await assert.rejects(guard.ready(tab, context), error => error.ends === 'needs-user' &&
       error.why.includes(previous.slice(0, 8)) && error.why.includes('SEND_UNKNOWN'));
@@ -334,6 +333,7 @@ test('only explicit retry approval can replace the named unresolved send', async
   stale.retry = previous;
   ledger.reconcile(previous, 'not-sent');
   const concurrent = ledger.reserve({ url: 'https://example.test/jobs/123' });
+  ledger.unconfirmed(concurrent);
   await assert.rejects(guard.commit(tab, ctx, stale, 'send'), /SEND_UNKNOWN/);
   assert.equal(ledger.status().pending[0].id, concurrent);
   const next = await guard.ready(tab, ctx);
@@ -430,4 +430,18 @@ test('off-mode plans use the f8daefb date, compensation and option matching rule
   assert.deepEqual(fills.map(item => item.index), [0, 3]);
   assert.ok(factVerdict(fields[3], 'No', legacy).ok);
   assert.ok(!factVerdict(fields[3], 'Yes', legacy).ok);
+});
+
+test('a local send reserves only at dispatch, and a lost response is retryable exactly once', async t => {
+  const { guard, db, tab } = setup(t);
+  const ledger = createLedger(db);
+  const data = { postingId: 'reserved-once', url: 'https://example.test/jobs/700' };
+  const first = await guard.reserve(tab, {}, data);
+  const intent = ledger.previous(data).id;
+  await assert.rejects(guard.reserve(tab, { retry: { intent } }, data), /SEND_UNKNOWN/);
+  await guard.outcome(first, {});
+  assert.equal(ledger.state(data), 'pending');
+  const next = await guard.reserve(tab, { retry: { intent } }, data);
+  await guard.outcome(next, { confirmed: true });
+  await assert.rejects(guard.reserve(tab, {}, data), /ALREADY_SENT/);
 });

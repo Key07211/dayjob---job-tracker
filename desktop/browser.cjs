@@ -1706,6 +1706,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return applicationGuard?.available() && reviewedPage(await page(tab, 'inventory'));
   }
   const contextOf = () => acting.getStore() || {};
+  async function localSend(tab, ctx, target, automatic = false) {
+    if (!applicationGuard?.available()) return;
+    const state = await page(tab, 'inventory');
+    if (!automatic && (state.password || state.code ||
+        (!target.implicit && reviewAction(state, target) !== 'send' && !/submit (?:my |your )?application|提交申请/i.test(target.name)))) return;
+    const postingId = ctx.run?.postingId || tab.applying?.postingId || tab.job?.postingId;
+    return applicationGuard.reserve(tab, ctx, { postingId, url: addressOf(tab), fields: state.fields,
+      received: state.received, batch: !!ctx.batch, scheduled: !!ctx.scheduled });
+  }
   async function finishSend(tab, ticket, tracked, confirmed = false) {
     if (!ticket) return;
     confirmed ||= !!tracked.recorded;
@@ -2206,7 +2215,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       return true;
     }
-    if (!warnings?.length && !ticket?.earlier && !ticket?.changed) {
+    if (!warnings?.length && (!ticket?.earlier || ticket.retry) && !ticket?.changed) {
       if (!context.scheduled && (autoSubmit || context.takeover)) return true;
     }
     const id = randomUUID();
@@ -2219,7 +2228,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const asking = { id, action, name: String(name || '').slice(0, 120), site: host(tab.view.webContents.getURL()), by: byAssistant ? 'assistant' : 'claude',
       run: context.run?.key || null, job: String(context.run?.job || '').slice(0, 200), tab, minutes, resolve, answered, ...(way ? { way } : {}) };
     if (warnings?.length) Object.assign(asking, { warnings, reviewIssues: ticket.issues });
-    if (ticket?.earlier) asking.retryId = ticket.earlier.id.slice(0, 8);
+    if (ticket?.earlier && !ticket.retry) asking.retryId = ticket.earlier.id.slice(0, 8);
     if (ticket?.changed) asking.changed = ticket.changed;
     approvals.set(id, asking);
     const timer = setTimeout(() => resolve(null), wait);
@@ -2258,6 +2267,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   }
   async function approveForm(tab, action, name, context, ticket) {
     for (;;) {
+      if (ticket?.earlier && context.retry?.intent === ticket.earlier.id) ticket.retry = ticket.earlier.id;
       const auto = await approve(tab, action, name, context, '', ticket);
       if (!ticket || auto) return { auto, ticket };
       const retry = ticket.earlier?.id;
@@ -3232,8 +3242,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return state();
   }
 
-  async function autofill(tab, options) { return own(() => autofillNow(tab, options)); }
-  async function autofillNow(tab, { submit, resume = 'auto' }) {
+  async function autofill(tab, options) {
+    const ctx = contextOf();
+    try { return await own(() => autofillNow(tab, options, ctx)); }
+    finally { if (ctx.dispatchTicket) await applicationGuard.outcome(ctx.dispatchTicket, {}); }
+  }
+  async function autofillNow(tab, { submit, resume = 'auto' }, ctx) {
     const profile = getProfile() || {};
     if (!['firstName', 'lastName', 'email', 'phone'].some(key => String(profile[key] || '').trim())) {
       fail(409, 'The application profile (申请资料) is empty. Ask the user to fill it in under Resume & profile in Dayjob first.');
@@ -3392,8 +3406,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       button = dispatched.clicked;
     } else for (const { root } of order) {
+      if (applicationGuard?.available()) {
+        const found = await inFrame(tab, root, name, 'submit', { inspect: true });
+        if (!found?.ref) continue;
+        if (found.send) ticket = await localSend(tab, ctx, found, true);
+      }
       button = (await inFrame(tab, root, name, 'submit'))?.clicked ?? null;
       if (button !== null) break;
+      if (ticket) await applicationGuard.outcome(ticket, { notDispatched: true });
     }
     if (button === null) { sending = null; return { ...outcome, noButton: true, page: info(tab) }; }
     await settle(tab, 800);
@@ -3771,7 +3791,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!own && grouped && !reuse(tab, conversation, newTab, tab && addressOf(tab))) tab = null;
       if (context.replacing && (!tab || tab.id !== context.replacing.id || tab.conversation !== conversation ||
           addressOf(tab) !== context.replacing.url || ![404, 410].includes(tab.status) || tab.view.webContents.isLoading())) {
-        fail(409, 'The application tab changed. Check the page before trying again.');
+        tab = null; // The user took over the old page. Open the retry separately.
       }
       if (newTab || !tab) {
         // 标签页分组: a 定时投递 run's tab goes into the run's group (context.run.group).
@@ -3928,7 +3948,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             if (last.name!==target.name || last.role!==target.role || last.disabled || last.coveredBy ||
               Math.abs(last.x-target.x)>2 || Math.abs(last.y-target.y)>2) fail(409,'FRAME_CHANGED');
             await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
-          } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data) : null});
+          } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data)
+            : sends && applicationGuard ? async () => { ticket = await localSend(tab, context, target); } : null});
           await settle(tab);
           const fresh = tabs.filter(item => !had.has(item)).at(-1);
           if (fresh) empty = await arrived(fresh);
@@ -4081,10 +4102,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         asked = Boolean(risk.risky);
         if (asked) { auto = await approve(tab, 'enter', risk.name || target.name, context); await beforeSend(tab, sender(context), context); }
         checkKeyTarget(contents);
+        if (asked) await localSend(tab, context, risk.submit || risk);
         press(contents, 'Enter');
         await settle(tab);
       }
       const tracked = asked ? await afterSend(standing(context) || tab, sender(context), null, context) : {};
+      if (context.dispatchTicket) await finishSend(tab, context.dispatchTicket, tracked);
       return result(tab, before, { typed: { ref, name: target.name, value: typed.value, ...(typed.preview ? { valueLength: typed.valueLength, preview: true } : {}) }, ...(suggested ? { suggestions: suggested.suggestions } : {}), ...(asked ? { allowed: auto ? 'auto' : 'user' } : {}), ...tracked,
         ...(auto || suggested ? { note: [suggested?.note, auto ? autoNote(context) : ''].filter(Boolean).join(' ') } : {}) }, context);
     },
@@ -4556,7 +4579,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           if (ticket) await applicationGuard.outcome(ticket, { notDispatched: true });
           throw error;
         }
-      } else checkKeyTarget(tab.view.webContents);
+      } else {
+        checkKeyTarget(tab.view.webContents);
+        if (sends) ticket = await localSend(tab, context, risk.submit || risk);
+      }
       press(tab.view.webContents, key);
       await settle(tab, 200);
       if (choice) await applicationGuard.finish(tab, context, choice);
@@ -5498,6 +5524,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       throw error;
     } finally {
+      if (call.dispatchTicket) await applicationGuard.outcome(call.dispatchTicket, {});
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.
       if (action !== 'screenshot') for (const tab of context.run?.own ? runOf(call)?.tabs || [] : tabs) tab.shot = null;

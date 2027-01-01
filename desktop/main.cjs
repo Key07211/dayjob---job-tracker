@@ -3994,7 +3994,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // second time: the result says that nobody knows. One that waits on a check that the visitor is a person is
     // handed over sooner, with the check named.
     const slowSend = async (after, more = '') => {
-      await browser.agent('open', { url: `${base}/slow-apply?after=${after}${more}` }, byAssistant);
+      await browser.agent('open', { url: `${base}/slow-apply?after=${after}${more}&jobId=${after}-${more ? 'check' : 'plain'}` }, byAssistant);
       const form = await browser.agent('read', {}, byAssistant);
       await browser.agent('type', { ref: form.elements.find(item => item.name === 'First name').ref, text: 'Slow' }, byAssistant);
       const from = Date.now();
@@ -4015,7 +4015,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const runA = { by: 'assistant', run: { key: 'run-a', own: true, job: 'Smoke Co · Data Analyst' } };
     const runB = { by: 'assistant', run: { key: 'run-b', own: true, job: 'Smoke Co · Research Analyst' } };
     const noPageYet = await browser.agent('read', {}, runA).then(() => 0, error => error.status);
-    const [openA, openB] = await Promise.all([browser.agent('open', { url: `${base}/jobs/7?run=a` }, runA), browser.agent('open', { url: `${base}/jobs/7?run=b` }, runB)]);
+    const [openA, openB] = await Promise.all([browser.agent('open', { url: `${base}/jobs/7?run=a&jobId=run-a` }, runA), browser.agent('open', { url: `${base}/jobs/7?run=b&jobId=run-b` }, runB)]);
     steps.runsOwnTabs = noPageYet === 409 && openA.page.id !== openB.page.id && ![openA.page.id, openB.page.id].includes(shown) && browser.state().activeId === shown
       && browser.state().runs.map(run => `${run.key}:${run.tabId}:${run.busy}`).join() === `run-a:${openA.page.id}:true,run-b:${openB.page.id}:true`;
     const [readA, readB] = await Promise.all([browser.agent('read', {}, runA), browser.agent('read', {}, runB)]);
@@ -4023,9 +4023,9 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     await Promise.all([browser.agent('type', { ref: refIn(readA, 'Full name'), text: 'Run A' }, runA), browser.agent('type', { ref: refIn(readB, 'Full name'), text: 'Run B' }, runB)]);
     // A tab that is not on show still takes the real mouse, and its page keeps drawing.
     await browser.agent('click', { ref: refIn(readB, 'Email') }, runB);
-    const inB = await pageAt(`${base}/jobs/7?run=b`).executeJavaScript(`Promise.race([new Promise(resolve => requestAnimationFrame(() => resolve('drawn'))), new Promise(resolve => setTimeout(() => resolve('still'), 2000))])
+    const inB = await pageAt(`${base}/jobs/7?run=b&jobId=run-b`).executeJavaScript(`Promise.race([new Promise(resolve => requestAnimationFrame(() => resolve('drawn'))), new Promise(resolve => setTimeout(() => resolve('still'), 2000))])
       .then(frame => [document.activeElement.name, document.querySelector('[name=name]').value, frame].join('|'))`);
-    const inA = await pageAt(`${base}/jobs/7?run=a`).executeJavaScript("document.querySelector('[name=name]').value");
+    const inA = await pageAt(`${base}/jobs/7?run=a&jobId=run-a`).executeJavaScript("document.querySelector('[name=name]').value");
     steps.runsWorkUnseen = inB === 'email|Run B|drawn' && inA === 'Run A' && browser.state().activeId === shown;
     // Both reach the button that sends. Each waits on a question of its own, and neither holds up anyone else.
     const settled = promise => promise.then(value => value, error => ({ status: error.status }));
@@ -4041,7 +4041,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     browser.answer(waiting('run-a').id, false);
     const sentA = await sendA;
     steps.runsAnswered = meanwhile === shown && sentB.allowed === 'user' && sentB.page.id === openB.page.id && sentB.page.url.startsWith(`${base}/submitted?name=Run+B`)
-      && stillAsked === 'run-a' && sentA.status === 409 && Boolean(pageAt(`${base}/jobs/7?run=a`)) && browser.state().activeId === shown;
+      && stillAsked === 'run-a' && sentA.status === 409 && Boolean(pageAt(`${base}/jobs/7?run=a&jobId=run-a`)) && browser.state().activeId === shown;
     // Nobody else acts in a tab an application is busy in. Once its reply is over they may; one that was sent has
     // its tab closed, one that was not keeps it for the user.
     browser.command('switch', openA.page.id);
@@ -5334,7 +5334,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
           earlier.push(gateIds[key]);
           delete gateHits[key];
           gateIds[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-gate-${key}-full`, title: `Gate ${key} analyst`, company: `Gate ${key} Co`,
-            jobUrl: `${base}/gate/${key}?full=1`, description: 'SQL and dashboards.' })).id;
+            jobUrl: `${base}/gate/${key}?full=1&jobId=full-${key}`, description: 'SQL and dashboards.' })).id;
         }
         let endedFull = true;
         for (let at = 0; at < again.length; at += 4) {
