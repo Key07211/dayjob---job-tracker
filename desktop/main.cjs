@@ -445,7 +445,7 @@ async function createWindow() {
 const SMOKE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Data Analyst · Smoke Co</title>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Data Analyst","datePosted":"2026-10-20",
 "hiringOrganization":{"@type":"Organization","name":"Smoke Co"},"employmentType":"FULL_TIME",
-"jobLocation":{"@type":"Place","address":{"addressLocality":"Berkeley","addressRegion":"CA","addressCountry":"US"}},
+"jobLocation":{"@type":"Place","address":{"addressLocality":"Pinehaven","addressRegion":"CA","addressCountry":"US"}},
 "description":"&lt;p&gt;Analyse data with SQL.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Dashboards&lt;/li&gt;&lt;/ul&gt;"}</script></head>
 <body><h1>Data Analyst</h1><p>Analyse data with SQL.</p><form action="/submitted" method="get">
 <label>Full name <input name="name" required></label> <label>Email <input name="email" type="email"></label> <label>Phone <input name="phone"></label>
@@ -1035,7 +1035,7 @@ city.addEventListener('input', () => {
   const typed = city.value.split(',')[0].trim().toLowerCase();
   if (typed) wait = setTimeout(() => {
     const list = make('ul', '', { id: 'city-list', class: 'pop', role: 'listbox', style: 'left:' + city.offsetLeft + 'px;top:' + (city.offsetTop + city.offsetHeight) + 'px' });
-    for (const text of ['Menlo Park, CA', 'Menlo Park, CA', 'West Menlo Park, CA', 'Berkeley, CA', 'New York, NY'].filter(place => place.toLowerCase().includes(typed))) {
+    for (const text of ['Menlo Park, CA', 'Menlo Park, CA', 'West Menlo Park, CA', 'Pinehaven, CA', 'New York, NY'].filter(place => place.toLowerCase().includes(typed))) {
       const row = make('li', text, { role: 'option' });
       row.addEventListener('click', () => { city.value = text; list.remove(); city.setAttribute('aria-expanded', 'false'); });
       list.append(row);
@@ -1311,10 +1311,10 @@ body{font:14px sans-serif;margin:16px}.select{margin:10px 0;max-width:420px}.sel
 <p><label><input type="checkbox" name="truth" value="yes"> I confirm that the information above is true</label></p>
 <p><button type="submit">Submit application</button></p></form>
 <script>
-const LISTS = { places: ['San Jose, California, United States', 'San Jose, Costa Rica', 'San Jose del Monte, Bulacan, Philippines', 'Berkeley, California, United States'],
-  schools: ['Acupuncture and Integrative Medicine College - Berkeley', 'Berkeley College', 'University of California - Berkeley', 'University of California - Davis', 'Stanford University'] };
+const LISTS = { places: ['San Jose, California, United States', 'San Jose, Costa Rica', 'San Jose del Monte, Bulacan, Philippines', 'Pinehaven, California, United States'],
+  schools: ['Sample Arts and Science College - Pinehaven', 'Pinehaven College', 'Example University - Pinehaven', 'Example University - Lakehaven', 'Meadowridge University'] };
 const TREES = 'Alder|Aspen|Birch|Cedar|Cypress|Dogwood|Elm|Fir|Hazel|Hemlock|Juniper|Larch|Linden|Magnolia|Maple|Oak|Palm|Pine|Poplar|Redwood|Spruce|Willow'.split('|');
-const PRELOAD = ['Acupuncture and Integrative Medicine College - Berkeley'].concat(TREES.map(name => name + ' Valley College'), TREES.map(name => name + ' Technical Institute'), ['Stanford University']);
+const PRELOAD = ['Sample Arts and Science College - Pinehaven'].concat(TREES.map(name => name + ' Valley College'), TREES.map(name => name + ' Technical Institute'), ['Meadowridge University']);
 const COUNTRIES = ['United States +1'].concat('Afghanistan +93|Albania +355|Algeria +213|Andorra +376|Angola +244|Argentina +54|Armenia +374|Australia +61|Austria +43|Bahamas +1|Bahrain +973|Bangladesh +880|Belgium +32|Bolivia +591|Brazil +55|Bulgaria +359|Cambodia +855|Cameroon +237|Canada +1|Chile +56|China +86|Colombia +57|Croatia +385|Cuba +53|Cyprus +357|Denmark +45|Ecuador +593|Egypt +20|Estonia +372|Ethiopia +251|Fiji +679|Finland +358|France +33|Georgia +995|Germany +49|Ghana +233|Greece +30|Hungary +36|Iceland +354|India +91|Indonesia +62|Ireland +353|Italy +39|Japan +81|Kenya +254|United Kingdom +44|United States Minor Outlying Islands +1'.split('|'));
 for (const host of document.querySelectorAll('[data-select]')) {
   const id = host.dataset.select, multi = host.dataset.multi === '1', source = host.dataset.async, need = host.dataset.required === '1', pre = host.dataset.preload === '1' ? PRELOAD : null;
@@ -3704,7 +3704,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       && cleared.box === '' && cleared.open === 0 && cleared.source === 'LinkedIn';
     // A field that keeps what was typed only when it is left hears that it was left, in a window nobody is typing in.
     await call('type', { ref: wd('Address Line 1').ref, text: '1 Smoke St' });
-    await call('type', { ref: wd('City').ref, text: 'Berkeley' });
+    await call('type', { ref: wd('City').ref, text: 'Pinehaven' });
     steps.workdayLeft = (await answered()).line1 === '1 Smoke St';
     // All five lists are read in one go, the long ones with how many rows there are, and every one is closed again
     // (a prompt's by a click beside it) with nothing chosen.
@@ -3721,7 +3721,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const { nonce, profile } = await service.protection.manage({ type: 'view' });
     await service.protection.manage({ type: 'save-profile', nonce, baseRevision: profile.revision, changeId: require('node:crypto').randomUUID(),
       applicant: { city: 'San Jose', state: 'CA', country: 'China', declineEeo: true,
-      education: [{ school: 'University of California, Berkeley', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }] } });
+      education: [{ school: 'Example University, Pinehaven', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }] } });
     await call('open', { url: `${base}/boxed` });
     const boxed = await call('read');
     const box = name => boxed.elements.find(item => item.name.startsWith(name)) || {};
@@ -3738,12 +3738,12 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       && (await call('select', { ref: box('Country').ref, option: 'United States' })).selected.value === 'United States +1' && (await holds('Country')) === 'United States +1';
     // A list that is searched, and writes the school its own way: the whole name finds nothing, its leading part
     // does, and the row is the one that holds every word asked for.
-    const schooled = await call('select', { ref: box('School').ref, option: 'University of California, Berkeley' });
-    steps.boxedSearched = schooled.selected.value === 'University of California - Berkeley' && (await boxedForm()).includes('school--0=University+of+California+-+Berkeley') && await atRest();
-    // The list opens with rows that merely hold the word (… College - Berkeley): it is searched before one of
+    const schooled = await call('select', { ref: box('School').ref, option: 'Example University, Pinehaven' });
+    steps.boxedSearched = schooled.selected.value === 'Example University - Pinehaven' && (await boxedForm()).includes('school--0=Example+University+-+Pinehaven') && await atRest();
+    // The list opens with rows that merely hold the word (… College - Pinehaven): it is searched before one of
     // them is taken, the looked-up rows are waited for, and the one that starts with the word wins.
-    steps.boxedWeak = (await call('select', { ref: box('School').ref, option: 'Berkeley' })).selected.value === 'Berkeley College' && await atRest();
-    await call('select', { ref: box('School').ref, option: 'University of California - Berkeley' });
+    steps.boxedWeak = (await call('select', { ref: box('School').ref, option: 'Pinehaven' })).selected.value === 'Pinehaven College' && await atRest();
+    await call('select', { ref: box('School').ref, option: 'Example University - Pinehaven' });
     // A row that only holds the words, in a long list whose search finds nothing for them: that row after all.
     steps.boxedFallback = (await call('select', { ref: box('Country').ref, option: 'States United' })).selected.value === 'United States +1' && await atRest();
     // What a search lists first is the site's best match: the San Jose in California, not the shorter row.
@@ -3755,7 +3755,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       && !/still open/.test(noDegreeSaid) && await atRest() && (await holds('Degree')) === "Master's Degree";
     const noSchool = await post('select', { ref: box('School').ref, option: 'Hogwarts School, Scotland' });
     steps.boxedNotFound = noSchool.status === 409 && /Searching it for that, and for parts of it, found nothing/.test((await noSchool.json()).error || '') && await atRest()
-      && (await holds('School')) === 'University of California - Berkeley';
+      && (await holds('School')) === 'Example University - Pinehaven';
     await call('select', { ref: box('How would you describe').ref, option: 'Woman' });
     await call('select', { ref: box('How would you describe').ref, option: 'Non-binary' });
     steps.boxedMulti = (await holds('How would you describe')) === 'Woman, Non-binary' && (await boxedForm()).includes('identity=Woman%3B+Non-binary');
@@ -3803,7 +3803,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.boxedAutofillKeys = boxFill.filled.map(item => item.key).sort().join(',');
     steps.boxedAutofillLeft = boxFill.left.map(item => item.label).join('|');
     steps.boxedAutofill = steps.boxedAutofillKeys === 'city,country,degree,eduStart,eduStart,eeoGender,firstName,location,phone,school,workAuthorized' && !boxFill.left.length
-      && ['first=Smoke', 'country=United+States+%2B1', 'location=San+Jose%2C+California%2C+United+States', 'school--0=University+of+California+-+Berkeley', 'degree--0=Master%27s+Degree',
+      && ['first=Smoke', 'country=United+States+%2B1', 'location=San+Jose%2C+California%2C+United+States', 'school--0=Example+University+-+Pinehaven', 'degree--0=Master%27s+Degree',
         'start-month--0=August', 'startYear=2024', 'auth=Yes', 'identity=I+prefer+not+to+answer', 'based=San+Jose%2C+CA'].every(part => boxFilled.includes(part))
       && (await pageAt(`${base}/boxed?again`).executeJavaScript("document.querySelectorAll('.select__menu').length + '|' + [...document.querySelectorAll('.select__input')].map(item => item.value).join('')")) === '0|';
     steps.boxedAutofillRepeat = (await browser.autofill({})).filled.length === 0;
@@ -4190,10 +4190,10 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const planSecond = { fields: [{ label: 'City', ref: planTwo.City, value: 'Oakland' }, { label: 'Citizenship', ref: planTwo.Citizenship, value: 'United States' },
       { label: 'Nationality', ref: planTwo.Nationality, value: 'Korea, Republic of' }] };
     const planAll = (await planChat(`smoke-call browser_fill_plan ${JSON.stringify(planSecond)}`)).seen;
-    await pageAt(`${base}/plan-form?step=2`).executeJavaScript("(() => { const city = document.getElementById('city'); city.value = 'Berkeley'; city.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
+    await pageAt(`${base}/plan-form?step=2`).executeJavaScript("(() => { const city = document.getElementById('city'); city.value = 'Pinehaven'; city.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
     const planOff = (await planChat(`smoke-call browser_check_plan ${JSON.stringify(planSecond)}`)).seen;
     steps.planCheck = planAll?.value?.check === 'all 3 match' && planOff?.value?.check === '2 of 3 match' && planOff.value.differ?.length === 1
-      && planOff.value.differ[0].label === 'City' && planOff.value.differ[0].planned === 'Oakland' && planOff.value.differ[0].actual === 'Berkeley' || JSON.stringify({ planAll, planOff });
+      && planOff.value.differ[0].label === 'City' && planOff.value.differ[0].planned === 'Oakland' && planOff.value.differ[0].actual === 'Pinehaven' || JSON.stringify({ planAll, planOff });
     // "United" is no option of either list: the helper is refused with the closest ones, leaves it, and the check says so.
     const planOptions = (await planChat(`smoke-call browser_options ${JSON.stringify({ refs: [planTwo.Citizenship], wanted: 'United' })}`)).seen;
     const planVague = { fields: [{ label: 'Citizenship', ref: planTwo.Citizenship, value: 'United' }, { label: 'Nationality', ref: planTwo.Nationality, value: 'United' }] };
