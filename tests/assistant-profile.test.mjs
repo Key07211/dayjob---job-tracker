@@ -29,6 +29,81 @@ test('numbering the profile leaves the source snapshot unchanged and preserves o
   assert.equal('n' in profile.experience[1], false);
 });
 
+function focusedProfile(t, strict = false) {
+  const { tools, repo, facts } = setup(t, strict);
+  const experience = [{ company: 'First', title: 'Editor' }, { company: 'Second', title: 'Writer' }];
+  facts.saveSettings({ applicant: { city: 'West', experience } }, {}, true);
+  repo.facts.e5Ready = () => true;
+  repo.facts.suggest = t.mock.fn(async () => ({ sources: ['work-1'] }));
+  const read = () => tools.run('get_profile', { focus: 'writing' });
+  const full = () => tools.run('get_profile', {});
+  return { read, full, facts, search: repo.facts };
+}
+
+test('basic review with E5 ready returns the same numbered selection as strict review', async t => {
+  const basic = focusedProfile(t);
+  const strict = focusedProfile(t, true);
+  const { result: { profile } } = await basic.full();
+  assert.equal(basic.search.suggest.mock.callCount(), 0);
+  const { result } = await basic.read();
+  assert.deepEqual(result, (await strict.read()).result);
+  assert.equal(result.limited, true);
+  assert.equal(result.profileRevision, basic.facts.revision());
+  assert.deepEqual(result.experience, [profile.experience[1]]);
+  assert.equal(basic.search.suggest.mock.calls[0].arguments[0], 'writing');
+});
+
+test('basic review skips search when E5 is unavailable, work history is empty or experience is unconfirmed', async t => {
+  const { read, full, facts, search } = focusedProfile(t);
+  search.e5Ready = undefined;
+  assert.deepEqual(await read(), await full());
+  search.e5Ready = () => false;
+  assert.deepEqual(await read(), await full());
+  search.e5Ready = () => true;
+  const snapshot = search.forAssistant();
+  facts.saveSettings({ applicant: { experience: [] } });
+  assert.deepEqual(await read(), await full());
+  search.forAssistant = () => ({ ...snapshot, unconfirmed: { experience: [{ company: 'Pending' }] } });
+  assert.deepEqual(await read(), await full());
+  assert.equal(search.suggest.mock.callCount(), 0);
+});
+
+test('basic review returns the full profile on missing, failed, empty or stale search', async t => {
+  const { read, full, facts, search } = focusedProfile(t);
+  search.suggest = undefined;
+  assert.deepEqual(await read(), await full());
+  search.suggest = async () => { throw Error('MODEL_BUSY'); };
+  assert.deepEqual(await read(), await full());
+  search.suggest = async () => ({ sources: [] });
+  assert.deepEqual(await read(), await full());
+  search.suggest = async () => ({ sources: ['work-0'], tier: 'low' });
+  assert.deepEqual(await read(), await full());
+  search.suggest = async () => {
+    facts.saveSettings({ applicant: { city: 'East' } });
+    return { sources: ['work-0'] };
+  };
+  assert.deepEqual(await read(), await full());
+  assert.equal((await full()).result.profile.city, 'East');
+});
+
+test('strict review still searches at low tier and preserves empty results and errors', async t => {
+  const { read, facts, search } = focusedProfile(t, true);
+  search.e5Ready = () => false;
+  search.suggest = async () => ({ sources: [] });
+  const { result } = await read();
+  assert.equal(result.limited, true);
+  assert.deepEqual(result.experience, []);
+  search.suggest = async () => { throw Error('MODEL_BUSY'); };
+  await assert.rejects(read(), /MODEL_BUSY/);
+  search.suggest = async () => {
+    facts.saveSettings({ applicant: { city: 'East' } });
+    return { sources: ['work-0'] };
+  };
+  assert.match((await read()).error, /PROFILE_STALE/);
+  search.suggest = undefined;
+  assert.match((await read()).error, /FACT_MISSING/);
+});
+
 test('the label and undo omit a list that ended up unchanged', async t => {
   const { repo, update, profile } = setup(t);
   const job = { ...EMPTY_EXPERIENCE, company: 'Example Co' };

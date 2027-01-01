@@ -90,14 +90,14 @@ export function AutoSubmit({ state }) {
       </label>
       {confirming ? (
         <div className="assist-confirm" role="alertdialog">
-          <p>{t('开启后，自动填写会在必填项都填好时直接点提交；Claude 点提交时也不再先问你。每次打开 Dayjob 都会恢复为关闭。',
-            'When on, autofill clicks submit as soon as every required field is filled, and Claude no longer asks before submitting. It turns off again every time Dayjob opens.')}</p>
+          <p>{t('开启后，自动填写会在必填项都填好时直接点提交；agent 点提交时也不再先问你。每次打开 Dayjob 都会恢复为关闭。',
+            'When on, autofill clicks submit as soon as every required field is filled, and agents no longer ask before submitting. It turns off again every time Dayjob opens.')}</p>
           <div className="form-actions">
             <button className="button small" onClick={event => leave(event.currentTarget.closest('.assist-confirm'), 'up', () => setConfirming(false))}>{t('取消', 'Cancel')}</button>
             <button className="button small primary" onClick={() => setAutoSubmit(true)}>{t('开启', 'Turn on')}</button>
           </div>
         </div>
-      ) : state.autoSubmit ? <small>{t('已开启：填好就提交，Claude 提交时也不再询问。', 'On: forms are submitted once filled, and Claude no longer asks first.')}</small> : null}
+      ) : state.autoSubmit ? <small>{t('已开启：填好就提交，agent 提交时也不再询问。', 'On: forms are submitted once filled, and agents no longer ask first.')}</small> : null}
     </>
   );
 }
@@ -105,10 +105,10 @@ export function AutoSubmit({ state }) {
 export function AgentControl({ state }) {
   const { t } = useI18n();
   return (
-    <label className="check assist-switch" title={t('Claude 可以打开网页、读取内容、帮你填写；密码始终由你来。简历由 Dayjob 附到申请表里，Claude 只知道文件名，拿不到文件。关闭后 Claude 不能打开或操作这个浏览器。',
-      'Claude can open and read pages and help fill them in; passwords are always yours. The resume is attached by Dayjob: Claude learns its file name, never the file. When off, Claude cannot open or use this browser.')}>
+    <label className="check assist-switch" title={t('连接 Dayjob 的 agent 可以打开网页、读取内容、帮你填写；密码始终由你来。简历由 Dayjob 附到申请表里，agent 只知道文件名，拿不到文件。关闭后它们不能打开或操作这个浏览器。',
+      'Agents connected to Dayjob can open and read pages and help fill them in; passwords are always yours. The resume is attached by Dayjob: an agent learns its file name, never the file. When off, they cannot open or use this browser.')}>
       <input type="checkbox" checked={state.agentControl} onChange={event => desktop.setAgentControl(event.target.checked)} />
-      {t('允许 Claude 使用', 'Let Claude use it')}
+      {t('允许 agent 使用', 'Let agents use it')}
     </label>
   );
 }
@@ -132,7 +132,7 @@ function Approval({ approval, elsewhere = false }) {
     <div className="browser-approval" ref={bar} role="alertdialog" aria-live="assertive">
       <ShieldAlert size={18} />
       <p>
-        <strong>{approval.by === 'assistant' ? t('助手想先征得你同意', 'The assistant is asking first') : t('Claude 想先征得你同意', 'Claude is asking first')}</strong>
+        <strong>{approval.by === 'assistant' ? t('助手想先征得你同意', 'The assistant is asking first') : t('Agent 想先征得你同意', 'An agent is asking first')}</strong>
         {approval.action === 'account' && approval.way === 'google'
           ? t(`在 ${site} 用 Google 账号 ${approval.name} 注册一个新账户。Dayjob 会点网页上的 Google 按钮，在 Google 的页面上只选这个账号、只同意分享基本资料；Google 会把你的姓名、邮箱地址和头像交给这个网站。不设密码，Dayjob 也不在 Google 的页面上输入任何东西。`,
             `Create a new account on ${site} with the Google account ${approval.name}. Dayjob presses the page's Google button and, on Google's pages, only picks this account and allows the basic profile; Google gives this site your name, email address and picture. No password is made, and Dayjob types nothing on Google's pages.`)
@@ -185,7 +185,7 @@ function AppliedStrip({ applied, openItem }) {
       setError('');
       api(`/api/applications/${applied.applicationId}`, { method: 'DELETE' }).then(close).catch(failed);
     };
-    const who = applied.by === 'assistant' ? t('助手投的', 'sent by the assistant') : applied.by === 'claude' ? t('Claude 投的', 'sent by Claude') : '';
+    const who = applied.by === 'assistant' ? t('助手投的', 'sent by the assistant') : applied.by === 'claude' ? t('agent 投的', 'sent by an agent') : '';
     return (
       <div className="browser-offer browser-applied" ref={bar} role="status">
         <CircleCheck size={18} />
@@ -618,7 +618,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
           onClick={() => { onCollapse(false); if (!state.autoSubmit) void autofill(); }}><WandSparkles size={16} /></button>
         <button className="icon-button" title={t('加入 Dayjob', 'Add to Dayjob')} disabled={!url || Boolean(posting)} onClick={() => { onCollapse(false); void startSave(false); }}><Bookmark size={16} /></button>
         {state.autoSubmit ? <span className="assist-dot" title={t('自动提交已开启', 'Auto-submit is on')} /> : null}
-        {state.agentBusy ? <Bot size={16} className="assist-busy" aria-label={t('Claude 正在操作', 'Claude is working')} /> : null}
+        {state.agentBusy ? <Bot size={16} className="assist-busy" aria-label={t('Agent 正在操作', 'An agent is working')} /> : null}
       </aside>
     );
   }
@@ -744,8 +744,8 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
       <Passwords login={state.login} autoLogin={state.autoLogin} openItem={openItem} />
 
       <section className="assist-section">
-        <h3>Claude</h3>
-        {state.agentBusy ? <span className="agent-pill"><Bot size={14} />{t('Claude 正在操作', 'Claude is working')}</span> : null}
+        <h3>Agent</h3>
+        {state.agentBusy ? <span className="agent-pill"><Bot size={14} />{t('Agent 正在操作', 'An agent is working')}</span> : null}
         <AgentControl state={state} />
       </section>
 
@@ -941,7 +941,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
   const kinds = {
     schedule: [Layers, t('定时投递', 'Scheduled applications')], application: [BriefcaseBusiness, t('申请', 'Application')],
     conversation: [MessageSquare, t('对话', 'Conversation')], task: [Hourglass, t('定时任务', 'Scheduled task')],
-    check: [CircleCheck, t('状态检查', 'Status check')], external: [Bot, t('外部 Claude', 'External Claude')],
+    check: [CircleCheck, t('状态检查', 'Status check')], external: [Bot, t('外部 agent', 'External agent')],
   };
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -1048,7 +1048,7 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
           <button className="icon-button" data-fx="pop" title={t('新标签页', 'New tab')} onClick={() => command('new')}><Plus size={15} /></button>
         </div>
         <div className="browser-window">
-          {state.agentBusy ? <span className="agent-pill" title={t('Claude 正在操作', 'Claude is working')}><Bot size={14} /></span> : null}
+          {state.agentBusy ? <span className="agent-pill" title={t('Agent 正在操作', 'An agent is working')}><Bot size={14} /></span> : null}
           {/* 切出: the browser is a page of its own until the user puts it at the side, beside the page; 收回 takes it back. */}
           {onDock && docked ? <button className="icon-button" data-fx="pop" data-dock="page" title={t('收回：浏览器回到自己的页面，占满整页', 'Take it back: the browser is a page of its own again')} aria-label={t('收回', 'Take back')} onClick={() => onDock(false)}><Maximize2 size={15} /></button> : null}
           {onDock && !docked && canSide ? <button className="icon-button" data-fx="pop" data-dock="side" title={t('切出：把浏览器放到右侧，和页面并排', 'Put the browser at the right, beside the page')} aria-label={t('切出', 'Put at the side')} onClick={() => onDock(true)}><PanelRightOpen size={16} /></button> : null}
@@ -1093,8 +1093,8 @@ export function BrowserView({ state, covered, folded = false, boot, dataVersion,
               <h2>{t('Dayjob 浏览器', 'Dayjob browser')}</h2>
               <p className="hint">{t('在这里登录 LinkedIn、Indeed 或公司招聘网站，登录状态只保存在这台电脑上。看到合适的岗位，在右边点“加入 Dayjob”就能收藏、打分和追踪；打开申请表后点“自动填写”。',
                 'Sign in to LinkedIn, Indeed or company career sites here; the sign-ins stay on this computer. When you find a good job, click “Add to Dayjob” on the right to save, score and track it; on an application form, click “Autofill”.')}</p>
-              <p className="hint">{t('连接 Claude 后，Claude 也能在这里打开和阅读网页、帮你填写申请表。需要提交或发送时，会先在这里请你确认；密码始终由你自己来，简历由 Dayjob 附上，Claude 拿不到文件。',
-                'With Claude connected, Claude can open and read pages here and help fill in applications. Before anything is submitted or sent, it asks you here first; passwords are always left to you, and the resume is attached by Dayjob, so Claude never gets the file.')}</p>
+              <p className="hint">{t('连接 agent 后，它也能在这里打开和阅读网页、帮你填写申请表。需要提交或发送时，会先在这里请你确认；密码始终由你自己来，简历由 Dayjob 附上，agent 拿不到文件。',
+                'With an agent connected, it can open and read pages here and help fill in applications. Before anything is submitted or sent, it asks you here first; passwords are always left to you, and the resume is attached by Dayjob, so the agent never gets the file.')}</p>
               <div className="browser-links">{START.map(link => <button key={link.url} className="button" data-fx="open" onClick={() => desktop.open(link.url)}>{link.name}</button>)}</div>
             </div>
           ) : null}

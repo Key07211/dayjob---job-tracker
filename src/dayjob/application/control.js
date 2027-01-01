@@ -55,14 +55,18 @@ export function useControl(active = true) {
     setWorking(true);
     setFailure('');
     try {
-      const result = await api({
-        baseRevision: data.profile.revision,
-        nonce: data.nonce,
-        changeId: crypto.randomUUID(),
-        ...change,
-      });
-      setData(result);
-      if (!['preview', 'models'].includes(change.type)) announceReview();
+      // Several changes go one after the other, each against the state the last one left.
+      let result = data;
+      for (const item of [change].flat()) {
+        result = await api({
+          baseRevision: result.profile.revision,
+          nonce: result.nonce,
+          changeId: crypto.randomUUID(),
+          ...item,
+        });
+        setData(result);
+        if (!['preview', 'models'].includes(item.type)) announceReview();
+      }
       return result;
     } catch (e) {
       setFailure(e.message);

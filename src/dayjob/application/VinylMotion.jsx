@@ -40,7 +40,7 @@ function createMotor(host, live) {
   const abort = new AbortController();
   const born = live.current.state;
   const e = {
-    level: born.active, active: born.active, preview: live.current.preview,
+    level: born.active, active: born.active, engaged: false,
     w: TIERS.map(t => (t.key === born.active ? 1 : 0)),
     rip: Array.from({ length: 6 }, () => ({ age: 9, power: 0, dir: 1 })), next: 0,
     pos: 0, step: 0, count: 0, seq: 0, hit: 0, sub: 0, gather: 0, clock: 0,
@@ -58,9 +58,10 @@ function createMotor(host, live) {
   const fade = (name, v) => set(name, 'opacity', clamp(v).toFixed(3));
   const turn = (name, deg) => set(name, 'transform', `rotate(${deg.toFixed(2)})`);
 
-  // Empty until explicit activation. Mounting, focus and pointer travel stay still.
+  // Plays the running tier while its screen is open, a clicked one from the click on.
   const want = () => live.current.preview || live.current.state.active;
-  const idle = () => !live.current.preview || reduce.matches;
+  const engaged = () => live.current.playing || Boolean(live.current.preview);
+  const idle = () => !engaged() || reduce.matches;
   const ripple = (power, dir, delay) => {
     Object.assign(e.rip[e.next++ % e.rip.length], { age: -delay, power, dir });
   };
@@ -352,9 +353,8 @@ function createMotor(host, live) {
 
   return {
     sync() {
-      const { preview } = live.current;
-      const changed = Boolean(preview) !== Boolean(e.preview);
-      e.preview = preview;
+      const changed = engaged() !== e.engaged;
+      e.engaged = engaged();
       if (changed || idle()) refresh();
     },
     stop() {
@@ -365,17 +365,17 @@ function createMotor(host, live) {
   };
 }
 
-export function VinylMotion({ state, preview, progress, cue = null }) {
+export function VinylMotion({ state, preview, progress, cue = null, playing = false }) {
   const uid = 'vm' + useId().replace(/[^\w-]/g, '');
   const host = useRef(null);
   const motor = useRef(null);
-  const live = useRef({ state, preview, progress });
+  const live = useRef({ state, preview, progress, playing });
   const [start] = useState(() => ({ angle: tierOf(state.active).angle, knob: (rank(state.selected) - 1) * 40 }));
 
   useEffect(() => {
-    live.current = { state, preview, progress };
+    live.current = { state, preview, progress, playing };
     motor.current?.sync();
-  }, [state, preview, progress]);
+  }, [state, preview, progress, playing]);
   useEffect(() => {
     const m = createMotor(host.current, live);
     motor.current = m;
@@ -405,7 +405,7 @@ export function VinylMotion({ state, preview, progress, cue = null }) {
   );
 
   return (
-    <div ref={host} className="dj-art dj-vm" data-mode={mode} data-case={visibleTier} data-engaged={Boolean(preview)}>
+    <div ref={host} className="dj-art dj-vm" data-mode={mode} data-case={visibleTier} data-engaged={playing || Boolean(preview)}>
       <svg viewBox="0 -8 320 310" aria-hidden="true" className="dj-vm-deck">
         <defs>
           <linearGradient id={uid + 'sky'} x2="0" y2="1">

@@ -20,17 +20,18 @@ import { useControl, reasonText } from './control.js';
 import { VinylMotion, isTierInstalled } from './VinylMotion.jsx';
 
 const tiers = [
-  { key: 'low', does: ['匹配已确认的资料，核对网页实际填写值。', 'Match confirmed facts and check what the page retains.'] },
-  { key: 'ultra', size: 'E5 · 135 MB', does: ['从工作经历中查找与岗位相关的中英文片段。', 'Find relevant work samples across languages.'] },
-  { key: 'persistent', size: 'Qwen3 4B · 2.5 GB', does: ['用本机大模型整理经历，起草开放题回答。', 'Turn matching experience into a local draft.'] },
+  { key: 'low', does: ['核对资料和网页上填好的内容，不用下载。', 'Checks your facts and what the page kept. Nothing to download.'] },
+  { key: 'ultra', size: 'E5 · 135 MB', does: ['从你的经历里找出和岗位相关的内容。', 'Finds what in your history fits the job.'] },
+  { key: 'persistent', size: 'Qwen3 4B · 2.5 GB', does: ['用本机大模型为开放题起草回答。', 'Drafts answers to open questions with a local model.'] },
 ];
 const initial = { selected: 'ultra', active: 'low', semantic: false, large: false, bytes: 135390915 };
 const mb = n => Math.round(n / 1e6) + ' MB';
 
 export function TierDeck({ state = initial, command, locked = false, active = true, demoTier = null }) {
   const { t } = useI18n();
-  // Each confirmed tier click owns one isolated burst. No pointer, hover
-  // or backend update can create a new one. The standalone demo can pass
+  // The turntable plays the running tier while this screen is open. Each
+  // confirmed tier click owns one isolated burst. No pointer, hover or
+  // backend update can create a new one. The standalone demo can pass
   // its own explicit preset event using the same rendering path.
   const [clicked, setClicked] = useState(null);
   const activation = useRef(0);
@@ -65,7 +66,7 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
   return (
     <div className="dj-tiers" data-running={state.active}>
       <div className="dj-stage">
-        <VinylMotion state={state} progress={percent} preview={cue?.tier || ''} cue={cue} />
+        <VinylMotion state={state} progress={percent} preview={cue?.tier || ''} cue={cue} playing={active} />
         <div className="dj-levels set-tiles" role="radiogroup" aria-label={wording(t).tier}>
           {tiers.map(({ key, size, does }, i) => {
             const selected = state.selected === key;
@@ -74,7 +75,7 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
               <button
                 type="button"
                 className="set-pick"
-                title={t(...does)}
+                aria-describedby={`dj-hint-${key}`}
                 role="radio"
                 aria-checked={selected}
                 key={key}
@@ -111,6 +112,7 @@ export function TierDeck({ state = initial, command, locked = false, active = tr
                 </span>
                 {size ? <span className="dj-size">{size}</span> : null}
                 <span className="set-ring">{selected ? <Check size={16} strokeWidth={3.5} /> : null}</span>
+                <span className="dj-hint" role="tooltip" id={`dj-hint-${key}`}>{t(...does)}</span>
               </button>
             );
           })}
