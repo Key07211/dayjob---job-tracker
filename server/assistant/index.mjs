@@ -503,8 +503,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // of its own (own); any other conversation works in the tab on show.
     // heed, unread: 追加消息. A card waiting for the user's answer closes when they write instead (heed), and nothing
     // is sent while a message of theirs waits to be read (unread); see approve in desktop/browser.cjs.
-    const context = { signal, memo: conversation.memo,
-      conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
+    const context = { signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
       heed: listener => { conversation.heeders.add(listener); return () => conversation.heeders.delete(listener); },
       unread: () => conversation.pending.length > 0,
       // 助手设定时: a card about a schedule, in this conversation's chat.
@@ -1301,6 +1300,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         const preparedNotes = notes.map(note => note.replace('Start with open_application for this posting', instruction));
         message = withNotes(text, preparedNotes) + '\n\n' + (page.retry || page);
       }
+      const opening = conversation.live;
       if (run?.batch && repo.applicationStateForSource(run.postingId)) {
         endRun(conversation, 'skipped', 'Skipped a previous submission.');
         controller.signal.throwIfAborted();
@@ -1318,7 +1318,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         }
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1), max)}\n\n${message}`;
       }
-      conversation.live = { ...conversation.live, turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
+      conversation.live = { turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
       // 追加消息: what the user writes meanwhile. The engine takes it at the next step (inbox.take) and says when the
       // model has it (onHeard); it is kept on this reply where it came (said, with the offset in the reply's text).
       const hear = id => {
@@ -1330,6 +1330,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         emit({ type: 'heard', id: item.id, offset: turn.text.length });
       };
       const inbox = { take: () => conversation.pending.filter(item => !item.sent).map(item => { item.sent = true; return { id: item.id, text: item.text }; }) };
+      // Carry the prepared page and its retry budget into the model's first tool call.
+      if (opening) conversation.live = { ...opening, ...conversation.live };
       const sending = words => engine.send({
         id: conversation.id, text: words, system: SYSTEM_PROMPT, model, tools: definitionsFor(conversation), signal: controller.signal,
         groups: groupsFor(conversation), preload: preload(conversation, text), open: conversation.check?.open || null, inbox, onHeard: hear,
