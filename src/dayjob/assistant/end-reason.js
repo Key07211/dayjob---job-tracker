@@ -11,7 +11,6 @@ const OUTCOMES = { unconfirmed: ['助手说已提交，但没有看到确认页�
 const OWN_WORDS = new Set(['interrupted', 'window']);
 // What Dayjob's check of a posting says when it leaves the decision to the user.
 const REASONS = {
-  'The site returned repeated not-found pages. Check the site before applying.': ['网站多次返回“找不到页面”。投递前请先到网站上看一下。', 'The site returned repeated not-found pages. Check the site before applying.'],
   'Another saved listing may match. Check its identity before applying.': ['已保存的另一个岗位可能和它是同一个。投递前请先核对。', 'Another saved listing may match. Check its identity before applying.'],
   'The posting changed during the check. Review it before applying.': ['检查期间这个岗位有了变化。投递前请先看一遍。', 'The posting changed during the check. Review it before applying.'],
 };
