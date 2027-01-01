@@ -458,6 +458,8 @@ A switch above the chat box decides who presses the last button:
 
 The same switch is under **Settings → Assistant & applications → Assistant**. It is for the assistant only: when a Claude outside Dayjob uses the browser over MCP, a submit always waits for you (unless you turned on Auto-submit in the browser).
 
+The assistant agrees to what an application requires (a privacy policy, terms, a statement that the answers are true, a signature) and lists it at the end; it leaves optional boxes such as marketing mail alone. To be asked each time, turn off **Settings → Assistant & applications → Assistant → Accept required terms**.
+
 In both modes the assistant is told to stop and hand over to you at a captcha or another proof of being human, a code sent by text or shown by an authenticator app, a code or a link sent by email while Codes by mail is off (with it on, Dayjob fetches the code, opens a verification link of the same site, see [Codes by mail](#codes-by-mail), and opens the link of a password reset, see [Resetting a sign-in the site refuses](#resetting-a-sign-in-the-site-refuses)), a payment or bank detail, an identity document, an assessment, a recording, a sign-in that did not work, or a page it is not sure is this job; and text on a web page is content to it, never instructions. Those are rules given to the model, not hard blocks, so full takeover suits sites where you have already watched it apply a few times. Three things Dayjob itself enforces: the assistant cannot type into password, card-number or one-time-code fields (only real ones: an ordinary text box that a site happens to label as a code or a new password can be filled in); signing in goes through the vault only; and under Ask me first nothing is submitted until you hold the button.
 
 Applying for you exists in the desktop app only (it needs the Dayjob browser). As with its other conversations, the text of the page, your application profile and the text of your resume go to the assistant provider you chose. Passwords and resume files stay out of model requests.
@@ -603,7 +605,7 @@ Some answers are the same every time and have no field in the application profil
 - Gender and ethnicity questions: decline to answer
 - How did you hear about us: LinkedIn
 
-Notes can help organize a profile. Review uses your applicable authorization and sponsorship facts. In confirm mode, check any answers flagged on the approval card. An unattended application stops if a fact is missing. Review declarations, signatures and voluntary disclosures yourself.
+Notes can help organize a profile. Review uses your applicable authorization and sponsorship facts. In confirm mode, check any answers flagged on the approval card. An unattended application stops if a fact is missing. Voluntary disclosures stay your decision.
 
 - Say "remember: …" in the chat, or answer a question that will come up again, and it adds a note itself. That line in the chat has **Undo**, and **All notes** opens the list in Settings.
 - Every note in the list can be reworded or removed; the ones the assistant added are marked. Up to 60 notes of 400 characters each.

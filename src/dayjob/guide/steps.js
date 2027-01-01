@@ -359,7 +359,6 @@ export function settingsSteps({ browser = true } = {}) {
       terms: [
         ...(browser ? [
           { name: ['谁按提交', 'Who submits'], means: ['“手动确认”是提交前先问你；“全权接管”是助手自己点提交。', '“Ask me first” asks before anything is sent. “Full takeover” lets the assistant click Submit itself.'] },
-          { name: ['自动同意必填条款', 'Accept required terms'], means: ['投递必须同意的隐私政策、条款和声明，助手直接替你同意，不再问。', 'The assistant agrees to the privacy policy, terms and statements an application requires, without asking.'] },
           { name: ['邮箱验证码', 'Codes by mail'], means: ['允许 Dayjob 从已连接的只读邮箱取验证码和验证链接。', 'Lets Dayjob take codes and verification links from the read-only mailbox you connected.'] },
           { name: ['同时申请', 'At the same time'], means: ['同时进行的申请数，超过的会排队。', 'How many applications run together. Any others wait their turn.'] },
         ] : []),
