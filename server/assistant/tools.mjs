@@ -122,7 +122,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
         ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, access: context.batch.access === 'full' ? 'full' : 'limited', home: String(context.batch.home || '') } } : {}),
         ...(context?.replacing ? { replacing: context.replacing } : {}),
-        ...(context?.recheckClosed ? { recheckClosed: true } : {}),
+        ...(context?.inspectPosting ? { inspectPosting: true } : {}),
         ...(context?.retry ? { retry: context.retry } : context?.verifySend ? { verifySend: true } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
@@ -166,7 +166,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       }
       return outcome;
     } catch (error) {
-      if (context?.memo && (action === 'open' || error.silent)) context.memo.technical = true;
+      if (context?.memo && (action === 'open' || error.silent || (action === 'read' && [408, 409, 502, 503, 504].includes(error.status)))) context.memo.technical = true;
       if (error instanceof HttpError) throw error;
       // 定时投递: the browser met what is the user's alone (a human check, a fact the profile does not answer, a
       // single sign-on, ...): the application ends as soon as this call is answered. always: so does any
@@ -761,10 +761,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const url = posting.applyUrl || posting.jobUrl;
         if (!url) return { result: { retry: 'No saved link. Find another entry for this posting.', posting: card(posting) } };
         const open = (address, retry) => inBrowser('open', browserInput('open', { url: address }), {
-          ...context, recheckClosed: Boolean(posting.closedAt) || address !== url, ...(retry?.replace ? { replacing: { id: context.memo?.page?.id, url: context.memo?.page?.url } } : {}),
+          ...context, inspectPosting: true, ...(retry?.replace ? { replacing: { id: context.memo?.page?.id, url: context.memo?.page?.url } } : {}),
         });
         const decision = context?.availability ? await inspect({
-          posting, signal: context.signal, open,
+          posting, signal: context.signal, open, scheduled: !!context.batch,
           canSwitch: item => {
             const address = new URL(item.applyUrl || item.jobUrl);
             return ['https:', 'http:'].includes(address.protocol) && !address.username && !address.password &&
@@ -783,6 +783,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const resume = posting.resumeId ? repo.listResumes().find(item => item.id === posting.resumeId) : null;
         return { changed: decision.reopened || !!decision.dropped, result: { ...outcome,
           ...(decision.outcome === 'gone' ? { ended: decision.reason } : decision.switched ? { alternate: true } : {}),
+          ...(decision.technical ? { note: decision.reason } : {}),
           ...(status === 'pending' && !context?.retry ? { warning: 'Previous send uncertain. Verify first. Do not repeat without a user retry.' }
             : posting.closedAt && !decision.reopened ? { warning: 'This posting was closed earlier. Check its current page.' } : {}),
           posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: decision.reopened ? null : decision.closedAt || posting.closedAt },

@@ -2,9 +2,7 @@ import { samePostingUrl } from '../jobs/posting-url.mjs';
 export { samePostingUrl };
 import { wentToSignIn } from '../jobs/close-check.mjs';
 
-// 工作已不在: one observation from an application's page. Preflight checks a hard
-// HTTP error twice before closing. A withdrawal headline only corroborates
-// what the model reports and cannot close a posting by itself.
+// Two HTTP failures or one explicit withdrawal from the job's own page.
 //
 // A sign is
 // - the job's page answered 404 or 410, or
@@ -15,7 +13,7 @@ import { wentToSignIn } from '../jobs/close-check.mjs';
 // Never a sign: a tab that is empty or did not load, a sign-in page, a check that the visitor is a person, 403, 429,
 // 5xx, "access denied".
 const GONE_WORDS = [
-  /\b(this |the )?(job|position|posting|role|vacancy|opening|requisition|listing|opportunity)( posting| listing| ad)?( you('re| are) looking for)? (is|was|has been) (now )?(closed|filled|removed|deleted|taken down|expired|archived|no longer (available|active|open|accepting applications|listed|posted))\b/i,
+  /\b(this |the )?(job|position|posting|role|vacancy|opening|requisition|listing|opportunity)( posting| listing| ad)?( you('re| are) looking for)? (is|was|has been) (now |permanently )?(closed|filled|removed|withdrawn|deleted|taken down|expired|archived|no longer (available|active|open|accepting applications|listed|posted))\b/i,
   /\b(is|are) no longer accepting (applications|applicants|candidates)\b/i,
   /\bno longer accepting (applications|applicants|candidates)\b/i,
   /\b(job|position|posting|role|vacancy|listing|opportunity) (is |was )?no longer (available|active|open|exists?|listed)\b/i,
@@ -24,24 +22,22 @@ const GONE_WORDS = [
   /\b(posting|job|listing) has been (removed|taken down|deleted|closed|filled)\b/i,
   /\b(applications?|hiring) (is |are |has |have )?(now )?closed\b/i,
   /\bwe('re| are) no longer (hiring|recruiting) for this\b/i,
-  /\bposition (has been|is) filled\b/i,
-  /职位已(关闭|下线|过期|失效|删除|撤销|招满)|岗位已(关闭|下线|过期|失效|删除|撤销|招满)|已停止招聘|停止招聘|已下线|岗位不存在|职位不存在|该职位已|招聘已结束|已结束招聘|不再接受(申请|投递)/,
+  /(?:职位|岗位|招聘信息)(?:已(?:经)?(?:关闭|下线|下架|撤下|过期|失效|删除|撤销|招满|停止招聘)|不存在|停止招聘)|已停止招聘|^停止招聘$|^已(?:撤下|下线)$|招聘已结束|已结束招聘|不再接受(?:申请|投递)/,
 ];
-// A bare "no longer available": a sign only in a short line, or in a sentence that names the job (one job, not the
-// jobs a list hides, nor a feature of the site).
-const BARE = /\bno longer (available|active|open)\b/i;
-const NAMES_JOB = /\b(job|position|posting|role|vacancy|opening|listing|opportunity|requisition)\b/i;
+// A short generic notice must stand alone, not refer to a feature or a session.
+const BARE = /^(?:(?:oops|sorry)[,!: ]+)?no longer (?:available|active|open)[.!]?$/i;
 // Words about a date to come: the job is open until then, so the sentence they stand in is no sign.
+const NOT_WITHDRAWN = /\b(?:if|unless|once|when|another|other|previous|might|may|could)\b|如果|若|其他|另一个|尚未|即将|将于|预计|可能|尚在/i;
 const FUTURE = /\b(closes|closing|will close|will be closed|close[sd]? on|apply by|deadline|until|after|expires on|will expire|expiring)\b|截止|之前申请/i;
 // What a page that is no job page at all says: a sign-in, a person check, refused access.
-const NOT_A_SIGN = /\b(access denied|access restricted|request blocked|forbidden|too many requests|rate limit|unusual traffic|sign[ _-]?in|log[ _-]?in|just a moment|security check|verify (?:that )?you are (?:a )?human|are you a robot|captcha|unauthori[sz]ed|session (has )?expired|server error|bad gateway|service unavailable)\b|请登录|访问被拒绝|请求过于频繁|人机验证/i;
+const NOT_A_SIGN = /\b(access denied|access restricted|request blocked|forbidden|too many requests|rate limit|unusual traffic|sign[ _-]?in|log[ _-]?in|just a moment|security check|verify (?:that )?you are (?:a )?human|verify your (?:identity|email|account)|verification (?:code|step|required)|are you a robot|captcha|unauthori[sz]ed|session (has )?expired|server error|bad gateway|service unavailable)\b|请登录|登录后|请先登录|需要登录|访问被拒绝|请求过于频繁|人机验证|身份验证|输入验证码/i;
 
 // pageFacts also runs on unreadable tabs. Their status may belong to a previous document.
 export function blockedPage(fact) {
   if (!fact || fact.read === false || fact.loading || fact.stuck || fact.human || fact.gate) return true;
   const url = String(fact.url || '');
   return !/^https?:/i.test(url) || wentToSignIn('about:blank', url) ||
-    NOT_A_SIGN.test(fact.title || '') || (Number(fact.status) >= 400 && NOT_A_SIGN.test(fact.headline || ''));
+    NOT_A_SIGN.test(fact.title || '') || NOT_A_SIGN.test(fact.headline || '');
 }
 
 // The phrase of a headline that says the job is gone, or ''. Each sentence by itself: one that names a date to come
@@ -52,10 +48,10 @@ export function goneWords(text) {
     if (!line || line.length > 400 || FUTURE.test(line)) continue;
     for (const pattern of GONE_WORDS) {
       const found = pattern.exec(line);
-      if (found) return found[0].trim();
+      if (found && !NOT_WITHDRAWN.test(line.slice(0, found.index + found[0].length)) && !/[?？]/.test(line)) return found[0].trim();
     }
     const bare = BARE.exec(line);
-    if (bare && (line.length <= 40 || NAMES_JOB.test(line))) return bare[0].trim();
+    if (bare) return bare[0].trim();
   }
   return '';
 }
@@ -73,7 +69,7 @@ export function goneSign(fact) {
   if (status === 404 || status === 410) {
     return { kind: 'status', why: `The job's page answered ${status}.` };
   }
-  if (status >= 400) return null;
+  if (status && (status < 200 || status >= 300)) return null;
   const headline = [fact.title, fact.headline].filter(Boolean).join('\n');
   const words = goneWords(headline);
   return words ? { kind: 'words', why: `The page says: "${words.slice(0, 120)}".` } : null;

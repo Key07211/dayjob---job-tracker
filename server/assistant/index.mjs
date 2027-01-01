@@ -29,7 +29,6 @@ import { createBatches, didOf } from './batch.mjs';
 import { runStatus } from './run-status.mjs';
 import { bareAddress, createRunStore, tokensOf } from './run-store.mjs';
 import { completedRun, automaticEnd, endNote } from './termination.mjs';
-import { siteChecks, siteKey } from '../jobs/site-checks.mjs';
 import { preparePage, preparedResult, closedAttemptNote } from './application-start.mjs';
 import { goneOn, samePostingUrl } from './gone.mjs';
 import { message } from '../messages.mjs';
@@ -468,6 +467,17 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (name === 'report_application' && !conversation.run && conversation.memo.closedAttempt) {
       return { ok: false, content: JSON.stringify({ error: 'Dayjob already recorded this attempt.' }) };
     }
+    // A model may repeat its initial open. Don't start another round of
+    // retries for the same failed address until the next user turn.
+    if (live.failedOpen) {
+      const { id, urls, reason } = live.failedOpen;
+      const reload = name === 'browser_navigate' && input?.action === 'reload';
+      const url = reload ? conversation.memo.page?.url || browser?.runAddress?.(conversation.id) : name === 'browser_open' && input?.url;
+      if ((name === 'open_application' && (conversation.run?.postingId || input?.id) === id) ||
+          (url && urls.some(old => samePostingUrl(old, url))) || (reload && !url)) {
+        return { ok: false, content: JSON.stringify({ error: reason }) };
+      }
+    }
     const prepared = !helper && preparedResult(live, name, input);
     if (prepared) {
       const current = browser?.runAddress?.(conversation.id);
@@ -902,10 +912,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (!live || !flight || flight.signal.aborted) return;
     const { outcome, reason, dropped, closedAt } = decision;
     if (!run) conversation.memo.closedAttempt = outcome === 'gone';
+    live.retried = decision.retried;
+    if (outcome === 'unknown' || decision.technical) {
+      live.failedOpen = { id: posting.id, urls: decision.urls, reason };
+    }
     if (outcome !== 'gone') return;
     if (run) {
       const prior = decision.closed && run.dropped && run.closedAt === posting.closedAt;
-      Object.assign(run, { dropped: prior || dropped, closedAt: prior ? run.closedAt : closedAt, technical: !decision.closed });
+      Object.assign(run, { dropped: prior || dropped, closedAt: prior ? run.closedAt : closedAt });
       endRun(conversation, outcome, reason);
     } else {
       live.turn.endReason = { outcome, reason, postingId: posting.id, canUndo: Boolean(dropped), closedAt };
@@ -922,9 +936,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
 
   // ---------- 工作已不在 (gone.mjs) ----------
-  // The model reported gone: Dayjob looks itself, at the application's own pages (a 404 or 410, or a headline that
-  // says so with no way to apply left), and else asks the job's site. With neither, the application failed and
-  // nothing is dropped: the model's word alone never closes a posting.
+  // A later page can corroborate withdrawal, but a single HTTP error
+  // cannot bypass the preflight's two checks or trigger a third request.
   const UNCONFIRMED_GONE = ['助手认为岗位已不在，Dayjob 没能确认：', 'The assistant thinks the job is gone; Dayjob could not confirm it: '];
   async function confirmGone(conversation, report, signal, original) {
     const { run, memo } = conversation;
@@ -937,7 +950,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     let why;
     if (posting && samePostingUrl(expected, target) && !repo.hasApplicationForSource(posting.id)) {
       const sign = goneOn(facts, posting);
-      if (sign && !source?.applyOpen && !siteChecks(repo, now).blocked(siteKey(target))) {
+      if (sign?.kind === 'words') {
         const entries = [{id: posting.id, reason: 'withdrawn', expected: posting}];
         if (posting.id !== run.postingId && original) entries.unshift({ id: original.id, reason: 'withdrawn', expected: original });
         const change = repo.closePostings(entries);
@@ -1127,7 +1140,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const own = run ? repo.applicationForPosting(run.postingId) : null;
     const delivery = run && repo.applicationStateForSource(run.postingId);
     const recorded = run ? Boolean(own && !own.toCheckAt) : turn.tools.some(tool => tool.ok && tool.step === 'record');
-    if (run && !run.forced) run.technical = !!memo.technical;
+    if (run) run.technical = !run.forced && !!memo.technical;
     // 定时投递: an application Dayjob ended (a limit, or what is the user's alone) ends as Dayjob says, unless it was sent.
     const forced = run?.forced || turn.endReason || null;
     const outcome = recorded ? 'submitted' : forced ? forced.outcome : delivery === 'pending' ? 'unconfirmed' : turn.stopped ? 'stopped' : turn.error ? 'error' : report?.outcome === 'submitted' ? 'unconfirmed' : report?.outcome || 'unclear';
@@ -1295,9 +1308,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         conversation.live = { turn, emit, step: onStep };
         const page = await preparePage(conversation, runTool, controller.signal);
         controller.signal.throwIfAborted();
-        const preparedNotes = notes.map(note => note.replace('Start with open_application for this posting', 'Use the prepared tab for this posting'));
-        if (page.retry) message += '\n' + page.retry;
-        else message = withNotes(text, preparedNotes) + '\n\n' + page;
+        const instruction = page.retry ? 'The first entry has already been checked' : 'Use the prepared tab for this posting';
+        const preparedNotes = notes.map(note => note.replace('Start with open_application for this posting', instruction));
+        message = withNotes(text, preparedNotes) + '\n\n' + (page.retry || page);
       }
       if (run?.batch && repo.applicationStateForSource(run.postingId)) {
         endRun(conversation, 'skipped', 'Skipped a previous submission.');

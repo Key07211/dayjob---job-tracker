@@ -13,6 +13,12 @@ const live = '<h1>Analyst at Sample Company</h1><button>Apply now</button>';
 const cases = {
   dead: { codes: [404, 404], gone: true }, removed: { codes: [410, 410], gone: true },
   normal: { codes: [200] }, retry: { codes: [404, 200] },
+  withdrawn: { codes: [200], gone: true, html: '<h1>Analyst</h1><p role="alert">This position has been withdrawn.</p>' },
+  closed: { codes: [200], gone: true, html: '<h1>该岗位已停止招聘</h1>' },
+  busy: { codes: [503,503], html: '<h1>This job is closed</h1>', expect: /HTTP 503/ },
+  mixed: { codes: [404,502], expect: /HTTP 502/ },
+  denied: { codes: [403], html: '<h1>This job is closed</h1>' },
+  verify: { codes: [200], html: '<h1>This job is closed</h1><input autocomplete="one-time-code" aria-label="Verification code">' },
   live: { codes: [404], html: live }, limited: { codes: [429] },
   gate: { codes: [404], html: '<h1>Sign in</h1><input type="password">' },
   secrets: { codes: [200], query: '?jobId=19&otp=719284#password=FixturePassword42',
@@ -46,6 +52,9 @@ async function main() {
     async send({ text, onText, onStep, callTool }) {
       trial.prompts.push(text);
       await callTool('open_application', { id: trial.postingId });
+      if (trial.codes.at(-1) >= 500) {
+        trial.reload = (await callTool('browser_navigate', {action:'reload'})).ok;
+      }
       if (trial.query) trial.normal = (await callTool('browser_read', {})).content;
       onStep({ model: 'fake', usage: { inputTokens: 10, outputTokens: 1 } });
       onText('Fixture complete.');
@@ -55,7 +64,7 @@ async function main() {
     fetch: async () => { externalRequests++; throw Error('Unexpected server-side network request'); },
     detectJobspy: async () => ({ available: false }), assistantEngines: { 'claude-cli': engine }, providers: { 'claude-cli': engine },
     browser: { ...browser, preflight: true, async run(action, input, ctx) {
-      assert.ok(['open', 'read'].includes(action));
+      assert.ok(['open', 'read', 'navigate'].includes(action));
       const result = await browser.agent(action, input, ctx);
       trial.actions.push([action, result.page?.id]);
       return result;
@@ -85,9 +94,10 @@ async function main() {
       console.log(key, run.outcome, 'model', prompts.length, 'requests', requests.length, actions);
       assert.deepEqual(requests, alternate ? [route, route, altRoute] : codes.map(() => route));
       assert.deepEqual([run.state, prompts.length, !!service.repo.getPosting(postingId).closedAt], ['done', gone ? 0 : 1, !!gone]);
-      const expected = requests.map(() => 'open').concat(gone ? [] : query ? ['read', 'read'] : ['read']);
+      const expected = requests.map(() => 'open').concat(gone || codes.at(-1) >= 500 ? [] : query ? ['read', 'read'] : ['read']);
       assert.ok(actions[0][1]);
       assert.deepEqual(actions, expected.map(action => [action, actions[0][1]]));
+      if (codes.at(-1) >= 500) assert.equal(trial.reload, false);
       if (gone) {
         assert.deepEqual([run.outcome, run.steps, run.tokens, run.cost ?? 0], ['gone', 0, 0, 0]);
         assert.deepEqual([turns.at(-1).endReason.outcome, turns.at(-1).stopped], ['gone', false]);

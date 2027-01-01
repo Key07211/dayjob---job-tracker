@@ -2063,8 +2063,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // open, and a plain form.
     if (url.pathname === '/states/closed') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return void response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
-        + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>');
+      return void smokeStates.gate('closed').then(() => response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
+        + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>'));
     }
     // live404: a live job page the site serves through its not-found page (status 404, a way to apply on it).
     if (url.pathname === '/states/live' || url.pathname === '/states/form' || url.pathname === '/states/live404') {
@@ -4687,7 +4687,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const seenOf = kind => smokeStates.seen.filter(item => item.talk === talks[kind]?.id);
       const tabsAt = words => browser.state().tabs.filter(tab => tab.url.includes(words));
 
-      // Six at once (three work, three wait their turn). Closed waits until its tab is on show.
+      // The closed page responds once its tab is on show, before any model call.
       for (const kind of ['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail', 'Live404']) begin(kind);
       let closedTab = null;
       await until(() => (closedTab = browser.state().runs.find(run => run.key === talks.Closed.id)?.tabId || null), 15000);
@@ -4702,13 +4702,13 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const gone = runs.Gone;
         const closedNow = Boolean(service.repo.getPosting(ids.Closed).closedAt) && Boolean(service.repo.getPosting(ids.Gone).closedAt);
         const tabsGone = !tabsAt('/states/closed').length && !tabsAt('/posting/gone').length && browser.state().activeId !== closedTab;
-        // A confirmed 404 finishes before the engine gets a turn.
+        // Both a withdrawal notice and a confirmed 404 finish before the engine gets a turn.
         const local = talks.Gone.turns.at(-1);
         const goneAtOnce = gone?.status === 'gone' && /answered 404/.test(gone.reason) && seenOf('Gone').length === 0 &&
           gone.steps === 0 && gone.tokens === 0 && !local.stopped && local.endReason?.outcome === 'gone';
         const undo = await statePost(`/api/assistant/runs/${closed?.id}/reopen`);
         const reopened = undo.status === 200 && service.repo.getPosting(ids.Closed).closedAt === null && undo.body.run.status === 'gone' && undo.body.run.dropped === false;
-        return allOver && closedShown && closed?.status === 'gone' && closed.dropped === true && /no longer available/.test(closed.reason) && closedNow && tabsGone && goneAtOnce && reopened
+        return allOver && closedShown && !seenOf('Closed').length && closed?.steps === 0 && closed?.status === 'gone' && closed.dropped === true && /no longer available/.test(closed.reason) && closedNow && tabsGone && goneAtOnce && reopened
           || JSON.stringify({ allOver, closedShown, closed, gone, closedNow, tabsGone, goneAtOnce, undo: undo.status, tabs: browser.state().tabs.map(tab => tab.url) });
       })().catch(error => String(error.message || error));
       // The model says gone on a page that is still open: 申请失败, the posting stays open, its tab stays.
@@ -6478,7 +6478,7 @@ function smokeAssistantEngines() {
       }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
       // 助手的状态: "State <Kind> Analyst". At first it opens its job and reports what its kind says (Wait waits until it
-      // is stopped; Closed waits for the smoke to put its tab on show; Blank opens a window that stays empty);
+      // is stopped; Blank opens a window that stays empty);
       // resumed ("继续这个申请"), it reads the page first, and Resume then records the application.
       const stateKind = /State (\w+) Analyst/.exec(text)?.[1];
       if (postingId && stateKind) {
@@ -6498,7 +6498,6 @@ function smokeAssistantEngines() {
         } else {
           await use('open_application', { id: postingId });
           if (stateKind === 'Wait') { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
-          if (stateKind === 'Closed') { await smokeStates.gate('closed'); stopped(); }
           if (stateKind === 'Live404') await use('browser_read', {});
           if (stateKind === 'Blank') {
             const read = await use('browser_read', {});

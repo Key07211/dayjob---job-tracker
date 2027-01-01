@@ -592,10 +592,12 @@ test('a failed preflight falls back to chat and a later retry keeps its real end
   browser.preflight = true;
   const { add, apply, runOf, over, engine, talk } = await start(t, { browser });
   const job = add('offline');
+  engine.plan = () => [{call:['open_application',{id:job.id}]}, {call:['browser_open',{url:job.jobUrl}]}];
   await apply(job);
   await over(job);
   const run = await runOf(job);
-  assert.match(engine.seen[0].text, /retry/i);
+  assert.match(engine.seen[0].text, /network connection failed/i);
+  assert.equal(browser.calls.length, 2, 'handoff does not give the model another retry budget');
   assert.notEqual(run.outcome, 'needs-user');
   browser.answers.open = ({url}) => ({page: {url}, status: 410, facts: {applyOpen: false}});
   engine.plan = () => [{call: ['open_application', {id: job.id}]}];
@@ -604,24 +606,37 @@ test('a failed preflight falls back to chat and a later retry keeps its real end
   assert.equal((await runOf(job)).dropped, true);
 });
 
-test('a site incident keeps prior results and does not prevent opening the next listing', async t => {
-  const browser=fakeBrowser({answers:{open:({url})=>({page:{id:url,url,title:'Not found'},status:404,facts:{applyOpen:false}})}});
-  browser.preflight=true;
-  const {app,add,engine,call,runs}=await start(t,{browser});
-  await call('/api/assistant/settings',{method:'PATCH',body:{parallel:1}});
-  const jobs=['a','b','c','d'].map(k=>add('site-'+k));
-  for(const job of jobs) app.repo.setPostingStatus(job.id,'saved');
-  const schedule={id:'mock',name:'Example',options:{scope:['saved'],count:5,minScore:1,perCompany:2,budget:5,signUp:false,access:'limited'}};
-  const result=await app.assistant.batches.run({schedule,runId:7});
-  const rows=app.assistant.batches.tries('mock',{runId:7});
-  assert.equal(engine.seen.length,0);
-  assert.equal(browser.calls.length,8);
-  assert.equal(result.closed,2);
-  assert.equal(result.needsUser,0);
-  assert.equal(rows.length,4);
-  assert.ok(rows.every(row=>['closed','gone'].includes(row.outcome) && row.steps===0));
-  assert.equal((await runs()).filter(row=>row.dropped).length,2);
-  assert.equal(jobs.filter(item=>app.repo.getPosting(item.id).closedAt).length,2);
+test('read timeouts get at most one retry, shared with opening the page', async t => {
+  for (const failedOpen of [true,false]) {
+    let first = failedOpen;
+    const browser = fakeBrowser({answers: {
+      open: ({url}) => {
+        if (first) { first = false; throw Error('offline'); }
+        return {page:{url,id:'test'}};
+      },
+      read: () => { throw Object.assign(Error('timeout'), {status:408, silent:true}); },
+    }});
+    browser.preflight = true;
+    const { add, apply, over, engine } = await start(t, {browser});
+    const job = add('timed-read');
+    await apply(job);
+    await over(job);
+    assert.equal(browser.calls.filter(c=>c.action==='read').length, failedOpen ? 1 : 2);
+    assert.match(engine.seen[0].text, /initial reading was unavailable/);
+  }
+});
+
+test('withdrawn listings close in ordinary chat without submitting, and can be reopened', async t => {
+  const browser = fakeBrowser({ answers: { open: ({url}) => ({page:{id:'notice',url}, facts:{headline:'This position has been filled.',applyOpen:false}}) } });
+  const { app, add, talk, call, engine } = await start(t,{browser});
+  const job = add('withdrawn');
+  engine.plan = () => [{call:['open_application',{id:job.id}]}, {call:['browser_click',{ref:'e1'}]}];
+  const chat = await talk('Apply');
+  assert.equal(browser.calls.length, 1);
+  assert.equal(chat.turns.at(-1).endReason?.canUndo, true);
+  assert.equal(app.repo.getPosting(job.id).closedReason, 'withdrawn');
+  await call('/api/assistant/postings/'+job.id+'/reopen', {method:'POST', body:{conversationId:chat.id}});
+  assert.equal(app.repo.getPosting(job.id).closedAt, null);
 });
 
 test('rechecking a cached removal reuses the original closure and undo survives a service restart',async t=>{

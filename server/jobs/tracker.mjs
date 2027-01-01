@@ -1,10 +1,10 @@
+import { humanFrame } from '../../desktop/stop-signs.cjs';
 import { parseHtml } from './normalize.mjs';
-import { siteChecks, siteKey } from './site-checks.mjs';
 import { message } from '../messages.mjs';
 import { BOARD_SCRAPERS } from './scrapers/index.mjs';
 import { checkCompanyJob, splitCompanyId } from './scrapers/company-boards.mjs';
 import { jitter } from './scrapers/http-client.mjs';
-import { blockedPage, samePostingUrl } from '../assistant/gone.mjs';
+import { blockedPage, goneSign, samePostingUrl } from '../assistant/gone.mjs';
 import { closeCheck } from './close-check.mjs';
 
 const COMPANY_SITES = ['greenhouse', 'lever', 'ashby'];
@@ -26,38 +26,46 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
   const settings = () => repo.getSettings().tracking;
   const text = (key, params) => message(repo.getSettings().language, key, params);
 
-  const sites = siteChecks(repo, now);
-
   // Each adapter still interprets its own site. Intercept the transport
   // outcome separately: a missing page requires independent confirmation,
   // whereas a complete company directory is already a second authority.
   async function inspect(posting, cache, signal) {
-    let status = 0, uncertain = false, live = false;
+    let status = 0, uncertain = false, live = false, withdrawn = false;
     const client = { ...http, request: async (url, options) => {
-      const response = await http.request(url, options);
+      const response = await http.request(url, { ...options, autoRetry: false });
       const landed = response.url || url;
       const missing = response.status === 404 || response.status === 410;
       const content = typeof response.body === 'string' ? response.body.slice(0, 160000) : '';
+      // Only the job's own heading can establish withdrawal. Descriptions,
+      // related jobs and the rest of the HTML are not confirmation.
+      const doc = /^\s*</.test(content) ? parseHtml(content) : null;
+      const shown = node => !node.closest('aside,nav,footer,[hidden],[aria-hidden=true]') &&
+        !/(display\s*:\s*none|visibility\s*:\s*hidden)/i.test(node.getAttribute('style') || '');
+      const heading = doc?.querySelector('h1') || doc?.querySelector('title');
+      const title = doc?.querySelectorAll('title,h1,main [role=alert],main [role=status],.closed-job__flavor--closed')
+        .filter(shown).map(node => node.text.trim()).join('\n') || '';
       const facts = {
-        url: landed, status: response.status,
-        title: /<title\b[^>]*>([^<]*)/i.exec(content)?.[1] || '',
-        headline: missing ? content : '',
-        gate: /type\s*=\s*["']?password\b/i.test(content),
+        url: landed, requested: url, status: response.status, title, headline: missing ? content : '',
+        human: doc?.querySelectorAll('iframe[src]').some(frame => humanFrame(frame.getAttribute('src'))),
+        gate: /type\s*=\s*["']?password\b|autocomplete\s*=\s*["']?one-time-code\b|<input\b[^>]*(?:verification code|one.time.code|验证码)/i.test(content) ||
+          /登录后申请|请先登录|需要登录|sign in to (?:continue|apply)|verify your identity/i.test(doc?.text || ''),
       };
-      if (blockedPage(facts) || ((missing || posting.closedAt) && !samePostingUrl(landed, url))) uncertain = true;
+      if (blockedPage(facts) || ((missing || posting.closedAt) && !samePostingUrl(landed, url)) ||
+          (response.status >= 400 && !missing)) uncertain = true;
+      withdrawn = response.status === 200 && goneSign(facts)?.kind === 'words';
       if (posting.closedAt && response.status === 200 && ['greenhouse', 'lever'].includes(posting.site)) {
         try {
           const data = typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
           if (!data?.id || String(data.id) !== splitCompanyId(posting.site, posting.externalId)?.id) uncertain = true;
         } catch { uncertain = true; }
       }
-      if ((missing || posting.closedAt) && /\bapply\b|申请|投递/i.test(content)) {
-        const doc = parseHtml(content);
-        const usable = doc.querySelectorAll('button,a[href],input[type=submit]').some(node =>
-          !node.hasAttribute('disabled') && node.getAttribute('aria-disabled') !== 'true' && !node.hasAttribute('hidden') &&
-          /^(?:apply(?: now| for this (?:job|role|position))?|立即申请|申请职位|立即投递)$/i.test((node.text || node.getAttribute('value') || '').trim()));
-        if (usable && missing) uncertain = true;
-        const heading = doc.querySelector('h1') || doc.querySelector('title');
+      if (doc && (missing || withdrawn || posting.closedAt) && /\bapply\b|申请|投递/i.test(content)) {
+        const usable = doc.querySelectorAll('button,a[href],[role=button],input[type=submit],input[type=button]').some(node => {
+          const label = node.getAttribute('aria-label') || node.text || node.getAttribute('value') || '';
+          return shown(node) && !node.hasAttribute('disabled') && node.getAttribute('aria-disabled') !== 'true' &&
+            /\bapply\b|申请|投递/i.test(label) && !/how to apply|\bclosed\b|已关闭|已截止|已申请|已投递/i.test(label);
+        });
+        if (usable && (missing || withdrawn)) uncertain = true;
         const title = posting.title?.trim().toLowerCase();
         if (usable && response.status === 200 && samePostingUrl(landed, url) && title && heading &&
             heading.text.toLowerCase().split(/\n|\s+[·|–—-]\s+/).some(line => line.trim() === title)) live = true;
@@ -75,20 +83,27 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       open = status ? false : live ? true : null;
     }
     if (uncertain) return { open: null };
+    if (withdrawn) return { open: false, reason: 'withdrawn' };
+    if (open === false && !status && BOARD_SCRAPERS[posting.site]) return { open: null };
     return { open, status };
   }
 
   async function check(posting, cache, signal, { retry = true } = {}) {
-    const key = siteKey(posting.jobUrl);
-    let result = await inspect(posting, cache, signal);
-    if (retry && result.status && !signal?.aborted && repo.stillCurrent(posting)) {
-      await http.sleep?.(1500, signal);
-      if (signal?.aborted || !repo.stillCurrent(posting)) return { open: null };
-      result = await inspect(posting, cache, signal);
+    // A network retry and a missing-page recheck share a single retry.
+    // A 404 following an outage is the first observation, not confirmation.
+    let first;
+    try { first = await inspect(posting, cache, signal); }
+    catch (error) {
+      if (!retry || signal?.aborted || error.blocked ||
+          !(error.status === 408 || (error.status >= 500 && error.status < 600) ||
+            error.name === 'TimeoutError' || /^Network error:/.test(error.message))) throw error;
     }
     if (signal?.aborted || !repo.stillCurrent(posting)) return { open: null };
-    if (result.open === true) sites.healthy(key);
-    return result;
+    if (!retry || (first && !first.status)) return first;
+    await http.sleep?.(1500, signal);
+    if (signal?.aborted || !repo.stillCurrent(posting)) return { open: null };
+    const second = await inspect(posting, cache, signal);
+    return second.status && !first?.status ? { open: null } : second;
   }
 
   function remember(posting, verdict, report) {
@@ -98,7 +113,8 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
     if (report && repo.applicationForPosting(id)) return repo.markChecked(id, verdict.open);
     // A board check says nothing about a separate application page or another
     // saved source. The browser preflight can verify those before closing.
-    if (verdict.open === false && ((posting.applyUrl && posting.applyUrl !== posting.jobUrl) || repo.postingSources(id).length)) {
+    if (verdict.open === false && ((posting.applyUrl && !samePostingUrl(posting.applyUrl, posting.jobUrl)) ||
+        repo.postingSources(id).some(item => item.safeToSwitch))) {
       verdict.open = null;
     }
     const { open, status } = verdict;
@@ -107,12 +123,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       repo.cachePosting(id, 'open');
       return result;
     }
-    if (open === false && !posting.closedAt) {
-      if (!status || !sites.missing(siteKey(posting.jobUrl), posting.duplicateOf || id)) {
-        return repo.closePosting(id, { status, expected: posting });
-      }
-      verdict.open = null;
-    }
+    if (open === false && !posting.closedAt) return repo.closePosting(id, { status, reason: verdict.reason, expected: posting });
     if (report) repo.markChecked(id, null);
     repo.cachePosting(id, open === false && posting.closedAt ? 'closed' : 'unknown');
     return { changed: false };
@@ -174,7 +185,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
         report.errors += 1;
         if (error.blocked) {
           refused.add(asker);
-          if (error.status === 429) repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs, reason: 'site-unavailable' });
+          if (error.status === 429) repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs, reason: 'rate-limited' });
           report.unknown += 1;
           report.warnings.push(`${asker} limited requests; the rest are checked next time.`);
           continue;
@@ -262,7 +273,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       try { verdict = await check(posting, new Map(), signal); }
       catch (error) {
         if (!signal?.aborted) repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs,
-          reason: error.status === 429 ? 'site-unavailable' : null });
+          reason: error.status === 429 ? 'rate-limited' : null });
         return null;
       }
       if (signal?.aborted || !repo.stillCurrent(posting)) return null;

@@ -28,10 +28,10 @@ export function createHttp({ fetch: fetchImpl = globalThis.fetch, sleep: wait = 
       await Promise.race([aborted, wait === sleep ? new Promise(resolve => { timer = setTimeout(resolve, ms); }) : wait(ms)]);
     } finally { signal.removeEventListener('abort', cancel); clearTimeout(timer); }
   }
-  async function request(url, { method = 'GET', headers = {}, body, expect = 'text', allowStatus = [], signal, readOnly = false } = {}) {
+  async function request(url, { method = 'GET', headers = {}, body, expect = 'text', allowStatus = [], signal, readOnly = false, autoRetry = true } = {}) {
     signal = combined(signal);
     const origin = new URL(url).origin;
-    const limit = method === 'GET' || readOnly ? retries : 0;
+    const limit = autoRetry && (method === 'GET' || readOnly) ? retries : 0;
     for (let attempt = 0; ; attempt++) {
       const ticket = budget.acquire(origin, signal);
       const release = typeof ticket === 'function' ? ticket : await ticket;

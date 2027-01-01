@@ -75,9 +75,9 @@ export function postingSourcesStore(db, now, postingRow) {
     const check = checks.get(id);
     // Preserve the closure's original URL and status when a later fetch edits the posting.
     if (row.closed_at && check?.closure_id && (check.fingerprint !== signature(row) || check.prior_status !== row.status)) return false;
-    if (check?.reason === 'site-unavailable' && state === 'unknown' && check.valid_until > now().getTime()) return false;
+    if (check?.reason === 'rate-limited' && state === 'unknown' && check.valid_until > now().getTime()) return false;
     const delay = state === 'unknown' && Number.isFinite(retryAfterMs) ? Math.min(24 * HOUR, Math.max(TTL.unknown, retryAfterMs)) : TTL[state];
-    const note = row.closed_at ? check?.reason : state === 'unknown' && reason === 'site-unavailable' ? reason : null;
+    const note = row.closed_at ? check?.reason : state === 'unknown' && reason === 'rate-limited' ? reason : null;
     record.run(id, signature(row), state, now().getTime() + delay, note || null, row.closed_at, row.status,
       check?.protected || 0, row.closed_at ? check?.closure_id || null : null);
     return true;
@@ -93,7 +93,7 @@ export function postingSourcesStore(db, now, postingRow) {
         if (checked.length && !sameOpening(postingRow(checked[0].row), postingRow(row))) return { changed: false };
         if (applicationStateForSource(id)) return { changed: false, protected: true };
         const code = status === 404 || status === 410 ? 'http-' + status : reason === 'withdrawn' ? reason : 'site-check';
-        if (checks.get(id)?.protected && !code.startsWith('http-')) return { changed: false, protected: true };
+        if (checks.get(id)?.protected && code === 'site-check') return { changed: false, protected: true };
         checked.push({ row, code });
       }
       const at = now();

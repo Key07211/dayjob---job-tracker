@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { memoryRepo, clock, fakeHttp } from './helpers.mjs';
+import { createHttp } from '../server/jobs/scrapers/http-client.mjs';
+import { memoryRepo, clock, fakeHttp, fakeFetch } from './helpers.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { createTracker } from '../server/jobs/tracker.mjs';
 import { createRepository } from '../server/jobs/repository.mjs';
@@ -21,16 +22,21 @@ function setup(t) {
   return { repo, now, add, db, batch, ledger: createLedger(db) };
 }
 
-test('a scheduled link check cannot close a saved job while another destination remains unchecked', async t => {
-  for (const kind of ['direct', 'sibling']) {
+test('a saved job defers closure only for a real alternate, not a weak sibling', async t => {
+  for (const kind of ['direct', 'sibling', 'weak']) {
     const { repo, now, add } = setup(t);
     const address = 'https://careers.example.org/jobs/R-6375';
     const job = add('R-6375', kind === 'direct' ? { applyUrl: address } : {});
-    if (kind === 'sibling') add('alternate', { site: 'linkedin', jobUrl: address });
+    const other = kind !== 'direct' && add('alternate', { site: 'linkedin', jobUrl: kind === 'weak' ? address + '0' : address });
     repo.setPostingStatus(job.id, 'saved');
     now.advance(2 * hour);
     const http = { sleep: async () => {}, request: async url => ({ url, status: url === address ? 200 : 404, body: '' }) };
     const report = await createTracker({ repo, now, http }).checkPostings({ scope: ['saved'] });
+    if (other) assert.equal(repo.getPosting(other.id).closedAt, null);
+    if (kind === 'weak') {
+      assert.deepEqual(report.closed, [job.id]);
+      continue;
+    }
     assert.deepEqual([report.tried, report.unknown, report.closed], [1, 1, []]);
     assert.equal(repo.getPosting(job.id).closedAt, null);
     assert.equal(repo.postingCache(job.id), 'unknown');
@@ -169,17 +175,58 @@ test('a stale URL, a blocked page, or a live button disables HTTP closures', asy
   }
 });
 
-test('three distinct 404s only suppress new closures; checks continue', async t => {
+test('each missing posting closes after one retry on its own link and can be undone', async t => {
   const { repo, now, add } = setup(t);
-  const jobs = [1, 2, 3, 4].map(num => add('bad-' + num));
-  const { http, calls } = fakeHttp([['/jobs/', { status: 404 }]]);
+  const { http, calls } = fakeHttp([['/jobs/', (_, __, seen) => ({ status: seen.length % 2 ? 404 : 410 })]]);
   const tracker = createTracker({ repo, now, http });
-  for (const job of jobs) await tracker.checkOne(job);
-  assert.equal(calls.length, 8);
-  assert.deepEqual(jobs.map(job => !!repo.getPosting(job.id).closedAt), [true, true, false, false]);
-  const other = add('new', { jobUrl: 'https://independent.example.org/jobs/x' });
-  assert.equal(await tracker.checkOne(other), false);
-  assert.ok(repo.getPosting(other.id).closedAt);
+  for (const n of [1, 2, 3, 4]) {
+    const job = add('bad-' + n);
+    assert.equal(await tracker.checkOne(job), false);
+    assert.deepEqual(calls.splice(0).map(r => r.url), [job.jobUrl, job.jobUrl]);
+    assert.ok(repo.reopenPosting(job.id));
+  }
+});
+
+test('the HTTP client and tracker share one retry and do not infer closure from temporary failures', async t => {
+  const { repo, now, add } = setup(t);
+  for (const [first, second] of [[0, 404], [404, 0], [503, 410], [410, 500], [0, 0], [500, 500], [408, 408], [403], [429]]) {
+    const job = add(first + '-' + second);
+    const { fetch, calls } = fakeFetch([['/jobs/', (_, __, seen) => {
+      const status = seen.length === 1 ? first : second;
+      return status ? { status, body: '<h1>This job is closed</h1>' } : new TypeError('offline');
+    }]]);
+    const http = createHttp({ fetch, sleep: async () => {} });
+    assert.equal(await createTracker({repo, now, http}).checkOne(job), null);
+    assert.equal(calls.length, second == null ? 1 : 2);
+    assert.equal(repo.getPosting(job.id).closedAt, null);
+  }
+});
+
+test('only a withdrawal on the actual job heading closes a listing immediately', async t => {
+  const { repo, now, add } = setup(t);
+  const notice = '<title>This job is closed</title>';
+  for (const [i, [body, closed]] of [
+    [notice, true], ['<h1>This job is no longer available</h1>', true],
+    [notice + '<h1>Sign in</h1>', false], [notice + '<h1>Verify you are human</h1>', false],
+    [notice + '<button>Apply now</button>', false], ['<h1>Developer</h1><p>This job is closed</p>', false],
+    [notice + '<a href="/apply">Apply for this opening</a>', false],
+    ['<h1 hidden>This job is closed</h1>', false], ['<aside><h1>This job is closed</h1></aside>', false],
+    ['<main><div role="alert">This job is closed.</div></main>', true],
+    [notice + '<input autocomplete="one-time-code">', false],
+    [notice + '<input aria-label="Verification code">', false],
+    [notice + '<iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe>', false],
+    [notice + '<div>登录后申请</div>', false],
+  ].entries()) {
+    const job = add('words-' + i);
+    const { http, calls } = fakeHttp([['/jobs/', { body }]]);
+    await createTracker({repo, now, http}).checkOne(job);
+    assert.equal(calls.length, 1);
+    assert.equal(!!repo.getPosting(job.id).closedAt, closed, body);
+    if (closed) {
+      assert.equal(repo.getPosting(job.id).closedReason, 'withdrawn');
+      assert.ok(repo.reopenPosting(job.id));
+    }
+  }
 });
 
 test('a confirmed closure only reopens after a live page is verified, respecting cooldown', async t => {
@@ -225,15 +272,14 @@ test('a changed listing or user undo wins over a late automatic write', t => {
   now.advance(1000);
   repo.markChecked(first.id,null);
   assert.ok(repo.reopenPosting(first.id,{closedAt:receipt.closedAt}));
-  assert.equal(repo.closePosting(first.id,{reason:'withdrawn'}).changed,false);
-  assert.ok(repo.closePosting(first.id,{status:404}).changed);
+  assert.equal(repo.closePosting(first.id).changed, false);
+  assert.ok(repo.closePosting(first.id, {reason: 'withdrawn'}).changed);
   assert.equal(repo.reopenPosting(first.id,{closedAt:receipt.closedAt}),false);
 });
 
-test('a rate-limited response cannot be retried as a fresh outage before the advertised deadline', async t => {
+test('a 429 response preserves the retry deadline for that posting', async t => {
   const { repo, add, now } = setup(t);
   const job=add('throttled');
-  const { createHttp } = await import('../server/jobs/scrapers/http-client.mjs');
   let asked=0;
   const http=createHttp({retries:0,now:()=>+now(),fetch:async()=>{asked++;return new Response('',{status:429,headers:{'retry-after':'3600'}})}});
   const tracker=createTracker({repo,now,http,log:()=>{}});
@@ -241,7 +287,8 @@ test('a rate-limited response cannot be retried as a fresh outage before the adv
   now.advance(30*60000);
   assert.equal(repo.postingCache(job.id),'unknown');
   assert.equal(asked,1);
-  repo.cachePosting(job.id,'unknown',{reason:'site-unavailable'});
+  assert.equal(repo.getPosting(job.id).checkReason, 'rate-limited');
+  repo.cachePosting(job.id,'unknown',{reason:'rate-limited'});
   now.advance(30*60000);
   assert.equal(repo.postingCache(job.id), null);
 });

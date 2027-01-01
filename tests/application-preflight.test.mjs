@@ -58,10 +58,9 @@ test('login, home, wrong posting, unread pages and incomplete evidence always re
     assert.equal(goneOn([{ url, title: 'This job is closed' }], job), null);
     assert.equal((await run(job, () => missing(url))).outcome, 'open');
   }
-  for (const reply of [{ status: 403 }, { status: 429 }, { status: 503 }, { facts: null }, { facts: {} },
+  for (const reply of [{ status: 403 }, { status: 429 }, { facts: null }, { facts: {} },
     { facts: { applyOpen: false, read: false } }, { facts: { gate: true } }, { facts: { human: true } },
-    { page: { ...base.page, loading: true } }, { note: 'Loading' }, { page: { ...base.page, title: 'Access denied' } },
-    { status: 200, page: { ...base.page, title: 'Job has expired' } }]) {
+    { page: { ...base.page, title: 'Access denied' } }]) {
     assert.equal((await run(job, () => ({ ...base, ...reply }))).outcome, 'open');
   }
   assert.equal(repo.getPosting(job.id).closedAt, null);
@@ -86,11 +85,20 @@ test('a link changed during recheck is opened instead of closing the refreshed p
   const job = add('42'), fresh = 'https://careers.example.org/1', calls = [];
   const result = await run(job, url => {
     calls.push(url);
-    if (calls.length === 2) add('42', { applyUrl: fresh });
+    if (calls.length === 1) add('42', { applyUrl: fresh });
     return url === fresh ? live(url) : missing(url);
   });
   assert.equal(result.outcome, 'open');
-  assert.deepEqual(calls, [job.jobUrl, job.jobUrl, fresh]);
+  assert.deepEqual(calls, [job.jobUrl, fresh]);
+  assert.equal(repo.getPosting(job.id).closedAt, null);
+});
+
+test('an explicit notice switches to a known alternate without retrying the withdrawn page', async t => {
+  const { repo, add, run, waits } = session(t);
+  const job = add('R-2210'), other = add('next', { site:'linkedin',title:job.title,jobUrl:'https://other.example/jobs/R-2210' });
+  const result = await run(job, url => url === job.jobUrl
+    ? { ...live(url), facts: { headline:'This position has been withdrawn', applyOpen:false } } : live(url));
+  assert.deepEqual([result.outcome,result.sourceId,waits.length], ['open',other.id,0]);
   assert.equal(repo.getPosting(job.id).closedAt, null);
 });
 
@@ -124,19 +132,76 @@ test('two imports of one URL use only two reads and one undo for the same closur
   assert.equal(repo.getPosting(twin.id).closedAt, null);
 });
 
-test('site incidents affect only automatic closure, and a healthy redirect resets the count', async t => {
-  const { repo, add, run, now } = session(t);
-  const jobs = ['1','2','3','4','5','6','7'].map(id => add(id));
-  for (const [i, job] of jobs.slice(0,4).entries()) {
-    const result = await run(job, url => missing(url));
-    assert.deepEqual([result.outcome, result.closed, result.dropped], ['gone', i < 2, i < 2]);
+test('all matching hard errors close independently after one retry, with per-job undo', async t => {
+  const { repo, add, run, waits } = session(t);
+  for (const id of ['1','2','3','4']) {
+    const job = add(id);
+    let attempts = 0;
+    const result = await run(job, url => missing(url, ++attempts === 1 ? 404 : 410));
+    assert.equal(attempts, 2);
+    assert.equal(result.dropped, true);
+    assert.ok(repo.reopenPosting(job.id, { closedAt: result.closedAt }));
   }
-  assert.ok(repo.getPosting(jobs[0].id).closedAt);
-  assert.ok(repo.getPosting(jobs[1].id).closedAt);
-  assert.equal((await run(jobs[4], () => live('https://careers.example.org/another'))).outcome, 'open');
-  assert.equal((await run(jobs[5], url => missing(url))).closed, true);
-  now.advance(15 * 60000);
-  assert.equal((await run(jobs[6], url => missing(url))).closed, true);
+  assert.equal(waits.length, 4);
+});
+
+test('explicit withdrawal is decisive, but gates, errors, forecasts and unrelated messages are not', async t => {
+  const { repo, add, run, waits } = session(t);
+  const job = add('notice');
+  const notice = (headline, facts = {}, status = 200) => ({ ...live(job.jobUrl), status, facts: { headline, applyOpen: false, ...facts } });
+  for (const words of ['This job is no longer available', '该岗位已撤下', '该职位已撤下，您还可以浏览其他在招岗位。', '该职位已停止招聘',
+    'This job is no longer available, but you may like these other jobs.', 'We are no longer accepting applications for this position']) {
+    const result = await run(job, () => notice(words));
+    assert.equal(result.outcome, 'gone', words);
+    assert.ok(repo.reopenPosting(job.id, {closedAt: result.closedAt}));
+  }
+  assert.deepEqual(waits, []);
+  for (const text of ['该职位已开放申请', '此岗位将在明年停止招聘', '如果岗位已下线，请尝试搜索', 'This role is not closed yet',
+    'If this job is closed, contact us.', 'Another position has been filled.', 'This feature is no longer available.', 'Verify your identity\nThis job is closed']) {
+    assert.equal((await run(job, () => notice(text))).outcome, 'open', text);
+  }
+  for (const facts of [{gate:true}, {human:true}, {applyOpen:true}]) {
+    assert.equal((await run(job, () => notice('This job is closed', facts))).outcome, 'open');
+  }
+  for (const status of [403,429,500,502,503,504,599]) {
+    await run(job, () => notice('This job is closed', {}, status));
+    assert.equal(repo.getPosting(job.id).closedAt, null);
+  }
+});
+
+test('one retry budget covers mixed network errors and 404 responses', async t => {
+  const { repo, add, run } = session(t);
+  const job = add('timeouts');
+  const timeout = { ...live(job.jobUrl), note: 'Loading' };
+  for (const pair of [[timeout,missing(job.jobUrl)], [missing(job.jobUrl),timeout], [timeout,timeout], [timeout,live(job.jobUrl)]]) {
+    let n = 0;
+    const result = await run(job, () => pair[n++]);
+    assert.equal(n, 2);
+    assert.notEqual(result.outcome, 'gone');
+    assert.equal(repo.getPosting(job.id).closedAt, null);
+  }
+  for (const scheduled of [true, false]) {
+    let n = 0;
+    const result = await run(job, () => { n++; throw Error('offline'); }, { scheduled });
+    assert.equal(n, scheduled ? 1 : 2);
+    assert.equal(result.outcome, 'unknown');
+    assert.match(result.reason,/network|connection/i);
+  }
+});
+
+test('refresh conflicts do not reset the retry allowance', async t => {
+  for (const scheduled of [false, true]) {
+    const { run, add, repo } = session(t);
+    const job = add('rotating');
+    let attempts = 0;
+    const result = await run(job, url => {
+      add('rotating', { applyUrl: 'https://jobs.example.org/jobs/' + ++attempts });
+      return missing(url);
+    }, { scheduled });
+    assert.equal(attempts, scheduled ? 1 : 2);
+    assert.match(result.reason, /link changed/);
+    assert.equal(repo.getPosting(job.id).closedAt,null);
+  }
 });
 
 test('a user can revisit a cached closed job without a recognized Apply button', async t => {
@@ -166,5 +231,5 @@ test('no navigation result hands control to the assistant; an actual stop cancel
   await assert.rejects(check, /stopped/);
   first.resolve(missing(job.jobUrl));
   assert.equal(repo.getPosting(job.id).closedAt, null);
-  assert.deepEqual(waits, []);
+  assert.deepEqual(waits, [1500,1500]);
 });

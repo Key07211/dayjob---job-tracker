@@ -1969,7 +1969,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const run = runs.get(String(key));
     if (gonePage) {
       const page = tabs.find(tab => tab.id === gonePage.id && tab.conversation === key);
-      if (page && addressOf(page) === gonePage.url && [404, 410].includes(page.status)) closeTab(page.id);
+      if (page && addressOf(page) === gonePage.url) closeTab(page.id);
       return;
     }
     if (forgotten) replies.delete(key);
@@ -3791,7 +3791,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (own && grouped && tab?.conversation !== conversation) tab = null;
       if (!own && grouped && !reuse(tab, conversation, newTab, tab && addressOf(tab))) tab = null;
       if (context.replacing && (!tab || tab.id !== context.replacing.id || tab.conversation !== conversation ||
-          addressOf(tab) !== context.replacing.url || ![404, 410].includes(tab.status) || tab.view.webContents.isLoading())) {
+          addressOf(tab) !== context.replacing.url || tab.view.webContents.isLoadingMainFrame())) {
         tab = null; // The user took over the old page. Open the retry separately.
       }
       if (newTab || !tab) {
@@ -3817,11 +3817,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       await settle(tab);
       const status = tab.documents !== documents && tab.status >= 400 ? tab.status : 0;
-      // A page that answered 404 or 410: what it shows (a way to apply, a sign-in, a person check), for gone.mjs.
+      // Check explicit withdrawals and login/verification gates even on HTTP 200 pages.
       let facts = null;
-      if (status === 404 || status === 410 || context.recheckClosed) {
+      if (context.inspectPosting || status === 404 || status === 410) {
         const fact = await pageFacts(tab).catch(() => null);
-        if (fact?.read) facts = { loading: fact.loading, applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline.slice(0, 1500) };
+        if (fact) facts = { read: fact.read, loading: fact.loading, applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline?.slice(0, 1500) };
       }
       return { page: info(tab), ...(status ? { status } : {}), ...(facts ? { facts } : {}), ...(newSite ? { newSite: true } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
     },
