@@ -23,8 +23,8 @@ const KIND_HELP = 'search: the daily search with the saved searches (scores what
   + 'posting_check: asks the job sites whether saved and applied jobs are still open (no model); assistant_task: a one-line task you do then, in a conversation of its own '
   + 'in the background, which spends the allowance (it cannot send applications, create accounts or change schedules); digest: a notification with the new jobs, closed '
   + 'jobs and follow-ups due (no model); apply_batch: scheduled applying, Dayjob picks jobs with no model and you apply to each in the background and send it without asking '
-  + `the user (count to send, scope saved and/or new, min_score, per_company, budget in dollars, sign_up, access limited or full), which spends the allowance; each run at most ${BATCH_LIMITS.runHours} hours, `
-  + `${BATCH_LIMITS.sentPerDay} sent a day across every apply schedule, and every few hours is not a rule it takes.`;
+  + `the user (count to send, scope saved and/or new, min_score, per_company, per_application, budget in dollars, sign_up, access limited or full), which spends the allowance; each run at most ${BATCH_LIMITS.runHours} hours, `
+  + `the daily limit in assistant settings applies across every apply schedule, and every few hours is not a rule it takes.`;
 
 const KIND_WORDS = { search: ['每日抓取', 'Daily search'], status_check: ['申请状态检查', 'Status check'], posting_check: ['岗位还在吗', 'Are the jobs still open'],
   assistant_task: ['助手定时任务', 'Assistant task'], digest: ['每日摘要', 'Daily digest'], apply_batch: ['定时投递', 'Scheduled applying'] };
@@ -38,7 +38,7 @@ const short = (text, max = 40) => { const line = String(text || '').replace(/\s+
 const brief = schedule => ({ id: schedule.id, kind: schedule.kind, name: schedule.name || null, rule: schedule.rule,
   ...(schedule.kind === 'assistant_task' ? { task: schedule.options.task } : {}), ...(schedule.kind === 'posting_check' ? { scope: schedule.options.scope, limit: schedule.options.limit } : {}),
   ...(schedule.kind === 'apply_batch' ? { count: schedule.options.count, scope: schedule.options.scope, minScore: schedule.options.minScore, perCompany: schedule.options.perCompany,
-    budget: schedule.options.budget, signUp: schedule.options.signUp, access: batchAccess(schedule.options) } : {}),
+    perApplication: schedule.options.perApplication, budget: schedule.options.budget, signUp: schedule.options.signUp, access: batchAccess(schedule.options) } : {}),
   ...(schedule.options?.atStart ? { atStart: true } : {}),
   enabled: schedule.enabled, nextRunAt: schedule.nextRunAt, lastResult: schedule.lastResult, builtin: schedule.builtin, createdBy: schedule.createdBy,
   usesAllowance: schedule.usesAllowance, running: schedule.running });
@@ -47,7 +47,7 @@ const optionsOf = (kind, input, current = {}) => {
   if (kind === 'assistant_task') return { task: input.task ?? current.task };
   if (kind === 'posting_check') return { ...(input.scope !== undefined ? { scope: input.scope } : {}), ...(input.limit !== undefined ? { limit: input.limit } : {}) };
   if (kind === 'apply_batch') {
-    const given = { count: input.count, scope: input.scope, minScore: input.min_score, perCompany: input.per_company, budget: input.budget, signUp: input.sign_up, access: input.access };
+    const given = { count: input.count, scope: input.scope, minScore: input.min_score, perCompany: input.per_company, perApplication: input.per_application, budget: input.budget, signUp: input.sign_up, access: input.access };
     return { ...current, ...Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined)) };
   }
   return {};
@@ -89,11 +89,12 @@ export function scheduleTools({ schedules }) {
   const scope = z.array(z.enum([...new Set([...CHECK_SCOPES, ...BATCH_SCOPES])])).min(1).describe('posting_check: which postings (applied, saved, new_today, open). apply_batch: saved and/or new.');
   const range = (key, words) => z.number().int().min(BATCH_OPTIONS[key].least).max(BATCH_OPTIONS[key].most).describe(`apply_batch only: ${words} (${BATCH_OPTIONS[key].least} to ${BATCH_OPTIONS[key].most}, usually ${BATCH_OPTIONS[key].usual}).`);
   const batchShape = { count: range('count', 'how many applications to send in a run'), min_score: range('minScore', 'the lowest score a new job may have; saved jobs go whatever their score'),
+    per_application: z.number().min(BATCH_OPTIONS.perApplication.least).max(BATCH_OPTIONS.perApplication.most).describe('apply_batch only: dollar limit per application, including all resumes'),
     per_company: range('perCompany', 'how many jobs of one company in a run'), budget: range('budget', 'the most a run may spend, in whole dollars'),
     sign_up: z.boolean().describe('apply_batch only: whether it may create an account on a site that asks for one (usually true).'),
     access: z.enum(BATCH_ACCESS).describe('apply_batch only: limited (the default) or full. Full also resets the password of an account a site refuses, reads mailed codes and links '
       + 'even when reading mail is off in Settings, creates accounts and opens any address; facts the profile does not answer, human checks, single sign-on, assessments and '
-      + 'payments still stop it. Only when the user asks for it in their own words.') };
+      + 'payments wait for the user. Only when the user asks for it in their own words.') };
   const limit = z.number().int().min(CHECK_LIMIT.least).max(CHECK_LIMIT.most).describe('posting_check only: how many postings at most per run.');
   const name = z.string().max(80).describe('A short name for the 定时 page; leave it out to use the kind\'s own.');
   return [
@@ -135,7 +136,7 @@ export function scheduleTools({ schedules }) {
     },
     {
       name: 'change_schedule', tier: 'undoable', view: 'schedules',
-      description: 'Change a schedule: its rule, name, task (assistant_task), scope and limit (posting_check), count, scope, min_score, per_company, budget, sign_up and access (apply_batch), or pause it (enabled false) and resume it (enabled true). '
+      description: 'Change a schedule: its rule, name, task (assistant_task), scope and limit (posting_check), count, scope, min_score, per_company, per_application, budget, sign_up and access (apply_batch), or pause it (enabled false) and resume it (enabled true). '
         + 'The user sees it before and after on a card and it is saved only when they press Save; this waits for their answer. Give only what changes.',
       shape: { id: z.string().min(1).max(80), rule: rule.optional(), name: name.optional(), task: task.optional(), scope: scope.optional(), limit: limit.optional(), enabled: z.boolean().optional(),
         ...Object.fromEntries(Object.entries(batchShape).map(([key, value]) => [key, value.optional()])) },
@@ -147,9 +148,9 @@ export function scheduleTools({ schedules }) {
         if (input.name !== undefined) patch.name = input.name;
         if (input.enabled !== undefined) patch.enabled = input.enabled;
         const options = optionsOf(before.kind, input, before.options);
-        const batchGiven = ['count', 'scope', 'min_score', 'per_company', 'budget', 'sign_up', 'access'].some(key => input[key] !== undefined);
+        const batchGiven = ['count', 'scope', 'min_score', 'per_company', 'per_application', 'budget', 'sign_up', 'access'].some(key => input[key] !== undefined);
         if (before.kind === 'assistant_task' ? input.task !== undefined : before.kind === 'apply_batch' ? batchGiven : Object.keys(options).length) patch.options = options;
-        if (!Object.keys(patch).length) throw new HttpError(400, 'Say what to change: rule, name, task, scope, limit, enabled, or for apply_batch count, min_score, per_company, budget, sign_up and access.');
+        if (!Object.keys(patch).length) throw new HttpError(400, 'Say what to change: rule, name, task, scope, limit, enabled, or for apply_batch count, min_score, per_company, per_application, budget, sign_up and access.');
         const after = center().update(before.id, patch, { dry: true });
         await confirmed(context, { action: 'change', before: shown(before), after: shown({ ...after, usesAllowance: before.usesAllowance }) });
         // Changed on the 定时 page while the card was up: what the card showed is not what would be saved.

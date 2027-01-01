@@ -50,7 +50,7 @@ export function createToolEngine({ id: provider, status, prepare, handoverLimit,
     closeAll() { sessions.clear(); },
     hold() {}, // No idle watchdog while a tool is running.
     async send(options) {
-      const { id, text, callTool, onText = () => {}, onThinking = () => {}, onRound = () => {}, onDiscard = () => {},
+      const { id, text, callTool, roundLimit = maxRounds, onText = () => {}, onThinking = () => {}, onRound = () => {}, onDiscard = () => {},
         onCompacting = () => {}, onCompact = () => {}, onStep = () => {}, notes = '', compacting = false, signal,
         inbox = null, onHeard = () => {} } = options;
       signal?.throwIfAborted();
@@ -132,7 +132,7 @@ export function createToolEngine({ id: provider, status, prepare, handoverLimit,
             const more = said();
             if (more.length) {
               session.messages.push({ role: 'user', content: more });
-              if (++rounds >= maxRounds) throw stepLimit();
+              if (++rounds >= roundLimit) throw stepLimit();
               continue;
             }
           }
@@ -165,7 +165,7 @@ export function createToolEngine({ id: provider, status, prepare, handoverLimit,
           if (cut) throw new AssistantError('cut-off', 'The reply was cut off.');
           if (signal?.aborted) throw signal.reason || new Error('Stopped.');
           rounds += 1;
-          if (rounds >= maxRounds) throw stepLimit();
+          if (rounds >= roundLimit) throw stepLimit();
           // A reply that works through many tools can outgrow the line by itself: it is compacted between two
           // rounds and goes on from the summary, with the message it was answering.
           if (line && session.context >= line && rounds - squeezedAt >= 3) {

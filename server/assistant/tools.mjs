@@ -1,3 +1,4 @@
+import { PARK_KINDS } from './scheduled-work.mjs';
 import { z } from 'zod';
 import { HttpError } from '../http.mjs';
 import { ambiguousResume } from '../jobs/keywords.mjs';
@@ -120,6 +121,9 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
         ...(context?.heed ? { heed: context.heed, unread: context.unread } : {}) });
       if (outcome?.page) delete outcome.page.favicon;
+      if (context?.batch && outcome?.status === 'needs-user' && ['signin','signup','reset','sign-in','sign-up'].includes(action)) {
+        context.park?.({ kind: outcome.why === 'captcha' ? 'human' : outcome.why === 'sso' ? 'sso' : 'signin' });
+      }
       if (context?.memo) {
         const memo = context.memo;
         if (action === 'open' || action === 'read') {
@@ -162,7 +166,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // 定时投递: the browser met what is the user's alone (a human check, a fact the profile does not answer, a
       // single sign-on, ...): the application ends as soon as this call is answered. always: so does any
       // application's (a window that cannot be drawn).
-      if (error.ends && (context?.batch || error.always)) context.endsWith?.(error.ends, error.why || error.message);
+      if (error.parked && context?.batch) context.park?.(error.parked);
+      else if (error.ends && (context?.batch || error.always) && !(context?.batch && error.code && error.ends === 'needs-user')) context.endsWith?.(error.ends, error.why || error.message);
       const said = error.status && error.choices ? withClosest(error.message, error.choices) : error.message;
       // silent: the browser's own word that a page did not answer (page-answers), kept for the run to count.
       throw Object.assign(new HttpError(error.status || 502, (error.status ? said : `The Dayjob browser failed: ${error.message}`).replace(/dayjob_browser_/g, 'browser_')), error.silent ? { silent: true } : {});
@@ -1166,7 +1171,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         const say = (status, site, more = {}) => ({ result: { status, site: site || '', what: MAIL_CODE[status][0], ...more } });
         // 定时投递: nobody is there to type the code, so with reading mail off the application ends here.
-        if (!mailAllowed(context) && context?.batch) context.endsWith?.('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.');
+        if (!mailAllowed(context) && context?.batch) context.park ? context.park({ kind: 'mail' }) : context.endsWith?.('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.');
         if (!mailAllowed(context)) return say('off');
         const access = mailAccess(context);
         const box = await inBrowser('codebox', {}, context);
@@ -1195,7 +1200,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         const say = (status, from = {}, more = {}) => ({ result: { status, site: from.site || '', what: MAIL_LINK[status][0], ...more, ...(from.page ? { page: from.page } : {}) } });
         // 定时投递: nobody is there to open the link, so with reading mail off the application ends here.
-        if (!mailAllowed(context) && context?.batch) context.endsWith?.('needs-user', 'The site mailed a link to follow, and reading mail is off in Settings.');
+        if (!mailAllowed(context) && context?.batch) context.park ? context.park({ kind: 'mail' }) : context.endsWith?.('needs-user', 'The site mailed a link to follow, and reading mail is off in Settings.');
         if (!mailAllowed(context)) return say('off');
         const access = mailAccess(context);
         const waiting = await inBrowser('linkwait', {}, context);
@@ -1302,7 +1307,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'list_application_runs', tier: 'read', view: null,
       description: 'The applications that have a conversation of their own (started from the Today list, or with start_applications): each one\'s job, whether it waits, is being worked on or is over, '
-        + 'how it ended and why, and what it has used. status: working, unfinished (it can be taken up again), gone (the job is), failed or sent.',
+        + 'how it ended and why, and what it has used. status: working, parked (waiting for the user), unfinished (it can be taken up again), gone (the job is), failed or sent.',
       shape: {},
       label: () => ['看了各个申请的进度', 'Looked at the applications under way'],
       run: () => ({ result: { applications: applications.list().map(run => ({ postingId: run.postingId, job: run.job, status: run.status, state: run.state, outcome: run.outcome, reason: run.reason || undefined, steps: run.steps, tokens: run.tokens })) } }),
@@ -1315,10 +1320,17 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'and an empty tab or a sign-in page is no such sign), skipped (not this job after all: the wrong page, applied already). stoppedAt: the step it ended at. '
         + 'reason: one sentence on why it was not sent. problems: what got in the way, also when it was sent in the end (a field that would not take its value, a sign-in that failed, a page that '
         + 'kept changing), each with what happened and, when you know it, why. Keep it short and factual. Never put a password, a code, or what was typed into a field here.',
-      shape: { outcome: z.enum(['submitted', 'needs-user', 'failed', 'gone', 'skipped']), stoppedAt: z.enum(APPLY_STEPS).optional(), reason: z.string().max(300).optional(),
+      shape: { kind: z.enum(PARK_KINDS).optional().describe('Only for a scheduled application waiting for a user action.'),
+        missing: z.array(z.strictObject({ label: z.string().min(1).max(200), kind: z.string().max(24).optional() })).optional()
+          .describe('All unanswered required questions on this page, labels only. Never include answers, credentials or verification codes.'),
+        outcome: z.enum(['submitted', 'needs-user', 'failed', 'gone', 'skipped']), stoppedAt: z.enum(APPLY_STEPS).optional(), reason: z.string().max(300).optional(),
         problems: z.array(z.strictObject({ at: z.enum(APPLY_STEPS).optional(), what: z.string().min(1).max(200), why: z.string().max(300).optional() })).max(8).optional() },
       label: () => ['记下了这次申请的情况', 'Noted how this application went'],
       run(input, context) {
+        if (context?.batch && input.outcome === 'needs-user' && (input.kind || input.missing?.length)) {
+          context.park?.({ kind: input.kind || 'missing', missing: input.missing });
+          return { result: { noted: true } };
+        }
         if (context?.memo) {
           context.memo.report = { outcome: input.outcome, stoppedAt: input.stoppedAt || null, reason: (input.reason || '').trim(),
             problems: (input.problems || []).map(problem => ({ at: problem.at || null, what: problem.what.trim(), why: (problem.why || '').trim() })) };

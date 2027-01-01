@@ -60,7 +60,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     acceptTerms: repo.getMeta('assistant')?.acceptTerms !== false, epoch });
   const remaining = data => {
     const used = repo.facts?.spent?.(data.task);
-    const limit = data.batch ? BATCH_LIMITS.cost : data.scheduled ? TASK_LIMITS.cost : Infinity;
+    const limit = data.batch ? (used?.perApplication ?? BATCH_LIMITS.cost) : data.scheduled ? TASK_LIMITS.cost : Infinity;
     if (Number.isFinite(limit) && (used == null || used.unknown)) return 0;
     return limit - (used?.other || 0);
   };
@@ -153,7 +153,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   }
   async function review(input, stop) {
     if (input.op === 'reserve') return { intent: ledger.reserve(input.data, undefined, {local: true, overlap: input.overlap}) };
-    if (input.op === 'unconfirmed') return ledger.unconfirmed(input.intent);
+    if (input.op === 'unconfirmed') return ledger.unconfirmed(input.intent, input.awaitingReceipt === true);
     if (input.op === 'confirmed') return ledger.confirmed(input.intent);
     if (input.op === 'validation' || input.op === 'not-dispatched') return ledger.reconcile(input.intent, 'not-sent');
     if (!reviewEnabled() && (!input.data || !['before', 'after'].includes(input.op))) return { disabled: true };
