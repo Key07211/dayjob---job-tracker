@@ -1,3 +1,5 @@
+import { samePostingUrl } from '../jobs/posting-url.mjs';
+export { samePostingUrl };
 import { wentToSignIn } from '../jobs/close-check.mjs';
 
 // 工作已不在: one observation from an application's page. Preflight checks a hard
@@ -63,16 +65,12 @@ export function goneWords(text) {
 // the visitor is a person), gate (a password field: a sign-in), loading }.
 // -> { kind: 'status' | 'words', why } or null.
 export function goneSign(fact) {
-  if (blockedPage(fact)) return null;
+  if (blockedPage(fact) || (fact.requested && !samePostingUrl(fact.requested, fact.url))) return null;
   // A page that still shows an enabled way to apply is live, whatever it answered (some sites serve every page
   // through their not-found page).
   if (fact.applyOpen) return null;
   const status = Number(fact.status) || 0;
   if (status === 404 || status === 410) {
-    // A 404 on a different job or a redirected login/asset does not close the requested listing.
-    try {
-      if (fact.requested && new URL(fact.url).href !== new URL(fact.requested).href) return null;
-    } catch { return null; }
     return { kind: 'status', why: `The job's page answered ${status}.` };
   }
   if (status >= 400) return null;
@@ -81,12 +79,10 @@ export function goneSign(fact) {
   return words ? { kind: 'words', why: `The page says: "${words.slice(0, 120)}".` } : null;
 }
 
-const address = url => { try { return new URL(url).href; } catch { return ''; } };
-// Same hosts, referral trails and redirects can all lead to a different job.
 export function ownPages(facts, posting) {
-  const requested = address(posting?.applyUrl || posting?.jobUrl);
-  return requested ? (facts || []).filter(fact => address(fact.url) === requested &&
-    (!fact.requested || address(fact.requested) === requested)) : [];
+  const requested = posting?.applyUrl || posting?.jobUrl;
+  return (facts || []).filter(fact => samePostingUrl(fact.url, requested) &&
+    (!fact.requested || samePostingUrl(fact.requested, requested)));
 }
 // The first sign among the application's own pages, or null.
 export function goneOn(facts, posting) {

@@ -5,13 +5,15 @@ export async function preparePage(conversation, dispatch, signal) {
   const id = run.postingId;
   const opened = await dispatch(conversation, 'open_application', { id });
   signal.throwIfAborted();
-  if (!opened.ok) return null;
+  if (!opened.ok) return { retry: 'The page could not be opened. Retry or try another entry for this job.' };
+  const application = JSON.parse(opened.content);
+  if (!application.page?.url) return { retry: application.retry || 'Retry opening the current job.' };
   const reading = await dispatch(conversation, 'browser_read', {});
   signal.throwIfAborted();
   // Some agents always open first. A repeated initial open acknowledges
   // the tab we just prepared without losing form state to another navigation.
   live.prepared = { id, opened };
-  const data = { application: JSON.parse(opened.content) };
+  const data = { application };
   if (reading.ok) {
     try { data.reading = JSON.parse(reading.content); } catch { /* a clipped reading can be requested again */ }
   }
@@ -33,4 +35,4 @@ export function preparedResult(live, name, input) {
 // No raw URLs or browser text in a high-priority reminder.
 export const closedAttemptNote = run => 'This application attempt is over (' + run.outcome +
   '). Answer questions about its recorded result. Never re-submit or report it again. ' +
-  'The user can resume an unfinished attempt explicitly or start a different one.';
+  'You may still remember answers, update the profile and record a manual application.';

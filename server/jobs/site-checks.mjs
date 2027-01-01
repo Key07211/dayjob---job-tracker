@@ -18,43 +18,25 @@ export function siteKey(address) {
   return host + ':' + url.port + '/' + (/^[a-z0-9._~-]{1,100}$/i.test(tenant || '') ? tenant.toLowerCase() : '');
 }
 
-// A retry is one observation, never two. Share only the streak across runs,
-// never tabs, navigation promises, signals or an applicant's browser state.
+// A failure streak only prevents an automatic closure. It never blocks navigation.
 export function siteChecks(repo, now = () => new Date()) {
   if (clients.has(repo)) return clients.get(repo);
   const sites = new Map();
-  const listeners = new Set();
   const current = key => {
     const site = sites.get(key);
     if (site?.until > +now()) return site;
     sites.delete(key);
-    return null;
   };
-  function missing(key, id) {
-    const site = current(key) || { jobs: new Map(), blocked: false };
-    if (site.blocked) return { reviewIds: [] };
-    site.until = +now() + COOLDOWN_MS;
-    sites.delete(key);
-    sites.set(key, site);
-    if (sites.size > 512) sites.delete(sites.keys().next().value);
-    if (!site.jobs.has(id)) site.jobs.set(id, []);
-    if (site.jobs.size < 3) return { history: site.jobs.get(id) };
-    site.blocked = true;
-    const reviewIds = [];
-    for (const rows of site.jobs.values()) for (const row of rows) {
-      // Undo only the specific HTTP closure. An intervening application,
-      // manual reopening, changed URL or newer check always wins.
-      if (repo.holdPosting(row.id, row).changed) reviewIds.push(row.id);
-    }
-    site.jobs.clear();
-    if (reviewIds.length) for (const fn of listeners) fn(reviewIds);
-    return { reviewIds };
-  }
   const checks = {
-    onHold(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    missing,
-    blocked: key => Boolean(current(key)?.blocked),
-    healthy(key) { if (!current(key)?.blocked) sites.delete(key); },
+    healthy(key) { sites.delete(key); },
+    blocked(key) { return current(key)?.jobs.size >= 3; },
+    missing(key, id) {
+      const site = current(key) || { jobs: new Set(), until: +now() + COOLDOWN_MS };
+      if (site.jobs.size < 3) site.jobs.add(id);
+      sites.set(key, site);
+      if (sites.size > 512) sites.delete(sites.keys().next().value);
+      return site.jobs.size >= 3;
+    },
   };
   clients.set(repo, checks);
   return checks;

@@ -20,9 +20,9 @@ test('automatic endings survive an empty or interrupted reply without blaming th
   assert.match(transcript([{ ...turn, text: 'Checking', endReason: null, stopped: true }]), /Checking \(the user stopped this reply\)/);
 });
 
-test('a queued or explicitly resumed run can finish, a completed run is frozen even after undo', () => {
+test('only submitted and gone freeze browser actions', () => {
   for (const outcome of ['gone', 'submitted', 'stopped', 'failed', 'limit', 'needs-user']) {
-    assert.equal(completedRun({ state: 'done', outcome, dropped: false }), true);
+    assert.equal(completedRun({ state: 'done', outcome, dropped: false }), ['gone','submitted'].includes(outcome));
     assert.equal(completedRun({ state: 'working', outcome }), false);
   }
   assert.equal(completedRun(null), false);
@@ -31,8 +31,6 @@ test('a queued or explicitly resumed run can finish, a completed run is frozen e
   assert.equal(automaticEnd(null), null);
   assert.equal(automaticEnd({ state: 'limit', outcome: 'limit', limit: 'steps' }), null, 'a prior scheduled run cannot relabel a stop in a later reply');
   assert.equal(automaticEnd({ outcome: 'needs-you' }).outcome, 'needs-user');
-  assert.match(endNote({ outcome: 'needs-user', reason: 'The site returned repeated not-found pages. Check the site before applying.' }), /repeated not-found/);
-  assert.match(endNote({ outcome: 'needs-user', reason: 'Another saved listing may match. Check its identity before applying.' }), /other saved listing/i);
   for (const [limit, word] of [['steps', 'step'], ['minutes', 'time'], ['cost', 'cost']]) {
     assert.ok(endNote(automaticEnd({ outcome: 'limit', limit })).includes(word));
   }

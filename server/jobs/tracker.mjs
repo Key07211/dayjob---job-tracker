@@ -1,10 +1,10 @@
 import { parseHtml } from './normalize.mjs';
-import { COOLDOWN_MS, siteChecks, siteKey } from './site-checks.mjs';
+import { siteChecks, siteKey } from './site-checks.mjs';
 import { message } from '../messages.mjs';
 import { BOARD_SCRAPERS } from './scrapers/index.mjs';
 import { checkCompanyJob, splitCompanyId } from './scrapers/company-boards.mjs';
 import { jitter } from './scrapers/http-client.mjs';
-import { blockedPage } from '../assistant/gone.mjs';
+import { blockedPage, samePostingUrl } from '../assistant/gone.mjs';
 import { closeCheck } from './close-check.mjs';
 
 const COMPANY_SITES = ['greenhouse', 'lever', 'ashby'];
@@ -44,7 +44,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
         headline: missing ? content : '',
         gate: /type\s*=\s*["']?password\b/i.test(content),
       };
-      if (blockedPage(facts) || ((missing || posting.closedAt) && landed !== url)) uncertain = true;
+      if (blockedPage(facts) || ((missing || posting.closedAt) && !samePostingUrl(landed, url))) uncertain = true;
       if (posting.closedAt && response.status === 200 && ['greenhouse', 'lever'].includes(posting.site)) {
         try {
           const data = typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
@@ -59,7 +59,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
         if (usable && missing) uncertain = true;
         const heading = doc.querySelector('h1') || doc.querySelector('title');
         const title = posting.title?.trim().toLowerCase();
-        if (usable && response.status === 200 && landed === url && title && heading &&
+        if (usable && response.status === 200 && samePostingUrl(landed, url) && title && heading &&
             heading.text.toLowerCase().split(/\n|\s+[·|–—-]\s+/).some(line => line.trim() === title)) live = true;
       }
       if (missing) status = response.status;
@@ -80,11 +80,10 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
 
   async function check(posting, cache, signal, { retry = true } = {}) {
     const key = siteKey(posting.jobUrl);
-    if (sites.blocked(key)) return { open: null, outage: true };
     let result = await inspect(posting, cache, signal);
     if (retry && result.status && !signal?.aborted && repo.stillCurrent(posting)) {
       await http.sleep?.(1500, signal);
-      if (signal?.aborted || !repo.stillCurrent(posting) || sites.blocked(key)) return { open: null };
+      if (signal?.aborted || !repo.stillCurrent(posting)) return { open: null };
       result = await inspect(posting, cache, signal);
     }
     if (signal?.aborted || !repo.stillCurrent(posting)) return { open: null };
@@ -109,23 +108,13 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       return result;
     }
     if (open === false && !posting.closedAt) {
-      const observation = status && sites.missing(siteKey(posting.jobUrl), posting.duplicateOf || id);
-      if (!observation?.reviewIds) {
-        const changed = repo.closePosting(id, { status, expected: posting });
-        if (observation?.history && changed.closed) {
-          observation.history.push({ id, closedAt: changed.closedAt, expected: { lastSeenAt: posting.lastSeenAt } });
-        }
-        return changed;
+      if (!status || !sites.missing(siteKey(posting.jobUrl), posting.duplicateOf || id)) {
+        return repo.closePosting(id, { status, expected: posting });
       }
-      if (report) {
-        report.closed = report.closed.filter(key => !observation.reviewIds.includes(key));
-        report.warnings.push(hostOf(posting.jobUrl) + ' returned repeated missing pages. Review these postings.');
-      }
-      verdict.outage = true;
+      verdict.open = null;
     }
     if (report) repo.markChecked(id, null);
-    repo.cachePosting(id, open === false && posting.closedAt ? 'closed' : 'unknown',
-      verdict.outage ? { reason: 'site-unavailable', retryAfterMs: COOLDOWN_MS } : {});
+    repo.cachePosting(id, open === false && posting.closedAt ? 'closed' : 'unknown');
     return { changed: false };
   }
 
@@ -195,7 +184,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       if (!repo.stillCurrent(posting)) continue;
       report.checked += 1;
       const change = remember(posting, verdict, report);
-      if (verdict.open == null || verdict.outage) report.unknown += 1;
+      if (verdict.open == null) report.unknown += 1;
       if (!change.changed) continue;
       const application = repo.applicationForPosting(posting.id);
       if (change.closed) {
