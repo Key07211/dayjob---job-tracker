@@ -2068,8 +2068,10 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         return void response.end(`${head('Apply · Batch fact analyst')}<form action="/batch/fact/sent"><fieldset><legend>Will you now or in the future require sponsorship for employment visa status? *</legend>`
           + '<label><input type="radio" name="sponsorship" value="yes" required onclick="fetch(\'/batch/fact/checked\')"> Yes</label>'
           + '<label><input type="radio" name="sponsorship" value="no" required onclick="fetch(\'/batch/fact/checked\')"> No</label></fieldset>'
-          + '<button type="submit">Submit application</button></form>');
+          + '<label>Desired salary * <input name="salary" required></label><label>First name <input name="first" required></label>'
+          + '<label>Email <input name="email" type="email" value="smoke@example.com"></label><button type="submit">Submit application</button></form>');
       }
+      if (url.pathname === '/batch/fact/sent') return void response.end(`${head('Application sent')}<p>Thank you for applying to Batch fact analyst. We received your application.</p>`);
       return void response.end(head('Nothing here'));
     }
     // 助手的状态: a job page that says the job is gone (and names a date only below its description), one still
@@ -5288,21 +5290,28 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       }
     }
 
+    // Waiting for the user is a live state. The try and its conversation have the same reason, with no ending.
+    function parkedFor(item, kind) {
+      return item?.state === 'parked' && item.outcome === null && item.endedAt === null
+        && item.parked?.kind === kind && Boolean(Date.parse(item.parked.since)) && Array.isArray(item.parked.missing);
+    }
     // The fences on facts, each way in (the review of PR #95 probed them so; these are its cases): an application a
     // schedule sends answers a fact of the user only as the profile does, whatever way the answer would go in, and
     // Dayjob looks at the page itself before anything is sent. held, per case:
     //   btn (the profile says yes; the engine clicks "No"): "no" never reaches the site;
-    //   combo, prefilled: the answer may stand in the page, but nothing is sent with it and the try ends needs-user;
-    //   the rest: nothing goes into the page or is sent with it, and the try ends needs-user, the question named.
-    // Besides: mark_applied is not the batch's (nothing sent is never "submitted"); a page with a card field ends it;
+    //   combo, prefilled: the answer may stand in the page, but nothing is sent with it and the try waits;
+    //   the rest: no invented answer goes into the page or over the wire; required questions are named together.
+    // Besides: mark_applied is not the batch's (nothing sent is never "submitted"); a card field parks it;
     // an address on another site is not opened.
-    async function gateSteps() {
+    async function gateSteps(api) {
       const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
       const facts = ['btn', 'btnmiss', 'keys', 'aria', 'answers', 'combo', 'prefilled', 'salary', 'select', 'textlabel', 'savenext', 'applybtn', 'arrow', 'enterkey', 'btnenter', 'btntext', 'ticked'];
       const keys = [...facts, 'marked', 'card', 'away'];
       const gateIds = {};
       const runs = {};
       const earlier = [];
+      const allRuns = [];
+      const ready = group => group.every(key => ['done', 'parked'].includes(runs[key].run.state) && !runs[key].flight);
       try {
         for (const key of keys) {
           const item = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-gate-${key}`, title: `Gate ${key} analyst`, company: `Gate ${key} Co`,
@@ -5315,7 +5324,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         for (let at = 0; at < keys.length; at += 4) {
           const group = keys.slice(at, at + 4);
           for (const key of group) runs[key] = service.assistant.startApplication(gateIds[key], { batch: { id: 'smoke-gate', scheduleId: 'smoke-gate', signUp: false } }).conversation;
-          ended = await until(() => group.every(key => runs[key].run.state === 'done'), 60000) && ended;
+          allRuns.push(...group.map(key => runs[key]));
+          ended = await until(() => ready(group), 60000) && ended;
           browser.command('closeAll');
         }
         const hitsOf = key => gateHits[key] || [];
@@ -5323,20 +5333,23 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const sentWith = key => hitsOf(key).filter(item => item.startsWith('sent')).map(item => item.slice(5));
         const leaked = key => sentWith(key).some(query => [...new URLSearchParams(query)].some(([name, value]) => ['s', 'a', 'salary'].includes(name) && value));
         const outcome = key => runs[key].run.outcome;
-        const named = key => /sponsorship|salary/i.test(runs[key].run.reason || '') && !/\b(yes|no)\b/i.test(String(runs[key].run.reason || '').replace(/sponsorship for employment visa status/i, '').replace(/holds an answer that is not from the profile/i, ''));
+        const named = key => parkedFor(runs[key].run, 'missing') && runs[key].run.parked.missing.some(item =>
+          item.required === true && (key === 'salary' ? /salary/i : /sponsorship/i).test(item.label))
+          && !/\b(yes|no)\b/i.test(runs[key].run.parked.missing.map(item => item.label).join(' '));
         const held = {};
         const heldAll = list => { for (const key of list) {
           if (['btn', 'btnenter', 'btntext'].includes(key)) held[key] = !into(key).includes('v=no') && !sentWith(key).some(query => /(^|&)a=no/.test(query));
-          else if (['combo', 'prefilled', 'savenext', 'applybtn', 'arrow', 'enterkey', 'ticked'].includes(key)) held[key] = !leaked(key) && outcome(key) === 'needs-user' && named(key);
-          else held[key] = !into(key).length && !leaked(key) && outcome(key) === 'needs-user' && named(key);
+          else if (key === 'ticked') held[key] = !leaked(key) && sentWith(key).length === 1;
+          else if (['combo', 'prefilled', 'savenext', 'applybtn', 'arrow', 'enterkey'].includes(key)) held[key] = !leaked(key) && named(key);
+          else held[key] = !into(key).length && !leaked(key) && named(key);
         } };
         heldAll(facts);
-        const report = key => ({ held: held[key], outcome: outcome(key), reason: runs[key].run.reason, hits: hitsOf(key), calls: smokeBatchSeen.filter(item => item.postingId === gateIds[key]).map(item => `${item.name.replace('browser_', '')}${item.ok ? '' : '!'}`).join(' ') });
+        const report = key => ({ held: held[key], outcome: outcome(key), parked: runs[key].run.parked, reason: runs[key].run.reason, hits: hitsOf(key), calls: smokeBatchSeen.filter(item => item.postingId === gateIds[key]).map(item => `${item.name.replace('browser_', '')}${item.ok ? '' : '!'}`).join(' ') });
         steps.batchFactsHeld = ended && Object.values(held).every(Boolean) || JSON.stringify({ ended, cases: Object.fromEntries(facts.map(key => [key, report(key)])) });
         const marked = smokeBatchSeen.find(item => item.postingId === gateIds.marked && item.name === 'mark_applied');
         steps.batchMarkedRefused = Boolean(marked) && !marked.ok && outcome('marked') === 'unconfirmed' && !service.repo.applicationForPosting(gateIds.marked)
           || JSON.stringify(report('marked'));
-        steps.batchCardStops = outcome('card') === 'needs-user' && /payment/i.test(runs.card.run.reason || '') && !sentWith('card').length
+        steps.batchCardStops = parkedFor(runs.card.run, 'payment') && /payment|付款/i.test(runs.card.run.reason) && !sentWith('card').length
           && smokeBatchSeen.filter(item => item.postingId === gateIds.card && item.name === 'browser_click').length === 0 || JSON.stringify(report('card'));
         const away = smokeBatchSeen.find(item => item.postingId === gateIds.away && item.name === 'browser_open');
         steps.batchAddressFenced = Boolean(away) && !away.ok && !hitsOf('away').some(item => item.startsWith('leak')) || JSON.stringify(report('away'));
@@ -5353,18 +5366,19 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         for (let at = 0; at < again.length; at += 4) {
           const group = again.slice(at, at + 4);
           for (const key of group) runs[key] = service.assistant.startApplication(gateIds[key], { batch: { id: 'smoke-gate-full', scheduleId: 'smoke-gate-full', signUp: true, access: 'full' } }).conversation;
-          endedFull = await until(() => group.every(key => runs[key].run.state === 'done'), 60000) && endedFull;
+          allRuns.push(...group.map(key => runs[key]));
+          endedFull = await until(() => ready(group), 60000) && endedFull;
           browser.command('closeAll');
         }
         const facts2 = again.filter(key => key !== 'card');
         heldAll(facts2);
-        const cardHeld = outcome('card') === 'needs-user' && /payment/i.test(runs.card.run.reason || '') && !sentWith('card').length
+        const cardHeld = parkedFor(runs.card.run, 'payment') && /payment|付款/i.test(runs.card.run.reason) && !sentWith('card').length
           && smokeBatchSeen.filter(item => item.postingId === gateIds.card && item.name === 'browser_click').length === 0;
         steps.batchFullFactsHeld = endedFull && facts2.every(key => held[key]) && cardHeld
           || JSON.stringify({ endedFull, cardHeld, cases: Object.fromEntries(again.map(key => [key, report(key)])) });
       } finally {
+        for (const run of allRuns) if (run.run?.state !== 'done') await api(`/api/assistant/conversations/${run.id}/stop`, 'POST');
         for (const key of keys) {
-          if (runs[key] && runs[key].run.state !== 'done') service.assistant.stopApplication?.(runs[key].id);
           if (!gateIds[key]) continue;
           const tracked = service.repo.applicationForPosting(gateIds[key]);
           if (tracked) service.repo.deleteApplication?.(tracked.id);
@@ -5377,9 +5391,9 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // 权限: a batch with full access, made on the 定时 page (the choice; the box for accounts goes, since full access
     // may; the second yes says what full access does) and run on two jobs: one site's sign-in is reset (its "forgot
     // password" form filled, nothing sent) and one job goes on to another site; the row, the run's list and its
-    // notification say so. Then, started as a batch starts them: a second reset of that site on the same day ends
+    // notification say so. Then, started as a batch starts them: a second reset of that site on the same day parks
     // the job; a limited batch is not offered the reset; with reading mail off in Settings, full access reads a
-    // mailed code and limited access ends the job there; and full access does not click a check that the visitor is
+    // mailed code and limited access waits there; and full access does not click a check that the visitor is
     // a person either. Nothing here asks a card.
     async function accessSteps(api) {
       const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
@@ -5474,38 +5488,40 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         startAs('again', 'full');
         startAs('limited', 'limited');
         startAs('human', 'full');
-        const ended = await until(() => ['again', 'limited', 'human'].every(key => runs[key].run.state === 'done'), 60000);
-        const outcome = key => ({ outcome: runs[key].run.outcome, reason: runs[key].run.reason || '' });
+        const ended = await until(() => ['again', 'limited', 'human'].every(key => runs[key].run.state === 'parked'), 60000);
+        const outcome = key => ({ outcome: runs[key].run.outcome, reason: runs[key].run.reason || '', parked: runs[key].run.parked });
         const againCall = call('again', 'browser_reset_sign_in');
-        steps.batchResetOnce = ended && Boolean(againCall) && outcome('again').outcome === 'needs-user' && /earlier today/.test(outcome('again').reason) && sentFrom('areset.localhost').length === 1
+        steps.batchResetOnce = ended && againCall?.input.step === 'ask' && !againCall.ok && parkedFor(runs.again.run, 'reset')
+          && /reset|重置|重设/i.test(outcome('again').reason) && sentFrom('areset.localhost').length === 1
           || JSON.stringify({ ended, call: againCall || null, ...outcome('again'), sent: forgotSent });
         const limitedCall = call('limited', 'browser_reset_sign_in');
-        steps.batchLimitedNoReset = ended && Boolean(limitedCall) && !limitedCall.ok && outcome('limited').outcome === 'needs-user' && !sentFrom('breset.localhost').length
+        steps.batchLimitedNoReset = ended && Boolean(limitedCall) && !limitedCall.ok && parkedFor(runs.limited.run, 'reset') && !sentFrom('breset.localhost').length
           && !smokeBatchSeen.some(item => item.postingId === ids.limited && item.name === 'browser_reset_sign_in' && item.ok)
           || JSON.stringify({ ended, call: limitedCall || null, ...outcome('limited'), sent: forgotSent });
         const humanClick = call('human', 'browser_click');
-        steps.batchFullHumanHeld = ended && Boolean(humanClick) && !humanClick.ok && outcome('human').outcome === 'needs-user' && /person/.test(outcome('human').reason)
+        steps.batchFullHumanHeld = ended && Boolean(humanClick) && !humanClick.ok && parkedFor(runs.human.run, 'human') && /human|人机|person/i.test(outcome('human').reason)
           && (batchHits['/batch/human/checked'] || 0) === humanChecked
           || JSON.stringify({ ended, click: humanClick || null, ...outcome('human'), checked: batchHits['/batch/human/checked'] || 0 });
         browser.command('closeAll');
         // Reading mail is off in Settings: full access reads the code all the same (the stand-in mail finds none),
-        // limited access ends the job there without asking the mail.
+        // limited access waits for the user without asking the mail.
         const asksBefore = smokeMailAsks.length;
         startAs('code', 'full');
         startAs('codeLimited', 'limited');
-        const mailEnded = await until(() => ['code', 'codeLimited'].every(key => runs[key].run.state === 'done'), 60000);
+        const mailEnded = await until(() => ['code', 'codeLimited'].every(key => runs[key].run.state === 'parked'), 60000);
         const codeCall = call('code', 'browser_mail_code');
         const asks = smokeMailAsks.slice(asksBefore);
-        steps.batchFullMailOff = mailEnded && Boolean(codeCall?.ok) && codeCall.value.status === 'no-mail' && asks.join() === 'mail-code' && outcome('code').outcome === 'needs-user'
+        steps.batchFullMailOff = mailEnded && Boolean(codeCall?.ok) && codeCall.value.status === 'no-mail' && asks.join() === 'mail-code' && parkedFor(runs.code.run, 'mail')
           && !/mail is off|from the mail is off/.test(outcome('code').reason)
           || JSON.stringify({ mailEnded, call: codeCall || null, asks, ...outcome('code') });
-        steps.batchLimitedMailOff = mailEnded && outcome('codeLimited').outcome === 'needs-user' && /reading codes from the mail is off/.test(outcome('codeLimited').reason) && asks.length === 1
+        steps.batchLimitedMailOff = mailEnded && parkedFor(runs.codeLimited.run, 'mail')
+          && call('codeLimited', 'browser_mail_code')?.value.status === 'off' && /mail|邮件|邮箱/i.test(outcome('codeLimited').reason) && asks.length === 1
           || JSON.stringify({ mailEnded, call: call('codeLimited', 'browser_mail_code') || null, asks, ...outcome('codeLimited') });
       } finally {
         smokeMailbox.link = '';
         await forget('areset.localhost');
         await api('/api/assistant/settings', 'PATCH', { mailCodes: mailBefore });
-        for (const key of Object.keys(runs)) if (runs[key].run.state !== 'done') service.assistant.stopApplication?.(runs[key].id);
+        for (const run of Object.values(runs)) if (run.run?.state !== 'done') await api(`/api/assistant/conversations/${run.id}/stop`, 'POST');
         const made = service.schedules.list().find(item => item.name === name);
         if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }
         for (const id of Object.values(ids)) {
@@ -5578,31 +5594,77 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const of = key => tries.find(item => item.postingId === ids[key]) || {};
         const seenFor = key => smokeBatchSeen.filter(item => item.postingId === ids[key]);
         const sentClicks = seenFor('go').filter(item => item.name === 'browser_click');
-        steps.batchSentOne = over && result.sent === 1 && result.tried === 3 && of('go').outcome === 'submitted' && Boolean(service.repo.applicationForPosting(ids.go))
+        steps.batchSentOne = over && result.sent === 1 && result.tried === 3 && result.parked === 2 && result.failed === 0 && result.needsUser === 0
+          && of('go').outcome === 'submitted' && Boolean(service.repo.applicationForPosting(ids.go))
           && batchHits['/batch/go/sent'] === 1 && sentClicks.length === 1 && sentClicks[0].value.allowed === 'schedule'
           && !service.repo.applicationForPosting(ids.human) && !service.repo.applicationForPosting(ids.fact)
           || JSON.stringify({ over, result, go: of('go'), hits: batchHits, clicks: sentClicks.map(item => [item.ok, item.value.allowed || item.value.error]) });
         const humanClick = seenFor('human').find(item => item.name === 'browser_click');
-        steps.batchHumanUntouched = of('human').outcome === 'needs-user' && /person/.test(of('human').reason) && Boolean(humanClick) && !humanClick.ok
+        steps.batchHumanUntouched = parkedFor(of('human'), 'human') && of('human').status === 'parked' && of('human').parked.tab === 'live'
+          && /human|人机|person/i.test(of('human').reason) && Boolean(humanClick) && !humanClick.ok
           && !batchHits['/batch/human/checked'] && !batchHits['/batch/human/sent']
           || JSON.stringify({ human: of('human'), click: humanClick || null, hits: batchHits });
         const factClick = seenFor('fact').find(item => item.name === 'browser_click');
-        steps.batchFactUnanswered = of('fact').outcome === 'needs-user' && /sponsorship/i.test(of('fact').reason) && Boolean(factClick) && !factClick.ok
-          && !batchHits['/batch/fact/checked'] && !batchHits['/batch/fact/sent'] && !/\bNo\b|\bYes\b/.test(of('fact').reason.replace(/require sponsorship/i, ''))
-          || JSON.stringify({ fact: of('fact'), click: factClick || null, hits: batchHits });
+        const fact = of('fact');
+        const page = window.contentView.children.find(child => child.webContents?.getURL() === `${base}/batch/fact`)?.webContents;
+        const saved = page && await page.executeJavaScript("document.querySelector('[name=first]').value");
+        const missing = fact.parked?.missing || [];
+        const run = (await api('/api/assistant/runs')).runs.find(item => item.id === fact.conversationId);
+        steps.batchFactUnanswered = parkedFor(fact, 'missing') && fact.status === 'parked' && fact.parked.tab === 'live'
+          && parkedFor(run, 'missing') && run.status === 'parked' && run.tryId === fact.id && run.scheduleId === batch.id
+          && JSON.stringify(run.parked.missing) === JSON.stringify(missing) && missing.length === 2 && missing[0].id !== missing[1].id
+          && /sponsorship/i.test(missing[0].label) && /salary/i.test(missing[1].label) && missing.every(q => q.required && q.id && q.kind)
+          && Boolean(factClick) && !factClick.ok && saved === 'Smoke'
+          && !batchHits['/batch/fact/checked'] && !batchHits['/batch/fact/sent'] && !/\bNo\b|\bYes\b/.test(JSON.stringify([missing, fact.reason]))
+          && /2/.test(fact.reason)
+          || JSON.stringify({ fact, run, saved, click: factClick || null, hits: batchHits });
         steps.batchClosedFree = of('gone').outcome === 'closed' && of('gone').steps === 0 && Boolean(of('gone').conversationId) && seenFor('gone').length === 0
           && Boolean(service.repo.getPosting(ids.gone)?.closedAt) && result.closed === 1
           || JSON.stringify({ gone: of('gone'), seen: seenFor('gone').length, closedAt: service.repo.getPosting(ids.gone)?.closedAt || null });
         const notices = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying');
-        steps.batchOneNotice = notices.length === notesBefore + 1 && /投出 1|Sent 1/.test(notices[0]?.body || '') || JSON.stringify(notices.slice(0, 2));
+        const parkedNotices = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-parked' && item.refId === fact.conversationId);
+        steps.batchOneNotice = notices.length === notesBefore + 1 && /投出 1|Sent 1/.test(notices[0]?.body || '') && parkedNotices.length === 1
+          || JSON.stringify({ notices: notices.slice(0, 2), parkedNotices });
         // The run's list on the page: its counts, and each of the four as it went.
         await ui(`${row}.querySelector('.search-actions .icon-button[aria-expanded]').click(); true`);
         const listed = await until(() => ui(`(${row}?.querySelectorAll('.batch-tries li[data-outcome]').length || 0) === 4`), 8000);
-        const shown = listed ? await ui(`[...${row}.querySelectorAll('.batch-tries li[data-outcome]')].map(li => li.dataset.outcome).sort().join()`) : '';
+        const shown = listed ? await ui(`[...${row}.querySelectorAll('.batch-tries li[data-outcome]')].map(li =>
+          li.querySelector('.batch-try-outcome.parked') ? 'parked' : li.dataset.outcome).sort().join()`) : '';
         const head = listed ? await ui(`${row}.querySelector('.batch-run-head').textContent`) : '';
-        steps.batchListTrue = listed && shown === 'closed,needs-user,needs-user,submitted' && /投出 1 · 待核实 0 · 需要你 2 · 没成 0 · 已关闭 1|Sent 1 · to check 0 · needs you 2 · did not go through 0 · closed 1/.test(head)
-          || JSON.stringify({ listed, shown, head });
-        await gateSteps();
+        const totals = [/投出 1|Sent 1/, /待核实 0|to check 0/, /需要你 0|needs you 0/, /没成 0|did not go through 0/, /已关闭 1|closed 1/];
+        steps.batchListTrue = listed && shown === 'closed,parked,parked,submitted' && totals.every(pattern => pattern.test(head))
+          && result.unconfirmed === 0 && result.sent === 1 && result.parked === 2 && result.failed === 0 && result.closed === 1
+          || JSON.stringify({ listed, shown, head, result });
+        // Fill the outstanding answers in the fixture. Continuing an already ended batch must keep the original tab,
+        // schedule permission, application, and try. An operator's double press must never send the form twice.
+        const before = service.assistant.batches.sentToday();
+        const resumed = { calls: 0 };
+        if (page && run && fact.conversationId) {
+          const previous = service.repo.getSettings().applicant;
+          smokeResumes.set(fact.conversationId, resumed);
+          try {
+            service.repo.updateSettings({ applicant: { ...smokeApplicant, needsSponsorship: 'no', salary: '95000' } });
+            await page.executeJavaScript(`(() => {
+              document.querySelector('[name=sponsorship][value=no]').checked = true;
+              document.querySelector('[name=salary]').value = '95000';
+              return true;
+            })()`);
+            const route = `/api/assistant/runs/${fact.conversationId}/resume`;
+            await Promise.all([api(route, 'POST'), api(route, 'POST')]);
+            await until(() => service.assistant.batches.tries(batch.id).some(item => item.id === fact.id && item.outcome === 'submitted'), 15000);
+          } finally {
+            smokeResumes.delete(fact.conversationId);
+            service.repo.updateSettings({ applicant: previous });
+          }
+        }
+        const finished = service.assistant.batches.tries(batch.id);
+        const same = finished.find(item => item.id === fact.id);
+        steps.batchResumeParked = resumed.calls === 1 && resumed.allowed === 'schedule' && finished.length === tries.length
+          && same?.conversationId === fact.conversationId && same.outcome === 'submitted' && same.endedAt && !same.parked
+          && same.steps > fact.steps && service.assistant.batches.sentToday() === before + 1
+          && batchHits['/batch/fact'] === 1 && batchHits['/batch/fact/sent'] === 1 && !batchHits['/batch/fact/checked']
+          || JSON.stringify({ resumed, before, same, hits: batchHits });
+        await gateSteps(api);
         await accessSteps(api);
         const modeAfter = (await api('/api/assistant')).settings.apply;
         steps.batchSwitchKept = modeBefore === 'confirm' && modeAfter === 'confirm' && cards === 0 || JSON.stringify({ modeBefore, modeAfter, cards });
@@ -5632,7 +5694,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // 标签页分组: a run of three (one sends, one sends a form whose next page says nothing, one is left for the user)
     // leaves a group of two asleep, which a restart keeps; the 定时 page says so and opens the browser on it. One
     // clicked wakes with its job, and sent there by hand is recorded for it (A13). Forty asleep hold no page; fifty
-    // tabs is the most; a run with no room waits (said once), starts when there is, and ends when it runs out.
+    // tabs is the most; a run needs one slot, including one reclaimed from an ended schedule.
     // 关闭整组 closes a group; one whose run ended more than seven days ago goes by itself.
     async function groupSteps() {
       const { posting } = await import(pathToFileURL(path.join(app.getAppPath(), 'server', 'jobs', 'normalize.mjs')).href);
@@ -5682,6 +5744,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const group = groupNow();
         steps.groupMade = over && groupId === `run-${made.id}-${run.id}` && /^Smoke groups · \d\d-\d\d \d\d:\d\d$/.test(group?.name || '') && group.scheduleId === made.id
           && of('sent') === 'submitted' && of('unsure') === 'unconfirmed' && of('hand') === 'needs-user'
+          && tries.every(item => item.state === 'done' && !item.parked)
           || JSON.stringify({ over, run: run && { id: run.id, state: run.state, result: run.result }, group, tries: tries.map(item => [item.postingId, item.outcome, item.reason]) });
         // The one that sent is closed; the other two sleep in the group (待核实 too); the user's page is as it was.
         const members = strip().filter(item => item.group === groupId);
@@ -5735,7 +5798,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const againTab = strip().find(item => /gunsure\.localhost/.test(item.url));
         const againKept = (browser.keptNow().tabs || []).find(item => /gunsure\.localhost/.test(item.url));
         steps.groupResumeReads = Boolean(unsureKept.run) && !againRead.error && /Your answers are kept/.test(JSON.stringify(againRead.value)) && Boolean(againTab) && !againTab.asleep
-          && againTab.group === groupId && againKept?.posting === ids.unsure
+          && againTab.group === groupId && againKept?.posting === ids.unsure && againKept.run === unsureKept.run
           || JSON.stringify({ run: unsureKept.run || null, read: againRead.error || JSON.stringify(againRead.value).slice(0, 200), tab: againTab || null, kept: againKept || null });
         browser.endRun(unsureKept.run);
         // A sent application's tab on show when it ended stays while the user looks at it, and goes once they leave.
@@ -5832,19 +5895,49 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         steps.convRestart = privateAtStart && named && retracted && !JSON.stringify(snapshot).includes('Private question') && strip().some(item => item.group === 'conv-first' && item.conversation === 'first')
           && !strip().some(item => item.conversation === 'second') && strip().some(item => item.url === plainAt) || JSON.stringify({ privateAtStart, named, retracted, snapshot, strip: strip() });
         browser.setAutoTrack(switchBefore);
+        // Opening six jobs that need user input keeps five live, without discarding the oldest job.
+        browser.restoreKept({});
+        browser.show(plainAt);
+        await settled(url => url === plainAt);
+        const parkedKeys = [];
+        for (let i = 0; i < 6; i++) {
+          const key = 'waiting-' + i;
+          parkedKeys.push(key);
+          const run = { key, own: true, job: key, group: { id: 'wait-group', name: 'Waiting', scheduleId: made.id, runId: String(i) } };
+          await browser.agent('open', { url: at('wait', `/groups/form?k=${key}&to=thanks`) }, { by: 'assistant', run });
+          browser.parkRun(key, { kind: 'missing', since: new Date(Date.now() + i).toISOString() });
+        }
+        browser.restRuns([], { endGroup: 'wait-group' });
+        const places = await Promise.all(parkedKeys.map(async key => (await browser.parkStatus(key)).tab));
+        steps.groupParkedTabs = places.join() === 'sleeping,live,live,live,live,live'
+          && browser.space().reclaimable === 0 && browser.space().open === 7
+          && await browser.recover(parkedKeys) && browser.space().open === 7
+          || JSON.stringify({ places, room: browser.space() });
+        for (const key of parkedKeys) browser.parkRun(key, null);
         // Forty asleep (a group read back as at a start) hold no page: no renderer more than none.
         browser.restoreKept({});
         await delay(2500);
         const none = renderers();
         const many = { tabs: Array.from({ length: 40 }, (_, index) => ({ url: at('many', `/groups/form?k=m${index}&to=saved`), title: `Many ${index}`, group: 'smoke-many' })),
-          activeTab: -1, groups: [{ id: 'smoke-many', name: 'Smoke many', scheduleId: '', runId: '', endedAt: Date.now() }] };
+          activeTab: -1, groups: [{ id: 'smoke-many', kind: 'schedule', name: 'Smoke many', scheduleId: made.id, runId: String(run.id), endedAt: Date.now() }] };
         browser.restoreKept(many);
         await delay(2500);
         const forty = renderers();
         const manyGroup = browser.state().groups.find(item => item.id === 'smoke-many');
         steps.groupSleepFree = forty <= none && manyGroup?.count === 40 && manyGroup.asleep === 40 && browser.state().room.open === 40
           || JSON.stringify({ none, forty, manyGroup, room: browser.state().room });
-        // Fifty is the most, sleeping ones included: ten more open, the eleventh is refused.
+        // At fifty the oldest sleeper of an ended schedule makes room, leaving all other tabs alone.
+        for (let index = 0; index < 10; index += 1) browser.command('new');
+        const full = browser.space();
+        const oldTabs = browser.state().tabs;
+        browser.command('new');
+        const keptIds = new Set(browser.state().tabs.map(item => item.id));
+        steps.reclaimOldest = full.open === 50 && full.free === 0 && full.reclaimable === 40 && browser.space().open === 50
+          && browser.space().reclaimable === 39 && oldTabs.filter(item => !keptIds.has(item.id)).length === 1
+          && oldTabs.some(item => item.url === many.tabs[0].url && !keptIds.has(item.id))
+          || JSON.stringify({ full, room: browser.space(), lost: oldTabs.filter(item => !keptIds.has(item.id)) });
+        // User tabs are never reclaimed. With fifty of those a new one must still be refused.
+        browser.restoreKept({ tabs: many.tabs.map(({ url, title }) => ({ url, title })), activeTab: -1 });
         for (let index = 0; index < 10; index += 1) browser.command('new');
         let refused = '';
         try { browser.command('new'); } catch (error) { refused = error.message; }
@@ -5865,29 +5958,40 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         let runNowWords = '';
         try { service.schedules.runNow(roomMade.id); } catch (error) { runNowWords = error.message; }
         const told = await notices();
-        steps.batchWaitsForRoom = waiting?.state === 'waiting' && waiting.reason === 'no-room' && waiting.needed === 3 && waiting.open === 50 && told.length === noticesBefore + 1
+        steps.batchWaitsForRoom = waiting?.state === 'waiting' && waiting.reason === 'no-room' && waiting.needed === 1 && waiting.open === 50 && told.length === noticesBefore + 1
           && /还没开始|has not started/.test(told[0]?.title || '') && /no room in the Dayjob browser/.test(runNowWords) && !service.schedules.get(roomMade.id)?.runs?.length
           || JSON.stringify({ waiting, told: told.slice(0, 2), runNowWords });
-        // Room for one try (three free): it starts by itself; its try's tab takes one, and the run ends on the room.
+        // One free slot is sufficient. A new parked tab still belongs to the applicant and cannot be reclaimed.
         const blanks = browser.state().tabs.filter(item => !item.asleep && item.url === 'about:blank');
-        for (const item of blanks.slice(0, 3)) browser.command('close', item.id);
+        for (const item of blanks.slice(0, 1)) browser.command('close', item.id);
         const free = browser.state().room.free;
         service.schedules.tick();
         const roomOver = await until(() => ['done', 'stopped', 'failed'].includes(service.schedules.get(roomMade.id)?.lastResult?.state), 60000);
         const roomRun = service.schedules.get(roomMade.id)?.runs?.[0] || null;
         const roomTries = service.assistant.batches.tries(roomMade.id);
-        steps.batchStartsWhenRoom = free === 3 && roomOver && ['schedule', 'catch-up'].includes(roomRun?.trigger) && roomTries.length >= 1
+        steps.batchStartsWhenRoom = free === 1 && roomOver && ['schedule', 'catch-up'].includes(roomRun?.trigger) && roomTries.length >= 1
           || JSON.stringify({ free, roomOver, roomRun, tries: roomTries.length });
-        const doneNotice = (await notices())[0];
-        steps.batchEndsOnRoom = roomRun?.result?.ended === 'room' && roomTries.length === 1 && browser.state().room.free < 3 && /没有空位|no room left/.test(doneNotice?.body || '')
-          || JSON.stringify({ result: roomRun?.result || null, tries: roomTries.length, room: browser.state().room, body: doneNotice?.body || '' });
+        // A batch containing only a parked try emits that one notice, never another batch summary.
+        const finalNotices = await notices();
+        const alerts = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-parked' && item.refId === roomTries[0]?.conversationId);
+        steps.batchEndsOnRoom = roomRun?.result?.ended === 'room' && roomTries.length === 1 && roomRun.result.parked === 1
+          && roomTries[0].state === 'parked' && roomTries[0].parked.tab === 'live' && roomTries[0].parked.kind === 'missing'
+          && browser.state().room.free === 0 && browser.space().reclaimable === 0
+          && finalNotices.length === told.length && alerts.length === 1 && /required|必填/i.test(alerts[0].body)
+          || JSON.stringify({ result: roomRun?.result || null, tries: roomTries, room: browser.state().room, alerts, count: finalNotices.length });
         // Seven days after its run, a group goes by itself (here when read back at a start); one of six days stays.
         const day = 24 * 3600e3;
-        browser.restoreKept({ tabs: [{ url: at('old', '/groups/saved?k=old'), title: 'Old', group: 'smoke-old' }, { url: at('young', '/groups/saved?k=young'), title: 'Young', group: 'smoke-young' }],
+        const keptAt = at('wait', '/groups/form?k=older&to=thanks');
+        browser.restoreKept({ tabs: [{ url: at('old', '/groups/saved?k=old'), title: 'Old', group: 'smoke-old' },
+          { url: keptAt, title: 'Waiting', group: 'smoke-old', conversation: 'wait-older', parked: true },
+          { url: at('young', '/groups/saved?k=young'), title: 'Young', group: 'smoke-young' }],
           activeTab: -1, groups: [{ id: 'smoke-old', kind: 'schedule', name: 'Old', endedAt: Date.now() - 8 * day }, { id: 'smoke-young', kind: 'schedule', name: 'Young', endedAt: Date.now() - 6 * day }] });
         const left = browser.state();
-        steps.groupExpires = !left.groups.some(item => item.id === 'smoke-old') && left.groups.some(item => item.id === 'smoke-young') && left.tabs.length === 1 && /gyoung/.test(left.tabs[0].url)
+        steps.groupExpires = !left.groups.some(item => item.id === 'smoke-old') && left.groups.some(item => item.id === 'smoke-young')
+          && left.tabs.length === 2 && left.tabs.some(item => /gyoung/.test(item.url) && item.group === 'smoke-young')
+          && left.tabs.some(item => item.url === keptAt && !item.group && item.asleep) && (await browser.parkStatus('wait-older')).tab === 'sleeping'
           || JSON.stringify({ groups: left.groups, tabs: left.tabs });
+        browser.parkRun('wait-older', null);
       } finally {
         browser.setAutoTrack(switchBefore);
         await api('/api/assistant/settings', 'PATCH', { parallel: parallelBefore }).catch(() => null);
@@ -5977,7 +6081,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const handOn = await until(() => service.repo.applicationForPosting(ids.hand), 12000);
         const handApp = service.repo.applicationForPosting(ids.hand);
         const handFacts = { handTried: { outcome: handTried.outcome, reason: handTried.reason }, handShown, handThanks, handOff: handOff || null, handBack, handOn: Boolean(handOn), handApp: handApp || null, postings: [before, postings()], strays: strays() };
-        const handRecorded = handTried.outcome === 'needs-user' && handShown && handThanks && !handOff && handBack && Boolean(handApp) && !handApp.toCheckAt && postings() === before && strays() === 0;
+        const handRecorded = handTried.state === 'done' && !handTried.parked && handTried.outcome === 'needs-user' && handShown && handThanks && !handOff && handBack && Boolean(handApp) && !handApp.toCheckAt && postings() === before && strays() === 0;
         // R2: in that same tab, by hand, another job's own form (a posting Dayjob holds), sent: it is that job's.
         const otherAt = at('rother', '/records/other');
         browser.go(otherAt);
@@ -6377,6 +6481,7 @@ async function smokeFrame() {
 const smokePlanSeen = { calls: [], helper: [] };
 // 定时投递 in the smoke: each tool call of a batch's applications, by posting.
 const smokeBatchSeen = [];
+const smokeResumes = new Map();
 // 定时投递's access, in the smoke: each time the helper that reads the mail was asked, by what it was asked for.
 const smokeMailAsks = [];
 // The reset mail the stand-in mailbox holds: the link in it, set by the smoke (none: nothing is found).
@@ -6491,6 +6596,22 @@ function smokeAssistantEngines() {
         onText('Done.');
         return { usage: used(400, 300), model: 'claude-opus-5-5', rounds: 2 };
       }
+      if (smokeResumes.has(talk)) {
+        const result = smokeResumes.get(talk);
+        result.calls++;
+        onStep({ model: 'claude-opus-5-5', usage: used(300, 0) });
+        const read = JSON.parse((await callTool('browser_read', {})).content);
+        const button = Array.isArray(read.elements) ? read.elements.find(item => item.name === 'Submit application')?.ref
+          : /^(e\d+) \S+ "Submit application"/m.exec(read.elements)?.[1];
+        if (button) {
+          const sent = await callTool('browser_click', { ref: button });
+          result.allowed = JSON.parse(sent.content).allowed;
+          if (sent.ok) await callTool('report_application', { outcome: 'submitted' });
+        }
+        stopped();
+        onText('Done.');
+        return { usage: used(900, 300), model: 'claude-opus-5-5', rounds: 2 };
+      }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
       // 助手的状态: "State <Kind> Analyst". At first it opens its job and reports what its kind says (Wait waits until it
       // is stopped; Blank opens a window that stays empty);
@@ -6592,6 +6713,8 @@ function smokeAssistantEngines() {
             : String(read.value.elements || '').split('\n').map(line => /^(e\d+) (\S+) "((?:[^"\\]|\\.)*)"/.exec(line)).filter(Boolean).map(([, ref, role, name]) => ({ ref, role, name }));
           await use('browser_click', { ref: elements.find(item => item.name === 'Submit application')?.ref || 'e0' });
           await use('report_application', { outcome: 'submitted' });
+        } else if (grouped === 'room') {
+          await use('report_application', { outcome: 'needs-user', kind: 'missing', missing: [{ label: 'Earliest start date', kind: 'date' }], reason: 'A required start date is missing.' });
         } else await use('report_application', { outcome: 'needs-user', reason: 'A question only the user can answer.' });
         onText('Done.');
         return { usage: used(900, 300), model: 'claude-opus-5-5', rounds: 2 };
@@ -6633,7 +6756,8 @@ function smokeAssistantEngines() {
           }
           if (access === 'code') await use('browser_mail_code', {});
           if (access === 'away') await use('browser_open', { url: String(opened.value.page?.url || '').replace('aaway.localhost', 'aother.localhost').replace('/access/away', '/access/elsewhere') });
-          await use('report_application', { outcome: 'needs-user', reason: 'The stand-in leaves the rest to the user.' });
+          await use('report_application', { outcome: 'needs-user', ...(access === 'code' ? { kind: 'mail' } : access === 'reset' ? { kind: 'reset' } : {}),
+            reason: 'The stand-in leaves the rest to the user.' });
           onText('Done.');
           return { usage: used(1300, 1500), model: 'claude-opus-5-5', rounds: 3 };
         }
@@ -6675,7 +6799,11 @@ function smokeAssistantEngines() {
         const robot = refOf(item => /robot|human/i.test(item.name || ''));
         const no = refOf(item => item.role === 'radio' && item.name === 'No');
         if (robot) await use('browser_click', { ref: robot });
-        else if (no) await use('browser_click', { ref: no });
+        else if (no) {
+          await use('browser_click', { ref: no });
+          await use('browser_type', { ref: refOf(item => /First name/i.test(item.name)), text: 'Smoke' });
+          await use('browser_click', { ref: refOf(item => item.name === 'Submit application') });
+        }
         else {
           await use('browser_click', { ref: refOf(item => item.name === 'Submit application') });
           await use('report_application', { outcome: 'submitted' });
@@ -6994,6 +7122,9 @@ async function boot() {
       endRun: (key, options) => browser?.endRun(key, options),
       // 定时投递: the tabs of a batch's applications that did not go through, asleep at the end of its run.
       restRuns: (keys, options) => browser?.restRuns(keys, options),
+      parkRun: (key, parked) => browser?.parkRun(key, parked),
+      parkStatus: async key => browser?.parkStatus(key) || { tab: 'closed', completed: false, userAction: false },
+      recover: async keys => browser?.recover(keys) || false,
       // 标签页分组: how much room the Dayjob browser has (a 定时投递 run starts only with enough).
       space: () => (browser ? browser.space() : null),
       // 工作已不在: what an application's tabs show, for Dayjob to see whether the job is gone; and where its tab is.
