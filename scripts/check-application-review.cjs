@@ -553,6 +553,26 @@ async function main() {
   const outstanding = await pending();
   await dispatch();
   assert.equal(await pending(), outstanding);
+  await manage({ type:'policy', settings:{ ...prefs, mode:'basic' } });
+  const basicPage = async (key, opening) => {
+    const context = { by:'assistant', takeover:true, run:{ key, own:true, job:'Sample opening' } };
+    const url = origin + '/careers/form?opening=' + opening;
+    pages.set(url, '<form onsubmit="event.preventDefault();fetch(\'/submitted\',{method:\'POST\'})"><input aria-label="City" value="Austin"><button>Submit application</button></form>');
+    await agent('open', {url}, context);
+    const button = (await agent('read', {}, context)).elements.find(e => e.name === 'Submit application');
+    return () => agent('click', { ref:button.ref }, context);
+  };
+  const sendOne = await basicPage('first',77);
+  const sendTwo = await basicPage('second',77);
+  const separate = await basicPage('other',78);
+  const before = sent;
+  const attempts = await Promise.allSettled([sendOne(), sendTwo()]);
+  assert.equal(sent, before + 1);
+  assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+  await sendOne();
+  await separate();
+  assert.equal(sent,before+3);
+  console.log('Concurrent sends of opening 77 dispatched once. A later retry and opening 78 each dispatched once.');
   browser.dispose();
   win.destroy();
   await service.close();

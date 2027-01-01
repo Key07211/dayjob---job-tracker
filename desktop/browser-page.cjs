@@ -2551,7 +2551,8 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
         const label = clean(name(element), 80);
         return Boolean(label) && APPLY.test(label) && !NOT_APPLY.test(label) && !element.disabled && element.getAttribute('aria-disabled') !== 'true' && shown(element);
       });
-      const gate = [...document.querySelectorAll('input[type="password"]')].some(shown);
+      const gate = [...document.querySelectorAll('input')].some(el => shown(el) && secret(el) &&
+        (el.type === 'password' || hints(el).includes('one-time-code') || codeBox(el)));
       return { headline: [...lines, top].join('\n').slice(0, 6000), applyOpen, gate };
     },
 

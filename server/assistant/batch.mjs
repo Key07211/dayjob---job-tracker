@@ -105,12 +105,20 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         const info = applications.info(id);
         if (info && info.state !== 'done') continue;
         item.settled = true;
-        const outcome = info?.outcome || 'stopped';
+        const local = applications.preflight && !info?.steps;
+        const outcome = local && info?.outcome === 'gone' ? 'closed' : info?.outcome || 'stopped';
+        const skip = local && outcome === 'skipped';
+        if (outcome === 'closed' || skip) {
+          tally.tried--;
+          perCompany.set(item.company, (perCompany.get(item.company) || 1) - 1);
+        }
         // 标签页分组: its tabs, unless it was sent and recorded (those are closed), sleep in the run's group at once,
         // 待核实 too: the next ones need the room, and the user finds them there.
         if (outcome !== 'submitted') { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
         const cost = typeof info?.cost === 'number' ? info.cost : null;
         const did = DID.filter(word => (info?.did || []).includes(word));
+        // Only a Dayjob signal can allow an automatic retry. Never infer one from model text.
+        if (info?.technical && ['failed', 'error', 'unclear'].includes(outcome)) did.push('technical');
         q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ?, did = ? WHERE id = ?')
           .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), did.join(','), item.tryId);
         if (cost == null && info?.steps) tally.unpriced = true;
@@ -118,10 +126,11 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         // 页面不应答: tries in a row that ended on a browser that did not answer.
         tally.silentRow = SENT.includes(outcome) || !info?.silent ? 0 : (tally.silentRow || 0) + 1;
         if (did.includes('reset')) tally.resets += 1;
+        if (skip) continue;
         if (outcome === 'submitted') tally.sent += 1;
         else if (outcome === 'unconfirmed') { tally.unconfirmed += 1; toCheck(item.postingId); }
         // 工作已不在: the job was found gone on the way (its posting is closed now), as one found closed before it started.
-        else if (outcome === 'gone') tally.closed += 1;
+        else if (outcome === 'gone' || outcome === 'closed') tally.closed += 1;
         // A window that could not be drawn is no fault of the site's: no pause for it.
         else if (outcome === 'window') tally.needsUser += 1;
         else if (outcome === 'needs-user') {
@@ -150,16 +159,18 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     // The next posting to start, or null when none is left. A closed one found on the way is put down.
     async function next() {
       const busy = new Set(applications.busy());
-      for (const posting of batchCandidates(db, { scope: options.scope, minScore: options.minScore, busy })) {
+      for (const posting of batchCandidates(db, { scope: options.scope, minScore: options.minScore, busy, runId })) {
         if (seen.has(posting.id)) continue;
         const company = companyKey(posting);
         if ((perCompany.get(company) || 0) >= options.perCompany) continue;
         const site = siteOf(posting);
         if (pausedSites.has(site)) continue;
         seen.add(posting.id);
+        if (repo.applicationStateForSource(posting.id)) continue;
         const full = repo.getPosting(posting.id);
-        const open = await checkOne(full, { signal });
+        const open = await checkOne(full, { signal, preflight: Boolean(applications.preflight) });
         if (signal?.aborted) return null;
+        if (repo.applicationStateForSource(posting.id)) continue;
         if (open === false) {
           tally.closed += 1;
           const at = iso();
@@ -190,7 +201,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
           catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); continue; }
           const tryId = q('INSERT INTO batch_tries (schedule_id, run_id, posting_id, conversation_id, site, started_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(schedule.id, runId, pick.posting.id, id, pick.site, iso()).lastInsertRowid;
-          mine.set(id, { tryId, postingId: pick.posting.id, site: pick.site });
+          mine.set(id, { tryId, postingId: pick.posting.id, site: pick.site, company: pick.company });
           perCompany.set(pick.company, (perCompany.get(pick.company) || 0) + 1);
           tally.tried += 1;
           fed = true;

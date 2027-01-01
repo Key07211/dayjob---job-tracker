@@ -1,10 +1,9 @@
+import { jobKeys } from './posting-url.mjs';
+
 // 定时投递: which postings a schedule's batch applies to, chosen by Dayjob with no model.
 //
-// A posting can be picked when all of these hold: its status is in the batch's scope (saved, new); it is no
-// duplicate of another; it is not closed; it has a link to open; no application is tracked for it; no application
-// run for it is under way (busy); and no batch has tried it before, however that try ended, unless the user let a
-// batch try it again (batch_tries.again_at). A new posting needs a score of at least minScore for its resume; an
-// unscored one is never picked; a saved one is picked whatever its score (the user chose it).
+// An alternate is eligible once its primary closes. Only a first technical failure
+// permits one later automatic retry. An explicit retry releases older tries (again_at).
 // Order: saved first, then new; inside each by score, highest first (unscored last), then the newest posted.
 
 const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
@@ -13,7 +12,7 @@ export const companyKey = posting => String(posting.company || '').replace(/\s+/
 // The site an application is made on: the host of the link it opens.
 export const siteOf = posting => hostOf(posting.apply_url || posting.job_url);
 
-export function batchCandidates(db, { scope = ['saved', 'new'], minScore = 70, busy = new Set() } = {}) {
+export function batchCandidates(db, { scope = ['saved', 'new'], minScore = 70, busy = new Set(), runId = null } = {}) {
   const statuses = scope.filter(item => item === 'saved' || item === 'new');
   if (!statuses.length) return [];
   const rows = db.prepare(`
@@ -21,14 +20,35 @@ export function batchCandidates(db, { scope = ['saved', 'new'], minScore = 70, b
     FROM postings p
     LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id
     WHERE p.status IN (${statuses.map(() => '?').join(', ')})
-      AND p.duplicate_of IS NULL
+      AND (p.duplicate_of IS NULL OR EXISTS (
+        SELECT 1 FROM postings original WHERE original.id = p.duplicate_of AND original.closed_at IS NOT NULL
+          AND original.status IN ('saved', 'new')
+      ))
       AND p.closed_at IS NULL
       AND (COALESCE(p.apply_url, '') <> '' OR COALESCE(p.job_url, '') <> '')
       AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.posting_id = p.id)
-      AND NOT EXISTS (SELECT 1 FROM batch_tries t WHERE t.posting_id = p.id AND t.again_at IS NULL)
       AND (p.status = 'saved' OR (s.score IS NOT NULL AND s.score >= ?))
   `).all(...statuses, minScore);
+  // Re-importing the same job must not grant another retry.
+  const keys = p => [p.id, ...jobKeys(p.apply_url || p.job_url, p.company)];
+  const tries = new Map();
+  for (const row of db.prepare(`SELECT p.id, p.company, p.job_url, p.apply_url, t.run_id, t.did
+    FROM batch_tries t JOIN postings p ON t.posting_id=p.id WHERE t.again_at IS NULL`).iterate()) {
+    for (const key of keys(row)) {
+      if (!tries.has(key)) tries.set(key, []);
+      tries.get(key).push(row);
+    }
+  }
+  const picked = new Set();
+  const eligible = row => {
+    const ids = keys(row);
+    if (busy.has(row.id) || ids.some(key => picked.has(key))) return false;
+    const history = new Set(ids.flatMap(key => tries.get(key) || []));
+    if (history.size >= 2 || [...history].some(t => (runId != null && t.run_id === runId) || !t.did?.split(',').includes('technical'))) return false;
+    ids.forEach(key => picked.add(key));
+    return true;
+  };
   const posted = row => Date.parse(row.date_posted || row.first_seen_at) || 0;
-  return rows.filter(row => !busy.has(row.id)).sort((a, b) => (a.status === b.status ? 0 : a.status === 'saved' ? -1 : 1)
-    || (b.score ?? -1) - (a.score ?? -1) || posted(b) - posted(a) || String(a.id).localeCompare(String(b.id)));
+  return rows.sort((a, b) => (a.status === b.status ? 0 : a.status === 'saved' ? -1 : 1)
+    || (b.score ?? -1) - (a.score ?? -1) || posted(b) - posted(a) || String(a.id).localeCompare(String(b.id))).filter(eligible);
 }

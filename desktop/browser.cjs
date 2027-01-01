@@ -1731,6 +1731,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return applicationGuard?.available() && reviewedPage(await reviewInventory(tab));
   }
   const contextOf = () => acting.getStore() || {};
+  async function localSend(tab, ctx, target, automatic = false) {
+    if (!applicationGuard?.available()) return;
+    const state = await page(tab, 'inventory');
+    if (!automatic && (state.password || state.code ||
+        (!target.implicit && reviewAction(state, target) !== 'send' && !/submit (?:my |your )?application|提交申请/i.test(target.name)))) return;
+    const postingId = ctx.run?.postingId || tab.applying?.postingId || tab.job?.postingId;
+    return applicationGuard.reserve(tab, ctx, { postingId, url: addressOf(tab), fields: state.fields,
+      received: state.received, batch: !!ctx.batch, scheduled: !!ctx.scheduled });
+  }
   async function finishSend(tab, ticket, tracked, confirmed = false) {
     if (!ticket) return;
     confirmed ||= !!tracked.recorded;
@@ -1988,9 +1997,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // An application's reply is over (close: it was sent and recorded, so its tabs can go, unless one is on show), or
   // its conversation is gone (forgotten). The tabs of one that did not go through stay for the user to carry on in.
   // all: 工作已不在, the job is gone, so every tab of it goes, the one on show too (the next one takes its place).
-  function endRun(key, { close = false, forgotten = false, all = false } = {}) {
+  function endRun(key, { close = false, forgotten = false, all = false, gonePage = null } = {}) {
     if (quitting || !key) return;
     const run = runs.get(String(key));
+    if (gonePage) {
+      const page = tabs.find(tab => tab.id === gonePage.id && tab.conversation === key);
+      if (page && addressOf(page) === gonePage.url) closeTab(page.id);
+      return;
+    }
     if (forgotten) replies.delete(key);
     if (run) run.busy = false;
     for (const item of approvals.values()) if (item.run === key) item.resolve(false);
@@ -3449,6 +3463,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       || [attachment, transcript].some(item => (item?.reason === 'by-hand' && item.needed !== false)
         || item?.reason === 'unverified' || item?.shown === false || item?.leftOpen);
     if (!submit || left.length || waits || refused.size) return { ...outcome, page: info(tab) };
+    const ctx = contextOf();
+    try { return await submitFilled(tab, ctx, roots, fields, name, outcome, formSeen); }
+    finally { if (ctx.dispatchTicket) await applicationGuard.outcome(ctx.dispatchTicket, {}); }
+  }
+  async function submitFilled(tab, ctx, roots, fields, name, outcome, formSeen) {
     // The form's button is in the frame that holds most of its fields.
     const order = roots.map((root, frame) => ({ root, count: fields.filter(field => field.frame === frame).length }))
       .filter(item => item.count).sort((a, b) => b.count - a.count);
@@ -3463,7 +3482,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         if (candidate?.ref) {
           const button = candidates.find(action => action.ref === candidate.ref);
           const op = button.advance ? 'advance' : 'send';
-          ticket = await applicationGuard.ready(tab, contextOf(), op, button);
+          ticket = await applicationGuard.ready(tab, ctx, op, button);
           destination = { root, reviewed: [button] };
           break;
         }
@@ -3471,14 +3490,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!destination) return { ...outcome, noButton: true, page: info(tab) };
       if (ticket?.data.operation === 'advance') {
         if (!autoSubmit) fail(409, 'REVIEW_CANCELLED');
-        await applicationGuard.commit(tab, contextOf(), ticket, 'advance');
+        await applicationGuard.commit(tab, ctx, ticket, 'advance');
         const result = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
         if (!result?.clicked) refuseAnswer({ code: 'REVIEW_TARGET_CHANGED', label: destination.reviewed[0].label });
         await settle(tab, 800);
         return { ...outcome, advanced: true, button: result.clicked, page: info(tab) };
       }
       if (ticket?.deferred?.length && !ticket.earlier) return { ...outcome, reviewIssues: ticket.issues, page: info(tab) };
-      if (ticket?.earlier) ({ ticket } = await approveForm(tab, 'click', destination.reviewed[0].label, contextOf(), ticket));
+      if (ticket?.earlier) ({ ticket } = await approveForm(tab, 'click', destination.reviewed[0].label, ctx, ticket));
     }
     // 投递留档: the page as it stands before Dayjob sends it.
     if (recordsDir && track && autoTrack) tab.before = { at: Date.now(), pdf: await pagePdf(tab) };
@@ -3487,7 +3506,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     sending = { tab, by: 'user', at: Date.now(), until: Date.now() + 20000 };
     if (ticket) {
       if (!autoSubmit) fail(409, 'REVIEW_CANCELLED');
-      await applicationGuard.commit(tab, contextOf(), ticket, ticket.data.operation);
+      await applicationGuard.commit(tab, ctx, ticket, ticket.data.operation);
       const dispatched = await inFrame(tab, destination.root, name, 'submit', { reviewed: destination.reviewed });
       if (!dispatched?.clicked) {
         sending = null;
@@ -3499,8 +3518,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       button = dispatched.clicked;
     } else for (const { root } of order) {
+      if (applicationGuard?.available()) {
+        const found = await inFrame(tab, root, name, 'submit', { inspect: true });
+        if (!found?.ref) continue;
+        if (found.send) ticket = await localSend(tab, ctx, found, true);
+      }
       button = (await inFrame(tab, root, name, 'submit'))?.clicked ?? null;
       if (button !== null) break;
+      if (ticket) await applicationGuard.outcome(ticket, { notDispatched: true });
     }
     if (button === null) { sending = null; return { ...outcome, noButton: true, page: info(tab) }; }
     await settle(tab, 800);
@@ -3885,6 +3910,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const conversation = ownerOf(context);
       if (own && grouped && tab?.conversation !== conversation) tab = null;
       if (!own && grouped && !reuse(tab, conversation, newTab, tab && addressOf(tab))) tab = null;
+      if (context.replacing && (!tab || tab.id !== context.replacing.id || tab.conversation !== conversation ||
+          addressOf(tab) !== context.replacing.url || tab.view.webContents.isLoadingMainFrame())) {
+        tab = null; // The user took over the old page. Open the retry separately.
+      }
       if (newTab || !tab) {
         // 标签页分组: a 定时投递 run's tab goes into the run's group (context.run.group).
         ({ tab, loading } = openTab(target, { activate: !own, group: groupOf(context), conversation }));
@@ -3908,11 +3937,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       await settle(tab);
       const status = tab.documents !== documents && tab.status >= 400 ? tab.status : 0;
-      // A page that answered 404 or 410: what it shows (a way to apply, a sign-in, a person check), for gone.mjs.
+      // Check explicit withdrawals and login/verification gates even on HTTP 200 pages.
       let facts = null;
-      if (status === 404 || status === 410) {
+      if (context.inspectPosting || status === 404 || status === 410) {
         const fact = await pageFacts(tab).catch(() => null);
-        if (fact?.read) facts = { applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline.slice(0, 1500) };
+        if (fact) facts = { read: fact.read, loading: fact.loading, applyOpen: fact.applyOpen, gate: fact.gate, human: fact.human, title: fact.title, headline: fact.headline?.slice(0, 1500) };
       }
       return { page: info(tab), ...(status ? { status } : {}), ...(facts ? { facts } : {}), ...(newSite ? { newSite: true } : {}), ...(outcome === 'timeout' ? { note: 'The page is still loading.' } : {}) };
     },
@@ -4035,6 +4064,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         const dialog = await noDialog(tab);
         let asked = false;
         try {
+          if (sends && !ticket && !choiceCheck) await localSend(tab, context, target);
           const went = await mouse(tab, target, {verify:ticket ? async()=>{
             const last=await aim(tab,{ref});
             if (last.name!==target.name || last.role!==target.role || last.disabled || last.coveredBy ||
@@ -4042,6 +4072,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
             await applicationGuard.commit(tab, context, ticket, ticket.data.operation);
           } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data,choiceCheck.edits) : null});
           await settle(tab);
+          ticket ||= context.dispatchTicket;
           const fresh = tabs.filter(item => !had.has(item)).at(-1);
           if (fresh) empty = await arrived(fresh);
           // A link the page moved from under the press is pressed once more (see pressedOff).
@@ -4199,6 +4230,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           if (!receipts.aside(submitLabel)) await beforeSend(tab, sender(context), context);
         }
         checkKeyTarget(contents);
+        if (asked) await localSend(tab, context, risk.submit || risk);
         press(contents, 'Enter');
         await settle(tab);
       }
@@ -4677,7 +4709,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           if (ticket) await applicationGuard.outcome(ticket, { notDispatched: true });
           throw error;
         }
-      } else checkKeyTarget(tab.view.webContents);
+      } else {
+        checkKeyTarget(tab.view.webContents);
+        if (sends) ticket = await localSend(tab, context, risk.submit || risk);
+      }
       press(tab.view.webContents, key);
       await settle(tab, 200);
       if (choice) await applicationGuard.finish(tab, context, choice);
@@ -5541,18 +5576,23 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // Claude over MCP). run: { key, own, job }, the conversation that asks and whether it is an application with a
   // tab of its own (see mine).
   let working = 0;
+  // A second conversation can already be queued by the time the current
+  // request finishes. Only that overlapping action needs to know about it.
+  const queued = new Set();
   async function agent(action, input, context = {}) {
     // hold: this action's turn (turns.cjs). away(wait) gives it back while the action waits for the user, and takes
     // it again. 页面不应答: the turn has a limit of the action's own time; past it the action is late: the caller is
     // told, the turn goes on to the next one, and what the late action still tries to do to a page is refused (halt).
     const epoch = readerEpoch;
     const allowed = limits.long[action] || limits.turn;
+    const call = { ...context };
+    queued.add(call);
     const hold = await turns.hold({ allowed, onAway: away => {
       working += away ? -1 : 1;
       busy = working > 0;
       broadcast();
     } });
-    const call = { ...context, hold, late: hold.late };
+    Object.assign(call, { hold, late: hold.late });
     working += 1;
     busy = true;
     try {
@@ -5604,6 +5644,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const version = writing ? formVersion(acted) : null;
       const result = await hold.race(() => own(() => acting.run(call, () => controlledAction(acted,action,input,call))));
       if (result === 'late') failSilent(`the browser did not finish ${action} in ${Math.round(allowed / 1000)} seconds; it was stopped.`);
+      if (action === 'type' && call.dispatchTicket) await finishSend(acted, call.dispatchTicket, result);
       if (context.batch) await stopSigns(standing(call));
       // 重设登录, 邮件里的验证链接: the address of the page a link from a mail led to goes back without its secret.
       if (context.by === 'assistant' && result.page?.id) {
@@ -5618,6 +5659,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       explainFailure(error, standing(call), action, input, reviewReads.get(call));
       throw error;
     } finally {
+      queued.delete(call);
+      if (call.dispatchTicket) {
+        const {postingId, url} = call.dispatchTicket.data;
+        for (const other of queued) {
+          if (other.run?.key !== call.run?.key) (other.overlap ||= []).push({postingId, url});
+        }
+        await applicationGuard.outcome(call.dispatchTicket, {});
+      }
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.
       if (action !== 'screenshot') for (const tab of context.run?.own ? runOf(call)?.tabs || [] : tabs) tab.shot = null;

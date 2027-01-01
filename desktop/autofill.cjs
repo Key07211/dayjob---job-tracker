@@ -286,7 +286,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
       x.ref === globalThis.dayjobPage?.reviewRef(found.button) && x.label === found.name &&
       !x.disabled && (x.advance || SUBMIT.test(found.name))))) return { error: 'changed' };
     if (!found) return { error: 'no-button' };
-    if (inspect) return { ref: globalThis.dayjobPage.reviewRef(found.button) };
+    if (inspect) return { ref: globalThis.dayjobPage.reviewRef(found.button), send: SUBMIT.test(found.name) && !WAY_OUT.test(found.name) };
     found.button.scrollIntoView({ block: 'center', behavior: 'instant' });
     found.button.click();
     return { clicked: found.name };

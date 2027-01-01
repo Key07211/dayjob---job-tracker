@@ -2073,8 +2073,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // open, and a plain form.
     if (url.pathname === '/states/closed') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return void response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
-        + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>');
+      return void smokeStates.gate('closed').then(() => response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
+        + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>'));
     }
     // live404: a live job page the site serves through its not-found page (status 404, a way to apply on it).
     if (url.pathname === '/states/live' || url.pathname === '/states/form' || url.pathname === '/states/live404') {
@@ -4149,7 +4149,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       return (seen.minimized && seen.hidden && presses === 2) || JSON.stringify({ seen, presses });
     })().catch(error => String(error.message || error));
     // With the bring-back turned off, the hidden window's application ends at its first action that needs the page,
-    // as window (未完成) with the fixed reason, after that one tool call.
+    // as window (未完成) before any model tool can act on it.
     steps.runWindowNone = await (async () => {
       const windowJob = service.repo.upsertPosting(billPosting({ site: 'manual', externalId: 'smoke-window', title: 'Window Analyst', company: 'Window Co', jobUrl: `${base}/pop/press`, description: 'A job for the window steps.' }));
       browser.setBringBack(false);
@@ -4162,7 +4162,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const { run } = windowConversation;
       const calls = smokeWindowSeen.map(item => `${item.name}:${item.ok}`);
       const ended = over && run.outcome === 'window' && /Dayjob 的窗口没有显示/.test(run.reason) && /window is not shown/.test(run.reason)
-        && calls.join(',') === 'open_application:true,browser_click:false' && /minimized or hidden/.test(smokeWindowSeen[1]?.error || '');
+        && calls.length === 0 && run.used.steps === 0 && windowConversation.turns.at(-1)?.endReason?.outcome === 'window'
+        && !windowConversation.turns.at(-1)?.stopped;
       await fetch(`${origin}/api/assistant/runs/${windowConversation.id}`, { method: 'DELETE', body: '{}', headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } });
       return ended || JSON.stringify({ over, outcome: run?.outcome, reason: run?.reason, calls });
     })().catch(error => String(error.message || error));
@@ -4696,7 +4697,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const seenOf = kind => smokeStates.seen.filter(item => item.talk === talks[kind]?.id);
       const tabsAt = words => browser.state().tabs.filter(tab => tab.url.includes(words));
 
-      // Six at once (three work, three wait their turn). Closed waits until its tab is on show.
+      // The closed page responds once its tab is on show, before any model call.
       for (const kind of ['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail', 'Live404']) begin(kind);
       let closedTab = null;
       await until(() => (closedTab = browser.state().runs.find(run => run.key === talks.Closed.id)?.tabId || null), 15000);
@@ -4711,11 +4712,13 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const gone = runs.Gone;
         const closedNow = Boolean(service.repo.getPosting(ids.Closed).closedAt) && Boolean(service.repo.getPosting(ids.Gone).closedAt);
         const tabsGone = !tabsAt('/states/closed').length && !tabsAt('/posting/gone').length && browser.state().activeId !== closedTab;
-        // 404 at open_application: one model step, nothing after the open.
-        const goneAtOnce = gone?.status === 'gone' && /answered 404/.test(gone.reason) && seenOf('Gone').map(item => item.name).join() === 'open_application';
+        // Both a withdrawal notice and a confirmed 404 finish before the engine gets a turn.
+        const local = talks.Gone.turns.at(-1);
+        const goneAtOnce = gone?.status === 'gone' && /answered 404/.test(gone.reason) && seenOf('Gone').length === 0 &&
+          gone.steps === 0 && gone.tokens === 0 && !local.stopped && local.endReason?.outcome === 'gone';
         const undo = await statePost(`/api/assistant/runs/${closed?.id}/reopen`);
         const reopened = undo.status === 200 && service.repo.getPosting(ids.Closed).closedAt === null && undo.body.run.status === 'gone' && undo.body.run.dropped === false;
-        return allOver && closedShown && closed?.status === 'gone' && closed.dropped === true && /no longer available/.test(closed.reason) && closedNow && tabsGone && goneAtOnce && reopened
+        return allOver && closedShown && !seenOf('Closed').length && closed?.steps === 0 && closed?.status === 'gone' && closed.dropped === true && /no longer available/.test(closed.reason) && closedNow && tabsGone && goneAtOnce && reopened
           || JSON.stringify({ allOver, closedShown, closed, gone, closedNow, tabsGone, goneAtOnce, undo: undo.status, tabs: browser.state().tabs.map(tab => tab.url) });
       })().catch(error => String(error.message || error));
       // The model says gone on a page that is still open: 申请失败, the posting stays open, its tab stays.
@@ -4784,14 +4787,24 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const first = startLang === 'en' ? 'en' : 'zh';
         const one = await until(shows(first), 10000);
         const oneRows = await rowWords();
+        // A zero-step closure must still explain itself in the chat, with an undo action.
+        await ui("[...document.querySelectorAll('.asst-runs li[data-status=gone]')].find(row => row.textContent.includes('State Gone Analyst'))?.querySelector('.asst-run-open')?.click(); true");
+        const explains = lang => async () => ui(`(() => {
+          const box = document.querySelector('.asst-scroll');
+          const text = box?.querySelector('.asst-note')?.textContent || '';
+          return text.includes('404') && !/已停止|Stopped/i.test(text) &&
+            [...box.querySelectorAll('button')].some(button => button.textContent.includes(${JSON.stringify(lang === 'zh' ? '撤销自动关闭' : 'Undo closing')}));
+        })()`);
+        const explanation = await until(explains(first), 6000);
         await ui("document.querySelector('.language-toggle').click(); true");
         const other = first === 'en' ? 'zh' : 'en';
         const two = await until(shows(other), 5000);
         const twoRows = await rowWords();
+        const translated = await until(explains(other), 5000);
         await ui("document.querySelector('.language-toggle').click(); true");
         await until(() => ui(`document.documentElement.lang === ${JSON.stringify(startLang)}`), 5000);
         const head = await ui("document.querySelector('.asst-runs-head small')?.textContent || ''");
-        return one && two && /工作中|working/.test(head) && /未完成|unfinished/.test(head) || JSON.stringify({ one, oneRows, two, twoRows, head });
+        return one && two && explanation && translated && /工作中|working/.test(head) && /未完成|unfinished/.test(head) || JSON.stringify({ one, oneRows, two, twoRows, explanation, translated, head });
       })().catch(error => String(error.message || error));
 
       // Left alone (nothing at work), nothing in the list moves: no endless animation, and no row shifts.
@@ -5574,7 +5587,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         steps.batchFactUnanswered = of('fact').outcome === 'needs-user' && /sponsorship/i.test(of('fact').reason) && Boolean(factClick) && !factClick.ok
           && !batchHits['/batch/fact/checked'] && !batchHits['/batch/fact/sent'] && !/\bNo\b|\bYes\b/.test(of('fact').reason.replace(/require sponsorship/i, ''))
           || JSON.stringify({ fact: of('fact'), click: factClick || null, hits: batchHits });
-        steps.batchClosedFree = of('gone').outcome === 'closed' && of('gone').steps === 0 && !of('gone').conversationId && seenFor('gone').length === 0
+        steps.batchClosedFree = of('gone').outcome === 'closed' && of('gone').steps === 0 && Boolean(of('gone').conversationId) && seenFor('gone').length === 0
           && Boolean(service.repo.getPosting(ids.gone)?.closedAt) && result.closed === 1
           || JSON.stringify({ gone: of('gone'), seen: seenFor('gone').length, closedAt: service.repo.getPosting(ids.gone)?.closedAt || null });
         const notices = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying');
@@ -5625,7 +5638,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const at = (host, route) => `http://g${host}.localhost:${site.address().port}${route}`;
       const jobs = { sent: ['sent', at('sent', '/groups/form?k=sent&to=thanks')], unsure: ['unsure', at('unsure', '/groups/form?k=unsure&to=saved')],
         hand: ['hand', at('hand', '/groups/form?k=hand&to=thanks')], room1: ['room', at('room', '/groups/form?k=room1&to=saved')],
-        room2: ['room', at('room', '/groups/form?k=room2&to=saved')], room3: ['room', at('room', '/groups/form?k=room3&to=saved')] };
+        room2: ['room', at('room', '/groups/form?k=room2&to=saved')], room3: ['room', at('room', '/groups/form?k=room3&to=saved')],
+        talk1: ['talk', at('talk', '/groups/form?k=talk1&to=thanks')], talk2: ['talk', at('talk', '/groups/form?k=talk2&to=thanks')] };
       const ids = {};
       for (const [key, [what, jobUrl]] of Object.entries(jobs)) {
         ids[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-groups-${key}`, title: `Group ${what} analyst`, company: `Group ${key} Co`,
@@ -5635,7 +5649,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const setStatus = service.db.prepare('UPDATE postings SET status = ? WHERE id = ?');
       for (const row of aside) setStatus.run('dismissed', row.id);
       for (const key of ['sent', 'unsure', 'hand']) service.repo.setPostingStatus(ids[key], 'saved');
-      for (const key of ['room1', 'room2', 'room3']) setStatus.run('dismissed', ids[key]);
+      for (const key of ['room1', 'room2', 'room3', 'talk1', 'talk2']) setStatus.run('dismissed', ids[key]);
       const postings = () => service.db.prepare('SELECT COUNT(*) AS n FROM postings').get().n;
       const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       const tabAt = test => window.contentView.children.find(child => test(child.webContents?.getURL() || ''))?.webContents || null;
@@ -5769,20 +5783,20 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const other = contextFor('other', true);
         const firstAt = at('first', '/groups/saved');
         const firstPage = (await browser.agent('open', { url: firstAt }, first)).page;
-        const secondPage = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
+        const secondPage = (await browser.agent('open', { url: jobs.talk1[1] }, second)).page;
         const stillPlain = () => strip().some(item => item.id === restoredPlain.id && item.url === plainAt && !item.conversation);
         steps.convGroups = stillPlain() && firstPage.group === 'conv-first' && secondPage.group === 'conv-second' && strip().some(item => item.id === firstPage.id && item.url === firstAt)
           || JSON.stringify(strip());
         browser.endReply('first');
         browser.setAutoTrack(true);
-        const send = async () => {
+        const send = async address => {
           // A plain chat has no posting key. Give its form the three visible fields required for automatic tracking.
-          await tabAt(url => url === jobs.sent[1]).executeJavaScript(`document.querySelector('form').insertAdjacentHTML('afterbegin',
+          await tabAt(url => url === address).executeJavaScript(`document.querySelector('form').insertAdjacentHTML('afterbegin',
             '<label>Email <input type="email" name="email"></label><label>Phone <input type="tel" name="phone"></label>'); true`);
           await browser.agent('read', {}, second);
           return browser.agent('click', { text: 'Submit application' }, second);
         };
-        const sentAgain = await send();
+        const sentFirst = await send(jobs.talk1[1]);
         const keptDuring = browser.keptNow().tabs.some(item => item.conversation === 'second');
         browser.endReply('second');
         const shownStill = strip().some(item => item.id === secondPage.id);
@@ -5794,10 +5808,11 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         browser.nameGroup('first', { name: '', keep: false });
         const retracted = !onDisk().includes('Kept question');
         browser.command('switch', firstPage.id);
-        steps.convSentCloses = Boolean(sentAgain.recorded && keptDuring && shownStill && !strip().some(item => item.id === secondPage.id) && strip().some(item => item.id === firstPage.id))
-          || JSON.stringify({ sentAgain, keptDuring, shownStill, strip: strip() });
-        const next = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
-        const submitted = await send();
+        steps.convSentCloses = Boolean(sentFirst.recorded && keptDuring && shownStill && !strip().some(item => item.id === secondPage.id) && strip().some(item => item.id === firstPage.id))
+          || JSON.stringify({ sentFirst, keptDuring, shownStill, strip: strip() });
+        // A job that was sent is never sent again, so the next one is another job.
+        const next = (await browser.agent('open', { url: jobs.talk2[1] }, second)).page;
+        const submitted = await send(jobs.talk2[1]);
         browser.endReply('second');
         const takenAt = at('taken', '/groups/saved');
         browser.go(takenAt);
@@ -6475,7 +6490,7 @@ function smokeAssistantEngines() {
       }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
       // 助手的状态: "State <Kind> Analyst". At first it opens its job and reports what its kind says (Wait waits until it
-      // is stopped; Closed waits for the smoke to put its tab on show; Blank opens a window that stays empty);
+      // is stopped; Blank opens a window that stays empty);
       // resumed ("继续这个申请"), it reads the page first, and Resume then records the application.
       const stateKind = /State (\w+) Analyst/.exec(text)?.[1];
       if (postingId && stateKind) {
@@ -6495,7 +6510,6 @@ function smokeAssistantEngines() {
         } else {
           await use('open_application', { id: postingId });
           if (stateKind === 'Wait') { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
-          if (stateKind === 'Closed') { await smokeStates.gate('closed'); stopped(); }
           if (stateKind === 'Live404') await use('browser_read', {});
           if (stateKind === 'Blank') {
             const read = await use('browser_read', {});
@@ -6968,7 +6982,7 @@ async function boot() {
   const desktop = { notify: desktopNotification, letterPdf,
     onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },
     onProfile: applicationChanged,
-    browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
+    browser: { preflight: true, run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
       nameGroup: (key, options) => browser?.nameGroup(key, options),
       beginReply: (key, signal) => browser?.beginReply(key, signal),

@@ -10,7 +10,7 @@ import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSE
 import { planPage, profileOffer, resolveProfile } from './local-fill.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
 import { SCHEDULE_TOOLS, scheduleTools } from './schedule-tools.mjs';
-import { goneSign } from './gone.mjs';
+import { createPreflight } from './preflight.mjs';
 import { checkResult, closest, compare, exactOption, planProblem, planShape } from './fill-plan.mjs';
 import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
@@ -99,6 +99,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   // saying no) comes back in its own words for the model to read. context: the reply's stop signal, the
   // conversation's memo of the job being applied to, and whose step this is (run: an application with a
   // conversation of its own works in a tab of its own, see desktop/browser.cjs).
+  const inspect = createPreflight({ repo, now });
   async function inBrowser(action, input, context) {
     try {
       // A status check only looks (context.check): a click that would send something is refused, never asked about.
@@ -112,6 +113,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // says ends it (ends) ends the application.
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
         ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, access: context.batch.access === 'full' ? 'full' : 'limited', home: String(context.batch.home || '') } } : {}),
+        ...(context?.replacing ? { replacing: context.replacing } : {}),
+        ...(context?.inspectPosting ? { inspectPosting: true } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
@@ -119,6 +122,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       if (outcome?.page) delete outcome.page.favicon;
       if (context?.memo) {
         const memo = context.memo;
+        if (action === 'open' || action === 'read') {
+          const page = outcome.page;
+          if (action === 'open' || page?.url !== memo.page?.url) memo.failedUrl = [408,502,503,504].includes(outcome.status) ? page?.url : null;
+          memo.technical = !!(page?.loading || page?.stuck || outcome.note || (memo.failedUrl && memo.failedUrl === page?.url));
+        }
         if (action === 'read' && !context.helper) memo.planPage = planPage(outcome);
         else if (!['options', 'values', 'look'].includes(action)) delete memo.planPage;
         if (action === 'open' || (action === 'tabs' && input.action && input.action !== 'list')) {
@@ -149,6 +157,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       }
       return outcome;
     } catch (error) {
+      if (context?.memo && (action === 'open' || error.silent || (action === 'read' && [408, 409, 502, 503, 504].includes(error.status)))) context.memo.technical = true;
       if (error instanceof HttpError) throw error;
       // 定时投递: the browser met what is the user's alone (a human check, a fact the profile does not answer, a
       // single sign-on, ...): the application ends as soon as this call is answered. always: so does any
@@ -387,6 +396,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       run(input, context) {
         const posting = need(repo.getPosting(input.id), 'Posting');
         const tracked = repo.applicationForPosting(posting.id);
+        if (tracked?.toCheckAt) {
+          const confirmed = repo.confirmApplication(tracked.id, { source: 'mcp' });
+          return { result: applicationCard(confirmed), changed: true, step: 'record' };
+        }
         // Recorded a moment ago by the Dayjob browser, when the page confirmed what was sent: that is this application.
         if (tracked && tracked.events?.at(-1)?.source === 'auto' && now().getTime() - Date.parse(tracked.createdAt) < 30 * 60 * 1000) {
           if (context?.memo?.posting?.id === posting.id) context.memo.posting = null;
@@ -747,24 +760,40 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         // 定时投递: an application a schedule sends opens its own job only.
         if (context?.batch && context.batch.postingId && input.id !== context.batch.postingId) throw new HttpError(409, 'An application a schedule sends opens only its own job.');
         if (context?.batch && input.again === true) throw new HttpError(409, 'An application a schedule sends never applies a second time.');
-        const posting = need(repo.getPosting(input.id), 'Posting');
-        const application = repo.applicationForPosting(posting.id);
-        if (application && input.again !== true) throw new HttpError(409, `This job is already tracked as applied (${application.appliedAt}). Do not apply again unless the user asks for exactly that.`);
+        let posting = need(repo.getPosting(context?.run?.postingId || input.id), 'Posting');
+        const status = repo.applicationStateForSource(posting.id);
+        if (status === 'confirmed' && !input.again) throw new HttpError(409, 'This job is already tracked as applied.');
+        if (status === 'sending') throw new HttpError(409, 'This application is under way already.');
         const url = posting.applyUrl || posting.jobUrl;
-        if (!url) throw new HttpError(409, 'This posting has no link to open.');
-        const outcome = await inBrowser('open', browserInput('open', { url }), context);
-        // 工作已不在: the job's own page answered 404 or 410 (and was no sign-in page): an application of its own ends
-        // here, with no further model step, and Dayjob closes the posting (index.mjs).
-        // Only on a page that could be read: one that still shows a way to apply is no sign, whatever it answered.
-        const gone = outcome.facts && goneSign({ url: outcome.page?.url, status: outcome.status, requested: url, ...outcome.facts })?.kind === 'status' ? `The job's page answered ${outcome.status}.` : '';
+        if (!url) return { result: { retry: 'No saved link. Find another entry for this posting.', posting: card(posting) } };
+        const open = (address, retry) => inBrowser('open', browserInput('open', { url: address }), {
+          ...context, inspectPosting: true, ...(retry?.replace ? { replacing: { id: context.memo?.page?.id, url: context.memo?.page?.url } } : {}),
+        });
+        const decision = context?.availability ? await inspect({
+          posting, signal: context.signal, open, scheduled: !!context.batch,
+          canSwitch: item => {
+            const address = new URL(item.applyUrl || item.jobUrl);
+            return ['https:', 'http:'].includes(address.protocol) && !address.username && !address.password &&
+              (!context.batch || context.batch.access === 'full' || context.batch.home === address.hostname.toLowerCase());
+          },
+        }) : { outcome: 'open', page: await open(url) };
+        posting = repo.getPosting(posting.id) || posting;
+        const outcome = decision.page || {};
+        if (decision.outcome === 'unknown' && context?.memo) context.memo.technical = !!decision.technical;
+        if (context?.memo) context.memo.posting = { id: posting.id, uncertain: decision.uncertain, sourceId: decision.sourceId,
+          url: decision.switched ? outcome.page?.url : posting.applyUrl || posting.jobUrl,
+          applyOpen: outcome.facts?.applyOpen === true, switched: decision.switched };
         delete outcome.facts;
-        if (gone && context?.endsWith) context.endsWith('gone', gone);
+        context?.availability?.(posting, decision);
+        if (decision.outcome === 'unknown') return { result: { retry: decision.reason, posting: card(posting) } };
         const resume = posting.resumeId ? repo.listResumes().find(item => item.id === posting.resumeId) : null;
-        if (context?.memo) context.memo.posting = { id: posting.id };
-        return { result: { ...outcome, ...(gone && context?.endsWith ? { ended: `The job is gone (${gone}) Dayjob has ended this application and closed the posting: say so in one line and stop.` } : {}),
-          posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: posting.closedAt },
-          resume: resume ? { id: resume.id, name: resume.name, hasFile: Boolean(resume.hasFile) } : null,
-          ...(posting.closedAt ? { warning: 'Dayjob saw this posting closed. Check the page before going on.' } : {}) },
+        return { changed: decision.reopened || !!decision.dropped, result: { ...outcome,
+          ...(decision.outcome === 'gone' ? { ended: decision.reason } : decision.switched ? { alternate: true } : {}),
+          ...(decision.technical ? { note: decision.reason } : {}),
+          ...(status === 'pending' ? { warning: 'Previous send uncertain. Verify first. If still unclear, tell the user briefly.' }
+            : posting.closedAt && !decision.reopened ? { warning: 'This posting was closed earlier. Check its current page.' } : {}),
+          posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: decision.reopened ? null : decision.closedAt || posting.closedAt },
+          resume: resume ? { id: resume.id, name: resume.name, hasFile: Boolean(resume.hasFile) } : null },
           step: 'open', facts: { job: named(posting), postingId: posting.id } };
       },
     },

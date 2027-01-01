@@ -164,6 +164,71 @@ test('a closed job found on the way is put down as closed and costs no step; a t
   assert.equal(listed[1].again, true);
 });
 
+test('a technical failure gets just one later retry across imports, and ordinary failures get none', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const retry = place.add('timeout', { status: 'saved' });
+  const other = place.add('ordinary', { status: 'saved' });
+  const copy = place.add('copy', { status: 'saved', url: place.repo.getPosting(retry.id).jobUrl+'?utm_source=board', posted:'2026-11-01' });
+  const { apps, started } = fakeApps({ decide: id => ({ outcome: 'failed', reason: 'Timeout', technical: id === retry.id, steps: 2, cost: 0.02 }) });
+  for (const runId of [1, 1, 2, 3]) await batchesOn(place, { apps }).run({ schedule: schedule(), runId });
+  assert.equal(started.filter(id => id === other.id).length, 1);
+  assert.equal(started.filter(id => id === retry.id).length, 2);
+  assert.ok(!started.includes(copy.id));
+  assert.equal(place.repo.getPosting(retry.id).closedAt, null);
+  const rows = batchesOn(place, { apps }).tries('batch-1').filter(row => row.postingId === retry.id);
+  assert.deepEqual(rows.map(row => row.runId), [2, 1]);
+  assert.ok(rows.every(row => row.cost === 0.02 && row.steps === 2 && row.outcome === 'failed' && !row.again && !row.did.length));
+});
+
+test('a closed primary exposes its live alternate and a pending source never costs a try', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const { add, db, repo } = place;
+  const root = add('primary', { status: 'saved' });
+  const other = add('fallback', { status: 'saved' });
+  db.prepare('UPDATE postings SET duplicate_of=? WHERE id=?').run(root.id, other.id);
+  repo.markChecked(root.id, false);
+  for (const toCheck of [true, false]) {
+    const url = 'https://jobs.example.test/jobs/' + (toCheck ? '90103' : '90104');
+    const prior = add('prior-' + toCheck, { url });
+    repo.createApplication({ postingId: prior.id, company: 'Example', title: 'Analyst', toCheck });
+    add('again-' + toCheck, { status: 'saved', url: url + '?utm_source=board', posted: '2026-12-02' });
+  }
+  const { apps, started } = fakeApps();
+  const checked = [];
+  const { createLedger } = await import('../server/review/ledger.mjs');
+  const ledger = createLedger(db);
+  const live = add('sending', { status: 'saved', posted: '2026-12-03' });
+  ledger.reserve({ postingId: live.id });
+  const uncertain = add('lost', { status: 'saved', posted: '2026-12-03' });
+  ledger.unconfirmed(ledger.reserve({ postingId: uncertain.id }));
+  const batches = batchesOn(place, { apps, checkOne: async job => { checked.push(job.id); } });
+  const result = await batches.run({ schedule: schedule({ count: 1 }), runId: 1 });
+  assert.deepEqual(checked, [other.id]);
+  assert.deepEqual(started, [other.id]);
+  assert.deepEqual([result.sent, result.tried, result.failed, batches.sentToday()], [1, 1, 0, 1]);
+});
+
+test('a pending send fills the last daily slot and is skipped without a new charge in later batches', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  for (let i = 0; i < 5; i++) place.add('job-' + i, { status: 'saved' });
+  const { apps, started } = fakeApps({ parallel: 3, decide: () => ({ outcome: 'unconfirmed', cost: 0.1, steps: 1 }) });
+  const batches = batchesOn(place, { apps });
+  const insert = place.db.prepare("INSERT INTO batch_tries (schedule_id,posting_id,outcome,started_at,ended_at) VALUES ('other',?,'submitted',?,?)");
+  const at = place.now().toISOString();
+  for (let i = 1; i < BATCH_LIMITS.sentPerDay; i++) insert.run('old-' + i, at, at);
+  const first = await batches.run({ schedule: schedule({ count: 3 }), runId: 1 });
+  assert.deepEqual([first.ended, first.unconfirmed, first.failed, started.length], ['day', 1, 0, 1]);
+  assert.equal(batches.sentToday(), BATCH_LIMITS.sentPerDay);
+  place.now.advance(86400000);
+  const second = await batchesOn(place, { apps }).run({ schedule: schedule({ count: 1 }), runId: 2 });
+  assert.deepEqual([second.ended, second.unconfirmed, second.tried, started.length], ['count', 1, 1, 2]);
+  assert.notEqual(started[0], started[1]);
+  assert.equal(batches.sentToday(), 1);
+});
+
 // ---------- 2. how a run ends ----------
 test('a run ends at its count, its tries, its budget, its hours, the day\'s limit, nothing left, or a stop, with true counts', async () => {
   const run = async ({ options, decide, shelfSize = 12, prepare = () => {}, signal = null, now, parallel = 1 }) => {
@@ -173,17 +238,19 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
     const { apps, started } = fakeApps({ decide, parallel });
     const batches = batchesOn(place, { apps });
     const result = await batches.run({ schedule: schedule(options), runId: 1, signal });
-    return { result, started, place };
+    return { result, started, place, batches };
   };
   const sent = () => ({ outcome: 'submitted', cost: 0.3, steps: 10 });
   const failed = () => ({ outcome: 'failed', cost: 0.1, steps: 4 });
 
   const count = await run({ options: { count: 3 }, decide: sent });
   assert.deepEqual([count.result.ended, count.result.sent, count.result.tried, count.result.cost], ['count', 3, 3, 0.9]);
-  // Unconfirmed ones count as sent.
-  let flip = false;
-  const unsure = await run({ options: { count: 4 }, decide: () => { flip = !flip; return flip ? sent() : { outcome: 'unconfirmed', cost: 0.3, steps: 10 }; } });
-  assert.deepEqual([unsure.result.ended, unsure.result.sent, unsure.result.unconfirmed], ['count', 2, 2]);
+  let attempts = 0;
+  const unsure = await run({ options: { count: 4 }, parallel: 3, decide: () => attempts++ ? sent() : { outcome: 'unconfirmed', cost: 0.3, steps: 10 } });
+  assert.deepEqual([unsure.result.ended, unsure.result.sent, unsure.result.unconfirmed, unsure.started.length], ['count', 3, 1, 4]);
+  assert.equal(unsure.batches.sentToday(), 4);
+  unsure.place.repo.confirmApplication(unsure.place.repo.applicationForPosting(unsure.started[0]).id);
+  assert.equal(unsure.batches.sentToday(), 4, 'confirming a pending send does not count it twice');
 
   const tries = await run({ options: { count: 4 }, decide: failed });
   assert.equal(tries.result.ended, 'tries');
@@ -205,11 +272,12 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
   // The day's limit counts every apply schedule's sends of the local day.
   const day = await run({ options: { count: 5 }, decide: sent, prepare: place => {
     const insert = place.db.prepare("INSERT INTO batch_tries (schedule_id, posting_id, outcome, started_at, ended_at) VALUES ('another', ?, ?, ?, ?)");
-    for (let index = 0; index < BATCH_LIMITS.sentPerDay - 1; index += 1) insert.run(`old-${index}`, index % 2 ? 'submitted' : 'unconfirmed', '2026-12-07T16:00:00Z', '2026-12-07T16:10:00Z');
+    for (let index = 0; index < BATCH_LIMITS.sentPerDay - 1; index += 1) insert.run(`old-${index}`, 'submitted', '2026-12-07T16:00:00Z', '2026-12-07T16:10:00Z');
+    insert.run('still-pending', 'unconfirmed', '2026-12-07T16:00:00Z', '2026-12-07T16:10:00Z');
     // Yesterday's are not today's.
     insert.run('older', 'submitted', '2026-12-06T16:00:00Z', '2026-12-06T16:10:00Z');
   } });
-  assert.deepEqual([day.result.ended, day.result.sent], ['day', 1]);
+  assert.deepEqual([day.result.ended, day.result.sent, day.started.length], ['day', 0, 0]);
 
   const controller = new AbortController();
   const stopped = await run({ options: { count: 5 }, signal: controller.signal, decide: () => { controller.abort(); return sent(); } });
@@ -859,12 +927,12 @@ gate('before a start the site is asked whether the job is open where it can say;
   assert.equal(await tracker.checkOne(open), null);
   // Behind a sign-in: never asked.
   assert.equal(await tracker.checkOne(behind), null);
-  assert.deepEqual(calls.map(call => new URL(call.url).pathname), ['/jobs/gone', '/jobs/open']);
+  assert.deepEqual(calls.map(call => new URL(call.url).pathname), ['/jobs/gone', '/jobs/gone', '/jobs/open']);
   // Found open within three days: not asked again.
   repo.markChecked(open.id, true);
   now.advance(2 * 24 * 3600e3);
   assert.equal(await tracker.checkOne(repo.getPosting(open.id)), null);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 // ---------- the first review of PR #95 ----------

@@ -1,3 +1,4 @@
+import { postingSourcesStore } from './posting-sources.mjs';
 import { postingBatches, deletePostings } from './posting-batches.mjs';
 import { randomUUID } from 'node:crypto';
 import { closeCheck } from './close-check.mjs';
@@ -246,11 +247,13 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     closedAt: row.closed_at, lastCheckedAt: row.last_checked_at, openConfirmedAt: row.open_confirmed_at ?? null, status: row.status, duplicateOf: row.duplicate_of,
     resumeId: row.resume_id ?? null, resumeOverlap: row.resume_overlap ?? null,
     ...(row.resume_manual ? { resumeManual: true } : {}),
+    ...(row.source_reason ? (row.closed_at ? { closedReason: row.source_reason } : { checkReason: row.source_reason }) : {}),
     ...(row.description !== undefined ? { description: row.description, emails: json(row.emails, []) } : {}),
     ...(row.score !== undefined ? { score: row.score === null ? null : { score: row.score, verdict: row.verdict, summary: row.score_summary } } : {}),
     ...(row.application_id !== undefined ? { application: row.application_id ? { id: row.application_id, status: row.application_status } : null } : {}),
   });
 
+  const sourceChecks = postingSourcesStore(db, now, postingRow);
   function upsertPosting(item, searchId = null) {
     return upsertPostingWithSearches(item, searchId ? [searchId] : []);
   }
@@ -260,7 +263,12 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   function storePosting(item, searchIds) {
     const id = postingId(item);
     const at = iso();
-    const existing = q('SELECT id, closed_at, status, duplicate_of, title, description FROM postings WHERE id = ?').get(id);
+    const existing = q('SELECT id, closed_at, status, duplicate_of, title, description, job_url, apply_url FROM postings WHERE id = ?').get(id);
+    // A listing card can outlive its application. Keep confirmed closures
+    // until a fresh, positive result. Older unfenced records retain the
+    // existing search semantics unless there is an explicit dropped run.
+    const verify = existing?.closed_at && (q('SELECT 1 FROM posting_checks WHERE posting_id=? AND closed_at=?').get(id, existing.closed_at)
+      || q("SELECT 1 FROM assistant_runs WHERE posting_id=? AND dropped=1 AND outcome='gone'").get(id));
     const salary = item.salary || {};
     let isNew = false;
     let reopened = false;
@@ -273,13 +281,18 @@ export function createRepository(db, { now = () => new Date() } = {}) {
         salary_min = COALESCE(?, salary_min), salary_max = COALESCE(?, salary_max), salary_interval = COALESCE(?, salary_interval),
         salary_currency = COALESCE(?, salary_currency), salary_source = COALESCE(?, salary_source),
         description = COALESCE(?, description), emails = CASE WHEN ? IS NULL THEN emails ELSE ? END,
-        job_url = ?, apply_url = COALESCE(?, apply_url), date_posted = COALESCE(date_posted, ?), last_seen_at = ?, closed_at = NULL
+        job_url = ?, apply_url = COALESCE(?, apply_url), date_posted = COALESCE(date_posted, ?), last_seen_at = ?, closed_at = ?
         WHERE id = ?`).run(item.title, item.company, item.companyUrl, item.companyLogo, item.location, item.city, item.state, item.country,
         int(item.isRemote), item.jobType, item.jobLevel, item.jobFunction, item.department,
         salary.min ?? null, salary.max ?? null, salary.interval ?? null, salary.currency ?? null, salary.source ?? null,
         item.description, item.description ? 1 : null, JSON.stringify(item.emails || []),
-        item.jobUrl, item.applyUrl, item.datePosted, at, id);
-      reopened = Boolean(existing.closed_at);
+        item.jobUrl, item.applyUrl, item.datePosted, at, verify ? existing.closed_at : null, id);
+      if (item.jobUrl !== existing.job_url || (item.applyUrl ?? existing.apply_url) !== existing.apply_url) {
+        q('UPDATE postings SET open_confirmed_at=NULL,last_checked_at=NULL WHERE id=?').run(id);
+        if (verify) q('UPDATE posting_checks SET valid_until=0 WHERE posting_id=?').run(id);
+        else q('DELETE FROM posting_checks WHERE posting_id=?').run(id);
+      }
+      reopened = Boolean(existing.closed_at && !verify);
     } else {
       const key = dedupeKey(item);
       const twin = q(`SELECT id FROM postings WHERE dedupe_key = ? AND duplicate_of IS NULL AND site <> ? AND closed_at IS NULL
@@ -302,7 +315,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     if (!existing || existing.title !== item.title || (item.description ?? existing.description) !== existing.description) matchPosting(id);
     // was: where a job Dayjob already had stood before this sighting (new, saved, dismissed, applied); null for one just added.
     // duplicate: the same job as one from another site, so it is kept out of the lists.
-    return { id, isNew, reopened, was: existing?.status ?? null, duplicate };
+    return { id, isNew, reopened, was: existing?.status ?? null, duplicate,
+      ...(verify && !sourceChecks.postingCache(id) ? { recheck: true } : {}) };
   }
   // Whether Dayjob already holds this job with its description: a search then need not read its page again, nor count it
   // among the results it was asked for.
@@ -313,10 +327,11 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   const LIST_COLUMNS = `p.id, p.site, p.external_id, p.title, p.company, p.company_url, p.company_logo, p.location, p.city, p.state, p.country,
     p.is_remote, p.job_type, p.job_level, p.job_function, p.department, p.salary_min, p.salary_max, p.salary_interval, p.salary_currency,
     p.salary_source, p.job_url, p.apply_url, p.date_posted, p.first_seen_at, p.last_seen_at, p.closed_at, p.last_checked_at, p.open_confirmed_at, p.status,
-    p.duplicate_of, p.resume_id, p.resume_overlap, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status`;
+    pc.reason AS source_reason, p.duplicate_of, p.resume_id, p.resume_overlap, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status`;
   // A posting shows the score from the resume it was matched to.
   const SCORE_JOIN = 'LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id';
-  const LIST_JOINS = `${SCORE_JOIN} LEFT JOIN applications a ON a.posting_id = p.id`;
+  const LIST_JOINS = `${SCORE_JOIN} LEFT JOIN applications a ON a.posting_id = p.id
+    LEFT JOIN posting_checks pc ON pc.posting_id=p.id AND pc.closed_at IS p.closed_at`;
 
   // Keep the narrow selection for the first page only. No title, search
   // terms, URL, application or score is retained. Read current fields on
@@ -341,7 +356,17 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     if (Number.isFinite(minScore)) { where.push('s.score >= ?'); params.push(minScore); }
     if (unscored) where.push('s.score IS NULL');
     if (searchId) { where.push('EXISTS (SELECT 1 FROM posting_searches ps WHERE ps.posting_id = p.id AND ps.search_id = ?)'); params.push(searchId); }
-    if (!includeDuplicates) where.push('p.duplicate_of IS NULL');
+    if (!includeDuplicates) {
+      // Surface a live sibling of a closed primary without changing the
+      // IDs used for resumes, letters, receipts or application history.
+      where.push(`(p.duplicate_of IS NULL OR p.id IN (
+        SELECT (SELECT d.id FROM postings d WHERE d.duplicate_of=primary_job.id AND d.closed_at IS NULL
+          AND d.status IN ('new','saved') ORDER BY d.first_seen_at,d.id LIMIT 1)
+        FROM posting_checks marked JOIN postings primary_job ON primary_job.id=marked.posting_id
+        WHERE marked.closed_at IS NOT NULL AND primary_job.closed_at=marked.closed_at AND primary_job.duplicate_of IS NULL
+          AND primary_job.status IN ('new','saved')
+      ))`);
+    }
     if (!includeClosed) where.push('p.closed_at IS NULL');
     if (Number.isFinite(sinceDays)) { where.push('p.first_seen_at >= ?'); params.push(new Date(now().getTime() - sinceDays * 864e5).toISOString()); }
     const order = { score: 's.score IS NULL, s.score DESC, p.first_seen_at DESC', seen: 'p.first_seen_at DESC',
@@ -371,7 +396,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
 
   function getPosting(id) {
-    const row = q(`SELECT p.*, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status
+    const row = q(`SELECT p.*, pc.reason AS source_reason, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status
       FROM postings p ${LIST_JOINS} WHERE p.id = ?`).get(id);
     if (!row) return null;
     const item = postingRow(row);
@@ -399,7 +424,11 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     // are one job), and so does a link Dayjob was given before.
     const key = webJob(url.href);
     const held = key && q('SELECT id, duplicate_of FROM postings WHERE id = ?').get(postingId(key));
-    if (held) return getPosting(held.duplicate_of || held.id);
+    const visible = row => {
+      const primary = getPosting(row.duplicate_of || row.id);
+      return row.duplicate_of && primary?.closedReason ? getPosting(row.id) : primary;
+    };
+    if (held) return visible(held);
     const linkedInJob = /(^|\.)linkedin\.com$/.test(url.hostname) && (url.searchParams.get('currentJobId') || /\/jobs\/view\/(?:[^/]*-)?(\d+)/.exec(url.pathname)?.[1]);
     const wanted = linkedInJob ? new URL(`https://www.linkedin.com/jobs/view/${linkedInJob}`) : url;
     const base = `${wanted.origin}${wanted.pathname.replace(/\/+$/, '')}`;
@@ -412,7 +441,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       return [...link.searchParams].every(([key, item]) => wanted.searchParams.get(key) === item);
     };
     const row = rows.find(item => fits(item.job_url) || (item.apply_url && fits(item.apply_url)));
-    return row ? getPosting(row.duplicate_of || row.id) : null;
+    return row ? visible(row) : null;
   }
   // The open posting Dayjob already lists for the same job (company, title and place), from whatever site: what a
   // job read from a web page is held against before it is added. One that has closed is not held against it.
@@ -438,7 +467,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     const saved = scope.includes('saved');
     const open = scope.includes('open');
     const sql = `WITH candidates AS (
-      SELECT p.id, p.site, p.external_id, p.job_url, p.title, p.company, p.last_checked_at, p.closed_at,
+      SELECT p.id, p.site, p.external_id, p.job_url, p.apply_url, p.title, p.company, p.location, p.department, p.last_checked_at, p.closed_at,
         p.last_seen_at, p.status, p.duplicate_of, p.first_seen_at,
         EXISTS (SELECT 1 FROM applications a WHERE a.posting_id = p.id AND a.status IN ('applied','oa','interview','offer')) AS tracked
       FROM postings p WHERE (p.last_checked_at IS NULL OR p.last_checked_at < ?) AND p.last_seen_at < ?
@@ -452,9 +481,11 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     return q(sql).all(cutoff, cutoff, ...after, +applied, +saved, reopenSince, +open, +open, +scope.includes('new_today'), today).map(postingRow);
   }
   function stillCurrent(item) {
-    const row = q('SELECT status, closed_at, last_checked_at, last_seen_at, job_url FROM postings WHERE id=?').get(item.id);
+    const row = q('SELECT status, closed_at, last_checked_at, last_seen_at, job_url, apply_url, title, company, location, department FROM postings WHERE id=?').get(item.id);
     return row && row.status === item.status && row.closed_at === item.closedAt && row.last_checked_at === item.lastCheckedAt
-      && row.last_seen_at === item.lastSeenAt && row.job_url === item.jobUrl;
+      && row.last_seen_at === item.lastSeenAt && row.job_url === item.jobUrl && (row.apply_url ?? null) === (item.applyUrl ?? null)
+      && row.title === item.title && row.company === (item.company ?? null) && row.location === (item.location ?? null)
+      && row.department === (item.department ?? null);
   }
   function markChecked(id, open) {
     const at = iso();
@@ -467,11 +498,6 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     else q('UPDATE postings SET last_checked_at = ? WHERE id = ?').run(at, id);
     return { changed: false };
   }
-  // 工作已不在 → 撤销: a posting the assistant's application closed is open again. That says nothing of the site, so
-  // when it was last found open stays as it was.
-  function reopenPosting(id) {
-    return q('UPDATE postings SET closed_at = NULL WHERE id = ? AND closed_at IS NOT NULL').run(id).changes > 0;
-  }
   function markUnseenCompanyJobsClosed(site, slug, seenIds, since = iso()) {
     const at = iso();
     const seen = new Set(seenIds);
@@ -480,6 +506,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     return transaction(db, () => {
       const update = q(`UPDATE postings SET closed_at = ?, last_checked_at = ? WHERE id = ? AND closed_at IS NULL
         AND last_seen_at <= ? AND (last_checked_at IS NULL OR last_checked_at <= ?)
+        AND NOT EXISTS (SELECT 1 FROM posting_checks WHERE posting_id=postings.id AND protected=1)
         AND NOT EXISTS (SELECT 1 FROM applications WHERE posting_id = postings.id AND created_at > ?)`);
       return closed.filter(id => update.run(at, at, id, since, since, since).changes);
     });
@@ -988,7 +1015,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     },
     listSearches, getSearch, saveSearch, deleteSearch, touchSearch,
     listCompanies, addCompany, setCompanyEnabled, deleteCompany,
-    upsertPosting, upsertPostingWithSearches, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, ...postingBatches(db), duePostingPage, stillCurrent, markChecked, reopenPosting, markUnseenCompanyJobsClosed, purgeOldPostings,
+    upsertPosting, upsertPostingWithSearches, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, ...postingBatches(db), duePostingPage, stillCurrent, markChecked, ...sourceChecks, markUnseenCompanyJobsClosed, purgeOldPostings,
     startRun, finishRun, updateRunScoring, listRuns, abandonRunningRuns,
     addResume, changeResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
     saveScore, onScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,

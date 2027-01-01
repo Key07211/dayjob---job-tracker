@@ -58,6 +58,8 @@ A degree due within 12 months counts as complete for education. The default 39-p
 
 ## Forms and attachments
 
+**Apply for me** and scheduled applications check the link in the built-in browser first. If Dayjob confirms the job is gone, it explains why and skips the model call for that application. Asking in a regular chat can still use a model to understand your request. For a mistaken closure, choose **Undo closing** in chat. See [page checks](docs/guide.en.md#applying-for-you) and [resuming an application](docs/guide.en.md#several-applications-at-once).
+
 Basic review is the default. It checks profile facts and reads back filled answers locally, with no model call or API cost. Strict review also has the current assistant model check important questions once. Either mode works with any performance tier. See [application review and local models](docs/guide.en.md#profile-sync-and-review-modes).
 
 Dayjob can read supported Greenhouse and iCIMS applications inside company sites. It asks you to choose a resume when matches tie. With the helper enabled, Dayjob can execute and verify simple plans locally. The assistant can select contact fields by reference and let Dayjob supply the values from your profile. Autofill can also return the updated form in the same call. See [embedded forms and verification](docs/guide.en.md#embedded-forms-and-verification).

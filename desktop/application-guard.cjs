@@ -308,6 +308,17 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     Object.assign(ticket, renewed, { data: now });
     return { ticket, again };
   }
+  // Basic review and local fallback have no reviewer ticket. Still reserve
+  // the actual send, after approval, on the same local ledger.
+  async function reserve(tab, ctx, data) {
+    if (ctx.helper || ctx.noSend) block('REVIEW_NO_SEND');
+    const ticket = { local: true, data: { ...data, operation: 'send' } };
+    const { intent } = await review({ op: 'reserve', data, overlap: ctx.overlap }, ctx.signal);
+    if (!intent) block('REVIEW_UNAVAILABLE');
+    sending.set(ticket, intent);
+    ctx.dispatchTicket = ticket;
+    return ticket;
+  }
   async function commit(tab, ctx, ticket, op) {
     if (!ticket && !enabled()) return;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
@@ -315,7 +326,10 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     ticket.consumed = true;
     await unchanged(tab, ctx, ticket.data);
     const result = await review({ op, receipt: ticket.receipt, data: ticket.data, retry: ticket.retry }, ctx.signal);
-    if (op === 'send' && result?.intent) sending.set(ticket, result.intent);
+    if (op === 'send' && result?.intent) {
+      sending.set(ticket, result.intent);
+      ctx.dispatchTicket = ticket;
+    }
     else if (op !== 'advance' || !result?.advanced) block('REVIEW_UNAVAILABLE');
     try {
       await unchanged(tab, ctx, ticket.data);
@@ -329,8 +343,8 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   async function outcome(ticket, { confirmed, validation, notDispatched }) {
     const intent = sending.get(ticket);
     sending.delete(ticket);
-    if (!intent || (!confirmed && !validation && !notDispatched)) return;
-    const op = confirmed ? 'confirmed' : validation ? 'validation' : 'not-dispatched';
+    if (!intent) return;
+    const op = confirmed ? 'confirmed' : ticket.local ? 'unconfirmed' : validation ? 'validation' : notDispatched ? 'not-dispatched' : 'unconfirmed';
     await review({ op, intent }).catch(() => {});
   }
   function mapEdits(snapshot, changes) {
@@ -379,6 +393,6 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     }
     return result;
   }
-  return { enabled, available, deferred, begin, finish, live, ready, refresh, commit, read, unchanged, write, mapEdits, outcome };
+  return { enabled, available, deferred, begin, finish, live, ready, refresh, reserve, commit, read, unchanged, write, mapEdits, outcome };
 }
 module.exports = { createGuard, applicationForm, reviewAction, rejectedForm, noteFallback };
