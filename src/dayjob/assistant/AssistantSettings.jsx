@@ -92,6 +92,10 @@ export function AssistantSettings({ focus, focusAt = 0, active, reload }) {
             <Row className="set-apply" label={t('谁按提交', 'Who submits')} tip={info.settings.apply === 'takeover'
             ? t('全权接管：助手自己点“提交”。真人验证、付款和只有你知道答案的问题，它仍然会停下来问你。这个开关也在对话框旁边。', 'Full takeover: the assistant clicks “Submit” itself. It still stops and asks at a captcha, a payment, or a question only you can answer. The same switch sits beside the chat box.')
             : t('手动确认：提交之前，对话里会出现一张卡片，按住“投递”才会发出去。这个开关也在对话框旁边。', 'Ask me first: before anything is sent, a card appears in the chat and it goes out only when you hold “Send”. The same switch sits beside the chat box.')}><ApplySwitch mode={info.settings.apply} bare /></Row>
+            <SwitchRow className="accept-terms" checked={info.settings.acceptTerms !== false} label={t('自动同意必填条款', 'Accept required terms')}
+              onChange={event => void Promise.resolve(assistant.saveSettings({ acceptTerms: event.target.checked })).then(ok => { if (ok !== false) flashSaved(); })}
+              tip={t('隐私政策、使用条款、信息属实声明这类必须同意才能投递的内容，助手直接替你勾选或签名，并在结尾告诉你同意了什么。营销邮件等选填项不会勾。关闭后每次先问你。',
+            'The assistant ticks or signs what an application requires you to agree to (privacy policy, terms, a statement that your answers are true) and says at the end what it accepted. It leaves optional boxes such as marketing mail alone. When off, it asks you each time.')} />
             <ApplyingSettings />
           </Group>
           <Group data-guide="assistant" title={t('邮箱', 'Mail')}>
