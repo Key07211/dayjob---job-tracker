@@ -55,6 +55,7 @@ const browser = {
   nameGroup: (key, value) => push('name', { key, value }),
   restRuns: (keys, value) => push('rest', { keys, value }),
   parkRun: (key, value) => push('park', { key, value }),
+  acceptAnswers: key => link.call('acceptAnswers', key, { timeout: 5000 }),
   parkStatus: key => link.call('parked', key, { timeout: 5000 }),
   recover: keys => link.call('recover', keys, { timeout: 15000 }),
   runPages: key => link.call('pages', key),

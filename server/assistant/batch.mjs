@@ -441,7 +441,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       const parked = row.parked ? current?.parked ?? JSON.parse(row.parked) : null;
       const state = parked ? 'parked' : row.outcome ? 'done' : current?.state || 'working';
       return { id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
-        state, parked, status: row.outcome === 'closed' ? 'gone' : parked ? 'parked' : runStatus({ state, outcome: row.outcome }),
+        state, parked: parked && row.ready === 2 ? { ...parked, ready: true } : parked,
+        status: row.outcome === 'closed' ? 'gone' : parked ? 'parked' : runStatus({ state, outcome: row.outcome }),
         site: row.site, outcome: row.outcome, reason: parked && current ? current.reason : row.reason, steps: current?.steps ?? row.steps, cost: current ? current.cost : row.cost,
         startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at),
         did: String(row.did || '').split(',').filter(word => DID.includes(word)),

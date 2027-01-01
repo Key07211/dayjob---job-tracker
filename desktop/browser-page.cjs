@@ -21,10 +21,6 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
   const hidden = makeHidden();
   const overlays = makeOverlays();
   const refs = new Map();
-  // Remember which fields were edited by hand while an application waited.
-  // No field value, credential or page text is stored here.
-  const manual = new WeakSet();
-  let observing = null;
   const ids = new WeakMap();
   let next = 0;
   const FIELDS = 'a[href], button, input, select, textarea, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], [role="textbox"], [role="searchbox"], '
@@ -1210,7 +1206,18 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
     return matchesProof(observed, proof);
   }
   return (globalThis.dayjobPage = {
-    reviewRef: refFor, inventory, stillApproved,
+    reviewRef: refFor, stillApproved,
+    inventory(args) {
+      const read = inventory(args);
+      if (args?.matchAnswers && read.fields.length) {
+        const current = new Map();
+        for (const answer of this.answers()) {
+          for (const ref of answer.rows || [answer.ref]) current.set(ref, answer);
+        }
+        for (const field of read.fields) field.localAnswer = current.get(field.ref);
+      }
+      return read;
+    },
     snapshot({ query = '', maxChars = 15000, maxElements = 250, formOnly = false } = {}) {
       const { found, frames } = roots();
       const wanted = clean(query, 200).toLowerCase();
@@ -1690,21 +1697,19 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
         return { solved, blocking: !solved && blocking };
       }
       if (kind === 'payment') return { blocking: this.cardHere().card };
-      if (['mail','signin','signup','reset'].includes(kind))
+      if (kind === 'signin' || kind === 'sso') {
+        // A login can ask only for an identifier, or switch to an MFA page
+        // before loading the code input. A header's Sign in link alone is harmless.
+        const route = /(?:^|[/#._-])(?:log[-_]?in|sign[-_]?in|auth|sso|authwall|checkpoint|mfa|2fa|otp)(?:[/#._?=-]|$)/i;
+        const login = /\b(?:sign\s*in|log\s*in|single sign[- ]on|two[- ](?:step|factor) (?:authentication|verification)|enter (?:the |your )?(?:verification|security) code)\b|登录|登入|双重验证|两步验证|输入验证码/i;
+        if (route.test(location.hostname.split('.')[0]) || route.test(location.pathname + location.hash) || login.test(document.title)) return { blocking: true };
+        const blocking = roots().found.some(root => [...root.querySelectorAll('input,h1,h2,[role="heading"]')]
+          .some(node => shown(node) && (node.tagName === 'INPUT' ? secret(node) : login.test(textOf(node)))));
+        return { blocking };
+      }
+      if (['mail','signup','reset'].includes(kind))
         return { blocking: deepAll(document, 'input').some(input => shown(input) && secret(input)) };
       return { blocking: false };
-    },
-    watchAnswers({ on }) {
-      observing?.abort();
-      observing = null;
-      if (!on) return true;
-      observing = new AbortController();
-      for (const root of roots().found) {
-        root.addEventListener('input', event => {
-          if (event.isTrusted) manual.add(event.target);
-        }, { capture: true, signal: observing.signal });
-      }
-      return true;
     },
     cardHere() {
       const { found } = roots();
@@ -1726,7 +1731,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       const field = factOf(element);
       if (field.error) return field;
       const owner = element.matches('[aria-expanded]') ? element : around(element, '[role="combobox"]');
-      return { ...field, open: element.tagName === 'SELECT' || owner?.getAttribute('aria-expanded') === 'true' || Boolean(element.closest('[role="listbox"]')) };
+      return { ...field, ref: refFor(element), open: element.tagName === 'SELECT' || owner?.getAttribute('aria-expanded') === 'true' || Boolean(element.closest('[role="listbox"]')) };
     },
     // 定时投递: every question of the page that holds an answer, read as fact reads one, with the answer it holds
     // now (answer: '' when none). Dayjob reads it before a click or a key that sends the form or goes on, so that
@@ -1740,7 +1745,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       const PLACEHOLDER = /^(select|choose|please|--|—|-)/i;
       const add = (element, answer, field = factOf(element)) => {
         if (!field.error && !secret(element)) out.push({ ...field, ref: refFor(element),
-          byUser: manual.has(element) || Boolean(field.byUser), answer: clean(answer, 200) });
+          answer: String(answer ?? '').trim() });
       };
       for (const root of found) {
         for (const element of root.querySelectorAll('select, input, textarea, [role="radiogroup"], [role="combobox"], [role="checkbox"], button, [role="button"]')) {
@@ -1757,7 +1762,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
             if (element.checkVisibility?.() === false && !element.labels?.[0]?.checkVisibility?.()) continue;
             const group = key ? [...(element.form || element.ownerDocument).querySelectorAll('input[type="radio"]')].filter(node => node.name === element.name) : [element];
             const chosen = group.find(node => node.checked);
-            add(group[0], chosen ? name(chosen) || chosen.value : '', { ...factOf(group[0]), byUser: manual.has(chosen), rows: group.map(refFor) });
+            add(group[0], chosen ? name(chosen) || chosen.value : '', { ...factOf(group[0]), rows: group.map(refFor) });
           } else if (type === 'checkbox' || role(element) === 'checkbox') {
             // A box ticked (by the site, say) says yes to what its words say, or no when they say "not".
             if (!shown(element)) continue;
@@ -1771,13 +1776,13 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
             add(element, said, { ...rest, label: words, kind: 'radio', type: '', box: true });
           } else if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') {
             if (!(element.tagName === 'TEXTAREA' || ['text', 'number', 'date', 'month', 'tel', ''].includes(type)) || !shown(element)) continue;
-            add(element, element.value);
+            add(element, suggests(element) ? value(element) : answerOf(element));
           } else if (role(element) === 'radiogroup') {
             if (!shown(element)) continue;
             const radios = [...element.querySelectorAll('[role="radio"]')];
             if (!radios.length) continue;
             const chosen = radios.find(node => node.getAttribute('aria-checked') === 'true');
-            add(radios[0], chosen ? name(chosen) || textOf(chosen) : '', { ...factOf(radios[0]), byUser: manual.has(chosen), rows: radios.map(refFor) });
+            add(radios[0], chosen ? name(chosen) || textOf(chosen) : '', { ...factOf(radios[0]), rows: radios.map(refFor) });
           } else if (role(element) === 'combobox') {
             if (!shown(element) || typable(element)) continue;
             let shows = '';

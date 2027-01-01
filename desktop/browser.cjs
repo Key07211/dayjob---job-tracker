@@ -20,7 +20,7 @@ const { generatePassword, NEW_PASSWORD, sameSite, scopeOf, sharedPortal } = requ
 const { createGoogleMail, GOOGLE_WAYS } = require('./google-mail.cjs');
 const { createRecorder, CAPS: RECORD_CAPS } = require('./form-records.cjs');
 const { GOOGLE_HOSTS, GOOGLE_CALLBACK, isGoogleHost, askedOf, googleStep, placeOf, refusedOnGoogle, signinWay, withoutGoogle: hideGoogle, withoutCallback } = require('./google-way.cjs');
-const { inspectFacts, factLabel, question, waitingTabs, reclaimableTabs } = require('./scheduled-browser.cjs');
+const { acceptedAnswers, pageKey, inspectFacts, factLabel, question, waitingTabs, reclaimableTabs } = require('./scheduled-browser.cjs');
 const { createTurns } = require('./turns.cjs');
 
 // The Dayjob browser: tabs shown inside the Dayjob window, with their own
@@ -298,6 +298,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // when it becomes a tab again with the same id. order: where a tab stands in the strip, a sleeper keeping its own.
   const sleepers = [];
   const parked = new Map();
+  const accepted = acceptedAnswers();
+  const settledFields = new WeakSet();
   const groups = new Map();
   const replies = new Map();
   const privateNames = new Set();
@@ -1533,9 +1535,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     });
     // A loaded page is looked at once for 自动收录 (is it a job, is it an application form), which also starts the
     // listening for a form being sent; the page says so itself, in a line only this run of Dayjob knows.
-    contents.on('did-stop-loading', () => {
-      if (parked.get(tab.conversation)?.kind === 'missing') void page(tab, 'watchAnswers', { on: true }).catch(() => {});
-    });
     contents.on('did-stop-loading', () => { void checkLogin(); void noteJob(tab).catch(() => {}); void lastLook(tab); void leftPosting(tab).catch(() => {}); });
     contents.on('console-message', event => {
       if (!event.message?.startsWith(watchName + ':')) return;
@@ -1659,32 +1658,44 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const previous = parked.get(key);
     if (info) {
       if (runs.has(key)) runs.get(key).busy = false;
-      if (tab) {
-        tab.sleepy = false;
-        if (info.kind === 'missing' && !tab.asleep) void page(tab, 'watchAnswers', { on: true }).catch(() => {});
-      }
+      if (tab) tab.sleepy = false;
       if (info.since !== previous?.since || !previous?.kind) {
-        parked.set(key, { at: Date.parse(info.since) || Date.now(), since: info.since, kind: info.kind,
+        // Freeze the sites visited by this application before the login wait.
+        // The OTP and redirect hosts visited while parked are not return sites.
+        const returnHosts = info.kind === 'sso' || info.kind === 'signin'
+          ? new Set((runs.get(key)?.tabs || [tab]).flatMap(item => [...(item?.hosts || [])])) : null;
+        parked.set(key, { at: Date.parse(info.since) || Date.now(), since: info.since, kind: info.kind, returnHosts,
           address: tab && addressOf(tab), userAction: false, seen: false });
       }
     } else {
-      if (tab && !tab.asleep && previous?.kind === 'missing') void page(tab, 'watchAnswers', { on: false }).catch(() => {});
       parked.delete(key);
     }
     drowse();
     layout();
     broadcast();
   }
+  // Only a user continuation calls this. No page values leave the desktop.
+  async function acceptAnswers(key) {
+    const wait = parked.get(key);
+    const tab = ownerTab(key);
+    if (!wait || !tab || tab.asleep || tab.view.webContents.isDestroyed()) return;
+    const fields = await page(tab, 'answers');
+    if (parked.get(key) === wait && Array.isArray(fields)) accepted.capture(key, fields);
+  }
+
   async function parkStatus(key) {
     const wait = parked.get(key);
     const tab = ownerTab(key);
     const state = tab && !tab.asleep ? 'live' : tab || sleepers.some(item => item.conversation === key) ? 'sleeping' : 'closed';
     const result = { tab: state, completed: false, userAction: !!wait?.userAction };
+    if (wait?.address) result.pageKey = pageKey(wait.address);
     if (!wait || state !== 'live' || !wait.kind || ['missing','terms'].includes(wait.kind)) return result;
     const contents = tab.view.webContents;
     if (tab.stuck || contents.isDestroyed() || contents.isLoadingMainFrame()) return result;
+    const address = addressOf(tab);
     const seen = await page(tab, 'waiting', { kind: wait.kind, pattern: HUMAN_WORDS.source }).catch(() => null);
     if (!seen || contents.isDestroyed() || parked.get(key) !== wait || !tabs.includes(tab)) return result;
+    if (wait.returnHosts && (contents.isLoadingMainFrame() || address !== addressOf(tab) || !wait.returnHosts.has(hostname(address)))) return result;
     const sign = stopSign({ url: addressOf(tab), title: contents.getTitle() });
     const moved = wait.address && addressOf(tab) !== wait.address;
     if (seen.blocking || sign) wait.seen = true;
@@ -1765,12 +1776,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const version = formVersion(tab);
     const url = tab.view.webContents.getURL();
     let read;
-    try { read = await page(tab, 'inventory', args); }
+    const matches = accepted.forRun(tab.conversation);
+    try { read = await page(tab, 'inventory', matches ? { ...args, matchAnswers: true } : args); }
     catch (error) {
       if (silent(error) || error.status !== 502) throw error;
     }
     if (formVersion(tab) !== version || tab.view.webContents.getURL() !== url) fail(409, 'FRAME_CHANGED');
     if (read) {
+      if (matches) for (const field of read.fields) {
+        if (field.localAnswer && matches(field.localAnswer)) settledFields.add(field);
+        delete field.localAnswer;
+      }
       reviewReads.set(contextOf(), { ...read, document: version, url, revision: getProfile()?.revision });
       if (reviewing() && !read.fields.length && (read.frames.length || read.unreadable)) noteFallback(contextOf());
       read.frames = read.frames.filter(src => applicationEmbed(src, url));
@@ -1780,7 +1796,27 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return { unreadable: true, fields: [], actions: [], browse: [], frames: [] };
   }
   const applicationGuard = review && createGuard({
-    review, profile:getProfile,
+    // Send only outstanding questions for review. A proposed change still
+    // needs the normal checks; the prior answer itself remains local.
+    review(request, signal) {
+      const { data, edits } = request;
+      // Local sends only need the job identity in the ledger. The desktop
+      // keeps its original fields for the post-click readback.
+      if (data?.batch && request.op === 'reserve') {
+        const { fields, ...identity } = data;
+        return review({ ...request, data: identity }, signal);
+      }
+      if (data?.batch && data.fields?.some(field => settledFields.has(field))) {
+        const fields = data.fields.flatMap(field => {
+          if (!settledFields.has(field)) return [field];
+          const edit = edits?.find(edit => edit.ref === field.ref);
+          return edit && edit.value !== field.value ? [{ ...field, value: '' }] : [];
+        });
+        return review({ ...request, data: { ...data, fields } }, signal);
+      }
+      return review(request, signal);
+    },
+    profile:getProfile,
     confirm: () => !autoSubmit,
     current: (tab, ctx) => connected && !disposed && agentControl && tabs.includes(tab)
       && !tab.asleep && !tab.view.webContents.isDestroyed() && !tab.view.webContents.isLoadingMainFrame()
@@ -2086,6 +2122,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (page && addressOf(page) === gonePage.url) closeTab(page.id);
       return;
     }
+    accepted.clear(key);
     if (forgotten || all || close) parked.delete(key);
     if (forgotten) replies.delete(key);
     if (run) run.busy = false;
@@ -2231,11 +2268,21 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   function noHuman(target, context) {
     if (context.batch && humanWords(target?.name)) park('human', 'The site wants a check that the visitor is a person.');
   }
+  // A proposed answer is not a readback. If the field was cleared or changed,
+  // even writing the old value again is a model edit subject to the profile.
+  async function stillAccepted(tab, field, proposed, ref) {
+    const matches = accepted.forRun(tab.conversation);
+    if (!matches?.(field, proposed)) return false;
+    const current = await page(tab, 'answers');
+    const id = question(field).id;
+    return current.some(item => (!ref || item.ref === ref || item.rows?.includes(ref)) && question(item).id === id && matches(item));
+  }
   async function factGate(tab, ref, value, context) {
     if (!context.batch) return null;
     const field = await page(tab, 'fact', { ref }).catch(() => null);
     if (!field || field.error) return null;
     const answer = value ?? field.value ?? '';
+    if (await stillAccepted(tab, field, answer, ref)) return field;
     const profile = batchProfile();
     const verdict = factVerdict(field, answer, profile);
     if (verdict?.missing && field.required && !context.inList) {
@@ -2269,7 +2316,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     for (let pass = 0; pass <= 2; pass++) {
       const fields = await page(tab, 'answers');
       if (!Array.isArray(fields)) fail(409, 'Read the current form and continue from there.');
-      const { missing, changes } = inspectFacts(fields, batchProfile());
+      const { missing, changes } = inspectFacts(fields, batchProfile(), accepted.forRun(tab.conversation));
       if (!changes.length || pass === 2) {
         if (missing.length) park('missing', `Required answers: ${missing.map(q => q.label).join(', ')}`.slice(0, 200), missing);
         if (changes.length) fail(409, `The page did not keep the profile answer for “${factLabel(changes[0])}”. Read it again and correct the field.`);
@@ -4729,7 +4776,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         // Enter or Space on a control that is itself an answer (a button of a row, a choice, a row of a list) is
         // taken as a click on it, with its own words.
         noHuman({ name: field?.label }, context);
-        if (field && !field.error && (key === 'Enter' || key === 'Space') && field.value !== undefined) factHolds(field, field.value);
+        if (field && !field.error && !(await stillAccepted(tab, field, field.value, field.ref)) &&
+            (key === 'Enter' || key === 'Space') && field.value !== undefined) factHolds(field, field.value);
         const verdict = field && !field.error && field.value === undefined && (key !== 'Enter' || field.open) ? factVerdict(field, '', batchProfile()) : null;
         if (verdict) {
           const label = factLabel(field);
@@ -5857,7 +5905,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
 
   return { dispose, backendAvailable, navigationStats: navigation.stats, traffic: () => traffic?.snapshot(), setBringBack: value => { bringBack = Boolean(value); }, setLimits: value => { const was = { ...limits }; Object.assign(limits, value || {}); return was; }, state, setBounds, windowMoved, still, view, traced: () => (traced ? traced.splice(0) : []), agent, answer, endRun, beginReply, endReply, nameGroup, restRuns, runPages, runAddress, command,
     // 标签页分组: how much room there is (T7), and the kept tabs read again as at a start (the smoke test's restart).
-    space, parkRun, parkStatus, recover, restoreKept: saved => { for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); restoreKept(saved || {}); },
+    space, parkRun, acceptAnswers, parkStatus, recover, restoreKept: saved => { for (const tab of [...tabs]) closeTab(tab.id); sleepers.length = 0; groups.clear(); restoreKept(saved || {}); },
     keptNow: () => { keepTabs(); return JSON.parse(JSON.stringify(kept)); }, go, show, holdTabs, setAgentControl, setAutoSubmit, extract, clearData, fillLogin, answerOffer, retryLogin, dismissLogin, setAutoLogin, setGoogleWay,
     answerApplied, setAutoTrack, setFormRecords,
     // 申请页面记录: how long its readings took (the smoke test reports them), and everything waiting written out.

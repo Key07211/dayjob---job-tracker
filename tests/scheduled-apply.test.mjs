@@ -694,7 +694,7 @@ gate('a field that asks a fact of the user takes only the profile\'s answer; mis
   // The gate itself: missing edits leave others fillable, and the whole page is checked before continuing.
   const gate = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function factGate('), BROWSER_SOURCE.indexOf('// Resolves true when auto-submit'));
   assert.match(gate, /if \(!context\.batch\) return;/);
-  assert.match(gate, /const \{ missing, changes \} = inspectFacts\(fields, batchProfile\(\)\);/);
+  assert.match(gate, /const \{ missing, changes \} = inspectFacts\(fields, batchProfile\(\), accepted\.forRun\(tab\.conversation\)\);/);
   assert.match(gate, /if \(missing\.length\) park\('missing', .*missing\.map\(q => q\.label\)/);
   assert.match(gate, /if \(verdict\.missing\) throw Object\.assign\(new BrowserError\(409, `[^`]*Leave it empty and fill the other fields.*deferred: true/);
   const wait = gate.split('\n').find(line => line.includes("park('missing'"));

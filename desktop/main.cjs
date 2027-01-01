@@ -7123,6 +7123,7 @@ async function boot() {
       // 定时投递: the tabs of a batch's applications that did not go through, asleep at the end of its run.
       restRuns: (keys, options) => browser?.restRuns(keys, options),
       parkRun: (key, parked) => browser?.parkRun(key, parked),
+      acceptAnswers: key => browser?.acceptAnswers(key),
       parkStatus: async key => browser?.parkStatus(key) || { tab: 'closed', completed: false, userAction: false },
       recover: async keys => browser?.recover(keys) || false,
       // 标签页分组: how much room the Dayjob browser has (a 定时投递 run starts only with enough).

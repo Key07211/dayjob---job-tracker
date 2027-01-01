@@ -411,7 +411,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     return { id: conversation.id, postingId: run.postingId, job: run.job, status: runStatus(run), state: run.state, outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt || null,
       at: run.at, startedAt: run.startedAt, endedAt: run.endedAt, parent: run.parent, steps: run.used.steps, tokens: tokensOf(run.used), cost: run.used.cost,
       turn: conversation.turns.findLastIndex(item => item.applicationResult),
-      parked: run.parked || null, scheduleId: run.batch?.scheduleId || run.scheduleId || null,
+      parked: run.parked && run.batch?.ready === 2 ? { ...run.parked, ready: true } : run.parked || null,
+      scheduleId: run.batch?.scheduleId || run.scheduleId || null,
       tryId: run.batch?.tryId ?? null, runId: run.batch?.runId ?? null,
       dropped: Boolean(run.dropped), resumed: run.resumed || 0, scheduled: Boolean(run.batch || run.scheduleId) };
   };
@@ -867,7 +868,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       conversation.turns.push({ role: 'user', at: iso(), text: text.trim() });
       (conversation.waitingMessages ||= []).push(saidText(text.trim()));
       persist(conversation);
-      requestContinuation(conversation, true);
+      await requestContinuation(conversation, true);
       return { conversation };
     }
     if (run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
@@ -1008,12 +1009,17 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   function continueScheduled(id) {
     const conversation = conversations.get(id);
     const run = conversation?.run;
-    if (shut || run?.state !== 'parked' || !run.batch || conversation.flight) return false;
+    if (shut || run?.state !== 'parked' || !run.batch || conversation.flight || conversation.accepting) return false;
     const state = repo.applicationStateForSource(run.postingId);
     if (state === 'sending') return false;
     const wait = run.parked;
     browser?.parkRun?.(id, null);
     run.parked = null;
+    // A request waiting for daily quota is not yet a continuation. The
+    // user may take over before a previously automatic request can start.
+    if (run.batch.ready === 2) run.batch.stagnant = 0;
+    else if (run.batch.autoKey) (run.batch.autoContinued ||= []).push(run.batch.autoKey);
+    delete run.batch.autoKey;
     delete run.batch.ready;
     delete run.batch.notified;
     if (run.batch.awaitingReceipt) {
@@ -1033,7 +1039,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ended(conversation);
       return true;
     }
-    run.batch.stagnant = 0;
     Object.assign(run, { state: 'queued', outcome: null, reason: '', endedAt: null, forced: null,
       text: RESUME_TEXT[english() ? 1 : 0], resumed: (run.resumed || 0) + 1, resumedNow: true, restored: false });
     conversation.notes.push(`Continue the scheduled application for ${run.job} (posting ${run.postingId}) after ${wait.kind}. Check the current page and updated profile. Preserve completed answers. Never repeat a send. Only open_application if the tab is gone.`);
@@ -1042,11 +1047,29 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     return true;
   }
 
-  function requestContinuation(conversation, userAction) {
+  async function requestContinuation(conversation, userAction, pageKey) {
     const { run, id } = conversation;
     if (run.state !== 'parked' || !run.batch) return;
+    if (conversation.accepting) return conversation.accepting;
     const ready = userAction ? 2 : 1;
     if (run.batch.ready >= ready) return;
+    if (userAction && browser?.acceptAnswers) {
+      // Take the local snapshot at the user's action, not when a daily slot
+      // becomes available. A racing message and button share one capture.
+      const wait = run.parked;
+      conversation.accepting = Promise.resolve().then(() => browser.acceptAnswers(id))
+        .catch(() => {}); // A closed tab can still be reopened on continuation.
+      await conversation.accepting;
+      delete conversation.accepting;
+      if (shut || run.parked !== wait || !conversations.has(id)) return;
+    }
+    if (!userAction) {
+      // A passive verification badge can report success indefinitely. Allow
+      // one automatic clearance per distinct page and kind in this attempt.
+      const key = run.parked.kind + ':' + (pageKey || '');
+      if (run.batch.autoContinued?.includes(key)) return;
+      run.batch.autoKey = key;
+    }
     run.batch.ready = ready;
     saveRun(conversation);
     batches.continueParked(id, { userAction });
@@ -1077,7 +1100,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
           wait.tab = result.tab;
           saveRun(conversation);
         }
-        if (result?.completed && wait.kind !== 'missing') requestContinuation(conversation, !!result.userAction);
+        if (result?.completed && wait.kind !== 'missing') await requestContinuation(conversation, !!result.userAction, result.pageKey);
         if (run.parked) notifyParked(conversation);
       }));
     } catch (error) { if (!shut) log('[dayjob] parked: ' + failureInfo(error)); }
@@ -2094,7 +2117,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       const conversation = conversations.get(acted[1]);
       if (!conversation?.run) throw new HttpError(404, 'Application not found.');
       if (acted[2] === 'resume') {
-        if (conversation.run.state === 'parked') requestContinuation(conversation, true);
+        if (conversation.run.state === 'parked') await requestContinuation(conversation, true);
         else if (!conversation.run.batch || conversation.run.state === 'done') { await requireSelection(); resume(conversation); }
       } else reopenGone(conversation);
       return respond(response, 200, { run: runView(conversation), ...runs() });

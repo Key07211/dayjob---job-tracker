@@ -35,6 +35,7 @@ async function startBackend({ fork, desktop, config, onExit, env, signal: lifeti
       if (!on) { release.get(key)?.(); release.delete(key); }
     },
     park: ({ key, value }) => browser.parkRun(key, value),
+    acceptAnswers: key => browser.acceptAnswers(key),
     parked: key => browser.parkStatus(key),
     recover: keys => browser.recover(keys),
     pages: key => browser.runPages(key),

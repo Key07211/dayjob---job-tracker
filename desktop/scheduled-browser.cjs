@@ -17,17 +17,54 @@ function question(field) {
   return { id, label, kind, required: true };
 }
 
-function inspectFacts(fields, profile) {
+const digest = value => createHash('sha256').update(value).digest('hex');
+
+// Keep only opaque question/answer associations in the desktop process.
+// A later render gets different refs. A different answer never inherits consent.
+function acceptedAnswers() {
+  const runs = new Map();
+  function capture(key, fields) {
+    const answers = runs.get(key) || new Map();
+    for (const field of fields) {
+      if (field.secret || humanWords(factLabel(field))) continue;
+      const id = question(field).id;
+      const value = String(field.answer ?? '').trim();
+      if (value) answers.set(id, digest(value));
+      else answers.delete(id);
+    }
+    if (answers.size) runs.set(key, answers);
+    else runs.delete(key);
+  }
+  function forRun(key) {
+    const answers = runs.get(key);
+    if (!answers) return;
+    return (field, answer = field.answer) => {
+      const value = String(answer ?? '').trim();
+      return !!value && answers.get(question(field).id) === digest(value);
+    };
+  }
+  return { capture, forRun, clear: key => runs.delete(key) };
+}
+
+// Changing a challenge token is not a new application page.
+function pageKey(address) {
+  try {
+    const url = new URL(address);
+    const route = url.hash.startsWith('#/') ? url.hash.split('?')[0] : '';
+    return digest(JSON.stringify([url.origin, url.pathname, route, url.searchParams.get('step'), url.searchParams.get('page')]));
+  } catch { return ''; }
+}
+
+function inspectFacts(fields, profile, accepted) {
   const missing = new Map(), changes = [];
   for (const field of fields) {
     const label = factLabel(field);
-    if (!label || field.secret || humanWords(label)) continue;
+    if (!label || field.secret || humanWords(label) || accepted?.(field)) continue;
     const answer = String(field.answer || '').trim();
     const verdict = factVerdict(field, answer, profile, { kept: true });
     if (!verdict || verdict.ok) continue;
     if (field.box && !['workAuthorized','needsSponsorship','authorizedWithoutSponsorship','willingToRelocate'].includes(verdict.key)) continue;
     if (verdict.missing) {
-      if (answer && field.byUser) continue;
       if (field.required) {
         const q = question(field);
         missing.set(q.id, q);
@@ -53,4 +90,4 @@ function reclaimableTabs(sleepers, groups, held) {
   }).sort((a, b) => a.sleptAt - b.sleptAt);
 }
 
-module.exports = { factLabel, inspectFacts, question, waitingTabs, reclaimableTabs, LIVE_PARKED };
+module.exports = { acceptedAnswers, pageKey, factLabel, inspectFacts, question, waitingTabs, reclaimableTabs, LIVE_PARKED };

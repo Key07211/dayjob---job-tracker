@@ -1069,18 +1069,23 @@ test('answers queued behind another application are delivered together without t
 });
 
 test('two answers while the daily limit is full wait and reach one continuation in order', async t => {
-  const { app, held, engine, talk, call, until, job, over, rule } = await parkedApplication(t);
+  const { app, held, engine, talk, call, until, job, over, rule, browser } = await parkedApplication(t);
   const setLimit = sentPerDay => call('/api/assistant/settings', { method: 'PATCH', body: { sentPerDay } });
   await setLimit(1);
   const at = new Date().toISOString();
   app.db.prepare(`INSERT INTO batch_tries (schedule_id, posting_id, outcome, started_at, ended_at)
     VALUES ('other', 'other-job', 'submitted', ?, ?)`).run(at, at);
+  const accepted = [];
+  browser.acceptAnswers = async id => { accepted.push(id); };
   const first = 'Available on Fridays.';
   const second = 'Also on Tuesdays.';
   for (const answer of [first, second]) {
     const { run, busy } = await talk(answer, held.id);
     assert.equal(run.state, 'parked');
     assert.equal(run.reason, '已准备继续，正在等可用名额');
+    assert.equal(run.parked.ready, true);
+    assert.equal(app.assistant.batches.tries(rule.id)[0].parked.ready, true);
+    assert.deepEqual(accepted, [held.id]);
     assert.equal(busy, false);
   }
   assert.equal(engine.seen.length, 1);
@@ -1090,7 +1095,121 @@ test('two answers while the daily limit is full wait and reach one continuation 
   await over(job);
   const text = engine.seen[1].text;
   assert.ok(text.includes(first) && text.indexOf(first) < text.indexOf(second));
+  assert.deepEqual(accepted, [held.id], 'releasing quota must not capture a later version of the form');
   assert.equal(engine.seen.length, 2);
   assert.equal(app.assistant.batches.tries(rule.id).length, 1);
   assert.equal(app.assistant.batches.sentToday(), 2);
+});
+
+
+test('a repeated background clearance on the same page waits instead of launching more model calls', async t => {
+  const browser = fakeBrowser();
+  let pageKey = 'first', kind = 'human', userAction = false;
+  browser.parkStatus = async () => ({ tab: 'live', completed: true, userAction, pageKey });
+  const { app, add, engine, runs, until } = await start(t, { browser, site: 200 });
+  app.repo.setPostingStatus(add('repeated-check').id, 'saved');
+  engine.plan = () => [{ step: step(2, 1) }, { call: ['report_application', { outcome: 'needs-user', kind }] }];
+  app.schedules.runNow(batchRule(app).id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  const run = app.assistant.conversations.get(held.id).run;
+  const progress = async expected => {
+    await app.assistant.checkParked();
+    await until(() => run.state === 'parked' && engine.seen.length === expected);
+    assert.ok(!run.parked.ready);
+  };
+  await progress(2);
+  await app.assistant.checkParked();
+  await app.assistant.checkParked();
+  assert.equal(run.resumed, 1, 'a passive token is not a second user action');
+  assert.equal(engine.seen.length, 2);
+  pageKey = 'next';
+  kind = 'assessment';
+  await progress(3);
+  await progress(4);
+  await app.assistant.checkParked();
+  assert.equal(run.resumed, 3);
+  userAction = true;
+  await progress(5);
+});
+
+test('a single automatic continuation preserves the no-progress count', async t => {
+  const browser = fakeBrowser();
+  browser.parkStatus = async () => ({ tab:'live', completed:true, userAction:false, pageKey:'same' });
+  const { app, add, engine, runs, until } = await start(t, { browser, site: 200 });
+  app.repo.setPostingStatus(add('stagnant').id, 'saved');
+  engine.plan = () => [{ call: ['browser_read', {}] }, ...Array.from({length: 4}, () => ({step: step(2,1)})),
+    { call:['report_application',{outcome:'needs-user',kind:'human'}] }];
+  app.schedules.runNow(batchRule(app).id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  const run = app.assistant.conversations.get(held.id).run;
+  const before = run.batch.stagnant;
+  assert.ok(before > 0);
+  await app.assistant.checkParked();
+  await until(() => run.state === 'parked' && engine.seen.length === 2);
+  assert.equal(run.batch.stagnant, before + 4);
+});
+
+test('automatic clearance delayed by quota does not announce user readiness', async t => {
+  const { app, add, engine, runs, call, browser, until } = await start(t, { site:200 });
+  app.repo.setPostingStatus(add('auto-wait').id, 'saved');
+  browser.parkStatus = async () => ({ tab:'live', completed:true, userAction:false, pageKey:'one' });
+  engine.plan = () => [{call:['report_application',{outcome:'needs-user',kind:'human'}]}];
+  const rule = batchRule(app);
+  app.schedules.runNow(rule.id);
+  await app.schedules.wait();
+  await call('/api/assistant/settings', { method:'PATCH', body:{sentPerDay:1} });
+  const at = new Date().toISOString();
+  app.db.prepare(`INSERT INTO batch_tries (schedule_id, posting_id, outcome, started_at, ended_at)
+    VALUES ('other', 'other-job', 'submitted', ?, ?)`).run(at, at);
+  await app.assistant.checkParked();
+  const [run] = await runs();
+  const read = () => app.assistant.batches.tries(rule.id)[0].parked;
+  assert.ok(!run.parked.ready && !read().ready);
+  const resumed = await call('/api/assistant/runs/' + run.id + '/resume', {method:'POST'});
+  assert.equal(resumed.body.run.parked.ready, true);
+  assert.equal(read().ready, true);
+  assert.equal(engine.seen.length, 1);
+  // No automatic continuation actually ran before the user took over.
+  await call('/api/assistant/settings', { method:'PATCH', body:{sentPerDay:2} });
+  const current = app.assistant.conversations.get(run.id).run;
+  await until(() => current.state === 'parked' && engine.seen.length === 2);
+  assert.ok(!read().ready);
+  await app.assistant.checkParked();
+  assert.equal(current.resumed, 2);
+  await until(() => current.state === 'parked' && engine.seen.length === 3);
+  await app.assistant.checkParked();
+  assert.equal(current.resumed, 2);
+});
+
+test('one local answer capture precedes simultaneous Continue and chat requests', async t => {
+  const { app, held, engine, talk, call, until, browser, over, job } = await parkedApplication(t);
+  let captures = 0;
+  const release = Promise.withResolvers();
+  browser.acceptAnswers = async id => {
+    assert.equal(id, held.id);
+    captures++;
+    await release.promise;
+  };
+  engine.plan = () => [{wait:'accepted'}, {call:['report_application',{outcome:'submitted'}]}];
+  const resume = call('/api/assistant/runs/' + held.id + '/resume', {method:'POST'});
+  await until(() => captures || engine.waiting('accepted'));
+  const reply = talk('Please use my answer.', held.id);
+  try {
+    assert.equal(captures, 1);
+    const conversation = app.assistant.conversations.get(held.id);
+    await until(() => conversation.waitingMessages?.length === 1);
+    await app.assistant.checkParked();
+    assert.equal(engine.seen.length, 1);
+  } finally {
+    release.resolve();
+    await Promise.all([resume, reply]);
+  }
+  await until(() => engine.waiting('accepted'));
+  assert.equal(captures, 1);
+  assert.equal(engine.seen.length, 2);
+  assert.match(engine.seen[1].text, /Please use my answer/);
+  engine.open('accepted');
+  await over(job);
 });

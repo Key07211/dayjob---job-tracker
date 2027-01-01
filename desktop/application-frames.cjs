@@ -349,7 +349,7 @@ function applicationFrames(contents, beforeAction = () => {}) {
       const matches = found.flatMap(hit => hit.matches || (hit.ref ? [hit] : []));
       return matches.length > 1 ? { error: 'ambiguous', matches: matches.slice(0, 8) } : matches[0] || main;
     }
-    if (!['snapshot', 'inventory', 'values', 'dropdowns', 'answers', 'watchAnswers', 'uploaders', 'cardHere', 'unhide', 'fileShown'].includes(method)) return main;
+    if (!['snapshot', 'inventory', 'values', 'dropdowns', 'answers', 'uploaders', 'cardHere', 'unhide', 'fileShown'].includes(method)) return main;
     const frames = await collect();
     for (const doc of frames) {
       let embedded;
@@ -361,7 +361,7 @@ function applicationFrames(contents, beforeAction = () => {}) {
         main.incomplete = true;
         continue;
       }
-      if (method === 'unhide' || method === 'watchAnswers') continue;
+      if (method === 'unhide') continue;
       if (method === 'cardHere' || method === 'fileShown') {
         if (embedded?.card || embedded?.shown) return embedded;
         continue;

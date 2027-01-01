@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectFacts, waitingTabs, reclaimableTabs, LIVE_PARKED } from '../desktop/scheduled-browser.cjs';
+import { acceptedAnswers, pageKey, inspectFacts, waitingTabs, reclaimableTabs, LIVE_PARKED } from '../desktop/scheduled-browser.cjs';
 
 const permit = { label: 'Are you legally authorized to work in the United States?', kind: 'radio', required: true, options: ['Yes', 'No'], answer: 'No', ref: 'e2' };
 const sponsorship = { label: 'Will you now or in the future require sponsorship?', kind: 'select', options: ['Yes', 'No'], required: true, answer: '', ref: 'e3' };
@@ -14,7 +14,9 @@ test('collect all missing questions once, without answers, and correct an incorr
   assert.deepEqual(Object.keys(missing[0]).sort(), ['id', 'kind', 'label', 'required']);
   assert.equal(new Set(missing.map(q => q.id)).size, 2);
   assert.deepEqual(changes.map(c => [c.ref, c.expected]), [['e2','Yes']]);
-  assert.deepEqual(inspectFacts([{ ...salary, byUser: true, answer:'125000' }], {}), { missing: [], changes: [] });
+  const accepted = acceptedAnswers();
+  accepted.capture('a', [{ ...salary, answer:'125000' }]);
+  assert.deepEqual(inspectFacts([{ ...salary, answer:'125000' }], {}, accepted.forRun('a')), { missing: [], changes: [] });
   assert.deepEqual(inspectFacts([{ ...salary, answer:'125000' }], {}).missing.map(q => q.label), [salary.label]);
 });
 
@@ -38,4 +40,25 @@ test('five live waiting pages, counted by tab, keep the foreground and sleep the
   assert.deepEqual(waitingTabs(tabs,parked,tab=>tab===tabs[0]),[tabs[1],tabs[2]]);
   tabs[1].asleep={}; tabs[2].asleep={};
   assert.deepEqual(waitingTabs(tabs,parked,()=>false),[]);
+});
+
+test('accepted answers follow the question and exact answer, only within their application', () => {
+  const accepted = acceptedAnswers();
+  const profile = { workAuthorized:'yes' };
+  const fields = [{...permit, answer:'No'}, {...salary, answer:'123456'}];
+  accepted.capture('job', fields);
+  const held = accepted.forRun('job');
+  const redraw = fields.map((f,i) => ({...f,ref:'e'+(i+99)}));
+  assert.deepEqual(inspectFacts(redraw,profile,held),{missing:[],changes:[]});
+  assert.equal(inspectFacts([{...salary,answer:'123457'}],{},held).missing.length,1);
+  assert.equal(inspectFacts(redraw,profile,accepted.forRun('other')).changes.length,1);
+  accepted.clear('job');
+  assert.equal(inspectFacts(redraw,profile,accepted.forRun('job')).missing.length,1);
+});
+
+test('a rotating challenge token does not create a new automatic attempt on the same step', () => {
+  const first = pageKey('https://example.test/apply?step=1&token=secret');
+  assert.equal(first, pageKey('https://example.test/apply?token=fresh&step=1'));
+  assert.notEqual(first, pageKey('https://example.test/apply?step=2'));
+  assert.doesNotMatch(first, /example|secret/);
 });
