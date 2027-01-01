@@ -249,10 +249,10 @@ gate('with reading mail off, a full schedule\'s application reads codes, links a
 gate('the desktop browser resets a sign-in only for a full schedule, once a site a day, opens any address only for full, and holds the rest in both', () => {
   const approve = BROWSER.slice(BROWSER.indexOf('async function approve('), BROWSER.indexOf('function answer(id, allowed)'));
   const batch = approve.slice(approve.indexOf('if (context.batch) {'), approve.indexOf('if (!context.scheduled && (autoSubmit || context.takeover)) return true;'));
-  assert.match(batch, /if \(action === 'reset' && context\.batch\.access !== 'full'\) endsHere\(/);
+  assert.match(batch, /if \(action === 'reset' && context\.batch\.access !== 'full'\) park\('reset',/);
   // The once a day is resetask's: by the site and the employer's part, checked before, spent once the form is filled.
   const resetask = BROWSER.slice(BROWSER.indexOf('    async resetask(_input, context = {}) {'), BROWSER.indexOf('    async resetwait(_input, context = {}) {'));
-  assert.match(resetask, /if \(context\.batch\?\.access === 'full' && batchResets\.usedToday\(site, scope\)\) \{\s*endsHere\('Nothing happened: this site\\'s sign-in was reset earlier today/);
+  assert.match(resetask, /if \(context\.batch\?\.access === 'full' && batchResets\.usedToday\(site, scope\)\) \{\s*park\('reset', 'This site\\'s sign-in was reset earlier today/);
   assert.ok(resetask.indexOf('batchResets.usedToday(site, scope)') < resetask.indexOf("approve(tab, 'reset', site, context)"));
   assert.match(resetask, /if \(!put\?\.filled\) return done\('no-form'\);\s*\/\/[^\n]*\n\s*if \(context\.batch\) batchResets\.mark\(site, scope\);/);
   // Accounts and mailed links still go by signUp (true for full).

@@ -148,24 +148,30 @@ test('a run\'s tries are given its group, named for the schedule and the minute 
   assert.deepEqual(rested.at(-1), { ids: [], endGroup: 'run-batch-1-42' }, 'the run\'s end starts its group\'s days');
 });
 
-test('a run starts only with room for 3 tabs per place of 同时申请, and one that runs out of room ends on "room"', async () => {
+test('a run starts with one free or reclaimable tab regardless of 同时申请, and one that runs out of room ends on "room"', async () => {
   const now = clock(local(2026, 11, 14, 9, 0));
   const place = shelf(now);
   for (const key of ['a', 'b', 'c', 'd', 'e']) place.add(key);
   let free = 9;
-  // Each application opens two tabs, which stay (asleep) once it ends.
-  const { apps, started } = fakeApps({ decide: () => ({ outcome: 'failed', cost: 0, steps: 2 }), room: () => ({ max: 50, open: 50 - free, free }), parallel: 3 });
+  let reclaimable = 0;
+  // Each application opens two tabs, which stay asleep after it ends.
+  const { apps, started } = fakeApps({ decide: () => ({ outcome: 'failed', cost: 0, steps: 2 }), room: () => ({ max: 50, open: 50 - free, free, reclaimable }), parallel: 3 });
   const start = apps.start;
   apps.start = (...args) => { free -= 2; return start(...args); };
   const batches = createBatches({ db: place.db, repo: place.repo, applications: apps, now, log: () => {}, notify: () => {}, say: (key, params) => message('en', key, params) });
-  assert.equal(BATCH_LIMITS.roomPerTry, 3);
+  assert.equal(BATCH_LIMITS.roomPerTry, 1);
   assert.equal(batches.roomToStart(), null, '9 free for 3 places');
+  free = 0;
+  assert.deepEqual(batches.roomToStart(), { open: 50, max: 50, free: 0, needed: 1 });
+  reclaimable = 1;
+  assert.equal(batches.roomToStart(), null);
+  reclaimable = 0;
+  free = 1;
+  assert.equal(batches.roomToStart(), null);
   free = 8;
-  assert.deepEqual(batches.roomToStart(), { open: 42, max: 50, free: 8, needed: 9 });
-  free = 9;
   const result = await batches.run({ schedule: schedule({ count: 5 }), runId: 7 });
   assert.equal(result.ended, 'room');
-  assert.equal(started.length, 4, 'three at once (9, 7, 5 free), a fourth with 3 free, then 1 free: no more');
+  assert.equal(started.length, 4, 'each successive job starts as long as any slot is free');
   // A run that sent its count with too little room left ends on its count, not on room.
   const sent = shelf(now);
   for (const key of ['s1', 's2', 's3']) sent.add(key);
@@ -200,14 +206,15 @@ test('the words: the waiting notification, the run that ran out of room, the 定
 });
 
 // ---------- the desktop browser's source ----------
-test('the browser: 50 tabs with sleeping ones counted, nothing closed for room, a sleeper holds no page, groups kept and gone after 7 days', () => {
+test('the browser: 50 tabs with sleeping ones counted, only ended schedule sleepers reclaimed for room, a sleeper holds no page, groups kept and gone after 7 days', () => {
   assert.equal(BROWSER_TABS.max, 50);
   assert.equal(BROWSER_TABS.groupDays, 7);
   assert.match(BROWSER, /\nconst MAX_TABS = 50;\n/);
   assert.match(BROWSER, /\nconst GROUP_DAYS = 7;\n/);
-  // Room: every tab, asleep ones too; no eviction.
+  // Room includes sleepers. Only a completed schedule may return an unused slot.
   assert.match(BROWSER, /const count = \(\) => tabs\.length \+ sleepers\.length;/);
-  assert.match(BROWSER, /const room = \(\) => count\(\) < limits\.tabs;/);
+  assert.match(BROWSER, /if \(count\(\) < limits\.tabs\) return true;\s+const oldest = reclaimable\(\)\[0\];\s+if \(!oldest\) return false;\s+closeTab\(oldest\.id\);/);
+  assert.match(BROWSER, /parked\.has\(key\) \|\| replies\.has\(key\) \|\| runs\.get\(key\)\?\.busy/);
   assert.match(BROWSER, /tabs: MAX_TABS \};/);
   assert.doesNotMatch(BROWSER, /resting/);
   // A sleeper is a record, not a tab: the tab and its page are closed.

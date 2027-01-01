@@ -250,10 +250,13 @@ test('a navigation the site has not answered yet is never stopped, and Dayjob\'s
   assert.match(source('server/assistant/index.mjs'), /turn\.tools\.findLast\(tool => tool\.tier === 'browser' && tool\.name !== 'browser_tabs'\)\?\.silent/);
 });
 
-test('three tries in a row on a browser that did not answer end a schedule\'s run, and the notification says so with the number tried', async t => {
+test('three consecutive silent pages end a run only when the browser fails its recovery check', async t => {
   let reads = 0;
-  // The first try's page answers (it fails another way); then every page is silent.
-  const { app, engine, call, add, notes } = await start(t, fakeBrowser({ read: () => { reads += 1; if (reads === 1) throw Object.assign(new Error('No such field.'), { status: 409 }); return silentRead(); } }));
+  // A normal refusal, then three silent pages. The blank-page probe also fails.
+  const browser = fakeBrowser({ read: () => { reads += 1; if (reads === 1) throw Object.assign(new Error('No such field.'), { status: 400 }); return silentRead(); } });
+  const recovered = [];
+  browser.recover = async ids => { recovered.push(ids); return false; };
+  const { app, engine, call, add, notes } = await start(t, browser);
   const jobs = ['a', 'b', 'c', 'd', 'e', 'f'].map(add);
   engine.apply = async (name, { use }) => {
     const job = jobs.find(item => name.includes(item.title)) || jobs[0];
@@ -269,11 +272,13 @@ test('three tries in a row on a browser that did not answer end a schedule\'s ru
   assert.equal(tries.filter(item => item.reason === 'The Dayjob browser did not answer: a page held it past its time.').length, 3);
   const result = app.schedules.get(made.id).lastResult;
   assert.equal(result.ended, 'browser');
-  assert.equal(result.tried, 4);
+  assert.equal(result.tried, 1);
+  assert.equal(result.failed, 4);
+  assert.deepEqual(recovered, [tries.slice(0, 3).reverse().map(item => item.conversationId)]);
   const note = notes.find(item => item.kind === 'scheduled-applying');
   assert.ok(note, 'one notification');
   assert.match(note.body, /3 个申请卡在浏览器里的网页上|3 applications in a row were held up by a page in the browser/);
-  assert.match(note.body, /一共试了 4 个|4 were tried/);
+  assert.match(note.body, /一共试了 1 个|1 was tried/);
 });
 
 test('a silent try between others does not end the run: only ones in a row count, and a send resets them', async t => {
@@ -292,15 +297,18 @@ test('a silent try between others does not end the run: only ones in a row count
   await app.schedules.wait();
   const result = app.schedules.get(made.id).lastResult;
   assert.notEqual(result.ended, 'browser');
-  assert.equal(result.tried, 6);
+  assert.equal(result.tried, 2);
+  assert.equal(result.failed, 4);
+  assert.equal(result.unconfirmed, 2);
+  assert.equal(app.assistant.batches.tries(made.id).length, 6);
 });
 
 test('the words: BATCH_LIMITS.silentTries, the notification in both languages and the 定时 page\'s reason', () => {
   assert.equal(BATCH_LIMITS.silentTries, 3);
   const zh = message('zh', 'batchDone', { name: 'Morning', sent: 0, unconfirmed: 0, needsUser: 0, failed: 3, cost: 0, ended: 'browser', tried: 3 });
-  assert.equal(zh.body, '投出 0 · 待核实 0 · 需要你 0 · 没成 3 · $0.00。连续 3 个申请卡在浏览器里的网页上（网页没有响应），这次先停下；一共试了 3 个。');
+  assert.equal(zh.body, '投出 0 · 待核实 0 · 需要你 0 · 没成 3 · $0.00。连续 3 个申请卡在浏览器里的网页上（网页没有响应），恢复浏览器后仍无响应，本轮停止。一共试了 3 个。');
   const en = message('en', 'batchDone', { name: 'Morning', sent: 1, unconfirmed: 0, needsUser: 0, failed: 3, cost: 0, ended: 'browser', tried: 4 });
-  assert.match(en.body, /\. 3 applications in a row were held up by a page in the browser that did not answer, so it stopped there; 4 were tried\.$/);
+  assert.match(en.body, /\. 3 applications in a row were held up by a page in the browser that did not answer, and the browser did not recover\. 4 were tried\.$/);
   assert.match(resultText({ state: 'done', ended: 'browser', sent: 0, failed: 3 }, 'zh'), /，连续 3 个申请卡在没有响应的网页上$/);
   assert.match(resultText({ state: 'done', ended: 'browser', sent: 0, failed: 3 }, 'en'), /, 3 applications in a row held up by a page that did not answer$/);
 });

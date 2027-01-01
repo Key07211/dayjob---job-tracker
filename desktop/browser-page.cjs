@@ -21,6 +21,10 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
   const hidden = makeHidden();
   const overlays = makeOverlays();
   const refs = new Map();
+  // Remember which fields were edited by hand while an application waited.
+  // No field value, credential or page text is stored here.
+  const manual = new WeakSet();
+  let observing = null;
   const ids = new WeakMap();
   let next = 0;
   const FIELDS = 'a[href], button, input, select, textarea, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], [role="textbox"], [role="searchbox"], '
@@ -1666,6 +1670,42 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
     // 定时投递: whether the page asks for a card: a box for its number or its security code, by what the page says
     // it is (autocomplete cc-number / cc-csc) or by its label. (An expiry date alone is not one: a form asks when a
     // visa expires.)
+    waiting({ kind, pattern }) {
+      // Only boolean signals leave the isolated page. Challenge frames are
+      // never entered and a background badge is not a request for a click.
+      if (kind === 'human') {
+        const solved = [...document.querySelectorAll('[name="cf-turnstile-response"],[name="g-recaptcha-response"],[name="h-captcha-response"]')].some(node => !!node.value);
+        const check = new RegExp(pattern, 'i');
+        let blocking = false;
+        for (const node of deepAll(document, 'input[type=checkbox],button,[role=button],[role=checkbox],iframe')) {
+          if (!shown(node)) continue;
+          if (node.tagName === 'IFRAME') {
+            const box = node.getBoundingClientRect();
+            if (box.height >= 70 && box.width >= 160 && /\/recaptcha\/|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com/i.test(node.src)) blocking = true;
+          } else if (check.test(name(node))) {
+            if (node.checked || node.getAttribute('aria-checked') === 'true') return { solved: true, blocking: false };
+            blocking = true;
+          }
+        }
+        return { solved, blocking: !solved && blocking };
+      }
+      if (kind === 'payment') return { blocking: this.cardHere().card };
+      if (['mail','signin','signup','reset'].includes(kind))
+        return { blocking: deepAll(document, 'input').some(input => shown(input) && secret(input)) };
+      return { blocking: false };
+    },
+    watchAnswers({ on }) {
+      observing?.abort();
+      observing = null;
+      if (!on) return true;
+      observing = new AbortController();
+      for (const root of roots().found) {
+        root.addEventListener('input', event => {
+          if (event.isTrusted) manual.add(event.target);
+        }, { capture: true, signal: observing.signal });
+      }
+      return true;
+    },
     cardHere() {
       const { found } = roots();
       const CARD_BOX = /card ?number|credit card|debit card|\bcvv\b|\bcvc\b|卡号|信用卡|银行卡/i;
@@ -1699,12 +1739,13 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       const groups = new Set();
       const PLACEHOLDER = /^(select|choose|please|--|—|-)/i;
       const add = (element, answer, field = factOf(element)) => {
-        if (!field.error && out.length < 200) out.push({ ...field, answer: clean(answer, 200) });
+        if (!field.error && !secret(element)) out.push({ ...field, ref: refFor(element),
+          byUser: manual.has(element) || Boolean(field.byUser), answer: clean(answer, 200) });
       };
       for (const root of found) {
         for (const element of root.querySelectorAll('select, input, textarea, [role="radiogroup"], [role="combobox"], [role="checkbox"], button, [role="button"]')) {
-          if (out.length >= 200) break;
           const type = element.tagName === 'INPUT' ? String(element.type || 'text').toLowerCase() : '';
+          if (secret(element)) continue;
           if (element.tagName === 'SELECT') {
             if (!shown(element) && element.checkVisibility?.() === false) continue;
             const option = element.selectedOptions[0];
@@ -1716,7 +1757,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
             if (element.checkVisibility?.() === false && !element.labels?.[0]?.checkVisibility?.()) continue;
             const group = key ? [...(element.form || element.ownerDocument).querySelectorAll('input[type="radio"]')].filter(node => node.name === element.name) : [element];
             const chosen = group.find(node => node.checked);
-            add(group[0], chosen ? name(chosen) || chosen.value : '');
+            add(group[0], chosen ? name(chosen) || chosen.value : '', { ...factOf(group[0]), byUser: manual.has(chosen), rows: group.map(refFor) });
           } else if (type === 'checkbox' || role(element) === 'checkbox') {
             // A box ticked (by the site, say) says yes to what its words say, or no when they say "not".
             if (!shown(element)) continue;
@@ -1736,7 +1777,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
             const radios = [...element.querySelectorAll('[role="radio"]')];
             if (!radios.length) continue;
             const chosen = radios.find(node => node.getAttribute('aria-checked') === 'true');
-            add(radios[0], chosen ? name(chosen) || textOf(chosen) : '');
+            add(radios[0], chosen ? name(chosen) || textOf(chosen) : '', { ...factOf(radios[0]), byUser: manual.has(chosen), rows: radios.map(refFor) });
           } else if (role(element) === 'combobox') {
             if (!shown(element) || typable(element)) continue;
             let shows = '';
@@ -1747,11 +1788,36 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
             if (!row || rows.has(row.box)) continue;
             rows.add(row.box);
             const chosen = row.buttons.find(pickedButton);
-            add(element, chosen ? wordsOn(chosen) : '', rowField(row, chosen ? wordsOn(chosen) : ''));
+            add(element, chosen ? wordsOn(chosen) : '', { ...rowField(row, chosen ? wordsOn(chosen) : ''), rows: row.buttons.map(refFor) });
           }
         }
       }
       return out;
+    },
+    // Correct a known default on the same control observed by answers().
+    correctFact({ ref, expected, clear, box }) {
+      const element = find(ref);
+      if (!element || secret(element) || disabled(element) || element.readOnly) return false;
+      if (box || role(element) === 'radio' || buttonRow(element)) {
+        if (clear && !box && element.tagName === 'INPUT') {
+          element.checked = false;
+          element.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          if ((!box && wordsOn(element) !== expected && name(element) !== expected) || !shown(element)) return false;
+          element.click();
+        }
+        return true;
+      }
+      if (element.tagName === 'SELECT') {
+        const choice = [...element.options].find(item => clear ? item.value === '' : clean(item.text, 120) === expected);
+        if (!choice || (!clear && choice.disabled)) return false;
+        element.selectedIndex = choice.index;
+      } else if (editable(element) && !suggests(element)) {
+        element.value = expected;
+      } else return false;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
     },
     target({ ref }) {
       const element = find(ref);

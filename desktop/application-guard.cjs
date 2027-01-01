@@ -340,12 +340,13 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     }
     saved.delete(tab);
   }
-  async function outcome(ticket, { confirmed, validation, notDispatched }) {
+  async function outcome(ticket, { confirmed, validation, notDispatched, awaitingReceipt }) {
     const intent = sending.get(ticket);
     sending.delete(ticket);
     if (!intent) return;
     const op = confirmed ? 'confirmed' : ticket.local ? 'unconfirmed' : validation ? 'validation' : notDispatched ? 'not-dispatched' : 'unconfirmed';
-    await review({ op, intent }).catch(() => {});
+    const outstanding = awaitingReceipt && ticket.data.batch && !confirmed && !validation && !notDispatched;
+    await review({ op, intent, ...(outstanding ? { awaitingReceipt: true } : {}) }).catch(() => {});
   }
   function mapEdits(snapshot, changes) {
     return changes.map(change => {
