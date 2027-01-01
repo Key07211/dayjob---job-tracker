@@ -572,7 +572,9 @@ gate('a batch sends without a card in manual confirm, ends what is the user\'s a
     assert.deepEqual(item.tools.filter(name => !BATCH_OFFERED.has(name)), []);
     assert.match(item.text, /nobody is watching it/);
     assert.match(item.text, /never guessed/);
+    assert.match(item.text, /Accept required terms: on.*without asking or stopping/);
   }
+  assert.match(engine.seen.find(item => /Echo/.test(item.said)).text, /Accept required terms: on/);
   assert.ok(!engine.seen.find(item => /Echo/.test(item.said)).text.includes('nobody is watching'));
   // One notification, the switch untouched, and the user's application still at work.
   assert.deepEqual(notes.filter(item => item.kind === 'scheduled-applying').length, 1);
@@ -603,6 +605,19 @@ gate('every assistant tool is named as offered to a batch\'s application or refu
   // Its tool words keep clear of what the assistant's tools may not say.
   const words = fs.readFileSync(new URL('../server/assistant/schedule-tools.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n').match(/name: '[a-z_]+'|^\s+(\w+): (?:z\.|range\()/gm) || [];
   for (const word of words) assert.doesNotMatch(word, /vault|password|secret|delete|key|script/i);
+});
+
+gate('a schedule can send but must report needs-user for required terms when switched off', async t => {
+  const { app, engine, add, call } = await start(t);
+  await call('/api/assistant/settings', { method: 'PATCH', body: { acceptTerms: false, apply: 'takeover' } });
+  add('terms', 'Quillmint');
+  const made = await call('/api/schedules', { method: 'POST', body: { ...batchBody({ count: 1 }), confirm: true } });
+  app.schedules.runNow(made.body.id);
+  await app.schedules.wait();
+  const { text } = engine.seen.at(-1);
+  assert.match(text, /nobody is watching it/);
+  assert.match(text, /Accept required terms: off.*report needs-user for any required agreement or signature/);
+  assert.doesNotMatch(text, /Ask the user about all of them/);
 });
 
 gate('sign-up is offered only when the schedule allows it', async t => {

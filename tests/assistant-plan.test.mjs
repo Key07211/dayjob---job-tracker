@@ -156,6 +156,24 @@ test('browser_check_plan reads the form itself and says only what differs; its v
   assert.match(last(engines).value.error, /nothing to fill in/);
 });
 
+test('each message carries the current terms setting independently of who sends', async t => {
+  const { app, call, chat, engines } = await start({ browser: fakeBrowser() });
+  t.after(() => app.close());
+  let id;
+  for (const apply of ['confirm', 'takeover']) for (const acceptTerms of [true, false]) {
+    await call('/api/assistant/settings', { method: 'PATCH', body: { apply, acceptTerms } });
+    id = (await chat('Continue', id)).id;
+    const { text, notes } = engines[app.repo.getMeta('assistant').engine].sent.at(-1);
+    assert.ok(text.includes(notes));
+    assert.match(notes, /privacy policy or notice.*processing of application data.*answers are true.*name or initials.*date/);
+    assert.match(notes, /optional boxes unticked.*marketing.*newsletters.*SMS.*talent community/);
+    assert.match(notes, /work permit.*criminal record.*non-compete.*question.*profile or memory.*ask the user/);
+    assert.match(notes, /Never click a payment or attempt a human check/);
+    if (acceptTerms) assert.match(notes, /Accept required terms: on.*without asking or stopping.*scroll.*final report/);
+    else assert.match(notes, /Accept required terms: off.*one message.*approval before ticking or signing/);
+  }
+});
+
 test('the steps for applying put the helper first: a form goes to browser_fill_plan before any other filling tool', () => {
   const step = SYSTEM_PROMPT.split('\n').find(line => line.startsWith('5. '));
   assert.match(step, /your first filling call is browser_fill_plan\. Not browser_answers/);
