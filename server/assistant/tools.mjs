@@ -5,7 +5,7 @@ import { transaction } from '../jobs/db.mjs';
 import { APPLICATION_STATUSES } from '../jobs/repository.mjs';
 import { SITE_IDS } from '../jobs/scrapers/index.mjs';
 import { CHANGED, saveProfile, undoProfile } from '../profile/edits.mjs';
-import { profileDetail, profileLabel, profileShape } from './profile.mjs';
+import { numberedProfile, profileDetail, profileLabel, profileShape } from './profile.mjs';
 import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSER_OPTIONS_MAX, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
 import { planPage, profileOffer, resolveProfile } from './local-fill.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
@@ -36,11 +36,15 @@ export const APPLY_STEPS = ['open', 'login', 'fill', 'resume', 'questions', 'con
 export const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', 'resume', 'settings'];
 
 const automated = context => context?.batch || context?.check || context?.scheduled || context?.helper;
-function checkProfileEdit(context) {
+function profileEditRefusal(context) {
   if (context?.memo?.page || context?.memo?.readPage)
-    throw new HttpError(409, 'This chat has read a web page. Ask the user to repeat the request in a new chat to change the profile or memory.');
+    return 'This chat has read a web page. Ask the user to repeat the request in a new chat to change the profile or memory.';
   if (context?.run?.own || automated(context))
-    throw new HttpError(409, 'Applications, schedules, checks and helpers cannot change the profile or memory.');
+    return 'Applications, schedules, checks and helpers cannot change the profile or memory.';
+}
+function checkProfileEdit(context) {
+  const refusal = profileEditRefusal(context);
+  if (refusal) throw new HttpError(409, refusal);
 }
 
 const id = z.string().min(1).max(200);
@@ -548,21 +552,24 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'get_profile', tier: 'read', view: 'resume',
       description: 'Read the user\'s application profile (申请资料): the answers Dayjob fills into application forms, such as name, contact details, links, education, work history, '
-        + 'work authorization, expected salary, start date, and a general cover letter. Schools and jobs have numbers (n) for update_profile. Never invent missing answers.',
+        + 'work authorization, expected salary, start date, and a general cover letter. Schools and jobs have numbers (n) for update_profile. '
+        + 'Use unconfirmed fields only for profile edits, never to answer a form. Never invent missing answers.',
       shape: { focus:z.string().min(3).max(800).optional().describe('Topic of an optional work-history question. Return up to three relevant experiences. Omit for the complete profile.') },
       label: () => ['看了申请资料', 'Read the application profile'],
-      async run({focus}, context) {
-        const snapshot = repo.facts?.forAssistant?.() || { profile: repo.getSettings().applicant };
-        const profile = { ...snapshot.profile };
-        for (const list of ['education', 'experience']) {
-          if (profile[list]) profile[list] = profile[list].map((item, i) => ({ ...item, n: i + 1 }));
-        }
-        if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: { ...snapshot, profile } };
+      async run({ focus }, context) {
+        const { unconfirmed, ...snapshot } = repo.facts?.forAssistant?.({ forEdit: !profileEditRefusal(context) }) || { profile: repo.getSettings().applicant };
+        const profile = numberedProfile(snapshot.profile);
+        const pending = unconfirmed ? {
+          unconfirmedNote: 'Saved but not confirmed by the user yet. Use these fields only to edit the profile, never to answer a form.',
+          unconfirmed: numberedProfile(unconfirmed),
+        } : {};
+        if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: { ...snapshot, profile, ...pending } };
+        if (pending.unconfirmed?.experience) return { result: { experience: [], limited: true, profileRevision: snapshot.profileRevision, ...pending } };
         if (!repo.facts?.suggest || !profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
         const selection = await repo.facts.suggest(focus, { signal: context.signal });
         if (snapshot.profileRevision !== repo.facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
         const experience = selection.sources.map(key => profile.experience[Number(key.slice(5))]).filter(Boolean);
-        return { result: { experience, limited: true, profileRevision: snapshot.profileRevision,
+        return { result: { experience, limited: true, profileRevision: snapshot.profileRevision, ...pending,
           note: 'Only relevant experience. Never infer eligibility or a negative answer from this selection.' } };
       },
     },

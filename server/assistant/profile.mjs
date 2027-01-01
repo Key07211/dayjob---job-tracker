@@ -32,6 +32,14 @@ const names = {
 };
 
 const lists = ['education', 'experience'];
+export function numberedProfile(fields) {
+  const profile = { ...fields };
+  for (const list of lists) {
+    if (profile[list]) profile[list] = profile[list].map((item, i) => ({ ...item, n: i + 1 }));
+  }
+  return profile;
+}
+
 const removedNumbers = changes => new Set(changes?.filter(item => item.remove).map(item => item.n));
 export function profileLabel(input, result) {
   const labels = result.filled.map(key => names[key]);

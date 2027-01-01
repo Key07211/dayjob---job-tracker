@@ -170,9 +170,61 @@ test('strict review withholds newly edited critical fields and one tool call cre
   const read = (await tools.run('get_profile', {})).result;
   assert.ok(read.confirmationRequired);
   for (const key of ['salary', 'coverLetter', 'education', 'experience']) assert.equal(key in read.profile, false);
+  assert.equal(read.unconfirmed.salary, '10');
+  assert.equal(read.unconfirmed.coverLetter.length, 5000);
+  assert.match(read.unconfirmedNote, /only to edit the profile, never to answer a form/i);
   await saved.undo();
   assert.equal(facts.revision(), start + 2);
   assert.deepEqual(facts.current().unverified, []);
+});
+
+test('after a strict fill an ordinary chat can edit pending entries by number but application runs cannot see them', async t => {
+  const { tools, facts, repo, profile, update } = setup(t, true);
+  repo.addResume({ name: 'sample.txt', mime: 'text/plain', size: 1, text: 'Jane Doe\nExample College\nExample Co\nOther Co' });
+  const saved = await update({ from: 'resume', firstName: 'Jane', education: [{ school: 'Example College' }],
+    experience: [{ company: 'Example Co', start: '2021' }, { company: 'Other Co', start: '2025' }] });
+  assert.ok(saved.ok, saved.error);
+  const ordinary = { memo: {}, run: { own: false } };
+  const { result } = await tools.run('get_profile', {}, ordinary);
+  assert.equal(result.profile.firstName, 'Jane');
+  assert.equal(result.profile.education, undefined);
+  assert.equal(result.profile.experience, undefined);
+  assert.deepEqual(result.unconfirmed, {
+    education: [{ ...EMPTY_EDUCATION, n: 1, school: 'Example College' }],
+    experience: [{ ...EMPTY_EXPERIENCE, n: 1, company: 'Other Co', start: '2025' },
+      { ...EMPTY_EXPERIENCE, n: 2, company: 'Example Co', start: '2021' }],
+  });
+  const focused = await tools.run('get_profile', { focus: 'projects' }, ordinary);
+  assert.deepEqual(focused.result.experience, []);
+  assert.deepEqual(focused.result.unconfirmed, result.unconfirmed);
+  const { n, company } = result.unconfirmed.experience[1];
+  assert.ok((await update({ experience: [{ n, was: company, summary: 'Built tools.' }] }, ordinary)).ok);
+  assert.equal(profile().experience[1].summary, 'Built tools.');
+  assert.equal(profile().experience.length, 2);
+  assert.equal('n' in profile().experience[1], false);
+  const safe = repo.facts.forAssistant();
+  assert.equal('unconfirmed' in safe, false);
+  assert.equal('experience' in safe.profile, false);
+  assert.ok((await tools.run('browser_read', {}, ordinary)).ok);
+  for (const context of [ordinary, { memo: { page: {} } }, { run: { own: true } }, { batch: {} },
+    { check: true }, { scheduled: true }, { helper: true }]) {
+    assert.deepEqual((await tools.run('get_profile', {}, context)).result, safe);
+    const limited = await tools.run('get_profile', { focus: 'projects' }, context);
+    assert.equal(limited.ok, false);
+    assert.match(limited.error, /FACT_MISSING/);
+  }
+  facts.acknowledgeFields();
+  const confirmed = (await tools.run('get_profile', {})).result;
+  assert.equal('unconfirmed' in confirmed, false);
+  assert.equal(confirmed.profile.experience[1].n, 2);
+});
+
+test('basic review keeps saved answers in the profile without an unconfirmed section', async t => {
+  const { tools, update } = setup(t);
+  await update({ salary: '10' });
+  const { result } = await tools.run('get_profile', {});
+  assert.equal(result.profile.salary, '10');
+  assert.equal('unconfirmed' in result, false);
 });
 
 for (const strict of [false, true]) test((strict ? 'strict' : 'basic') + ' review protects profile edits after reading a page', async t => {
