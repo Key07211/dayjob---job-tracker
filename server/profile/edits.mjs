@@ -15,9 +15,8 @@ function appearsIn(texts, key, value) {
   if (!spelling) return false;
   let pattern;
   if (key === 'phone') {
-    const digits = spelling.replace(/\D/g, '');
-    if (!digits || /[^\d+.()-]/.test(spelling)) return false;
-    pattern = '(?<!\\d)' + [...digits].join('[\\s.()+-]*') + '(?!\\d)';
+    if (!/^\d+$/.test(spelling)) return false;
+    pattern = '(?<!\\d)' + [...spelling].join('[\\s.()+-]*') + '(?!\\d)';
   } else {
     const words = [...spelling].map(literal).join('\\s*');
     const link = LINK_FIELDS.includes(key) || key === 'linkedin';

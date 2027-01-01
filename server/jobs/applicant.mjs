@@ -110,6 +110,8 @@ const lists = {
 const newest = item => [item.current ? '9999' : monthOf(item.end || item.start), monthOf(item.start)].join(' ');
 export function profileSpelling(key, value) {
   const text = String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+  if (key === 'phone' && /^[\d+.()-]+$/.test(text)) return text.replace(/\D/g, '');
+  if (key === 'start' || key === 'end') return monthOf(value) ?? text;
   return LINK_FIELDS.includes(key) || key === 'linkedin' ? text.replace(/^(?:https?:\/\/)?(?:www\.)?/, '').replace(/\/$/, '') : text;
 }
 
@@ -119,12 +121,15 @@ function fillField(target, key, value, kept, overwrite) {
     target[key] = value;
     return;
   }
-  if (!value || !profileSpelling(key, value)) return;
+  if (!value) return;
+  const proposed = profileSpelling(key, value);
+  if (!proposed) return;
   const stored = target[key];
+  const prior = profileSpelling(key, stored);
   // The end date and the current-job checkbox are two ways to answer one question.
   const answered = (key === 'current' && target.end) || (key === 'end' && target.current);
-  if (!answered && (!stored || !profileSpelling(key, stored))) target[key] = value;
-  else if (profileSpelling(key, stored) !== profileSpelling(key, value)) kept.push({ key, stored, resume: value });
+  if (!answered && (!stored || !prior)) target[key] = value;
+  else if (prior !== proposed) kept.push({ key, stored, resume: value });
 }
 
 // The caller checks numbered edits against the stored names before merging.

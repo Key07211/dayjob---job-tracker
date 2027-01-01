@@ -50,6 +50,14 @@ test('a fill leaves room for matches even at the list limits and combines duplic
   assert.equal(result.after.experience.length, 10);
 });
 
+test('formatting the same phone number or month differently does not create a conflict', () => {
+  const stored = { phone: '(202) 555-0100', education: [{ ...EMPTY_EDUCATION, school: 'Example College', start: '2020-08' }] };
+  const result = mergeProfile(stored, { phone: '2025550100', education: [{ school: 'Example College', start: 'Aug 2020' }] });
+  assert.deepEqual(result.kept, []);
+  assert.deepEqual(result.after, {});
+  assert.deepEqual(mergeProfile(stored, { phone: '2025550101' }).kept, [{ key: 'phone', stored: '(202) 555-0100', resume: '2025550101' }]);
+});
+
 test('numbered changes address the original entries and only additions move into date order', () => {
   const jobs = ['First', 'Second', 'Third'].map(company => ({ ...EMPTY_EXPERIENCE, company, end: '2022', title: 'Writer' }));
   const edit = mergeProfile({ ...DEFAULT_APPLICANT, experience: jobs }, { declineEeo: false, experience: [
