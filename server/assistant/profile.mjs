@@ -36,6 +36,7 @@ const removedNumbers = changes => new Set(changes?.filter(item => item.remove).m
 export function profileLabel(input, result) {
   const labels = result.filled.map(key => names[key]);
   for (const list of lists) {
+    if (!Object.hasOwn(result.saved, list)) continue;
     const count = result[list].added.length + result[list].completed.length + removedNumbers(input[list]).size;
     if (!count) continue;
     const noun = list === 'education' ? 'school' : 'job';

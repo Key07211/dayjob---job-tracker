@@ -553,14 +553,15 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       label: () => ['看了申请资料', 'Read the application profile'],
       async run({focus}, context) {
         const snapshot = repo.facts?.forAssistant?.() || { profile: repo.getSettings().applicant };
+        const profile = { ...snapshot.profile };
         for (const list of ['education', 'experience']) {
-          if (snapshot.profile[list]) snapshot.profile[list] = snapshot.profile[list].map((item, i) => ({ ...item, n: i + 1 }));
+          if (profile[list]) profile[list] = profile[list].map((item, i) => ({ ...item, n: i + 1 }));
         }
-        if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: snapshot };
-        if (!repo.facts?.suggest || !snapshot.profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
+        if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: { ...snapshot, profile } };
+        if (!repo.facts?.suggest || !profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
         const selection = await repo.facts.suggest(focus, { signal: context.signal });
         if (snapshot.profileRevision !== repo.facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
-        const experience = selection.sources.map(key => snapshot.profile.experience[Number(key.slice(5))]).filter(Boolean);
+        const experience = selection.sources.map(key => profile.experience[Number(key.slice(5))]).filter(Boolean);
         return { result: { experience, limited: true, profileRevision: snapshot.profileRevision,
           note: 'Only relevant experience. Never infer eligibility or a negative answer from this selection.' } };
       },

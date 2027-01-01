@@ -17,6 +17,29 @@ function setup(t, strict = false) {
   return { tools, repo, facts, writes, profile, update };
 }
 
+test('numbering the profile leaves the source snapshot unchanged and preserves original numbers for focused reads', async () => {
+  const profile = Object.freeze({ education: [], experience: [{ company: 'First' }, { company: 'Second' }] });
+  const tools = createTools({ repo: { facts: {
+    forAssistant: () => ({ profile, profileRevision: 1 }), current: () => ({ revision: 1 }),
+    suggest: async () => ({ sources: ['work-1'] }),
+  } } });
+  const { result } = await tools.run('get_profile', { focus: 'writing' });
+  assert.deepEqual(result.experience, [{ company: 'Second', n: 2 }]);
+  assert.equal('n' in profile.experience[1], false);
+});
+
+test('the label and undo omit a list that ended up unchanged', async t => {
+  const { repo, update, profile } = setup(t);
+  const job = { ...EMPTY_EXPERIENCE, company: 'Example Co' };
+  repo.updateSettings({ applicant: { experience: [job] } });
+  const saved = await update({ salary: '10', experience: [{ n: 1, was: job.company, remove: true }, job] });
+  assert.deepEqual(saved.label, ['更新申请资料：期望薪资', 'Updated the application profile: expected salary']);
+  repo.updateSettings({ applicant: { experience: [] } });
+  await saved.undo();
+  assert.deepEqual(profile().experience, []);
+  assert.equal(profile().salary, '');
+});
+
 test('one tool call adds, changes and removes numbered entries and its undo preserves unrelated later answers', async t => {
   const { repo, tools, writes, profile, update } = setup(t);
   const school = { ...EMPTY_EDUCATION, school: 'Example College', degree: 'BA' };
