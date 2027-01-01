@@ -251,6 +251,11 @@ const EXACT = {
   'The assistant is still answering.': '助手还在回答，等它说完，或者先点停止。',
   'This can no longer be undone.': '这一步已经不能撤销了。',
   'This was changed again afterwards, so it cannot be put back automatically.': '这一条之后又被改过，不能自动恢复了。',
+  'Give the same application profile fields before and after the change.': '请提供修改前后对应的申请资料字段。',
+  'Give both n and was to change or remove a school or job.': '修改或删除一段经历时，请同时提供编号和原来的学校或公司名称。',
+  'The school or company at that number has changed. Read get_profile again.': '这个编号对应的学校或公司已变更，请让助手重新读取申请资料。',
+  'A resume fill cannot remove a school or job without permission to replace it.': '未授权覆盖时，从简历填写不能删除已有的教育或工作经历。',
+  'A school or job needs at least one text field. Use remove to delete it.': '每段经历至少要填写一项文字内容。要删除这段经历，请使用删除操作。',
   'Conversation not found.': '找不到这段对话：它没有被保留，或者已经删除。',
   'Application not found.': '找不到这条投递。',
   'Search not found.': '找不到这个搜索。',
@@ -321,6 +326,8 @@ const EXACT = {
   'The Dayjob browser is part of the Dayjob desktop app. Ask the user to open Dayjob from the Start menu.': 'Dayjob 浏览器只在桌面版里有。',
   'This posting has no link to open.': '这个岗位没有可以打开的链接。',
   'Give at least one field to save.': '没有要保存的内容。',
+  'Automated replies cannot change the profile or memory.': '自动回复不能修改申请资料或记忆。',
+  'Strict review blocks changes to the profile or memory in application runs or while a page is open in this chat.': '严格审核下，在投递任务中或这段对话有网页打开时，不能修改申请资料或记忆。',
 };
 
 const FOUND = { Suggestion: '推荐', Posting: '岗位', Application: '投递记录', Search: '搜索', Company: '公司', Resume: '简历', Run: '抓取记录', Notification: '通知', Note: '记忆', Schedule: '定时' };
@@ -335,6 +342,8 @@ const RULE_TEXT = {
 };
 
 const PATTERNS = [
+  [/^These fields were not found in the saved resumes: (.+)\.$/, (all, keys) => `已保存的简历中找不到这些内容：${keys}。没有修改申请资料。`],
+  [/^Only the user can supply these fields: (.+)\.$/, (all, keys) => `这些内容需要你亲自提供：${keys}。`],
   [/^Codex was not found\.$/, () => '没有找到 Codex。'],
   [/^Neither Gemini CLI nor Antigravity was found\.$/, () => '没有找到 Gemini CLI 或 Antigravity。'],
   [/^Registered in (Codex|Gemini), but the Dayjob MCP health check failed\. Keep Dayjob running and retry\.$/, (all, name) => `已经写入 ${name} 配置，但 Dayjob MCP 检查没有通过。请保持 Dayjob 运行后重试。`],

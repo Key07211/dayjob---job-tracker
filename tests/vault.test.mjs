@@ -33,10 +33,10 @@ test('a site is kept as its host name, from a link, a host or a domain', () => {
 test('passwords are sealed on disk, matched to their site and never listed', () => {
   const file = vaultFile();
   const vault = createVault({ file, safeStorage: fakeSafeStorage(), now });
-  const workday = vault.save({ site: 'https://acme.wd5.myworkdayjobs.com/en-US/careers/login', username: ' yuan@example.com ', password: 'Hunter2!pass' });
-  const linkedin = vault.save({ site: 'linkedin.com', username: 'yuan', password: 'linked-secret' });
+  const workday = vault.save({ site: 'https://acme.wd5.myworkdayjobs.com/en-US/careers/login', username: ' jane@example.com ', password: 'Hunter2!pass' });
+  const linkedin = vault.save({ site: 'linkedin.com', username: 'jane', password: 'linked-secret' });
   assert.deepEqual(Object.keys(workday).sort(), ['createdAt', 'id', 'site', 'updatedAt', 'usedAt', 'username']);
-  assert.equal(workday.username, 'yuan@example.com');
+  assert.equal(workday.username, 'jane@example.com');
 
   const stored = fs.readFileSync(file, 'utf8');
   assert.ok(!stored.includes('Hunter2!pass') && !stored.includes('linked-secret'), 'no password is written as plain text');
@@ -55,8 +55,8 @@ test('passwords are sealed on disk, matched to their site and never listed', () 
   assert.deepEqual(vault.forHost('other.wd5.myworkdayjobs.com'), []);
   assert.equal(vault.password(workday.id), 'Hunter2!pass');
 
-  assert.equal(vault.knows('www.linkedin.com', 'yuan', 'linked-secret'), true);
-  assert.equal(vault.knows('www.linkedin.com', 'yuan', 'a new password'), false);
+  assert.equal(vault.knows('www.linkedin.com', 'jane', 'linked-secret'), true);
+  assert.equal(vault.knows('www.linkedin.com', 'jane', 'a new password'), false);
   assert.equal(vault.knows('www.linkedin.com', 'someone else', 'linked-secret'), false);
 
   // It is all still there after a restart.
@@ -67,20 +67,20 @@ test('passwords are sealed on disk, matched to their site and never listed', () 
 
 test('saving again changes a sign-in, and an empty password keeps the saved one', () => {
   const vault = createVault({ file: vaultFile(), safeStorage: fakeSafeStorage(), now });
-  const first = vault.save({ site: 'greenhouse.io', username: 'yuan', password: 'one' });
-  const same = vault.save({ site: 'https://boards.greenhouse.io', username: 'yuan', password: 'two' });
+  const first = vault.save({ site: 'greenhouse.io', username: 'jane', password: 'one' });
+  const same = vault.save({ site: 'https://boards.greenhouse.io', username: 'jane', password: 'two' });
   assert.notEqual(same.id, first.id, 'a different host is a different sign-in');
-  const updated = vault.save({ site: 'greenhouse.io', username: 'yuan', password: 'three' });
+  const updated = vault.save({ site: 'greenhouse.io', username: 'jane', password: 'three' });
   assert.equal(updated.id, first.id, 'the same site and user name updates the saved one');
   assert.equal(vault.password(first.id), 'three');
 
-  const renamed = vault.save({ id: first.id, site: 'greenhouse.io', username: 'yuan.li', password: '' });
-  assert.equal(renamed.username, 'yuan.li');
+  const renamed = vault.save({ id: first.id, site: 'greenhouse.io', username: 'jane.doe', password: '' });
+  assert.equal(renamed.username, 'jane.doe');
   assert.equal(vault.password(first.id), 'three', 'an empty password on edit keeps it');
 
   vault.used(first.id);
   assert.ok(vault.forHost('greenhouse.io')[0].usedAt);
-  assert.throws(() => vault.save({ id: same.id, site: 'greenhouse.io', username: 'yuan.li', password: '' }), /already has a saved password/);
+  assert.throws(() => vault.save({ id: same.id, site: 'greenhouse.io', username: 'jane.doe', password: '' }), /already has a saved password/);
   assert.throws(() => vault.save({ site: 'greenhouse.io', username: 'new', password: '' }), /Enter the password/);
   assert.throws(() => vault.save({ site: 'not a site', username: 'a', password: 'b' }), /web address/);
   assert.throws(() => vault.save({ site: 'greenhouse.io', username: '', password: 'b' }), /user name/);
@@ -95,7 +95,7 @@ test('nothing is saved when the computer cannot encrypt it', () => {
   const file = vaultFile();
   const vault = createVault({ file, safeStorage: fakeSafeStorage(false), now });
   assert.equal(vault.list().available, false);
-  assert.throws(() => vault.save({ site: 'linkedin.com', username: 'yuan', password: 'secret' }), /cannot encrypt/);
+  assert.throws(() => vault.save({ site: 'linkedin.com', username: 'jane', password: 'secret' }), /cannot encrypt/);
   assert.equal(fs.existsSync(file), false);
 });
 
@@ -125,11 +125,11 @@ test('password exports from Edge, Chrome and Firefox are read by their column na
 test('an import adds new sign-ins, updates changed ones, leaves the same ones and counts what it skipped', async () => {
   const file = vaultFile();
   const vault = createVault({ file, safeStorage: fakeSafeStorage(), now });
-  const kept = vault.save({ site: 'linkedin.com', username: 'yuan', password: 'linked-secret' });
-  const changed = vault.save({ site: 'acme.wd5.myworkdayjobs.com', username: 'yuan@example.com', password: 'old-pass' });
+  const kept = vault.save({ site: 'linkedin.com', username: 'jane', password: 'linked-secret' });
+  const changed = vault.save({ site: 'acme.wd5.myworkdayjobs.com', username: 'jane@example.com', password: 'old-pass' });
   const rows = readPasswordCsv(['name,url,username,password,note',
-    'linkedin,https://www.linkedin.com/login,yuan,linked-secret,',
-    'workday,https://acme.wd5.myworkdayjobs.com/en-US/careers/login,yuan@example.com,new-pass,',
+    'linkedin,https://www.linkedin.com/login,jane,linked-secret,',
+    'workday,https://acme.wd5.myworkdayjobs.com/en-US/careers/login,jane@example.com,new-pass,',
     'greenhouse,https://boards.greenhouse.io/acme,ana@example.com,gh-pass,',
     'app,android://key@com.example.app/,ana,app-pass,',
     'nouser,https://nouser.example.com,,lonely-pass,',
@@ -172,8 +172,8 @@ test('a vault password guards listing, showing and changes, and the locked vault
   let time = 0;
   const clock = () => time;
   const vault = createVault({ file, safeStorage, now, clock });
-  const linkedin = vault.save({ site: 'linkedin.com', username: 'yuan', password: 'linked-secret' });
-  const workday = vault.save({ site: 'acme.wd5.myworkdayjobs.com', username: 'yuan@example.com', password: 'Hunter2!pass' });
+  const linkedin = vault.save({ site: 'linkedin.com', username: 'jane', password: 'linked-secret' });
+  const workday = vault.save({ site: 'acme.wd5.myworkdayjobs.com', username: 'jane@example.com', password: 'Hunter2!pass' });
   for (const bad of ['abc12', 'x'.repeat(33), 'with space1', 'símbolo123', 'pass-word1']) await assert.rejects(vault.setLock({ next: bad }), /6 to 32 letters or digits/, bad);
 
   assert.deepEqual(await vault.setLock({ next: 'Lock1234' }).then(list => [list.lock, list.locked, list.entries.length]), [true, false, 2]);
@@ -190,8 +190,8 @@ test('a vault password guards listing, showing and changes, and the locked vault
   assert.throws(() => vault.remove(linkedin.id), /Open the password vault/);
   assert.throws(() => vault.reveal(), /Open the password vault/);
   assert.throws(() => vault.clear(), /Open the password vault/);
-  assert.equal(vault.knows('www.linkedin.com', 'yuan', 'linked-secret'), true);
-  assert.equal(vault.knows('www.linkedin.com', 'yuan', 'a new password'), false);
+  assert.equal(vault.knows('www.linkedin.com', 'jane', 'linked-secret'), true);
+  assert.equal(vault.knows('www.linkedin.com', 'jane', 'a new password'), false);
 
   // It starts locked after a restart, and opens only with its password; too many wrong tries make it wait.
   const again = createVault({ file, safeStorage, now, clock });
@@ -201,7 +201,7 @@ test('a vault password guards listing, showing and changes, and the locked vault
   await assert.rejects(again.unlock('Lock1234'), /Too many wrong tries\. Try again in 30 seconds/);
   time += 30000;
   assert.equal((await again.unlock('Lock1234')).locked, false);
-  const added = again.save({ site: 'greenhouse.io', username: 'yuan', password: 'green-secret' });
+  const added = again.save({ site: 'greenhouse.io', username: 'jane', password: 'green-secret' });
 
   // Changing it needs the current one; the passwords carry over.
   await assert.rejects(again.setLock({ current: 'Wrong1234', next: 'NewLock99' }), /not the vault password/);
@@ -222,8 +222,8 @@ test('a vault password guards listing, showing and changes, and the locked vault
 test('the open vault shows its passwords when asked, and deletes them all at once', async () => {
   const file = vaultFile();
   const vault = createVault({ file, safeStorage: fakeSafeStorage(), now });
-  const linkedin = vault.save({ site: 'linkedin.com', username: 'yuan', password: 'linked-secret' });
-  const workday = vault.save({ site: 'acme.wd5.myworkdayjobs.com', username: 'yuan@example.com', password: 'Hunter2!pass' });
+  const linkedin = vault.save({ site: 'linkedin.com', username: 'jane', password: 'linked-secret' });
+  const workday = vault.save({ site: 'acme.wd5.myworkdayjobs.com', username: 'jane@example.com', password: 'Hunter2!pass' });
   assert.deepEqual(vault.reveal(), { [linkedin.id]: 'linked-secret', [workday.id]: 'Hunter2!pass' });
   assert.ok(!JSON.stringify(vault.list()).includes('linked-secret'), 'the list itself still has no passwords');
 
@@ -235,7 +235,7 @@ test('the open vault shows its passwords when asked, and deletes them all at onc
   assert.deepEqual([vault.clear().count, vault.list().lock], [0, true], 'the vault password stays');
   const after = createVault({ file, safeStorage: fakeSafeStorage(), now });
   assert.deepEqual([after.locked(), after.list().count], [true, 0]);
-  assert.ok(!/secret|Hunter2|yuan/.test(fs.readFileSync(file, 'utf8')));
+  assert.ok(!/secret|Hunter2|jane/.test(fs.readFileSync(file, 'utf8')));
 });
 
 test('passwords a vault password sealed before 0.20.0 fill once the vault has been opened', async () => {
@@ -252,13 +252,13 @@ test('passwords a vault password sealed before 0.20.0 fill once the vault has be
   const at = now().toISOString();
   const old = (id, site, username, password) => ({ id, site, username, secret: safeStorage.encryptString(seal(password)).toString('base64'), wrapped: true, createdAt: at, updatedAt: at, usedAt: null });
   const file = vaultFile();
-  fs.writeFileSync(file, JSON.stringify({ version: 2, entries: [old('a', 'linkedin.com', 'yuan', 'linked-secret'), old('b', 'greenhouse.io', 'ana', 'green-secret')],
+  fs.writeFileSync(file, JSON.stringify({ version: 2, entries: [old('a', 'linkedin.com', 'jane', 'linked-secret'), old('b', 'greenhouse.io', 'ana', 'green-secret')],
     lock: { salt: salt.toString('base64'), check: seal('dayjob-vault') } }));
 
   const vault = createVault({ file, safeStorage, now });
   assert.deepEqual([vault.locked(), vault.fillable()], [true, false]);
   assert.throws(() => vault.password('a'), /Open the password vault once/);
-  assert.equal(vault.knows('www.linkedin.com', 'yuan', 'anything'), true, 'a saved user name is not offered again while it waits');
+  assert.equal(vault.knows('www.linkedin.com', 'jane', 'anything'), true, 'a saved user name is not offered again while it waits');
 
   await vault.unlock('Lock1234');
   const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -273,7 +273,7 @@ test('passwords a vault password sealed before 0.20.0 fill once the vault has be
 test('a forgotten vault password empties the vault', async () => {
   const file = vaultFile();
   const vault = createVault({ file, safeStorage: fakeSafeStorage(), now });
-  vault.save({ site: 'linkedin.com', username: 'yuan', password: 'linked-secret' });
+  vault.save({ site: 'linkedin.com', username: 'jane', password: 'linked-secret' });
   await vault.setLock({ next: 'Lock1234' });
   vault.close();
   assert.deepEqual(vault.reset(), { available: true, lock: false, locked: false, count: 0, entries: [] });
@@ -311,30 +311,30 @@ test('the sign-in of a new account is kept even while the vault is closed, and n
   const file = vaultFile();
   const safeStorage = fakeSafeStorage();
   const vault = createVault({ file, safeStorage, now });
-  const own = vault.save({ site: 'linkedin.com', username: 'Yuan@Example.com', password: 'typed-by-hand' });
+  const own = vault.save({ site: 'linkedin.com', username: 'Jane@Example.com', password: 'typed-by-hand' });
   await vault.setLock({ next: 'Lock1234' });
   vault.close();
 
-  const made = vault.create({ site: 'https://jobs.example.com/signup', username: ' yuan@example.com ', password: 'Made-Up-0n-This-PC!' });
+  const made = vault.create({ site: 'https://jobs.example.com/signup', username: ' jane@example.com ', password: 'Made-Up-0n-This-PC!' });
   assert.deepEqual(Object.keys(made).sort(), ['createdAt', 'id', 'made', 'site', 'updatedAt', 'usedAt', 'username']);
-  assert.deepEqual([made.site, made.username, made.made], ['jobs.example.com', 'yuan@example.com', true]);
+  assert.deepEqual([made.site, made.username, made.made], ['jobs.example.com', 'jane@example.com', true]);
   assert.ok(!fs.readFileSync(file, 'utf8').includes('Made-Up-0n-This-PC!'), 'sealed on disk like any other');
   assert.deepEqual([vault.locked(), vault.list().entries, vault.list().count], [true, [], 2], 'the closed vault stays closed and lists nothing');
   assert.equal(vault.password(made.id), 'Made-Up-0n-This-PC!');
 
   // has: by host (a domain covers its subdomains) and user name, whatever the case of the email.
-  assert.equal(vault.has('jobs.example.com', 'YUAN@example.com'), made.id);
-  assert.equal(vault.has('www.linkedin.com', 'yuan@example.com'), own.id);
+  assert.equal(vault.has('jobs.example.com', 'JANE@example.com'), made.id);
+  assert.equal(vault.has('www.linkedin.com', 'jane@example.com'), own.id);
   assert.equal(vault.has('jobs.example.com', 'someone@example.com'), null);
-  assert.equal(vault.has('example.com', 'yuan@example.com'), null);
+  assert.equal(vault.has('example.com', 'jane@example.com'), null);
 
   // A sign-in the vault has is never written over, the user's own or one made earlier,
-  assert.throws(() => vault.create({ site: 'linkedin.com', username: 'Yuan@Example.com', password: 'Another-0ne!' }), /already has a sign-in/);
-  assert.throws(() => vault.create({ site: 'jobs.example.com', username: 'yuan@example.com', password: 'Another-0ne!' }), /already has a sign-in/);
-  assert.throws(() => vault.create({ site: 'linkedin.com', username: 'Yuan@Example.com', password: 'Another-0ne!', again: made.id }), /already has a sign-in/);
+  assert.throws(() => vault.create({ site: 'linkedin.com', username: 'Jane@Example.com', password: 'Another-0ne!' }), /already has a sign-in/);
+  assert.throws(() => vault.create({ site: 'jobs.example.com', username: 'jane@example.com', password: 'Another-0ne!' }), /already has a sign-in/);
+  assert.throws(() => vault.create({ site: 'linkedin.com', username: 'Jane@Example.com', password: 'Another-0ne!', again: made.id }), /already has a sign-in/);
   assert.equal(vault.password(own.id), 'typed-by-hand');
   // except the one just made, when the site did not take its first password.
-  const redone = vault.create({ site: 'jobs.example.com', username: 'yuan@example.com', password: 'Second-Try-22', again: made.id });
+  const redone = vault.create({ site: 'jobs.example.com', username: 'jane@example.com', password: 'Second-Try-22', again: made.id });
   assert.deepEqual([redone.id, redone.made, vault.password(made.id)], [made.id, true, 'Second-Try-22']);
   assert.equal(vault.list().count, 2);
 
@@ -379,17 +379,17 @@ test('on a shared portal a sign-in belongs to one employer: another employer get
   const vault = createVault({ file, safeStorage, now });
   const host = 'career4.successfactors.com';
   // Saved before employers were kept apart: no scope on record.
-  const old = vault.save({ site: host, username: 'yuan@example.com', password: 'first-employer' });
+  const old = vault.save({ site: host, username: 'jane@example.com', password: 'first-employer' });
   assert.equal(old.scope, undefined);
 
   // That is no account at Acme: one can be made there under the same email, and is kept beside the old one.
-  assert.equal(vault.has(host, 'yuan@example.com'), old.id);
-  assert.equal(vault.has(host, 'yuan@example.com', 'company=acme'), null);
-  const acme = vault.create({ site: host, username: 'yuan@example.com', password: 'Made-For-Acme-1!', scope: 'company=acme' });
+  assert.equal(vault.has(host, 'jane@example.com'), old.id);
+  assert.equal(vault.has(host, 'jane@example.com', 'company=acme'), null);
+  const acme = vault.create({ site: host, username: 'jane@example.com', password: 'Made-For-Acme-1!', scope: 'company=acme' });
   assert.deepEqual([acme.scope, acme.made, vault.list().count], ['company=acme', true, 2]);
-  assert.equal(vault.has(host, 'YUAN@example.com', 'company=acme'), acme.id);
-  assert.equal(vault.has(host, 'yuan@example.com', 'company=other'), null);
-  assert.throws(() => vault.create({ site: host, username: 'yuan@example.com', password: 'Again-1!', scope: 'company=acme' }), /already has a sign-in/);
+  assert.equal(vault.has(host, 'JANE@example.com', 'company=acme'), acme.id);
+  assert.equal(vault.has(host, 'jane@example.com', 'company=other'), null);
+  assert.throws(() => vault.create({ site: host, username: 'jane@example.com', password: 'Again-1!', scope: 'company=acme' }), /already has a sign-in/);
   assert.deepEqual([vault.password(old.id), vault.password(acme.id)], ['first-employer', 'Made-For-Acme-1!']);
 
   // At Acme its own sign-in comes first, then the one with no employer on record. Another employer's part is not
@@ -401,22 +401,22 @@ test('on a shared portal a sign-in belongs to one employer: another employer get
   assert.deepEqual(vault.forHost(host, 'not a scope').map(entry => entry.id).sort(), [acme.id, old.id].sort());
 
   // A password typed at another employer is kept for that employer; one already known there is not offered again.
-  assert.equal(vault.knows(host, 'yuan@example.com', 'first-employer', 'company=other'), true);
-  assert.equal(vault.knows(host, 'yuan@example.com', 'Made-For-Acme-1!', 'company=other'), false);
-  const other = vault.save({ site: host, username: 'yuan@example.com', password: 'typed-at-other', scope: 'company=other' });
+  assert.equal(vault.knows(host, 'jane@example.com', 'first-employer', 'company=other'), true);
+  assert.equal(vault.knows(host, 'jane@example.com', 'Made-For-Acme-1!', 'company=other'), false);
+  const other = vault.save({ site: host, username: 'jane@example.com', password: 'typed-at-other', scope: 'company=other' });
   assert.deepEqual([other.scope, vault.list().count], ['company=other', 3]);
   assert.deepEqual(vault.forHost(host, 'company=other').map(entry => entry.id), [other.id, old.id]);
   // Changed in Settings, a sign-in keeps its employer.
-  const edited = vault.save({ id: other.id, site: host, username: 'yuan@example.com', password: 'changed-by-hand' });
+  const edited = vault.save({ id: other.id, site: host, username: 'jane@example.com', password: 'changed-by-hand' });
   assert.deepEqual([edited.id, edited.scope, vault.password(other.id), vault.list().count], [other.id, 'company=other', 'changed-by-hand', 3]);
 
   // A browser's export names the employer in its address: its sign-in is kept for that employer.
   const imported = vault.importMany([
-    { url: 'https://career4.successfactors.com/career?company=Globex&x=1', username: 'yuan@example.com', password: 'from-export' },
-    { url: 'https://career4.successfactors.com/career?company=acme', username: 'yuan@example.com', password: 'Made-For-Acme-1!' },
+    { url: 'https://career4.successfactors.com/career?company=Globex&x=1', username: 'jane@example.com', password: 'from-export' },
+    { url: 'https://career4.successfactors.com/career?company=acme', username: 'jane@example.com', password: 'Made-For-Acme-1!' },
   ]);
   assert.deepEqual([imported.added, imported.same, imported.updated], [1, 1, 0]);
-  assert.equal(vault.password(vault.has(host, 'yuan@example.com', 'company=globex')), 'from-export');
+  assert.equal(vault.password(vault.has(host, 'jane@example.com', 'company=globex')), 'from-export');
 
   // The scope is kept on disk as it is, and nothing else is: no password, and a scope that is not one is dropped.
   const stored = JSON.parse(fs.readFileSync(file, 'utf8'));

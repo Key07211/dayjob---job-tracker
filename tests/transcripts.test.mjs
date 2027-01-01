@@ -86,26 +86,26 @@ test('the list follows the folder: a PDF put there by hand is listed, one taken 
 test('the transcript for a field: the only one, the one its label names, the default, the newest, or the ones asked for', t => {
   const { transcripts } = folder(t);
   assert.deepEqual(transcripts.pick({ label: 'Transcript' }), { transcripts: [], reason: 'none' });
-  const grad = transcripts.add({ name: 'Berkeley.pdf', data: pdf('grad'), note: 'UC Berkeley 硕士' });
+  const grad = transcripts.add({ name: 'Pinehaven.pdf', data: pdf('grad'), note: 'Example University 硕士' });
   const only = transcripts.pick({ label: 'College Transcript' });
-  assert.deepEqual([only.reason, only.transcripts, only.others], ['only', [{ id: grad.id, name: 'Berkeley.pdf', note: 'UC Berkeley 硕士' }], []]);
-  const undergrad = transcripts.add({ name: 'Tongji Undergraduate Transcript.pdf', data: pdf('undergrad') });
+  assert.deepEqual([only.reason, only.transcripts, only.others], ['only', [{ id: grad.id, name: 'Pinehaven.pdf', note: 'Example University 硕士' }], []]);
+  const undergrad = transcripts.add({ name: 'Maplecrest Undergraduate Transcript.pdf', data: pdf('undergrad') });
   const by = (label, section = '') => { const picked = transcripts.pick({ label, section }); return [picked.reason, picked.transcripts[0].name]; };
   // Nothing in the label tells them apart: the newest, until one is starred.
-  assert.deepEqual(by('College Transcript'), ['newest', 'Tongji Undergraduate Transcript.pdf']);
+  assert.deepEqual(by('College Transcript'), ['newest', 'Maplecrest Undergraduate Transcript.pdf']);
   transcripts.update(grad.id, { isDefault: true });
-  assert.deepEqual(by('College Transcript'), ['default', 'Berkeley.pdf']);
-  assert.deepEqual(by('成绩单'), ['default', 'Berkeley.pdf']);
+  assert.deepEqual(by('College Transcript'), ['default', 'Pinehaven.pdf']);
+  assert.deepEqual(by('成绩单'), ['default', 'Pinehaven.pdf']);
   // The level of study, or a school's name, in the label or in the part of the form.
-  assert.deepEqual(by('Undergraduate transcript'), ['label', 'Tongji Undergraduate Transcript.pdf']);
-  assert.deepEqual(by('Graduate transcript (unofficial)'), ['label', 'Berkeley.pdf']);
-  assert.deepEqual(by('研究生成绩单'), ['label', 'Berkeley.pdf']);
-  assert.deepEqual(by('Bachelor\'s degree transcript'), ['label', 'Tongji Undergraduate Transcript.pdf']);
-  assert.deepEqual(by('Transcript', 'Education: Tongji University'), ['label', 'Tongji Undergraduate Transcript.pdf']);
-  assert.deepEqual(by('Upload your Berkeley transcript'), ['label', 'Berkeley.pdf']);
+  assert.deepEqual(by('Undergraduate transcript'), ['label', 'Maplecrest Undergraduate Transcript.pdf']);
+  assert.deepEqual(by('Graduate transcript (unofficial)'), ['label', 'Pinehaven.pdf']);
+  assert.deepEqual(by('研究生成绩单'), ['label', 'Pinehaven.pdf']);
+  assert.deepEqual(by('Bachelor\'s degree transcript'), ['label', 'Maplecrest Undergraduate Transcript.pdf']);
+  assert.deepEqual(by('Transcript', 'Education: Maplecrest University'), ['label', 'Maplecrest Undergraduate Transcript.pdf']);
+  assert.deepEqual(by('Upload your Pinehaven transcript'), ['label', 'Pinehaven.pdf']);
   assert.equal(transcripts.pick({ label: 'Undergraduate transcript' }).others[0].id, grad.id);
   // Asked for by id, in that order; an id that is not one is refused, with what there is.
-  assert.deepEqual(transcripts.pick({ label: 'Transcripts', ids: [undergrad.id, grad.id] }).transcripts.map(item => item.name), ['Tongji Undergraduate Transcript.pdf', 'Berkeley.pdf']);
+  assert.deepEqual(transcripts.pick({ label: 'Transcripts', ids: [undergrad.id, grad.id] }).transcripts.map(item => item.name), ['Maplecrest Undergraduate Transcript.pdf', 'Pinehaven.pdf']);
   const unknown = transcripts.pick({ ids: ['nope'] });
   assert.deepEqual([unknown.reason, unknown.transcripts.length, unknown.others.length], ['unknown', 0, 2]);
 });

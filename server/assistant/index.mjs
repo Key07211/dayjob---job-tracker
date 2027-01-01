@@ -311,7 +311,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
 
   // ---------- conversations ----------
-  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {}, flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, task: null, pin: null, listeners: new Set(), pending: [], heeders: new Set(), asks: new Map() });
+  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {},
+    flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, task: null, pin: null, listeners: new Set(), pending: [], heeders: new Set(), asks: new Map() });
   function release(conversation) {
     conversation.flight?.abort();
     for (const engine of Object.values(available)) engine.close(conversation.id);
@@ -471,7 +472,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // of its own (own); any other conversation works in the tab on show.
     // heed, unread: 追加消息. A card waiting for the user's answer closes when they write instead (heed), and nothing
     // is sent while a message of theirs waits to be read (unread); see approve in desktop/browser.cjs.
-    const context = { signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
+    const context = { signal, memo: conversation.memo, conversationId: conversation.id, userMessage: live.userMessage,
+      check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
       heed: listener => { conversation.heeders.add(listener); return () => conversation.heeders.delete(listener); },
       unread: () => conversation.pending.length > 0,
       // 助手设定时: a card about a schedule, in this conversation's chat.
@@ -599,7 +601,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // see engine-api.mjs): the ones its earlier turns used, and the ones the new message is about. A wrong guess
   // costs little either way: one call to load a group, or a group that came along unused.
   const WANTS = {
-    apply: /投|申请|应聘|网申|浏览器|网页|网站|页面|链接|登录|注册|求职信|表单|读取|加进|加入|加到|添加|handshake|apply|application|browser|web ?page|website|\bsite\b|\bform\b|sign[ -]?(in|up)|log[ -]?in|cover letter|https?:\/\/|www\.|\badd\b.*\bjobs?\b|\bjobs? (on|from)\b/i,
+    apply: /投|申请|应聘|网申|浏览器|网页|网站|页面|链接|登录|注册|求职信|表单|读取|加进|加入|加到|添加|handshake|apply|application|\bprofile\b|browser|web ?page|website|\bsite\b|\bform\b|sign[ -]?(in|up)|log[ -]?in|cover letter|https?:\/\/|www\.|\badd\b.*\bjobs?\b|\bjobs? (on|from)\b/i,
     searches: /搜索|关键词|抓取|公司|关注|招聘页|search|keyword|fetch|compan|follow|job board|greenhouse|lever|ashby/i,
     schedules: /定时|每天|每周|工作日|周末|每隔|每.{0,3}小时|提醒|摘要|自动|schedule|every (day|morning|evening|week|\d+ ?h)|daily|weekly|weekday|remind|digest|automatic/i,
   };
@@ -1201,13 +1203,15 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         }
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1), max)}\n\n${message}`;
       }
-      conversation.live = { turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
+      // Only begin() passes a checked route for a typed message. launch() supplies the application's own opening message.
+      conversation.live = { turn, emit, step: onStep, userMessage: Boolean(checked), ...(counting ? { hold: counting.hold } : {}) };
       // 追加消息: what the user writes meanwhile. The engine takes it at the next step (inbox.take) and says when the
       // model has it (onHeard); it is kept on this reply where it came (said, with the offset in the reply's text).
       const hear = id => {
         const index = conversation.pending.findIndex(item => item.id === id);
         if (index < 0) return;
         const [item] = conversation.pending.splice(index, 1);
+        conversation.live.userMessage = true;
         (turn.said ||= []).push({ text: item.text, at: item.at, offset: turn.text.length });
         gap = turn.text.length > 0;
         emit({ type: 'heard', id: item.id, offset: turn.text.length });

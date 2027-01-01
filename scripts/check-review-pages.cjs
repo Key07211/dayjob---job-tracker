@@ -147,6 +147,8 @@ async function run(mode, modules) {
     if (picked && await page.executeJavaScript('window.picked') !== picked) failed.push('list');
     if (check && !await page.executeJavaScript(check)) failed.push('value ' + await page.executeJavaScript(check.split('=')[0]));
     await step('send', async () => agent('click', { ref: await ref('Submit application') }));
+    // The first page of a cold start can take longer to send; then a moment more, in case it is sent twice.
+    for (let i = 0; i < 100 && !posts; i++) await new Promise(resolve => setTimeout(resolve, 20));
     await new Promise(resolve => setTimeout(resolve, 40));
     const result = { kept, posts, failed };
     const good = JSON.stringify(result) === JSON.stringify({ kept: 'Samuel,Yes', posts: 1, failed: [] });

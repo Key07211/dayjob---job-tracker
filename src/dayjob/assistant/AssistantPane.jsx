@@ -45,6 +45,7 @@ const STARTERS = [
   ['今天有哪些高分的新岗位？', 'Which new jobs score highest today?'],
   ['哪些投递该跟进了？', 'Which applications need a follow-up?'],
   ['这周我投了多少份，离目标还差多少？', 'How many did I apply to this week, and how far from my goal?'],
+  ['按简历填写我的申请资料', 'Fill in my application profile from my resume'],
 ];
 const APPLY_STARTER = ['帮我投今天分数最高的那个岗位', 'Apply to today\'s best-scoring job for me'];
 // What went wrong, in the user's language; anything not listed shows the server's own words.
