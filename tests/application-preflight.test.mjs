@@ -67,6 +67,18 @@ test('login, home, wrong posting, unread pages and incomplete evidence always re
   assert.deepEqual(waits, []);
 });
 
+test('a 404 on another opening cannot close a job selected by a query parameter', async t => {
+  const { repo, run, add } = session(t);
+  for (const key of ['opening', 'code', 'vendor_field']) {
+    const form = 'https://example.org/careers/form?' + key + '=';
+    const job = add(key, { jobUrl: form + '77' });
+    assert.equal((await run(job, () => missing(form + '78'))).outcome, 'open');
+    assert.equal(goneOn([{ url: form + '78', title: 'This job is closed' }], job), null);
+    assert.equal(repo.getPosting(job.id).closedAt, null);
+    assert.equal((await run(job, () => missing(form + '77&utm_source=search'))).dropped, true);
+  }
+});
+
 test('saving or rediscovering a job while opening does not interrupt the check', async t => {
   const { repo, add, run, now } = session(t);
   const job = add('42');
