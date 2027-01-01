@@ -557,29 +557,49 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     const refusal = profileEditRefusal(context);
     if (refusal) throw new HttpError(409, refusal);
   }
+  function readProfile(context) {
+    const { unconfirmed, ...snapshot } = repo.facts?.forAssistant?.({ forEdit: !profileEditRefusal(context) }) || { profile: repo.getSettings().applicant };
+    const pending = unconfirmed ? {
+      unconfirmedNote: 'Saved but not confirmed by the user yet. Use these fields only to edit the profile, never to answer a form.',
+      unconfirmed: numberedProfile(unconfirmed),
+    } : {};
+    return { full: { ...snapshot, profile: numberedProfile(snapshot.profile), ...pending }, pending };
+  }
 
   const profileTools = [
     {
       name: 'get_profile', tier: 'read', view: 'resume',
-      description: 'Read the user\'s application profile (申请资料): the answers Dayjob fills into application forms, such as name, contact details, links, education, work history, '
-        + 'work authorization, expected salary, start date, and a general cover letter. Schools and jobs have numbers (n) for update_profile. '
+      description: 'Read the user\'s application profile (申请资料), including contact details, education, work history, work authorization, salary, start date and cover letter. '
+        + 'Schools and jobs have numbers (n) for update_profile. '
         + 'Use unconfirmed fields only for profile edits, never to answer a form. Never invent missing answers.',
-      shape: { focus:z.string().min(3).max(800).optional().describe('Topic of an optional work-history question. Return up to three relevant experiences. Omit for the complete profile.') },
+      shape: { focus:z.string().min(3).max(800).optional().describe('Work topic for up to three relevant jobs. Omit for the full profile, also the fallback in basic review.') },
       label: () => ['看了申请资料', 'Read the application profile'],
       async run({ focus }, context) {
-        const { unconfirmed, ...snapshot } = repo.facts?.forAssistant?.({ forEdit: !profileEditRefusal(context) }) || { profile: repo.getSettings().applicant };
-        const profile = numberedProfile(snapshot.profile);
-        const pending = unconfirmed ? {
-          unconfirmedNote: 'Saved but not confirmed by the user yet. Use these fields only to edit the profile, never to answer a form.',
-          unconfirmed: numberedProfile(unconfirmed),
-        } : {};
-        if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: { ...snapshot, profile, ...pending } };
-        if (pending.unconfirmed?.experience) return { result: { experience: [], limited: true, profileRevision: snapshot.profileRevision, ...pending } };
-        if (!repo.facts?.suggest || !profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
-        const selection = await repo.facts.suggest(focus, { signal: context.signal });
-        if (snapshot.profileRevision !== repo.facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
+        const { full, pending } = readProfile(context);
+        const { facts } = repo;
+        if (!focus || !facts) return { result: full };
+        const basic = facts.reviewEnabled?.() === false;
+        const { profile } = full;
+        let { profileRevision } = full;
+        let selection;
+        try {
+          if (basic) {
+            if (!profile.experience?.length || pending.unconfirmed?.experience || !facts.suggest || !facts.e5Ready?.()) return { result: full };
+            // Basic snapshots without dated answers omit the revision.
+            profileRevision ??= facts.current().revision;
+          } else {
+            if (pending.unconfirmed?.experience) return { result: { experience: [], limited: true, profileRevision, ...pending } };
+            if (!facts.suggest || !profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
+          }
+          selection = await facts.suggest(focus, { signal: context.signal });
+          if (profileRevision !== facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
+        } catch (error) {
+          if (!basic) throw error;
+          return { result: readProfile(context).full };
+        }
         const experience = selection.sources.map(key => profile.experience[Number(key.slice(5))]).filter(Boolean);
-        return { result: { experience, limited: true, profileRevision: snapshot.profileRevision, ...pending,
+        if (basic && (!experience.length || selection.tier === 'low')) return { result: full };
+        return { result: { experience, limited: true, profileRevision, ...pending,
           note: 'Only relevant experience. Never infer eligibility or a negative answer from this selection.' } };
       },
     },

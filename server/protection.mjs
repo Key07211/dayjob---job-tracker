@@ -54,6 +54,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   });
   const local = createLocalModels({ db, repo, directory: options.dataDir });
   repo.facts.suggest = local.suggest;
+  repo.facts.e5Ready = local.e5Ready;
   const profile = () => ({ ...facts.applicationProfile(), reviewEnabled: reviewEnabled(), reviewMode: settings().mode,
     acceptTerms: repo.getMeta('assistant')?.acceptTerms !== false, epoch });
   const remaining = data => {

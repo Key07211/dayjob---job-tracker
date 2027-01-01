@@ -43,6 +43,7 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
     if (!usable || stressed || !files.present() || selected === 'low') return 'low';
     return selected === 'persistent' && largeReady && config().large && runtime.ready() ? 'persistent' : 'ultra';
   };
+  const searchTier = () => free() < 1.5 * 1024 ** 3 ? 'low' : active();
   const status = () => ({
     ...config(),
     active: active(),
@@ -231,7 +232,7 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
       }))
       .filter(row => row.text);
     const current = () => (closed || generation !== at ? -1 : repo.facts.current().revision);
-    const tier = free() < 1.5 * 1024 ** 3 ? 'low' : active();
+    const tier = searchTier();
     loads++;
     try {
       const hits =
@@ -279,5 +280,5 @@ export function createLocalModels({ db, repo, directory, files, runtime, createW
     });
     return closing;
   }
-  return { status, start, command, suggest, close, drain: () => running };
+  return { status, start, command, suggest, e5Ready: () => searchTier() !== 'low', close, drain: () => running };
 }
