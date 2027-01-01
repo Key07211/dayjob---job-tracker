@@ -5,6 +5,7 @@ const { sameAnswer, keepsWords } = require('./review-values.cjs');
 // user's application profile happens here, outside the page, and each frame
 // is sent only the values for its own matched fields.
 
+const { RECEIPT_SOURCE } = require('./receipt.cjs');
 const { HIDDEN_SOURCE } = require('./page-hidden.cjs');
 const { DATE_SOURCE } = require('./page-date.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
@@ -19,7 +20,7 @@ const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const WAY_OUT = /\bapply\s+(externally|(on|at|via|through)\s+(the\s+)?(company|employer|external)(['’]?s)?(\s+(career\s+|careers\s+)?(site|website|page|portal))?)\b|\bexternal\s+application\b|\bview\s+(the\s+|your\s+|my\s+)?application\b|\bcontinue\s+to\b|外部申请|前往申请|跳转申请/i;
 const isWayOut = text => WAY_OUT.test(String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
 
-function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, keepsWords) {
+function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, keepsWords, receipts) {
   if (globalThis[name]) return globalThis[name];
   const hidden = makeHidden();
   let registry = [];
@@ -271,6 +272,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
       for (const button of root.querySelectorAll('button, input[type="submit"], input[type="image"], [role="button"]')) {
         if (!visible(button) || disabled(button)) continue;
         const name = clean(button.innerText || button.value || button.getAttribute('aria-label') || '', 80);
+        if (receipts.aside(name)) continue;
         const submits = (button.tagName === 'BUTTON' && (button.type || 'submit') === 'submit') || button.tagName === 'INPUT';
         const score = (form && button.form === form ? 4 : 0) + (submits ? 2 : 0) + (SUBMIT.test(name) && !WAY_OUT.test(name) ? 3 : 0);
         if (score >= 3) candidates.push({ button, name, score });
@@ -289,22 +291,14 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
     found.button.click();
     return { clicked: found.name };
   }
-  function confirmation() {
-    const text = (document.body?.innerText || '').slice(0, 20000);
-    return /thank(s| you)[^.]{0,60}(appl|submi|interest)|application (has been |was )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)|申请已(提交|收到)|投递成功|感谢您的申请/i.test(text);
-  }
-  // 自动收录: what this frame shows of an application. form: fields a person applying fills in (a resume upload,
-  // or an email beside a name or phone, among three fields or more). confirmed: the page says an application went
-  // through, in words a job page or a rejection would not use.
-  const APPLIED = /thank(s| you)[^.\n]{0,60}(appl|submi)|application (has been |was |is )?(successfully )?(submitted|received|sent|complete)|(we('ve| have)|successfully) (received|submitted) your application|you('ve| have) (successfully )?applied|successfully (submitted|applied)|申请已(成功)?(提交|收到|发送)|(投递|申请)成功|已成功(投递|申请)|感谢(您|你)的(申请|投递)/i;
-  // When the person last sent a form in this frame: a form's own submit, or a click on a button that reads like one.
+  // 自动收录: the press and what was already on the page when it happened.
   const SENDS = /\b(submit|send|apply|finish|complete)\b|提交|投递|发送|完成|申请/i;
   const heard = new WeakSet();
-  let sentAt = 0;
+  let sentAt = 0, advancedAt = 0;
   // Where that send was made, and whether the page already said an application went through: a job's own page that
   // says so from the start (one applied to before) is not a new application.
   let sentFrom = '';
-  let saidBefore = false;
+  let saidBefore = '';
   const place = () => `${location.origin}${location.pathname}`;
   // 申请页面记录 (form-records.cjs): what the user's own hand does on the page. Only trusted events count (what a
   // script fills in, the page's or Dayjob's, is none); Dayjob's own presses are trusted too, and browser.cjs drops
@@ -408,61 +402,55 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
       heardHand('file', 'file', '', [...(event.dataTransfer?.files || [])].map(file => file.name));
     }, passive);
   }
-  const says = () => { let text = ''; for (const root of roots()) text += `${(root.body || root).innerText || ''}\n`; return APPLIED.test(text.slice(0, 30000)); };
   function listen(root) {
     if (heard.has(root)) return;
     heard.add(root);
-    // Dayjob hears of it at once (a line on the console under this run's name), since the page may be gone a moment later.
-    const sent = () => {
-      sentAt = Date.now();
+    // A click can also cause a submit. Keep the first look, before the page's
+    // own handlers change the form, and classify keyboard submits by submitter.
+    let clicked = null;
+    function press(button, submit) {
+      const words = clean(button?.innerText || button?.value || button?.getAttribute('aria-label') || '', 80);
+      if (WAY_OUT.test(words) || receipts.aside(words)) return;
+      const advance = receipts.forward(words);
+      if (!advance && !submit && !(button.type === 'submit' && button.form) && !SENDS.test(words)) return;
+      advancedAt = advance ? Date.now() : 0;
+      sentAt = advance ? 0 : Date.now();
       sentFrom = place();
-      try { saidBefore = says(); } catch { saidBefore = false; }
-      try { console.debug(`${name}:sent`); } catch { /* it is asked again when the page is next looked at */ }
-    };
-    root.addEventListener('submit', sent, true);
+      saidBefore = receipts.read(roots(), visible).proof;
+      // The next document may load before another poll.
+      console.debug(name + (advance ? ':advanced:' : ':sent:') + (advancedAt || sentAt) + ':' + saidBefore);
+    }
+    root.addEventListener('submit', event => {
+      if (clicked && (!event.submitter || event.submitter === clicked)) return;
+      press(event.submitter, true);
+    }, true);
     root.addEventListener('click', event => {
-      const button = event.target?.closest?.('button, input[type="submit"], input[type="image"], [role="button"], a');
+      const button = event.target?.closest?.('button, input[type="button"], input[type="submit"], input[type="image"], [role="button"], a');
       if (!button) return;
-      const words = clean(button.innerText || button.value || button.getAttribute('aria-label') || '', 80);
-      if (WAY_OUT.test(words)) return;
-      if ((button.type === 'submit' && button.form) || SENDS.test(words)) sent();
+      clicked = button;
+      setTimeout(() => { clicked = null; }, 0);
+      press(button, false);
     }, true);
   }
   // say: give the page's words whatever it looks like; forget: what was sent has been dealt with; take: hand over
   // what the user's hand did (申请页面记录), with how long the page has been still.
   function watch({ say = false, forget = false, take = false, handsOff = false } = {}) {
-    if (forget) { sentAt = 0; sentFrom = ''; saidBefore = false; }
+    if (forget) { sentAt = advancedAt = 0; sentFrom = saidBefore = ''; }
     if (handsOff) { handsOn = false; hands.splice(0); lastTyped = null; return { hands: [] }; }
     if (take) {
       handsOn = true;
       for (const root of roots()) { listen(root); listenHand(root); }
       return { hands: hands.splice(0), still: handAt ? Date.now() - handAt : null, url: location.href };
     }
-    for (const root of roots()) listen(root);
-    let fields = 0;
-    let file = false;
-    let email = false;
-    let person = false;
-    let text = '';
-    for (const root of roots()) {
-      text += `${(root.body || root).innerText || ''}\n`;
-      for (const element of root.querySelectorAll('input, select, textarea')) {
-        const type = element.tagName === 'INPUT' ? (element.type || 'text').toLowerCase() : element.tagName.toLowerCase();
-        if (type === 'file') { file = file || !element.disabled; continue; }
-        if (BUTTON_TYPES.includes(type) || ['hidden', 'password', 'search', 'range', 'color'].includes(type) || !visible(element)) continue;
-        fields += 1;
-        const said = `${element.name} ${element.id} ${element.getAttribute('autocomplete') || ''} ${element.getAttribute('placeholder') || ''} ${element.getAttribute('aria-label') || ''} ${element.labels?.[0]?.textContent || ''}`.toLowerCase();
-        if (type === 'email' || /e-?mail|邮箱|邮件/.test(said)) email = true;
-        if (type === 'tel' || /name|phone|mobile|姓名|名字|电话|手机/.test(said)) person = true;
-      }
-    }
-    const form = fields >= 3 && (file || (email && person));
-    const confirmed = APPLIED.test(text.slice(0, 30000));
+    const found = roots();
+    for (const root of found) listen(root);
+    const evidence = receipts.read(found, visible);
+    const confirmed = receipts.accepts(evidence, saidBefore, Boolean(advancedAt));
+    const text = found.map(root => (root.body || root).innerText || '').join('\n');
     // What an application form or the page after it says, for telling which job it was (it stays on this computer).
-    const words = say || form || confirmed ? `${document.title}\n${text}`.replace(/\s+/g, ' ').slice(0, 6000).toLowerCase() : '';
-    return { form, confirmed, words, url: location.href, sent: sentAt ? Date.now() - sentAt : null,
-      // here: the send was made on this very page, which did not yet say an application had gone through.
-      here: Boolean(sentAt) && sentFrom === place() && !saidBefore };
+    const words = say || evidence.form || evidence.proof ? `${document.title}\n${text}`.replace(/\s+/g, ' ').slice(0, 6000).toLowerCase() : '';
+    return { ...evidence, words, url: location.href, sentAt, advancedAt, saidBefore,
+      here: Boolean(sentAt || advancedAt) && sentFrom === place() && confirmed };
   }
 
   // Every place a file can be attached, hidden ones too: most application forms hide the real field behind a
@@ -630,7 +618,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
     const identify = item => item?.isConnected ? globalThis.dayjobPage?.reviewRef(item) : null;
     return { fields:registry.map(group => group.map(identify)), uploads:uploads.map(identify) };
   }
-  return (globalThis[name] = { references, scan, hand, fill, submit, confirmation, watch, files, attach, fileKept, textKept });
+  return (globalThis[name] = { references, scan, hand, fill, submit, watch, files, attach, fileKept, textKept });
 }
 
 // Outside the page. A removed picker can leave a gap before a filename
@@ -1377,7 +1365,7 @@ function autofillScript(name, method, args) {
   // Only the registry which attached the file can have its receipt. Avoid
   // resending the entire installer on every poll.
   if (method === 'fileKept') return `globalThis[${JSON.stringify(name)}]?.fileKept(${JSON.stringify(args)}) ?? false`;
-  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}, ${keepsWords}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
+  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}, ${keepsWords}, ${RECEIPT_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
 module.exports = { autofillScript, waitForUpload, isWayOut, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };

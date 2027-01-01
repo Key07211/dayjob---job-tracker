@@ -1,6 +1,6 @@
 // Executed only in the isolated page world. This inventory never goes to
 // the conversational model. Separate live references from display labels.
-function makeInventory({ eligibilityLabel, represented }, {
+function makeInventory(receipts, { eligibilityLabel, represented }, {
   roots,
   controls,
   refFor,
@@ -211,11 +211,12 @@ function makeInventory({ eligibilityLabel, represented }, {
       const value = [input.selectedOptions?.[0]?.text, input.value].map(compact).find(v => /^(yes|no|true|false)$/i.test(v));
       if (value) hidden.push({ label, value: /^(yes|true)$/i.test(value) ? 'yes' : 'no' });
     }
-    const received = /\bapplication (?:has been |was )?(?:successfully )?(?:submitted|received|sent)\b|\breceived your application\b|申请已(?:提交|收到)|投递成功/i
-      .test((document.body?.innerText || '').slice(0, 30000));
-    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, validationLabel, received, code, incomplete };
+    const evidence = receipts.read(found, shown);
+    const received = receipts.accepts(evidence);
+    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, validationLabel, received, evidence, code, incomplete };
   }
   return inventory;
 }
+const { RECEIPT_SOURCE } = require('./receipt.cjs');
 const { LABEL_SOURCE } = require('./eligibility.cjs');
-module.exports = { INVENTORY_SOURCE: '(' + makeInventory + ').bind(null, ' + LABEL_SOURCE + ')' };
+module.exports = { INVENTORY_SOURCE: '(' + makeInventory + ').bind(null, ' + RECEIPT_SOURCE + ', ' + LABEL_SOURCE + ')' };

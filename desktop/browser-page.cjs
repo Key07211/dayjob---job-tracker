@@ -2254,7 +2254,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       const field = element.tagName === 'INPUT' && editable(element);
       const risk = (key === 'Enter' || key === 'Space') && buttonLike ? risky(element) : key === 'Enter' && field ? heavyForm(element.form) : false;
       const result = { risky: risk, name: name(element) };
-      if (!review) return result;
+      // A typed Enter can activate Save or Back. Tracking needs the actual
+      // submitter even when the application guard is off.
+      if (!review && !(field && key === 'Enter' && element.form)) return result;
       result.ref = refFor(element);
       const kind = role(element);
       const native = element.tagName === 'INPUT';

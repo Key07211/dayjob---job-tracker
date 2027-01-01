@@ -1,6 +1,7 @@
 // Same-site and known application embeds. The page reader must run in its own
 // isolated world in the actual frame, including out-of-process iframes.
 // A tab-local ref belongs to one document. It cannot be used after navigation.
+const receipts = require('./receipt.cjs');
 const { pageInFrame } = require('./browser-page.cjs');
 const { getDomain } = require('tldts');
 
@@ -373,7 +374,10 @@ function applicationFrames(contents, beforeAction = () => {}) {
         main.code ||= embedded.code;
         main.validation ||= embedded.validation;
         main.validationLabel ||= embedded.validationLabel;
-        main.received ||= embedded.received;
+        if (embedded.evidence) {
+          receipts.merge(main.evidence ||= {}, embedded.evidence);
+          main.received = receipts.accepts(main.evidence);
+        }
         for (const key of ['fields','actions','alerts','browse']) main[key].push(...embedded[key]);
         main.frames = main.frames.filter(src => src.split('#')[0] !== doc.href);
         main.frames.push(...embedded.frames);

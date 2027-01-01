@@ -234,9 +234,9 @@ test('the desktop browser gives a run\'s posting to what it records, and records
   assert.match(browser, /const tracking = tracks\(tab\);/);
   assert.match(browser, /track\.applied\(forPosting \? \{ postingId: forPosting, urls, draft, by, page \} : \{ urls, draft, by, \.\.\.\(open\.own \? \{\} : \{ words \}\), page \}\)/);
   // Every send of a tool is followed with its context: a click, a typed Enter, a key.
-  assert.equal((browser.match(/await afterSend\(standing\(context\) \|\| tab, sender\(context\), [^;]*context\)/g) || []).length, 3);
+  assert.equal((browser.match(/await afterSend\(standing\(context\) \|\| tab, sender\(context\), [^;]*, context(?:, [^;]*)?\)/g) || []).length, 3);
   // The page's confirmation is still the browser's own to see: the posting stands in only for the form.
-  assert.match(browser, /if \(!open && seen\.confirmed && sent && forPosting && news\) open = /);
+  assert.match(browser, /if \(!open && confirmed && forPosting && news\) open = /);
 });
 
 // ---------- R1, R2 and A13 in the desktop browser (the smoke's records part plays them on pages) ----------
@@ -246,10 +246,12 @@ test('a run\'s send counts only when the page\'s word is news; the tab\'s postin
   // place are no sign.
   assert.match(browser, /await lastLook\(tab, Boolean\(context\?\.run\?\.postingId\)\);/);
   assert.match(browser, /if \(!track \|\| !\(autoTrack \|\| force \|\| tab\.applying\) \|\| !tabs\.includes\(tab\)\) return;/);
-  assert.match(browser, /const news = seen\.here \|\| \(before \? !before\.said : moved\);/);
+  assert.match(browser, /const news = seen\.here \|\| before \|\| moved;/);
+  assert.match(browser, /const prior = tab\.saidBefore \?\? before\?\.said \?\? open\?\.said;/);
+  assert.match(browser, /const confirmed = at && Date\.now\(\) - at < SENT_MS && receipts\.accepts\(seen, prior, !!tab\.advancedAt\);/);
   // The look that decides is one made before the send, where it was sent from: a look at the page the site answered
   // with (did-stop-loading) does not take its place (R5).
-  assert.match(browser, /tab\.looks\.find\(item => item\.at <= tab\.sentAt && tab\.sentAt - item\.at < SENT_MS && pageSpot\(item\.url\) === pageSpot\(tab\.sentFrom\)\)/);
+  assert.match(browser, /tab\.looks\.find\(item => item\.at <= at && at - item\.at < SENT_MS && pageSpot\(item\.url\) === pageSpot\(tab\.sentFrom\)\)/);
   // The address compare has a name of its own: google-way.cjs's placeOf (Google's way back to the site) is another thing.
   assert.match(browser, /const pageSpot = url =>/);
   assert.equal((browser.match(/\bconst placeOf\b|\bfunction placeOf\b/g) || []).length, 0);
@@ -258,7 +260,7 @@ test('a run\'s send counts only when the page\'s word is news; the tab\'s postin
   assert.match(browser, /remember\(tab, target\);\n      applyingFrom\(tab, context\);/);
   assert.match(browser, /if \(run\) \{ run\.tabs\.push\(tab\); tab\.applying = from\.applying \? \{ \.\.\.from\.applying \} : null;/);
   // A hand's send in a schedule's tab is recorded only with 自动收录 on.
-  assert.match(browser, /if \(went && !\(autoTrack \|\| byRun\)\) \{ tab\.sentAt = 0;/);
+  assert.match(browser, /if \(went && !\(autoTrack \|\| byRun\)\) \{ tab\.sentAt = tab\.advancedAt = 0;/);
   assert.match(browser, /if \(!went \|\| !\(autoTrack \|\| byRun\)\) \{\n        noteForm\(tab, url, seen\);\n        return null;/);
   // R2: dropped once recorded or already, when another tool sends there, and when the tab shows another posting's page.
   assert.match(browser, /if \(forPosting && \['recorded', 'already', 'unknown'\]\.includes\(outcome\?\.status\)\) doneApplying\(forPosting\);/);
