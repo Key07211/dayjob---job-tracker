@@ -164,18 +164,20 @@ test('a closed job found on the way is put down as closed and costs no step; a t
   assert.equal(listed[1].again, true);
 });
 
-test('technical failures retry in two later batches only, while ordinary failures need an explicit retry', async t => {
+test('a technical failure gets just one later retry across imports, and ordinary failures get none', async t => {
   const place = shelf();
   t.after(() => place.db.close());
   const retry = place.add('timeout', { status: 'saved' });
   const other = place.add('ordinary', { status: 'saved' });
   const copy = place.add('copy', { status: 'saved', url: place.repo.getPosting(retry.id).jobUrl+'?utm_source=board', posted:'2026-11-01' });
   const { apps, started } = fakeApps({ decide: id => ({ outcome: 'failed', reason: 'Timeout', technical: id === retry.id, steps: 2, cost: 0.02 }) });
-  for (const runId of [1, 1, 2, 3, 4]) await batchesOn(place, { apps }).run({ schedule: schedule(), runId });
+  for (const runId of [1, 1, 2, 3]) await batchesOn(place, { apps }).run({ schedule: schedule(), runId });
   assert.equal(started.filter(id => id === other.id).length, 1);
+  assert.equal(started.filter(id => id === retry.id).length, 2);
   assert.ok(!started.includes(copy.id));
+  assert.equal(place.repo.getPosting(retry.id).closedAt, null);
   const rows = batchesOn(place, { apps }).tries('batch-1').filter(row => row.postingId === retry.id);
-  assert.deepEqual(rows.map(row => row.runId), [3, 2, 1]);
+  assert.deepEqual(rows.map(row => row.runId), [2, 1]);
   assert.ok(rows.every(row => row.cost === 0.02 && row.steps === 2 && row.outcome === 'failed' && !row.again && !row.did.length));
 });
 
@@ -206,21 +208,6 @@ test('a closed primary exposes its live alternate and a pending source never cos
   assert.deepEqual(checked, [other.id]);
   assert.deepEqual(started, [other.id]);
   assert.deepEqual([result.sent, result.tried, result.failed, batches.sentToday()], [1, 1, 0, 1]);
-});
-
-test('a site incident skips one link without a closure, failure or company charge', async t => {
-  const place = shelf();
-  t.after(() => place.db.close());
-  const first = place.add('offline', { status: 'saved', company: 'Sample', posted: '2026-12-02' });
-  const next = place.add('online', { status: 'saved', company: 'Sample' });
-  const { apps, started } = fakeApps({ parallel: 1, decide: id => id === first.id
-    ? { outcome: 'gone', technical: true, dropped: false } : { outcome: 'submitted', steps: 1 } });
-  apps.preflight = true;
-  const batches = batchesOn(place, { apps });
-  const result = await batches.run({ schedule: schedule({ count: 1, perCompany: 1 }), runId: 1 });
-  assert.deepEqual(started, [first.id, next.id]);
-  assert.deepEqual([result.closed, result.failed, result.needsUser, result.tried, result.sent], [0, 0, 0, 1, 1]);
-  assert.deepEqual(batchCandidates(place.db).map(row => row.id), [first.id]);
 });
 
 // ---------- 2. how a run ends ----------

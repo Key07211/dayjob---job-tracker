@@ -2,8 +2,8 @@ import { jobKeys } from './posting-url.mjs';
 
 // 定时投递: which postings a schedule's batch applies to, chosen by Dayjob with no model.
 //
-// An open alternate is eligible once its primary closes. A job with only technical failures may
-// retry twice, in later runs. An explicit retry releases all older tries (again_at).
+// An alternate is eligible once its primary closes. Only a first technical failure
+// permits one later automatic retry. An explicit retry releases older tries (again_at).
 // Order: saved first, then new; inside each by score, highest first (unscored last), then the newest posted.
 
 const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
@@ -29,7 +29,7 @@ export function batchCandidates(db, { scope = ['saved', 'new'], minScore = 70, b
       AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.posting_id = p.id)
       AND (p.status = 'saved' OR (s.score IS NOT NULL AND s.score >= ?))
   `).all(...statuses, minScore);
-  // Re-importing an application link must not reset its two-retry allowance.
+  // Re-importing the same job must not grant another retry.
   const keys = p => [p.id, ...jobKeys(p.apply_url || p.job_url, p.company)];
   const tries = new Map();
   for (const row of db.prepare(`SELECT p.id, p.company, p.job_url, p.apply_url, t.run_id, t.did
@@ -44,7 +44,7 @@ export function batchCandidates(db, { scope = ['saved', 'new'], minScore = 70, b
     const ids = keys(row);
     if (busy.has(row.id) || ids.some(key => picked.has(key))) return false;
     const history = new Set(ids.flatMap(key => tries.get(key) || []));
-    if (history.size >= 3 || [...history].some(t => (runId != null && t.run_id === runId) || !t.did?.split(',').includes('technical'))) return false;
+    if (history.size >= 2 || [...history].some(t => (runId != null && t.run_id === runId) || !t.did?.split(',').includes('technical'))) return false;
     ids.forEach(key => picked.add(key));
     return true;
   };

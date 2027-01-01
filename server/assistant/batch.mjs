@@ -108,11 +108,9 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         if (info && info.state !== 'done') continue;
         item.settled = true;
         const local = applications.preflight && !info?.steps;
-        const missing = local && info?.outcome === 'gone';
-        const transient = missing && info.technical;
-        const outcome = missing && !transient ? 'closed' : info?.outcome || 'stopped';
-        const skip = transient || (local && outcome === 'skipped');
-        if (missing || skip) {
+        const outcome = local && info?.outcome === 'gone' ? 'closed' : info?.outcome || 'stopped';
+        const skip = local && outcome === 'skipped';
+        if (outcome === 'closed' || skip) {
           tally.tried--;
           perCompany.set(item.company, (perCompany.get(item.company) || 1) - 1);
         }
@@ -122,7 +120,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         const cost = typeof info?.cost === 'number' ? info.cost : null;
         const did = DID.filter(word => (info?.did || []).includes(word));
         // Only a Dayjob signal can allow an automatic retry. Never infer one from model text.
-        if (transient || (info?.technical && ['failed', 'error', 'unclear'].includes(outcome))) did.push('technical');
+        if (info?.technical && ['failed', 'error', 'unclear'].includes(outcome)) did.push('technical');
         q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ?, did = ? WHERE id = ?')
           .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), did.join(','), item.tryId);
         if (cost == null && info?.steps) tally.unpriced = true;
