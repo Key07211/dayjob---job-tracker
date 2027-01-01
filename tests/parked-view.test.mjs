@@ -34,3 +34,7 @@ test('a schedule kept before the limit per application had a setting shows the u
   assert.match(batchText(options, 'zh'), /预算 \$10（每个岗位 \$2）/);
   assert.match(batchText({ ...options, perApplication: 0.5 }, 'en'), /budget \$10 \(\$0\.5 each\)/);
 });
+
+test('one the user has continued says it waits for a place', () => {
+  assert.equal(parkedText({ kind: 'human', ready: true }, zh), '已准备好，等今天的名额');
+});

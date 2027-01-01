@@ -14,6 +14,7 @@ const STEPS = {
 };
 
 export const isParked = run => run?.state === 'parked';
-export const parkedText = (parked, t) => t(...(STEPS[parked?.kind] || ['在网页上处理一步', 'Take a step on the page']));
+// ready: the user has continued it, and it waits for a place under today's number.
+export const parkedText = (parked, t) => parked?.ready ? t('已准备好，等今天的名额', 'Ready, waiting for a place today') : t(...(STEPS[parked?.kind] || ['在网页上处理一步', 'Take a step on the page']));
 // The questions of the form the profile has no answer to, as the page words them.
 export const missingLabels = parked => [...new Set((parked?.missing || []).map(item => String(item?.label || '').trim()).filter(Boolean))];
