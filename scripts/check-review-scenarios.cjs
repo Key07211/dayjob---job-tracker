@@ -186,9 +186,10 @@ async function run(mode, modules) {
         await visit(form(select(question, false)));
         const answer = agent('select', { ref: await ref(e => e.role === 'select'), option: 'No' }, batch);
         if (reviewed) {
-          await assert.rejects(answer, error => error.ends === 'needs-user' && error.message.includes(question));
+          // The edit alone is refused. Going on is what waits for the user.
+          await assert.rejects(answer, error => !error.ends && !error.parked && error.message.includes(question));
           assert.ok(await page.executeJavaScript("document.querySelector('select').selectedIndex===0"));
-          return 'needs-user';
+          return 'left empty';
         }
         await answer;
         assert.ok(await page.executeJavaScript("document.querySelector('select').selectedIndex===1"));
@@ -201,8 +202,8 @@ async function run(mode, modules) {
       const input = await ref(e => e.name === previous);
       const write = agent('type', { ref: input, text: 'No', append: true }, batch);
       if (reviewed) {
-        await assert.rejects(write, e => e.ends === 'needs-user' && e.message.includes(previous));
-        return 'needs-user';
+        await assert.rejects(write, e => !e.ends && !e.parked && e.message.includes(previous));
+        return 'left empty';
       }
       await write;
       assert.ok(await page.executeJavaScript("document.querySelector('input').checkValidity()"));
