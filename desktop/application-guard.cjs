@@ -199,16 +199,15 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   // Basic review and local fallback have no reviewer ticket. Still reserve
   // the actual send, after approval, on the same local ledger.
   async function reserve(tab, ctx, data) {
-    if (ctx.helper || ctx.noSend || ctx.verifySend) block('SEND_UNKNOWN');
-    const ticket = { data: { ...data, operation: 'send' } };
-    const { intent } = await review({ op: 'reserve', data, retry: ctx.retry?.intent }, ctx.signal);
+    if (ctx.helper || ctx.noSend) block('REVIEW_NO_SEND');
+    const ticket = { local: true, data: { ...data, operation: 'send' } };
+    const { intent } = await review({ op: 'reserve', data, overlap: ctx.overlap }, ctx.signal);
     if (!intent) block('REVIEW_UNAVAILABLE');
     sending.set(ticket, intent);
     ctx.dispatchTicket = ticket;
     return ticket;
   }
   async function commit(tab, ctx, ticket, op) {
-    if (op === 'send' && ctx.verifySend) block('SEND_UNKNOWN');
     if (!ticket && !enabled()) return;
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     if (ticket.consumed || saved.get(tab) !== ticket) block('FRAME_CHANGED');
@@ -233,7 +232,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     const intent = sending.get(ticket);
     sending.delete(ticket);
     if (!intent) return;
-    const op = confirmed ? 'confirmed' : validation ? 'validation' : notDispatched ? 'not-dispatched' : 'unconfirmed';
+    const op = confirmed ? 'confirmed' : ticket.local ? 'unconfirmed' : validation ? 'validation' : notDispatched ? 'not-dispatched' : 'unconfirmed';
     await review({ op, intent }).catch(() => {});
   }
   function mapEdits(snapshot, changes) {

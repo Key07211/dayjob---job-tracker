@@ -432,16 +432,52 @@ test('off-mode plans use the f8daefb date, compensation and option matching rule
   assert.ok(!factVerdict(fields[3], 'Yes', legacy).ok);
 });
 
-test('a local send reserves only at dispatch, and a lost response is retryable exactly once', async t => {
+test('basic review permits another send after an uncertain response, but not after confirmation', async t => {
   const { guard, db, tab } = setup(t);
   const ledger = createLedger(db);
-  const data = { postingId: 'reserved-once', url: 'https://example.test/jobs/700' };
-  const first = await guard.reserve(tab, {}, data);
-  const intent = ledger.previous(data).id;
-  await assert.rejects(guard.reserve(tab, { retry: { intent } }, data), /SEND_UNKNOWN/);
+  const data = { postingId: 'same-form', url: 'https://example.test/jobs/700' };
+  const ctx = { run: {key: 'first'} };
+  const first = await guard.reserve(tab, ctx, data);
   await guard.outcome(first, {});
-  assert.equal(ledger.state(data), 'pending');
-  const next = await guard.reserve(tab, { retry: { intent } }, data);
-  await guard.outcome(next, { confirmed: true });
-  await assert.rejects(guard.reserve(tab, {}, data), /ALREADY_SENT/);
+  const second = await guard.reserve(tab, ctx, data);
+  await guard.outcome(second, { confirmed: true });
+  assert.equal(ledger.state(data), 'confirmed');
+  await assert.rejects(guard.reserve(tab, ctx, data), /ALREADY_SENT/);
+});
+
+test('basic review leaves earlier pending evidence intact and admits only one simultaneous sender', async t => {
+  const { guard, db, tab } = setup(t);
+  const ledger = createLedger(db);
+  const data = { postingId: 'parallel', url: 'https://example.test/careers/form?opening=77' };
+  const old = ledger.reserve(data);
+  ledger.unconfirmed(old);
+  let sends = 0;
+  const results = await Promise.allSettled(['one', 'two'].map(async key => {
+    const ticket = await guard.reserve({ ...tab, id: key }, {run:{key}}, data);
+    sends++;
+    return ticket;
+  }));
+  assert.equal(sends, 1);
+  assert.match(results.find(r => r.status === 'rejected').reason.message, /SEND_UNKNOWN/);
+  await guard.outcome(results.find(r => r.status === 'fulfilled').value, {});
+  assert.equal(ledger.previous(data).id, old);
+  await guard.outcome(await guard.reserve(tab, {}, data), {confirmed: true});
+  assert.equal(ledger.state(data), 'confirmed');
+});
+
+test('a pending receipt must also cover a new landing address during a basic send', async t => {
+  const { guard, db, tab } = setup(t);
+  const ledger = createLedger(db);
+  const original = { postingId: 'source-1', url: 'https://example.test/jobs/319' };
+  const previous = ledger.reserve(original);
+  ledger.unconfirmed(previous);
+  const url = 'https://other.test/careers/form?opening=77';
+  const other = { postingId: 'source-2', url };
+  const first = await guard.reserve(tab, {}, { ...original, url });
+  await assert.rejects(guard.reserve(tab, {}, other), /SEND_UNKNOWN/);
+  await guard.outcome(first, {});
+  assert.equal(ledger.state(other), null);
+  assert.equal(ledger.previous(original).id, previous);
+  await guard.outcome(await guard.reserve(tab, {}, { ...original, url }), { confirmed: true });
+  assert.equal(ledger.state(other), 'confirmed');
 });

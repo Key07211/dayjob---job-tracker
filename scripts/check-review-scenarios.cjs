@@ -138,7 +138,7 @@ async function run(mode, modules) {
   const choose = async option => agent('select', { ref: await ref(e => e.role === 'select'), option }, { takeover: true });
   const count = table => db.prepare('SELECT COUNT(*) n FROM ' + table).get().n;
   const pending = () => db.prepare("SELECT COUNT(*) n FROM submission_attempts WHERE state='pending'").get().n;
-  const unconfirmed = outstanding => assert.equal(pending(), outstanding + (baseline ? 0 : 1));
+  const unconfirmed = outstanding => assert.equal(pending(), outstanding + (reviewed ? 1 : 0));
   async function scenario(name, expected, body) {
     current = mode + ' ' + name;
     posts = cards = calls = 0;
@@ -154,7 +154,7 @@ async function run(mode, modules) {
         results.get(name)[mode] = outcome + ' (' + posts + ')';
       }
       if (!reviewed) {
-        if (baseline) assert.equal(count('submission_attempts'), 0);
+        assert.equal(count('submission_attempts'), 0);
         assert.equal(count('review_receipts'), 0);
       }
     } finally { Date.now = clock; }
@@ -286,7 +286,7 @@ async function run(mode, modules) {
           assert.equal(cards, 0);
         }
         await click();
-        assert.equal(count('submission_attempts') - attempts, baseline ? 0 : 1);
+        assert.equal(count('submission_attempts') - attempts, reviewed ? 1 : 0);
         unconfirmed(outstanding);
       });
     }
@@ -366,8 +366,9 @@ async function run(mode, modules) {
       await visit(form(select(), post + ";this.querySelector('label').firstChild.data='Updated " + permit + "'"));
       await click(send, true);
       unconfirmed(outstanding);
-      const id = (await service.manage({ type: 'view' })).issues.pending[0].id;
+      let id;
       if (reviewed) {
+        id = (await service.manage({ type: 'view' })).issues.pending[0].id;
         onCard = card => {
           assert.equal(card.retryId, id.slice(0, 8));
           return cards > 1;
@@ -376,14 +377,9 @@ async function run(mode, modules) {
         assert.equal(posts, 1);
         assert.equal(pending(), outstanding + 1);
       }
-      if (reviewed) await click(send, true);
-      else {
-        await assert.rejects(click(send, true), /SEND_UNKNOWN/);
-        assert.equal(posts, 1);
-        await agent('click', { ref: await ref(e => e.name === send) }, { takeover: true, retry: { intent: id } });
-      }
+      await click(send, true);
       unconfirmed(outstanding);
-      assert.ok(!(await service.manage({ type: 'view' })).issues.pending.some(row => row.id === id));
+      if (reviewed) assert.ok(!(await service.manage({ type: 'view' })).issues.pending.some(row => row.id === id));
     });
   } finally {
     browser.dispose();

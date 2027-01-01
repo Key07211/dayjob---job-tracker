@@ -2215,7 +2215,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       return true;
     }
-    if (!warnings?.length && (!ticket?.earlier || ticket.retry) && !ticket?.changed) {
+    if (!warnings?.length && !ticket?.earlier && !ticket?.changed) {
       if (!context.scheduled && (autoSubmit || context.takeover)) return true;
     }
     const id = randomUUID();
@@ -2228,7 +2228,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const asking = { id, action, name: String(name || '').slice(0, 120), site: host(tab.view.webContents.getURL()), by: byAssistant ? 'assistant' : 'claude',
       run: context.run?.key || null, job: String(context.run?.job || '').slice(0, 200), tab, minutes, resolve, answered, ...(way ? { way } : {}) };
     if (warnings?.length) Object.assign(asking, { warnings, reviewIssues: ticket.issues });
-    if (ticket?.earlier && !ticket.retry) asking.retryId = ticket.earlier.id.slice(0, 8);
+    if (ticket?.earlier) asking.retryId = ticket.earlier.id.slice(0, 8);
     if (ticket?.changed) asking.changed = ticket.changed;
     approvals.set(id, asking);
     const timer = setTimeout(() => resolve(null), wait);
@@ -2267,7 +2267,6 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   }
   async function approveForm(tab, action, name, context, ticket) {
     for (;;) {
-      if (ticket?.earlier && context.retry?.intent === ticket.earlier.id) ticket.retry = ticket.earlier.id;
       const auto = await approve(tab, action, name, context, '', ticket);
       if (!ticket || auto) return { auto, ticket };
       const retry = ticket.earlier?.id;
@@ -5446,18 +5445,23 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // Claude over MCP). run: { key, own, job }, the conversation that asks and whether it is an application with a
   // tab of its own (see mine).
   let working = 0;
+  // A second conversation can already be queued by the time the current
+  // request finishes. Only that overlapping action needs to know about it.
+  const queued = new Set();
   async function agent(action, input, context = {}) {
     // hold: this action's turn (turns.cjs). away(wait) gives it back while the action waits for the user, and takes
     // it again. 页面不应答: the turn has a limit of the action's own time; past it the action is late: the caller is
     // told, the turn goes on to the next one, and what the late action still tries to do to a page is refused (halt).
     const epoch = readerEpoch;
     const allowed = limits.long[action] || limits.turn;
+    const call = { ...context };
+    queued.add(call);
     const hold = await turns.hold({ allowed, onAway: away => {
       working += away ? -1 : 1;
       busy = working > 0;
       broadcast();
     } });
-    const call = { ...context, hold, late: hold.late };
+    Object.assign(call, { hold, late: hold.late });
     working += 1;
     busy = true;
     try {
@@ -5526,7 +5530,14 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       throw error;
     } finally {
-      if (call.dispatchTicket) await applicationGuard.outcome(call.dispatchTicket, {});
+      queued.delete(call);
+      if (call.dispatchTicket) {
+        const {postingId, url} = call.dispatchTicket.data;
+        for (const other of queued) {
+          if (other.run?.key !== call.run?.key) (other.overlap ||= []).push({postingId, url});
+        }
+        await applicationGuard.outcome(call.dispatchTicket, {});
+      }
       // A point is a point of the screenshot taken just before: anything done since may have moved the page. An
       // application in a tab of its own moves only its own pages.
       if (action !== 'screenshot') for (const tab of context.run?.own ? runOf(call)?.tabs || [] : tabs) tab.shot = null;
