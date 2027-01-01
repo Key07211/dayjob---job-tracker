@@ -21,7 +21,7 @@ const cases = {
   verify: { codes: [200], html: '<h1>This job is closed</h1><input autocomplete="one-time-code" aria-label="Verification code">' },
   live: { codes: [404], html: live }, limited: { codes: [429] },
   gate: { codes: [404], html: '<h1>Sign in</h1><input type="password">' },
-  secrets: { codes: [200], query: '?jobId=19&otp=719284#password=FixturePassword42',
+  secrets: { codes: [200], query: '?jobId=19&code=JOB-775&otp=719284#password=FixturePassword42',
     html: '<input aria-label="Account" value="visible-fixture"><input type="password" value="FixturePassword42">' +
       '<input autocomplete="one-time-code" aria-label="Verification code" value="719284">' },
   'R-3141': { codes: [404, 404], location: 'Austin, TX', alternate: 'Data Analyst ? Example', expect: /Data Analyst/ },
@@ -110,7 +110,7 @@ async function main() {
       if (alternate) assert.deepEqual([sibling.duplicateOf, sibling.closedAt], [postingId, null]);
       if (key === 'secrets') {
         for (const text of [prompts[0], normal]) assert.match(text, /visible-fixture/);
-        assert.match(normal, /jobId=19/);
+        for (const text of [prompts[0], normal]) assert.match(text, /jobId=19&code=JOB-775/);
         assert.doesNotMatch(JSON.stringify([prompts, normal, turns]), /FixturePassword42|719284/);
         assert.equal(turns.at(-1).error, null);
       }

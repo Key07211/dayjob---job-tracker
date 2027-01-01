@@ -44,12 +44,6 @@ export function postingSourcesStore(db, now, postingRow) {
   }
   const applicationStateForSource = id => ledger.state({ postingId: id });
   const hasApplicationForSource = id => ['confirmed', 'sending'].includes(applicationStateForSource(id));
-  // Reading a pending receipt never releases it. Only reserve() may
-  // replace this exact attempt, atomically with the authorized retry.
-  function pendingIntent(id) {
-    const target = { postingId: id };
-    if (ledger.state(target) === 'pending') return ledger.previous(target)?.id;
-  }
   function postingSources(id) {
     const row = rowFor.get(id);
     if (!row || hasApplicationForSource(id)) return [];
@@ -136,5 +130,5 @@ export function postingSourcesStore(db, now, postingRow) {
       return true;
     });
   }
-  return { postingSources, postingCache, cachePosting, closePosting, closePostings, reopenPosting, hasApplicationForSource, applicationStateForSource, pendingIntent };
+  return { postingSources, postingCache, cachePosting, closePosting, closePostings, reopenPosting, hasApplicationForSource, applicationStateForSource };
 }

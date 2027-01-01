@@ -570,21 +570,46 @@ test('resume verifies an uncertain submission without counting it as sent', asyn
   assert.ok(app.repo.applicationForPosting(job.id).toCheckAt);
 });
 
-test('an explicit retry can use a pending intent without consuming it on read', async t => {
-  const {createLedger} = await import('../server/review/ledger.mjs');
-  const {app,add,apply,runOf,over,engine,browser,talk}=await start(t);
-  const job=add('retry');
-  const ledger=createLedger(app.db);
-  const intent=ledger.reserve({postingId:job.id});
+test('a pending submit is a note for the assistant, not a fixed retry phrase', async t => {
+  const { createLedger } = await import('../server/review/ledger.mjs');
+  const { app, add, apply, runOf, over, engine, browser, talk } = await start(t);
+  const job = add('retry');
+  const ledger = createLedger(app.db);
+  const intent = ledger.reserve({postingId:job.id});
   ledger.unconfirmed(intent);
-  engine.plan=()=>[{call:['browser_read',{}]}];
-  await apply(job); await over(job);
-  const {id}=await runOf(job);
-  await talk('不要再投一次',id);
-  assert.equal(browser.calls.at(-1).context.verifySend,true);
-  await talk('再投一次',id);
-  assert.equal(browser.calls.at(-1).context.retry?.intent,intent);
+  engine.plan = () => [{call:['browser_read',{}]}];
+  await apply(job);
+  await over(job);
+  const { id } = await runOf(job);
+  browser.answers.click = { clicked: { name: 'Submit', role:'button' } };
+  engine.plan = () => [{call:['browser_click',{ref:'e9'}]}];
+  for (const text of ['再试试','可以，重新提交吧','继续投','再投一次']) {
+    await talk(text,id);
+    assert.match(engine.seen.at(-1).text, /verify first/i);
+    assert.ok(engine.seen.at(-1).text.includes(text));
+    assert.equal(engine.results.at(-1).ok,true);
+    const action = browser.calls.at(-1);
+    assert.equal(action.action,'click');
+    assert.equal(action.context.verifySend,undefined);
+    assert.equal(action.context.retry,undefined);
+  }
   assert.equal(ledger.previous({postingId:job.id}).id,intent);
+});
+
+test('a posting code survives preflight and normal reads while passwords and OTP stay masked', async t => {
+  const url = 'https://example.test/careers/form?code=JOB-775&otp=915267&password=NotForAgent';
+  const page = {id:'form',url};
+  const browser = fakeBrowser({answers:{open:{page},read:{page,text:'Fixture',elements:[]}}});
+  browser.preflight = true;
+  const {add, apply, over, engine} = await start(t,{browser});
+  const job = add('posting-code',{jobUrl:url});
+  engine.plan = () => [{call:['browser_read',{}]}];
+  await apply(job);
+  await over(job);
+  for (const reply of [engine.seen[0].text,JSON.stringify(engine.results.at(-1).value)]) {
+    assert.match(reply,/code=JOB-775/);
+    assert.doesNotMatch(reply,/915267|NotForAgent/);
+  }
 });
 
 test('a failed preflight falls back to chat and a later retry keeps its real ending', async t => {

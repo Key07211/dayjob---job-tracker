@@ -123,7 +123,6 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, access: context.batch.access === 'full' ? 'full' : 'limited', home: String(context.batch.home || '') } } : {}),
         ...(context?.replacing ? { replacing: context.replacing } : {}),
         ...(context?.inspectPosting ? { inspectPosting: true } : {}),
-        ...(context?.retry ? { retry: context.retry } : context?.verifySend ? { verifySend: true } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
@@ -784,7 +783,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         return { changed: decision.reopened || !!decision.dropped, result: { ...outcome,
           ...(decision.outcome === 'gone' ? { ended: decision.reason } : decision.switched ? { alternate: true } : {}),
           ...(decision.technical ? { note: decision.reason } : {}),
-          ...(status === 'pending' && !context?.retry ? { warning: 'Previous send uncertain. Verify first. Do not repeat without a user retry.' }
+          ...(status === 'pending' ? { warning: 'Previous send uncertain. Verify first. If still unclear, tell the user briefly.' }
             : posting.closedAt && !decision.reopened ? { warning: 'This posting was closed earlier. Check its current page.' } : {}),
           posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: decision.reopened ? null : decision.closedAt || posting.closedAt },
           resume: resume ? { id: resume.id, name: resume.name, hasFile: Boolean(resume.hasFile) } : null },

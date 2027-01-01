@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { createHttp } from '../server/jobs/scrapers/http-client.mjs';
 import { memoryRepo, clock, fakeHttp, fakeFetch } from './helpers.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { createTracker } from '../server/jobs/tracker.mjs';
 import { createRepository } from '../server/jobs/repository.mjs';
 import { sameOpening } from '../server/jobs/posting-sources.mjs';
+import { jobKeys } from '../server/jobs/posting-url.mjs';
 import { createLedger } from '../server/review/ledger.mjs';
 
 const hour = 3600_000;
@@ -120,6 +122,42 @@ test('the same actual application URL in separate groups blocks a second start a
   assert.equal(repo.hasApplicationForSource(separate.id), false);
 });
 
+test('query-only jobs have distinct receipts across imports, even with an unrecognized selector', t => {
+  const { add, repo, ledger, db } = setup(t);
+  const form = 'https://example.test/careers/form';
+  // Existing releases omitted unknown selectors. A bare alias cannot establish which opening was sent.
+  const old = createHash('sha256').update('link:' + form + '?').digest('hex');
+  db.prepare("INSERT INTO submission_attempts VALUES(?,?,'confirmed','','',NULL)").run(old, old);
+  db.prepare('INSERT INTO submission_aliases VALUES(?,?)').run(old, old);
+  assert.equal(ledger.previous({ url: form + '?opening=78' }), undefined);
+  const first = add('source', { applyUrl: form + '?opening=77&board=us' });
+  const same = add('same', { applyUrl: form + '/?board=us&opening=77&utm_medium=list&source=board' });
+  const next = add('next', { applyUrl: form + '?opening=78&board=us' });
+  repo.createApplication({ postingId: first.id, company: first.company, title: first.title });
+  assert.equal(repo.hasApplicationForSource(same.id), true);
+  assert.equal(repo.hasApplicationForSource(next.id), false);
+  assert.throws(() => ledger.reserve({ postingId: next.id, url: first.applyUrl }), /ALREADY_SENT/);
+  ledger.confirmed(ledger.reserve({ postingId: next.id }));
+  assert.throws(() => ledger.reserve({ url: form + '?board=us&src=search&opening=78' }), /ALREADY_SENT/);
+  for (const param of ['code', 'vendor_field']) {
+    ledger.confirmed(ledger.reserve({ url: form + '?' + param + '=77' }));
+    assert.equal(ledger.previous({ url: form + '?' + param + '=78' }), undefined);
+  }
+});
+
+test('a shared unnumbered form has no cross-posting alias, and a distinct non-tracking parameter survives', t => {
+  const { ledger } = setup(t);
+  for (const path of ['/careers/form', '/form', '/form/wizard', '/apply', '/jobs', '/jobs/apply',
+    '/careers/form?utm_source=a', '/apply?company=Example&locale=en', '/job/apply/form?lang=en',
+    '/en-US/careers/form', '/apply.html', '/embed/job_app?for=example']) {
+    assert.deepEqual(jobKeys('https://example.test' + path, 'Example', { legacy: true }), [], path);
+  }
+  assert.ok(jobKeys('https://boards.greenhouse.io/embed/job_app?for=example&token=77').length);
+  for (const path of ['/jobs/7', '/jobs/7?run=a', '/jobs/7?run=b', '/slow-apply?after=1', '/slow-apply?after=2', '/gate/role', '/gate/role?full=1']) {
+    ledger.confirmed(ledger.reserve({ url: 'https://example.test' + path }));
+  }
+});
+
 test('only a real send or confirmation blocks the same application, not a working conversation', t => {
   const { repo, db, add, ledger, batch } = setup(t);
   const url = 'https://ats.example.com/jobs/5566778';
@@ -131,7 +169,6 @@ test('only a real send or confirmation blocks the same application, not a workin
   db.exec("UPDATE assistant_runs SET state='done'");
   const held = ledger.reserve({ postingId: second.id });
   assert.equal(repo.applicationStateForSource(first.id), 'sending');
-  assert.equal(repo.pendingIntent(first.id), undefined);
   assert.throws(() => ledger.reserve({ postingId: first.id }, held), /SEND_UNKNOWN/);
   assert.equal(repo.closePostings(entries).changed, false);
   ledger.confirmed(held);
@@ -311,11 +348,10 @@ test('a pending application never becomes confirmed merely by reopening it', t =
   repo.confirmApplication(pending.id);
   assert.equal(ledger.recordedElsewhere({postingId:alt.id}), true);
   assert.equal(repo.applicationStateForSource(alt.id), 'confirmed');
-  assert.equal(repo.pendingIntent(alt.id), undefined);
   assert.throws(() => ledger.reserve({postingId:alt.id}), /ALREADY_SENT/);
 });
 
-test('a lost receipt follows the employer and requisition until the user authorizes one retry', t => {
+test('strict retry cards bind a lost receipt to the employer and requisition', t => {
   const { repo, add, ledger } = setup(t);
   const job = add('a', { jobUrl: 'https://example.net/jobs/R-7789' });
   const alt = add('b', { jobUrl: 'https://other.net/job?reqId=R-7789' });
@@ -325,16 +361,16 @@ test('a lost receipt follows the employer and requisition until the user authori
   assert.equal(repo.applicationStateForSource(alt.id), 'pending');
   assert.equal(repo.hasApplicationForSource(alt.id), false);
   assert.throws(() => ledger.reserve({postingId:alt.id,batch:true}, original), /SEND_UNKNOWN/);
-  const retry = repo.pendingIntent(alt.id);
+  const retry = ledger.previous({postingId:alt.id}).id;
   assert.equal(retry, original);
-  assert.equal(repo.pendingIntent(job.id), original);
+  assert.equal(ledger.previous({postingId:job.id}).id, original);
   assert.equal(ledger.status().pending[0].id, original);
   assert.throws(() => ledger.reserve({postingId:job.id}), /SEND_UNKNOWN/);
   const next = ledger.reserve({postingId:alt.id}, retry);
   assert.equal(ledger.status().pending[0].id, next);
   ledger.unconfirmed(next);
   assert.throws(() => ledger.reserve({postingId:job.id}, retry), /SEND_UNKNOWN/);
-  assert.equal(repo.pendingIntent(job.id), next);
+  assert.equal(ledger.previous({postingId:job.id}).id, next);
   ledger.confirmed(next);
   assert.equal(repo.applicationStateForSource(job.id), 'confirmed');
 });

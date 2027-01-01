@@ -437,7 +437,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // A tool's outcome as the model reads it, and as the record keeps it.
   // Apply the same URL masking to the first page, ordinary reads and history.
   const serialize = data => JSON.stringify(data, (_, value) => typeof value !== 'string' ? value :
-    value.replace(/([?&#](?:password|passwd|passcode|otp|one_time_code|verification_?code|code)=)[^&#\s]*/gi, '$1[hidden]'));
+    value.replace(/([?&#](?:password|passwd|passcode|otp|one_time_code|verification_?code)=)[^&#\s]*/gi, '$1[hidden]'));
   const resultText = outcome => clip(serialize(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
   const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error, ...(outcome.silent ? { silent: true } : {}),
     summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
@@ -486,10 +486,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     }
     const callId = randomUUID().slice(0, 12);
     const tier = tools.get(name)?.tier || 'read';
-    const postingId = conversation.run?.postingId || (name === 'open_application' ? input?.id : conversation.memo.posting?.id);
-    const retry = !helper && postingId && live.retry?.postingId === postingId ? live.retry : null;
-    const uncertain = tier === 'browser' && postingId && (conversation.memo.verifySend ||
-      conversation.run?.outcome === 'unconfirmed' || repo.applicationStateForSource(postingId) === 'pending');
     live.emit({ type: 'tool', phase: 'start', id: callId, name, tier });
     let outcome;
     // 申请状态检查: only its own few tools, and of an application only what a check may record.
@@ -508,7 +504,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // heed, unread: 追加消息. A card waiting for the user's answer closes when they write instead (heed), and nothing
     // is sent while a message of theirs waits to be read (unread); see approve in desktop/browser.cjs.
     const context = { signal, memo: conversation.memo,
-      ...(retry ? { retry } : uncertain ? { verifySend: true } : {}),
       conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
       heed: listener => { conversation.heeders.add(listener); return () => conversation.heeders.delete(listener); },
       unread: () => conversation.pending.length > 0,
@@ -988,8 +983,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // (the limit of applications at once holds), with a note on how it ended and what to look out for. After a restart
   // the conversation is new (only the row was left) and the note says where its tab was. One a schedule sent is the
   // user's own from then on: their apply mode holds, and the schedule's fences and limits no longer apply.
-  const retryRequested = text => /^(?:请|帮我|请帮我|麻烦你?|please )?(?:再投(?:递)?一次|重新投递|重投|再提交一次|apply again|resubmit|send (?:it )?again)[。！.! ]*$/i.test(text?.trim());
-  const VERIFY_FIRST = 'The previous submission is uncertain. Verify first using the page or application history. If still unclear, say so briefly. Only send again on an explicit user retry.';
+  const VERIFY_FIRST = 'The previous submission is uncertain. Verify first using the page or application history. If still unclear, say so briefly. Follow the user’s request and the current page when deciding whether to try again.';
   const RESUME_TEXT = ['继续这个申请', 'Continue this application'];
   const STEP_NAMES = { open: 'opening the page', login: 'signing in', fill: 'filling in the form', resume: 'attaching the resume', questions: 'answering questions', confirm: 'confirming', record: 'recording' };
   const RESUME_NOTE = (run, last, { address, scheduled }) => 'The user pressed Resume (恢复) to take this application up again. '
@@ -1018,7 +1012,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     }
     if (state === 'sending') throw new HttpError(409, RESUME_REFUSED.working);
     const last = { outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt };
-    conversation.memo.verifySend = last.outcome === 'unconfirmed';
     const scheduled = Boolean(run.batch);
     if (run.batch) { run.scheduleId = run.batch.scheduleId; delete run.batch; }
     const text = RESUME_TEXT[english() ? 1 : 0];
@@ -1280,12 +1273,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (completedRun(conversation.run)) notes.push(closedAttemptNote(conversation.run) + ' ' + endNote(conversation.run));
     else if (followup) notes.push('Continue this application in its current tab when the user answers or asks to proceed. For questions alone do not report the result again.');
     const id = conversation.run?.postingId || conversation.memo.posting?.id;
-    const pending = id && (repo.applicationStateForSource(id) === 'pending' ||
-      conversation.memo.verifySend || conversation.run?.outcome === 'unconfirmed');
-    // Bind the user's instruction to the receipt as it stood before any tool ran.
-    const retry = pending && !run?.batch && retryRequested(text) ? { postingId: id, intent: repo.pendingIntent(id) } : null;
-    if (pending && !run?.batch) notes.push(retry
-      ? 'The user expressly requested a retry. You may try once more unless a receipt confirms a previous send.' : VERIFY_FIRST);
+    const pending = id && (repo.applicationStateForSource(id) === 'pending' || conversation.run?.outcome === 'unconfirmed');
+    if (pending && !run?.batch && !notes.some(note => note.includes(VERIFY_FIRST))) notes.push(VERIFY_FIRST);
     let message = withNotes(text, notes);
     // What holds for the whole conversation, for an engine to say again when it compacts in the middle of a reply.
     const standing = [...mode, ...(remembered ? [remembered] : [])];
@@ -1329,7 +1318,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         }
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1), max)}\n\n${message}`;
       }
-      conversation.live = { ...conversation.live, turn, emit, retry, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
+      conversation.live = { ...conversation.live, turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
       // 追加消息: what the user writes meanwhile. The engine takes it at the next step (inbox.take) and says when the
       // model has it (onHeard); it is kept on this reply where it came (said, with the offset in the reply's text).
       const hear = id => {
@@ -1449,7 +1438,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         if (run.outcome !== 'gone') run.dropped = false;
         if (run.outcome === 'submitted') { delete turn.endReason; turn.stopped = false; }
         delete run.resumedNow;
-        if (run.outcome === 'submitted') delete conversation.memo.verifySend;
         try { run.lastUrl = browser?.runAddress?.(conversation.id) || run.lastUrl || ''; } catch { /* the browser is gone */ }
         // Its tab is given back: closed when the application went through, left for the user when it did not.
         // 工作已不在: the posting is closed and every tab of it goes.
