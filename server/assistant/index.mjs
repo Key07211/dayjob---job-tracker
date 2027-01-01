@@ -311,8 +311,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
 
   // ---------- conversations ----------
-  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [],
-    memo: { readPage: row.turns.some(turn => turn.tools?.some(tool => tool.ok && ['browser_read', 'browser_look'].includes(tool.name))) },
+  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {},
     flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, task: null, pin: null, listeners: new Set(), pending: [], heeders: new Set(), asks: new Map() });
   function release(conversation) {
     conversation.flight?.abort();
@@ -473,7 +472,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // of its own (own); any other conversation works in the tab on show.
     // heed, unread: 追加消息. A card waiting for the user's answer closes when they write instead (heed), and nothing
     // is sent while a message of theirs waits to be read (unread); see approve in desktop/browser.cjs.
-    const context = { signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
+    const context = { signal, memo: conversation.memo, conversationId: conversation.id, userMessage: live.userMessage,
+      check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
       heed: listener => { conversation.heeders.add(listener); return () => conversation.heeders.delete(listener); },
       unread: () => conversation.pending.length > 0,
       // 助手设定时: a card about a schedule, in this conversation's chat.
@@ -1203,7 +1203,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         }
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1), max)}\n\n${message}`;
       }
-      conversation.live = { turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
+      // Only begin() passes a checked route for a typed message. launch() supplies the application's own opening message.
+      conversation.live = { turn, emit, step: onStep, userMessage: Boolean(checked), ...(counting ? { hold: counting.hold } : {}) };
       // 追加消息: what the user writes meanwhile. The engine takes it at the next step (inbox.take) and says when the
       // model has it (onHeard); it is kept on this reply where it came (said, with the offset in the reply's text).
       const hear = id => {

@@ -11,7 +11,7 @@ import { APPLY_STEPS as SERVER_STEPS, TIERS } from '../server/assistant/tools.mj
 import { APPLY_STEPS, applyRun, stepStates } from '../src/dayjob/assistant/apply.js';
 
 const USAGE = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
-const PAGE = { url: 'https://jobs.example.com/apply/42', title: 'Apply · Data Analyst', favicon: 'data:image/png;base64,AAAA' };
+const PAGE = { id: 'tab-1', url: 'https://jobs.example.com/apply/42', title: 'Apply · Data Analyst', favicon: 'data:image/png;base64,AAAA' };
 const LETTER = 'Dear Example team,\n\nI am applying for the Data Analyst role. I build dashboards and forecasts.\n\nThank you,\nMei Lin';
 
 // A stand-in engine: "call:<tool> <json>" runs that tool. What it was sent, and what each tool gave back to the
@@ -466,18 +466,70 @@ gate('an answer the user gave is kept in the application profile, and taking it 
   assert.match(engines[engineId].results.at(-1).value.error, /Invalid input/);
 });
 
-gate('a reopened conversation that read a page still needs a new chat for profile edits', async t => {
+gate('basic review lets the user edit education and fill from a resume after a page read, with undo for each', async t => {
   const { app, call, chat } = await start({ browser: fakeBrowser({ read: { elements: [], text: 'Sample page' } }) });
   t.after(() => app.close());
+  app.repo.addResume({ name: 'sample.txt', mime: 'text/plain', size: 1, text: 'Jane Doe\nExample Co' });
+  const profile = () => app.repo.getSettings().applicant;
+  const before = profile();
   const first = await chat('call:browser_read {}');
   assert.ok(first.tool.ok);
+  const school = await chat('call:update_profile {"education":[{"school":"Example College"}]}', first.id);
+  assert.ok(school.tool.undoable, school.tool.error);
+  assert.match(school.reply.tools[0].detail, /Example College/);
+  const educated = profile();
+  assert.equal(educated.education[0].school, 'Example College');
+  const fill = await chat('call:update_profile {"from":"resume","replace":true,"firstName":"Jane","experience":[{"company":"Example Co"}]}', first.id);
+  assert.ok(fill.tool.undoable, fill.tool.error);
+  assert.match(fill.reply.tools[0].detail, /Example Co/);
+  assert.equal(profile().firstName, 'Jane');
+  assert.equal(profile().experience[0].company, 'Example Co');
+  for (const [edit, expected] of [[fill, educated], [school, before]]) {
+    assert.equal((await call(`/api/assistant/conversations/${first.id}/undo`, { method: 'POST', body: { actionId: edit.tool.id } })).status, 200);
+    assert.deepEqual(profile(), expected);
+  }
+});
+
+gate('basic review refuses the automatic application reply but allows a user message in the same run', async t => {
+  const { app, call, chat, engines, add } = await start({ browser: fakeBrowser({ read: { elements: [], text: 'Sample page' } }) });
+  t.after(() => app.close());
+  const opening = [];
+  t.mock.method(engines[engineId], 'send', async ({ callTool }) => {
+    opening.push(await callTool('get_profile', {}));
+    opening.push(await callTool('update_profile', { salary: '10' }));
+    opening.push(await callTool('update_profile', { coverLetter: 'Hello' }));
+    opening.push(await callTool('browser_read', {}));
+    return { usage: USAGE, rounds: 1 };
+  }, { times: 1 });
+  const started = await call('/api/assistant/applications', { method: 'POST', body: { postingId: add('one').id } });
+  assert.equal(started.status, 201);
+  const { id } = started.body.run;
+  assert.equal((await call(`/api/assistant/conversations/${id}/live`, { method: 'POST' })).status, 200);
+  assert.deepEqual(opening.map(tool => tool.ok), [true, false, false, true]);
+  assert.equal('unconfirmed' in JSON.parse(opening[0].content), false);
+  assert.equal(app.repo.getSettings().applicant.salary, '');
+  assert.equal(app.repo.getSettings().applicant.coverLetter, '');
+  const later = await chat('call:update_profile {"salary":"20","coverLetter":"Dear team"}', id);
+  assert.ok(later.tool.undoable, later.tool.error);
+  assert.equal(app.repo.getSettings().applicant.salary, '20');
+  assert.equal(app.repo.getSettings().applicant.coverLetter, 'Dear team');
+});
+
+gate('strict review allows profile edits in a reopened chat that previously read a page', async t => {
+  const { app, call, chat } = await start({ browser: fakeBrowser({ read: { elements: [], text: 'Sample page' } }) });
+  t.after(() => app.close());
+  app.repo.setMeta('applicationReview', { mode: 'smart' });
+  const first = await chat('call:browser_read {}');
+  assert.ok(first.tool.ok);
+  const blocked = await chat('call:update_profile {"declineEeo":false}', first.id);
+  assert.match(blocked.tool.error, /page is open/i);
   const path = '/api/assistant/conversations/' + first.id;
   assert.equal((await call(path + '/keep', { method: 'POST', body: { keep: true } })).status, 200);
   assert.equal((await call(path + '/close', { method: 'POST' })).status, 200);
   assert.equal((await call(path)).status, 200);
   const result = await chat('call:update_profile {"declineEeo":false}', first.id);
-  assert.match(result.tool.error, /new chat/);
-  assert.equal(app.repo.getSettings().applicant.declineEeo, true);
+  assert.ok(result.tool.undoable, result.tool.error);
+  assert.equal(app.repo.getSettings().applicant.declineEeo, false);
 });
 
 gate('the steps of an application are read off the tools the assistant used', () => {

@@ -10,7 +10,8 @@ function setup(t, strict = false) {
   const facts = createFacts({ repo, db, reviewEnabled: () => strict });
   t.after(() => { facts.close(); db.close(); });
   const writes = [];
-  const browser = { run: async () => ({ text: 'Sample page', elements: [], page: { title: 'Example' } }) };
+  const browser = { run: async action => action === 'tabs' ? { tabs: [] }
+    : { text: 'Sample page', elements: [], page: { id: 'tab-1', title: 'Example' } } };
   const tools = createTools({ repo: { ...repo, updateSettings: facts.saveSettings }, browser, onSettings: settings => writes.push(settings.applicant) });
   const update = (input, context = {}) => tools.run('update_profile', input, context);
   const profile = () => repo.getSettings().applicant;
@@ -206,9 +207,11 @@ test('after a strict fill an ordinary chat can edit pending entries by number bu
   assert.equal('unconfirmed' in safe, false);
   assert.equal('experience' in safe.profile, false);
   assert.ok((await tools.run('browser_read', {}, ordinary)).ok);
-  for (const context of [ordinary, { memo: { page: {} } }, { run: { own: true } }, { batch: {} },
+  for (const context of [ordinary, { memo: { page: {} } }, { run: { own: true } }, { run: { own: true }, userMessage: true }, { batch: {} },
     { check: true }, { scheduled: true }, { helper: true }]) {
     assert.deepEqual((await tools.run('get_profile', {}, context)).result, safe);
+    assert.equal((await update({ salary: '10' }, context)).ok, false);
+    assert.equal((await update({ coverLetter: 'Hello' }, context)).ok, false);
     const limited = await tools.run('get_profile', { focus: 'projects' }, context);
     assert.equal(limited.ok, false);
     assert.match(limited.error, /FACT_MISSING/);
@@ -227,27 +230,35 @@ test('basic review keeps saved answers in the profile without an unconfirmed sec
   assert.equal('unconfirmed' in result, false);
 });
 
-for (const strict of [false, true]) test((strict ? 'strict' : 'basic') + ' review protects profile edits after reading a page', async t => {
-  const { tools, update, writes } = setup(t, strict);
-  const context = { memo: {} };
+test('strict review blocks all profile edits and hides pending answers only while the chat has a page open', async t => {
+  const { tools, repo, update, writes } = setup(t, true);
+  const context = { memo: {}, userMessage: true };
+  repo.addResume({ name: 'sample.txt', mime: 'text/plain', size: 1, text: 'Jane Doe' });
+  assert.ok((await update({ salary: '10' }, context)).ok);
   assert.ok((await tools.run('browser_read', {}, context)).ok);
-  assert.ok((await tools.run('browser_open', { url: 'https://jobs.example.test' }, context)).ok);
-  for (const input of [{ coverLetter: '' }, { declineEeo: false }, { from: 'resume', city: 'West' }, { replace: true, salary: '1' },
-    { education: [{ school: 'Example' }] }, { experience: [{ company: 'Example Co' }] }]) {
+  assert.equal(context.memo.page.id, 'tab-1');
+  assert.equal('unconfirmed' in (await tools.run('get_profile', {}, context)).result, false);
+  const edits = [{ salary: '20' }, { coverLetter: 'Hello' }, { declineEeo: false }, { from: 'resume', firstName: 'Jane' },
+    { replace: true, salary: '30' }, { education: [{ school: 'Example College' }] }, { experience: [{ company: 'Example Co' }] }];
+  for (const input of edits) {
     const outcome = await update(input, context);
     assert.equal(outcome.ok, false);
-    assert.match(outcome.error, /ask the user.*new chat/i);
+    assert.match(outcome.error, /page is open/i);
   }
-  assert.equal(writes.length, 0);
-  assert.equal((await update({ salary: '1' }, context)).ok, !strict);
-  assert.ok((await update({ coverLetter: 'Hello' }, { memo: {} })).ok);
+  assert.equal(writes.length, 1);
+  assert.ok((await tools.run('browser_tabs', { action: 'close', tabId: 'tab-1' }, context)).ok);
+  assert.equal(context.memo.page, undefined);
+  assert.equal((await tools.run('get_profile', {}, context)).result.unconfirmed.salary, '10');
+  for (const input of edits) assert.ok((await update(input, context)).changed, JSON.stringify(input));
 });
 
-test('schedules, batches, status checks and helpers cannot change the profile', async t => {
+test('basic review blocks profile edits in schedules, batches, checks, helpers and the opening application reply', async t => {
   const { update, writes } = setup(t);
-  for (const context of [{ scheduled: true }, { batch: {} }, { check: true }, { helper: true }]) {
+  for (const context of [{ scheduled: true }, { batch: {} }, { check: true }, { helper: true }, { run: { own: true } }]) {
     for (const input of [{ experience: [{ company: 'Example Co' }] }, { salary: '1' }]) {
-      assert.equal((await update(input, context)).ok, false);
+      const outcome = await update(input, context);
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.error, /automated/i);
     }
   }
   assert.deepEqual(writes, []);

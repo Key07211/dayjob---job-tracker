@@ -35,18 +35,6 @@ export const TIERS = ['read', 'undoable', 'browser'];
 export const APPLY_STEPS = ['open', 'login', 'fill', 'resume', 'questions', 'confirm', 'record'];
 export const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', 'resume', 'settings'];
 
-const automated = context => context?.batch || context?.check || context?.scheduled || context?.helper;
-function profileEditRefusal(context) {
-  if (context?.memo?.page || context?.memo?.readPage)
-    return 'This chat has read a web page. Ask the user to repeat the request in a new chat to change the profile or memory.';
-  if (context?.run?.own || automated(context))
-    return 'Applications, schedules, checks and helpers cannot change the profile or memory.';
-}
-function checkProfileEdit(context) {
-  const refusal = profileEditRefusal(context);
-  if (refusal) throw new HttpError(409, refusal);
-}
-
 const id = z.string().min(1).max(200);
 // 同时申请: how many postings one start_applications call takes.
 export const BATCH_MAX = 15;
@@ -131,8 +119,6 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       if (outcome?.page) delete outcome.page.favicon;
       if (context?.memo) {
         const memo = context.memo;
-        // A page can still be in the conversation after a tab is closed.
-        if (action === 'read' || action === 'look') memo.readPage = true;
         if (action === 'read' && !context.helper) memo.planPage = planPage(outcome);
         else if (!['options', 'values', 'look'].includes(action)) delete memo.planPage;
         if (action === 'open' || (action === 'tabs' && input.action && input.action !== 'list')) {
@@ -548,6 +534,17 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   ];
 
   // ---------- the application profile ----------
+  function profileEditRefusal(context) {
+    if (context?.batch || context?.check || context?.scheduled || context?.helper || (context?.run?.own && !context.userMessage))
+      return 'Automated replies cannot change the profile or memory.';
+    if ((context?.run?.own || context?.memo?.page) && repo.facts?.reviewEnabled?.() !== false)
+      return 'Strict review blocks changes to the profile or memory in application runs or while a page is open in this chat.';
+  }
+  function checkProfileEdit(context) {
+    const refusal = profileEditRefusal(context);
+    if (refusal) throw new HttpError(409, refusal);
+  }
+
   const profileTools = [
     {
       name: 'get_profile', tier: 'read', view: 'resume',
@@ -581,8 +578,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: profileShape,
       label: profileLabel,
       run({ from = 'user', replace = false, ...input }, context) {
-        if (repo.facts?.reviewEnabled?.() !== false || automated(context) || from === 'resume' || replace
-          || ['education', 'experience', 'coverLetter', 'declineEeo'].some(key => Object.hasOwn(input, key))) checkProfileEdit(context);
+        checkProfileEdit(context);
         if (!Object.values(input).some(value => !Array.isArray(value) || value.length)) throw new HttpError(400, 'Give at least one field to save.');
         const { change, settings } = saveProfile(repo, input, { from, replace });
         const { before, after: saved, ...report } = change;
