@@ -15,15 +15,16 @@ const fatal = error => Boolean(error?.signedOut) || FATAL.test(error?.message ||
 const pausedError = () => Object.assign(new Error('AI scoring is paused. Resume it in Dayjob first.'), { status: 409, paused: true });
 
 // signIn: the app's Claude Code 登录过期 state, which the Claude Code provider sets and clears.
-export function createScorer({ repo, providers, detectCodex, scoringAgent, agentPrompts, dataDir, log = console.warn, signIn = createSignInState(), now = () => new Date() }) {
+export function createScorer({ repo, providers, detectCodex, scoringAgent, agentPrompts, cliUpdates, dataDir, log = console.warn, signIn = createSignInState(), now = () => new Date() }) {
   const getSettings = () => repo.getSettings();
+  const during = cliUpdates?.during || ((id, work) => work());
   // providers: stand-ins, or a factory with the same dependencies as the built-in providers.
   const available = (typeof providers === 'function' ? providers({ getSettings, signIn, now }) : providers) || {
-    'claude-cli': createClaudeCliProvider({ getSettings, signIn, now }),
+    'claude-cli': createClaudeCliProvider({ getSettings, signIn, now, cliUpdates }),
     'anthropic-api': createApiProvider({ getSettings, now }),
-    'codex-cli': createCodexCliProvider({ getSettings, now, detect: detectCodex }),
-    'gemini-cli': createGeminiCliProvider({ ...scoringAgent, getSettings, now }),
-    'antigravity-cli': createAgentCliProvider({ ...scoringAgent, id: 'antigravity-cli', getSettings, now, dataDir,
+    'codex-cli': createCodexCliProvider({ getSettings, now, cliUpdates, detect: detectCodex }),
+    'gemini-cli': createGeminiCliProvider({ ...scoringAgent, getSettings, now, cliUpdates }),
+    'antigravity-cli': createAgentCliProvider({ ...scoringAgent, id: 'antigravity-cli', getSettings, now, dataDir, cliUpdates,
       agent: scoringAgent ? undefined : agentPrompts?.['antigravity-cli'] }),
     'openai-api': createOpenAiProvider({ getSettings, now }),
     'gemini-api': createChatProvider({ id: 'gemini-api', getSettings, now }),
@@ -112,7 +113,8 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, agent
     signal.throwIfAborted();
     const startedAt = Date.now();
     call.sent = true;
-    const result = await chosen.score({ resume: resume.text, posting, signal, user, ...(use ? { use: { model: use.model, effort: use.effort } } : {}) });
+    const result = await during(use?.provider ?? ai.provider, () => chosen.score({ resume: resume.text, posting, signal, user,
+      ...(use ? { use: { model: use.model, effort: use.effort } } : {}) }));
     record('score', result, startedAt, id);
     signal.throwIfAborted();
     if (repo.postingForScoring(id)?.resumeId !== resume.id || !repo.getResume(resume.id)) {
@@ -260,7 +262,7 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, agent
     const startedAt = Date.now();
     closing.signal.throwIfAborted();
     const signal = request.signal ? AbortSignal.any([request.signal, closing.signal]) : closing.signal;
-    const reply = await current.ask({ ...request, signal, kind });
+    const reply = await during(current.id, () => current.ask({ ...request, signal, kind }));
     record(kind, reply, startedAt, postingId);
     return reply;
   }
@@ -270,7 +272,7 @@ export function createScorer({ repo, providers, detectCodex, scoringAgent, agent
     async reviewAsk(id, request) {
       const channel = available[id];
       if (!channel?.ask || id === 'codex-cli') throw new Error('REVIEW_UNAVAILABLE');
-      return channel.ask({ ...request, kind: 'review' });
+      return during(id, () => channel.ask({ ...request, kind: 'review' }));
     },
     // Pickers can check a scoring provider without changing the selected one.
     async providerStatus(id, refresh = false) {

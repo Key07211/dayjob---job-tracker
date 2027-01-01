@@ -773,6 +773,27 @@ test('each way a Claude Code reply can fail ends it with a reason and leaves no 
   await assert.rejects(none.send({ id: 'c1', text: 'hi', system: '', onText() {}, onRound() {}, onThinking() {} }), error => error.code === 'no-cli');
 });
 
+test('closing idle Claude sessions for an update waits for process exit and leaves an active turn alone', async () => {
+  const { engine, sent, spawned } = cliEngine(({ say, text }) => {
+    if (text === 'ready') answered(say, 'm1', 'OK');
+  }, { stop: child => { child.killed = true; } });
+  await sent('idle', 'ready').reply;
+  const active = sent('busy', 'wait');
+  await until(() => spawned.length === 2);
+  let finished = false;
+  const closing = engine.closeIdle().then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  assert.equal(spawned[0].child.killed, true);
+  assert.equal(spawned[1].child.killed, false);
+  spawned[0].child.exit();
+  await closing;
+  assert.equal(engine.live('idle'), false);
+  assert.equal(engine.live('busy'), true);
+  spawned[1].child.exit(1);
+  await assert.rejects(active.reply, /Claude Code stopped/);
+});
+
 test('the quiet watch stands still while a tool waits on the user, and starts over when the tool is done', async () => {
   let finish = null;
   const { engine, sent } = cliEngine(({ say, text }) => { if (text === 'apply') finish = () => answered(say, 'm1', 'Sent.'); }, { quietMs: 60 });

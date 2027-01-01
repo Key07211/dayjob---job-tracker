@@ -53,7 +53,7 @@ export async function detectCommand(candidates, { run = execFile, exists = fs.ex
 // Share discovery (including the login probe) across callers of a provider.
 // One caller stopping must not cancel a probe another caller still needs.
 export function createCliLookup(discover, { exists = fs.existsSync, clock = () => Date.now(), platform = process.platform } = {}) {
-  const isAbsolute = platform === 'win32' ? path.win32.isAbsolute : path.isAbsolute;
+  const isAbsolute = platform === 'win32' ? path.win32.isAbsolute : path.posix.isAbsolute;
   let cached;
   let pending;
 
@@ -100,7 +100,10 @@ export function createCliLookup(discover, { exists = fs.existsSync, clock = () =
     Object.assign(value, state, { available: false });
     if (cached?.value === value) cached.checked = clock();
   }
-  return { get, markUnavailable, forget(value) { if (cached?.value === value) cached = null; } };
+  // A pre-update probe may still finish for its original callers. It must
+  // neither populate the new cache nor absorb the next lookup.
+  function reset() { cached = pending = null; }
+  return { get, markUnavailable, reset, forget(value) { if (cached?.value === value) cached = null; } };
 }
 
 // files are written into the folder first, and read names the file whose

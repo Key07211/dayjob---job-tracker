@@ -24,6 +24,7 @@ import { prefs, usePrefs } from './groove/prefs.js';
 import { cue } from './groove/sound.js';
 import { leaveThen, shake, unfold } from './groove/fx.js';
 import { formatTime } from './format.js';
+import { CliUpdates } from './settings/CliUpdates.jsx';
 import { SavedLabel, useSaved } from './groove/Fx.jsx';
 import { DayNight } from './groove/DayNight.jsx';
 import { ActionRow, Columns, Field, Group, Lamp, LinkRow, Row, Segments, SliderRow, StepRow, SwitchRow, Value } from './settings/controls.jsx';
@@ -954,7 +955,7 @@ function Appearance({ boot }) {
 const screens = {
   models: [Cpu, '模型', 'Models', 'a', 'models', [['投递策略', 'Application strategy'], ['最便宜', 'Cheapest'], ['准确性最高', 'Most accurate'], ['用哪个 AI', 'Provider'], ['推理强度', 'Reasoning effort'], ['跑腿', 'Helper'], ['Claude Code'], ['Codex'], ['Gemini']]],
   scoring: [Sparkles, '打分', 'Scoring', 'b', 'scoring', [['每次最多打分', 'Scores per run'], ['同时打几个', 'At the same time'], ['低分线', 'Low-score line'], ['分析语言', 'Analysis language'], ['什么时候打分', 'When to score'], ['评分公式', 'Score formula'], ['权重', 'Weights'], ['技能需求', 'Skills'], ['词表', 'Word list'], ['用量', 'Usage']]],
-  accounts: [Wallet, '账号与花费', 'Accounts & spending', 'c', 'keys', [['API key'], ['API 消费', 'API spending'], ['预算', 'Budget'], ['Claude Code 路径', 'Claude Code path'], ['Codex 路径', 'Codex path'], ['登录', 'Sign in']]],
+  accounts: [Wallet, '账号与花费', 'Accounts & spending', 'c', 'keys', [['API key'], ['API 消费', 'API spending'], ['预算', 'Budget'], ['Claude Code 路径', 'Claude Code path'], ['Codex 路径', 'Codex path'], ['命令行更新', 'Command line updates'], ['登录', 'Sign in']]],
   mcp: [Link2, '连接助手', 'Connect an assistant', 'd', 'mcp', [['MCP'], ['Claude Desktop'], ['Codex'], ['Gemini CLI'], ['Antigravity']]],
   daily: [Search, '每日抓取', 'Daily search', 'a', 'daily', [['时间', 'Time'], ['岗位保留', 'Keep jobs'], ['每个来源抓多少', 'Results per source'], ['JobSpy'], ['Python']]],
   tracking: [BriefcaseBusiness, '投递追踪', 'Application tracking', 'd', 'tracking', [['跟进提醒', 'Follow-up reminder'], ['无回音提示', 'No-reply flag'], ['申请状态检查', 'Status check'], ['岗位是否关闭', 'Closed jobs'], ['读邮件', 'Read mail']]],
@@ -1124,6 +1125,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
       <div className="set-stack accounts" id="accounts">
         <ApiKeys boot={boot} reload={reload} active={id === 'accounts'} />
         <AccountStatus ai={ai} status={status || boot} reload={reload} />
+        <CliUpdates active={id === 'accounts'} onUpdated={reload} />
         <Spend boot={boot} reload={reload} active={id === 'accounts'} focused={target === 'api-spend'} />
       </div>
     ),

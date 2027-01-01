@@ -29,7 +29,7 @@ const reviewSchema = record({ fields: { type: 'array', items: record({
 
 // One attempt per call. Reserve a conservative byte bound including the
 // maximum response before leaving the event loop. Never retry an unknown bill.
-export function createReviewer({ db, repo, settings, signal, transport, channels, timeout = 35000, now = () => new Date(), meter }) {
+export function createReviewer({ db, repo, settings, signal, transport, channels, during = (id, work) => work(), timeout = 35000, now = () => new Date(), meter }) {
   const q = sql => db.prepare(sql);
   const requests = new Set();
   let closed = false;
@@ -118,7 +118,7 @@ export function createReviewer({ db, repo, settings, signal, transport, channels
       const schema = organize ? organizeSchema : reviewSchema;
       const request = { system: instruction, prompt: JSON.stringify(packet), schema, signal: stop, use: { model }, limit };
       const result = await Promise.race([
-        transport ? transport({ ...request, model, provider: service, packet }) : channels.ask(service, request),
+        during(service, () => transport ? transport({ ...request, model, provider: service, packet }) : channels.ask(service, request)),
         failed,
       ]);
       if (stop.aborted || closed) bad('REVIEW_CANCELLED');

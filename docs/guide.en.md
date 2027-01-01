@@ -202,6 +202,8 @@ total = min(total, cap)                  when a hard requirement is unmet
 
 ### API spending and what is left
 
+**Settings → AI → Accounts & spending → Command line updates** lists the Claude Code, Codex, Gemini CLI and Antigravity found on this computer, each with its version, and a newer one when it is out (looked up once a day at most). **Update** opens a terminal that runs the update command for the way that copy was installed; once it is done, the new version shows here. The button beside it copies the command, for running it yourself. A Codex that came with its desktop app is updated by that app, so it has no button. A tool that is at work can be updated when it is done. Dayjob never updates them on its own.
+
 **Settings → AI → Accounts & spending → API spending** turns every call made with an API key into US dollars at the services' list prices: what today, this month and the last 30 days cost, one bar a day for those 30 days, and what each key spent this month. The services show no balance to an ordinary key (Anthropic's usage and cost endpoints need an organization's Admin key, and report spending, not a balance), so for a "percent left" you first give the key an allowance and Dayjob counts down from it:
 
 | Allowance | How it counts |
@@ -697,7 +699,7 @@ Desktop Settings has 14 pages in four groups. It opens on Models the first time 
 
 Changes take effect at once, and **Saved** shows for a moment at the top right. API keys, passwords and mailbox access wait for you to confirm them.
 
-- **AI** includes Models, Scoring (including the rare skills line, source, model reading and word list), Accounts & spending (API key, Paths & status and API spending) and the connection screen (MCP), named after the service in use: Connect Claude, Codex or Gemini.
+- **AI** includes Models, Scoring (including the rare skills line, source, model reading and word list), Accounts & spending (API key, Paths & status, Command line updates and API spending) and the connection screen (MCP), named after the service in use: Connect Claude, Codex or Gemini.
 - **Search & alerts** includes Daily search (including Results per source and JobSpy), Application tracking (including Status check) and Notifications.
 - **Assistant & applications** includes Assistant (including memory), Passwords and Browser. Browser lets you control automatic recording, auto-submit and Claude access, clear sign-ins and cache, and manage application page records.
 - **App** includes Language, look and data, Performance & review, Sound and Background & updates.

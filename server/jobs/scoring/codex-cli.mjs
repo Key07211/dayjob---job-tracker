@@ -18,7 +18,7 @@ export function codexCandidates(configured, env = process.env, platform = proces
     if (env.APPDATA) list.push(path.win32.join(env.APPDATA, 'npm', 'codex.cmd'));
     list.push(path.win32.join(home, '.local', 'bin', 'codex.exe'), 'codex.exe', 'codex.cmd');
   } else {
-    list.push(path.join(home, '.local', 'bin', 'codex'), '/usr/local/bin/codex', '/opt/homebrew/bin/codex', 'codex');
+    list.push(path.posix.join(home, '.local', 'bin', 'codex'), '/usr/local/bin/codex', '/opt/homebrew/bin/codex', 'codex');
   }
   return [...new Set(list)];
 }
@@ -45,7 +45,7 @@ export async function detectCodex(configured, {
   run = execFile, fsImpl = fs, exists = fsImpl.existsSync, env = process.env, platform = process.platform,
 } = {}) {
   const windows = platform === 'win32';
-  const probe = { run, exists, isAbsolute: windows ? path.win32.isAbsolute : path.isAbsolute };
+  const probe = { run, exists, isAbsolute: windows ? path.win32.isAbsolute : path.posix.isAbsolute };
   let found = await detectCommand(codexCandidates(configured, env, platform), probe);
   if (found.available || !windows || !env.LOCALAPPDATA) return found;
 
@@ -105,7 +105,7 @@ function exitMessage({ code, stderr }) {
 // is needed. The sandbox is read-only and the folder is empty.
 export function createCodexCliProvider({
   getSettings, now, spawn = nodeSpawn, detect = detectCodex, run = execFile, timeoutMs = TIMEOUT_MS, stop = stopProcess,
-  fsImpl = fs, env = process.env, platform = process.platform, clock,
+  fsImpl = fs, env = process.env, platform = process.platform, clock, cliUpdates,
 }) {
   const lookup = createCliLookup(async configured => {
     const result = await detect(configured, { run, fsImpl, env, platform });
@@ -114,6 +114,7 @@ export function createCodexCliProvider({
     const login = await runOnce(result.command, ['login', 'status'], run);
     return { ...result, signedOut: !login.ok && SIGNED_OUT_REPLY.test(login.stdout + login.stderr) };
   }, { exists: fsImpl.existsSync, clock, platform });
+  cliUpdates?.onRefresh('codex-cli', lookup.reset);
   const info = refresh => lookup.get(getSettings().ai.codexCommand || '', { refresh });
   const execute = (command, args, { input, schema, signal }) => runInTempFolder({ spawn, stop, timeoutMs },
     { command, args, input, signal, files: { 'schema.json': JSON.stringify(schema) }, read: 'reply.txt' });

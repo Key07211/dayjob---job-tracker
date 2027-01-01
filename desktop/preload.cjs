@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   getClaudeStatus: () => getAgentStatus('claude'),
   checkClaude: () => checkAgent('claude'),
   connectClaude: () => connectAgent('claude'),
+  updateCli: id => ipcRenderer.invoke('dayjob:update-cli', id),
   // Claude Code 登录过期: opens a terminal on `claude auth login` (nothing is sent: the command is Dayjob's own), and
   // the notification's click asking for the popup.
   claudeSignIn: () => ipcRenderer.invoke('dayjob:claude-sign-in'),
