@@ -35,6 +35,7 @@ test("the resume's side replaces only the box it is about, and nothing that chan
 
 test('an entry is named by its company, and two lists are the same whatever keys the page gave them', () => {
   assert.equal(entryLabel({ list: 'experience', name: 'Example Co', key: 'title' }, 'Title'), 'Example Co · Title');
+  assert.equal(entryLabel({ list: 'experience', n: 2, name: 'Example Co', key: 'title' }, 'Title', { experience: [{ company: 'Example Co', start: '2024-05' }, { company: 'Example Co', start: '2023-05' }] }), 'Example Co 2023-05 · Title');
   assert.equal(entryLabel({ key: 'phone' }, 'Phone'), 'Phone');
   assert.equal(sameEntries([{ a: '1', b: '2', _key: 'entry-1' }], [{ b: '2', a: '1' }]), true);
   assert.equal(sameEntries([{ a: '1' }], [{ a: '2' }]), false);

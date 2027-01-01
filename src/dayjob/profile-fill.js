@@ -19,8 +19,14 @@ export function fillSummary({ ai, reason, filled, education, experience, kept = 
   return [parts.map(part => part[0]).join('；'), parts.map(part => part[1]).join('; ')];
 }
 
-// A school's or job's difference is named by its entry.
-export const entryLabel = (item, field) => (item.list && item.name ? `${item.name} · ${field}` : field);
+// A school's or job's difference is named by its entry, with its start when two carry the same name.
+export function entryLabel(item, field, applicant = {}) {
+  if (!item.list || !item.name) return field;
+  const name = entry => entry.school ?? entry.company;
+  const entries = applicant[item.list] || [];
+  const start = entries.filter(entry => name(entry) === item.name).length > 1 ? entries[item.n - 1]?.start : '';
+  return `${item.name}${start ? ` ${start}` : ''} · ${field}`;
+}
 
 // The change that puts the resume's words in place of what is stored, or null when the stored
 // side has changed since the fill, so that nothing newer is overwritten.

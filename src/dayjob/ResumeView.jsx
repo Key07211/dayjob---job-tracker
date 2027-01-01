@@ -359,7 +359,7 @@ function ApplicantProfile({ boot, reload, pointed }) {
         <ul className="profile-kept" aria-label={t('简历里写得不一样的', 'Different in your resume')}>
           {fill.kept.map(item => (
             <li key={`${item.list || ''}.${item.n || ''}.${item.key}`}>
-              <strong>{entryLabel(item, t(...((item.list ? ENTRY_LABELS : FIELD_LABELS)[item.key] || [item.key, item.key])))}</strong>
+              <strong>{entryLabel(item, t(...((item.list ? ENTRY_LABELS : FIELD_LABELS)[item.key] || [item.key, item.key])), boot.settings.applicant)}</strong>
               <button type="button" onClick={() => settle(item)} disabled={busy}><small>{t('现在的', 'Saved')}</small><span>{shown(item.stored)}</span></button>
               <button type="button" onClick={() => useResume(item)} disabled={busy || unsaved}><small>{t('简历里', 'Resume')}</small><span>{shown(item.resume)}</span></button>
             </li>
