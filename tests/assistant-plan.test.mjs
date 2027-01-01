@@ -581,6 +581,28 @@ test('one exact read-backed plan uses the restricted browser batch and verifies 
   assert.equal(last({'claude-cli':engine}).value.local,true);
 });
 
+test('a plan sends each required agreement through browser_answers and leaves marketing unticked', async t => {
+  const fields = ['I accept the privacy notice', 'I agree to the terms', 'Send me marketing emails']
+    .map((label, i) => ({ ref: 'e' + (i + 1), label, kind: 'check', required: i < 2, checked: false }));
+  const browser = fakeBrowser({
+    read: { page: { id: 'tab-1', url: PAGE.url }, elements: fields.map(({ label, ref, required }) =>
+      ({ ref, role: 'checkbox', name: label, required, checked: false })) },
+    answers: ({ answers }) => {
+      for (const { ref, checked } of answers) fields.find(f => f.ref === ref).checked = checked;
+      return { answered: answers.length, failed: 0, answers };
+    },
+    values: { fields },
+  });
+  const { app, chat, engines } = await start({ browser });
+  t.after(() => app.close());
+  const { id } = await chat('call:browser_read {}');
+  const plan = { fields: fields.slice(0, 2).map(({ ref, label }) => ({ ref, label, checked: true })) };
+  await chat('call:browser_fill_plan ' + JSON.stringify(plan), id);
+  assert.equal(last(engines).value.check, 'all 2 match');
+  assert.deepEqual(browser.calls.map(c => c.action), ['read', 'answers', 'values']);
+  assert.deepEqual(fields.map(f => f.checked), [true, true, false]);
+});
+
 test('a form reading can bind selected contact fields without returning their values or invoking another model', async t => {
   const email = 'case@example.invalid';
   const values = [{ ref: 'e1', kind: 'text', label: 'First name *' }, { ref: 'e2', kind: 'text', label: 'Email' }];

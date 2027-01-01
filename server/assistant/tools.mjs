@@ -1199,10 +1199,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_fill_plan', tier: 'browser', view: 'browser', when: () => Boolean(planner?.fill && planner.enabled()),
       description: 'Fill and verify the current form. For applicant details after browser_read with formOnly, pass profile (profile.id) and profileRefs (chosen keys '
-        + 'of profile.refs) alone. This uses local values once. requiredEmptyRefs are still unanswered. No files, navigation or second model. '
+        + 'of profile.refs) alone. This uses local values once. requiredEmptyRefs are still unanswered. No files, navigation or second model. Never give consent with this shortcut. '
         + 'For other plans pass fields with exact labels, refs and values or '
         + 'checked, optionally a resume or transcript and next (never submit). Dayjob fills exact plans locally, uses a restricted helper for complex plans, '
-        + 'and reports mismatches and missing items. Never guess facts, sign in, or give consent with this tool.',
+        + 'and reports mismatches and missing items. Follow the “Accept required terms” note for required boxes and signatures. Never guess facts or sign in with this tool.',
       shape: { ...planShape,
         profile: z.string().regex(/^[a-f0-9]{12}$/).optional().describe('One-use profile.id from the latest form reading. Use only with profileRefs.'),
         profileRefs: z.array(ref).min(1).max(BROWSER_ANSWERS_MAX).optional().describe('Review every offered applicant field, including current company and links. Select only applicable keys from profile.refs. Values stay local.'),
