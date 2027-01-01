@@ -252,9 +252,10 @@ test('strict review blocks all profile edits and hides pending answers only whil
   for (const input of edits) assert.ok((await update(input, context)).changed, JSON.stringify(input));
 });
 
-test('basic review blocks profile edits in schedules, batches, checks, helpers and the opening application reply', async t => {
+test('basic review blocks the automatic opening edit and keeps schedules, batches, checks and helpers blocked after a user message', async t => {
   const { update, writes } = setup(t);
-  for (const context of [{ scheduled: true }, { batch: {} }, { check: true }, { helper: true }, { run: { own: true } }]) {
+  const automated = [{ scheduled: true }, { batch: {} }, { check: true }, { helper: true }];
+  for (const context of [{ run: { own: true } }, ...automated, ...automated.map(c => ({ ...c, userMessage: true }))]) {
     for (const input of [{ experience: [{ company: 'Example Co' }] }, { salary: '1' }]) {
       const outcome = await update(input, context);
       assert.equal(outcome.ok, false);

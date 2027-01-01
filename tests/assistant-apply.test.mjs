@@ -490,15 +490,21 @@ gate('basic review lets the user edit education and fill from a resume after a p
   }
 });
 
-gate('basic review refuses the automatic application reply but allows a user message in the same run', async t => {
+gate('basic review allows profile edits once the opening application reply hears a user message', async t => {
   const { app, call, chat, engines, add } = await start({ browser: fakeBrowser({ read: { elements: [], text: 'Sample page' } }) });
   t.after(() => app.close());
   const opening = [];
-  t.mock.method(engines[engineId], 'send', async ({ callTool }) => {
+  let beforeHeard, afterHeard;
+  t.mock.method(engines[engineId], 'send', async ({ id, callTool, inbox, onHeard }) => {
     opening.push(await callTool('get_profile', {}));
     opening.push(await callTool('update_profile', { salary: '10' }));
     opening.push(await callTool('update_profile', { coverLetter: 'Hello' }));
     opening.push(await callTool('browser_read', {}));
+    await call(`/api/assistant/conversations/${id}/say`, { method: 'POST', body: { text: 'Save my expected salary as 15' } });
+    const [answer] = inbox.take();
+    beforeHeard = await callTool('update_profile', { salary: '15' });
+    onHeard(answer.id);
+    afterHeard = await callTool('update_profile', { salary: '15' });
     return { usage: USAGE, rounds: 1 };
   }, { times: 1 });
   const started = await call('/api/assistant/applications', { method: 'POST', body: { postingId: add('one').id } });
@@ -507,7 +513,10 @@ gate('basic review refuses the automatic application reply but allows a user mes
   assert.equal((await call(`/api/assistant/conversations/${id}/live`, { method: 'POST' })).status, 200);
   assert.deepEqual(opening.map(tool => tool.ok), [true, false, false, true]);
   assert.equal('unconfirmed' in JSON.parse(opening[0].content), false);
-  assert.equal(app.repo.getSettings().applicant.salary, '');
+  assert.equal(beforeHeard.ok, false);
+  assert.match(JSON.parse(beforeHeard.content).error, /automated/i);
+  assert.ok(afterHeard.ok, afterHeard.content);
+  assert.equal(app.repo.getSettings().applicant.salary, '15');
   assert.equal(app.repo.getSettings().applicant.coverLetter, '');
   const later = await chat('call:update_profile {"salary":"20","coverLetter":"Dear team"}', id);
   assert.ok(later.tool.undoable, later.tool.error);

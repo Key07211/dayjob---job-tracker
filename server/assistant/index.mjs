@@ -1211,6 +1211,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         const index = conversation.pending.findIndex(item => item.id === id);
         if (index < 0) return;
         const [item] = conversation.pending.splice(index, 1);
+        conversation.live.userMessage = true;
         (turn.said ||= []).push({ text: item.text, at: item.at, offset: turn.text.length });
         gap = turn.text.length > 0;
         emit({ type: 'heard', id: item.id, offset: turn.text.length });
