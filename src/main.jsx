@@ -519,7 +519,7 @@ function App() {
     id: item.id, icon: item.icon, label: t(...item.label), note: item.note, alert: item.id === 'browser' && Boolean(browser?.approval),
     active: item.id === 'browser' ? browserOpen && !folded : (view === item.id || UNDER[view] === item.id) && !wide && !assistantFull,
     badge: badges[item.id] ? (badges[item.id] > 999 ? '999+' : badges[item.id]) : null,
-    busy: item.id === 'browser' && folded && Boolean(browser?.agentBusy) ? t('Claude 正在操作', 'Claude is working') : null,
+    busy: item.id === 'browser' && folded && Boolean(browser?.agentBusy) ? t('Agent 正在操作', 'An agent is working') : null,
     // The browser's key brings the browser forward; it never puts it away.
     onSelect: () => (item.id === 'browser' ? showBrowser() : goTo(item.id)),
   }));

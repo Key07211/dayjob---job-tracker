@@ -5597,7 +5597,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     busy = true;
     try {
       if (!connected || disposed || epoch !== readerEpoch) fail(503, 'The browser session changed. Check the page before continuing.');
-      if (!agentControl) fail(423, 'The user has paused Claude in the Dayjob browser. Ask them to turn “Let Claude use it” back on in the browser toolbar.');
+      if (!agentControl) fail(423, 'The user has paused agents in the Dayjob browser. Ask them to turn “Let agents use it” back on in the browser toolbar.');
       if (context.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.');
       // 标签页分组: an application taken up again whose tab sleeps (its try ended) wakes it first, in its group; and
       // a tab of it that was to sleep once left stays awake now that it works again.

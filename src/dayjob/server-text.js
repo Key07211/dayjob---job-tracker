@@ -331,7 +331,7 @@ const EXACT = {
   'There is no form on this page to fill in. Open the application form first (often behind an “Apply” button).': '这一页上没有可以填的表单，要先打开申请表（通常在“Apply”按钮后面）。',
   'There is nowhere to attach a file on this page. Open the application form first (often behind an “Apply” button).': '这一页上没有上传文件的地方，要先打开申请表。',
   'No resume has been uploaded to Dayjob yet. Ask the user to add one under Resume & profile.': 'Dayjob 里还没有简历，请先到“简历与资料”上传。',
-  'The user has paused Claude in the Dayjob browser. Ask them to turn “Let Claude use it” back on in the browser toolbar.': '浏览器工具栏里的“允许 Claude 使用”关着，打开后助手才能操作网页。',
+  'The user has paused agents in the Dayjob browser. Ask them to turn “Let agents use it” back on in the browser toolbar.': '浏览器工具栏里的“允许 agent 使用”关着，打开后助手才能操作网页。',
   'The Dayjob browser is part of the Dayjob desktop app. Ask the user to open Dayjob from the Start menu.': 'Dayjob 浏览器只在桌面版里有。',
   'This posting has no link to open.': '这个岗位没有可以打开的链接。',
   'Give at least one field to save.': '没有要保存的内容。',

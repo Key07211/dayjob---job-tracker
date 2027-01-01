@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link2, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
 import { ASSISTANT_PROVIDERS } from '../../../server/jobs/scoring/models.mjs';
@@ -6,10 +6,10 @@ import { Tip } from '../Tip.jsx';
 import { pop, shake } from '../groove/fx.js';
 import { cue } from '../groove/sound.js';
 import { serverText } from '../server-text.js';
-import { Cables } from './art.jsx';
+import { Cables } from './Cables.jsx';
 import { ActionRow, Group, Lamp, Row } from './controls.jsx';
 
-// 连接 <助手>: lets the agent of the service in use reach Dayjob over MCP.
+// 连接 <助手>: lets agents reach Dayjob over MCP: those of the services in use, and any other that is connected.
 const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : undefined;
 const bridge = where => `node <${where}>/integrations/mcp-server.mjs`;
 const ORIGIN = 'DAYJOB_URL=http://127.0.0.1:4318';
@@ -39,60 +39,81 @@ export const connectName = agents => {
 };
 
 export function Connections({ agents, active }) {
-  return <div className="set-stack" data-guide="mcp">{agents.map(id => <Connection key={id} id={id} active={active} />)}</div>;
-}
-
-function Connection({ id, active }) {
   const { t } = useI18n();
-  const { name, clients: known, files, command } = AGENTS[id];
-  const [status, setStatus] = useState(null);
+  const [states, setStates] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const lamp = useRef(null);
+  const lamps = useRef(null);
+  const keep = (id, now) => setStates(all => ({ ...all, [id]: now }));
   // Claude is looked at when Dayjob starts; the others when this screen opens.
   useEffect(() => {
     if (!active || !desktop) return undefined;
     let live = true;
-    desktop.getAgentStatus(id).then(now => (now.checkedAt ? now : desktop.checkAgent(id))).then(now => { if (live) setStatus(now); }).catch(() => {});
+    for (const id of Object.keys(AGENTS)) {
+      desktop.getAgentStatus(id).then(now => (now.checkedAt ? now : desktop.checkAgent(id))).then(now => { if (live) keep(id, now); }).catch(() => {});
+    }
     return () => { live = false; };
-  }, [id, active]);
+  }, [active]);
   if (!desktop) {
     return (
-      <Group title={name}>
-        <p className="set-note">{t('在桌面版里可以一键连接。源码运行时，在终端执行：', 'The desktop app connects in one click. When running from source, run this in a terminal:')}</p>
-        <pre className="code">{command(t('Dayjob 文件夹', 'Dayjob folder'))}</pre>
-      </Group>
+      <div className="set-stack" data-guide="mcp">
+        {agents.map(id => (
+          <Group key={id} title={AGENTS[id].name}>
+            <p className="set-note">{t('在桌面版里可以一键连接。源码运行时，在终端执行：', 'The desktop app connects in one click. When running from source, run this in a terminal:')}</p>
+            <pre className="code">{AGENTS[id].command(t('Dayjob 文件夹', 'Dayjob folder'))}</pre>
+          </Group>
+        ))}
+      </div>
     );
   }
   // Connected answers with a lamp that pops; anything else shakes the button that was pressed.
-  async function run(work, button) {
+  async function run(work, ids, button) {
     setBusy(true);
     setError('');
-    try {
-      const next = await work();
-      setStatus(next);
-      if (next?.state === 'ready') { cue('success'); requestAnimationFrame(() => pop(lamp.current, 1.35)); } else shake(button);
-    } catch (failure) { setError(failure.message); } finally { setBusy(false); }
+    const answers = await Promise.allSettled(ids.map(async id => { const now = await work(id); keep(id, now); return now; }));
+    const failed = answers.find(answer => answer.status === 'rejected');
+    if (failed) setError(failed.reason.message);
+    if (answers.some(answer => answer.value?.state === 'ready')) { cue('success'); requestAnimationFrame(() => lamps.current?.querySelectorAll('.set-lamp.on').forEach(lamp => pop(lamp, 1.35))); } else shake(button);
+    setBusy(false);
   }
-  const ready = status?.state === 'ready';
-  const clients = status?.clients?.filter(client => client.state !== 'unavailable') || [];
-  const state = value => t(...(STATES[value] || [value, value]));
+  const state = value => (value ? t(...(STATES[value] || [value, value])) : t('检查中…', 'Checking…'));
+  const shown = agents.concat(Object.keys(AGENTS).filter(id => !agents.includes(id)));
+  const ends = shown.flatMap(id => endsOf(id, states[id], agents.includes(id)));
+  const names = ends.map(end => end.name);
   return (
-    <>
+    <div className="set-stack" data-guide="mcp">
       <section className="set-sheet plate">
-        <Cables clients={(clients.length ? clients : known.map(label => ({ label }))).slice(0, 2).map(client => ({ name: client.label, on: ready && client.state === 'ready' }))} />
-        <Tip>{t(`连接后，在 ${known.join(' 或 ')} 里可以说“看看今天高匹配的岗位”“对照我的简历分析这个岗位”。需要 Dayjob 保持运行。`,
-          `Once connected, ask ${known.join(' or ')} things like “show today's strong matches” or “analyse this job against my resume”. Dayjob needs to be running.`)}</Tip>
+        <Cables clients={ends} />
+        <Tip>{t(`连接后，在 ${names.join(' 或 ')} 里可以说“看看今天高匹配的岗位”“对照我的简历分析这个岗位”。需要 Dayjob 保持运行。`,
+          `Once connected, ask ${names.join(' or ')} things like “show today's strong matches” or “analyse this job against my resume”. Dayjob needs to be running.`)}</Tip>
       </section>
-      <Group>
-        <Row label={name}><span ref={lamp}><Lamp on={ready} off={Boolean(status) && !ready}>{status ? state(status.state) : t('检查中…', 'Checking…')}</Lamp></span></Row>
-        {clients.length > 1 ? clients.map(client => <Row key={client.id} label={client.label}><Lamp on={client.state === 'ready'} off={client.state !== 'ready'}>{state(client.state)}</Lamp></Row>) : null}
-        {status?.message && !ready ? <p className="set-note">{serverText(status.message)}</p> : null}
-        {error ? <p className="notice error">{error}</p> : null}
-        {ready ? null : <ActionRow icon={Link2} onClick={event => run(() => desktop.connectAgent(id), event.currentTarget)} disabled={busy}
-          title={t(`会写入 ${files[0]}（改之前自动备份）。连接后重新打开 ${name}。`, `Writes ${files[1]}, with a backup made first. Reopen ${name} afterwards.`)}>{t(`连接到 ${name}`, `Connect to ${name}`)}</ActionRow>}
-        <ActionRow icon={RefreshCw} data-fx="refresh" onClick={event => run(() => desktop.checkAgent(id), event.currentTarget)} disabled={busy}>{t('重新检查', 'Check again')}</ActionRow>
-      </Group>
-    </>
+      <div ref={lamps}>
+        <Group>
+          {ends.map(end => <Row key={end.key} label={end.name}><Lamp on={end.on} off={Boolean(end.state) && !end.on}>{state(end.state)}</Lamp></Row>)}
+          {agents.map(id => {
+            const { name, files } = AGENTS[id];
+            const now = states[id];
+            if (!now || now.state === 'ready') return null;
+            return (
+              <Fragment key={id}>
+                {now.message ? <p className="set-note">{serverText(now.message)}</p> : null}
+                <ActionRow icon={Link2} onClick={event => run(desktop.connectAgent, [id], event.currentTarget)} disabled={busy}
+                  title={t(`会写入 ${files[0]}（改之前自动备份）。连接后重新打开 ${name}。`, `Writes ${files[1]}, with a backup made first. Reopen ${name} afterwards.`)}>{t(`连接到 ${name}`, `Connect to ${name}`)}</ActionRow>
+              </Fragment>
+            );
+          })}
+          {error ? <p className="notice error">{error}</p> : null}
+          <ActionRow icon={RefreshCw} data-fx="refresh" onClick={event => run(desktop.checkAgent, Object.keys(AGENTS), event.currentTarget)} disabled={busy}>{t('重新检查', 'Check again')}</ActionRow>
+        </Group>
+      </div>
+    </div>
   );
+}
+
+// What an agent adds at the right end: each of its apps that was found, or its usual ones while none was. An agent
+// no service uses shows only what is connected.
+export function endsOf(id, status, inUse) {
+  const found = status?.clients?.filter(client => client.state !== 'unavailable') || [];
+  const apps = found.length ? found : AGENTS[id].clients.map(label => ({ label, state: status?.state }));
+  return apps.map(app => ({ key: `${id}:${app.label}`, name: app.label, state: app.state, on: app.state === 'ready' })).filter(end => inUse || end.on);
 }

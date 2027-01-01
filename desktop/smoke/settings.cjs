@@ -157,7 +157,7 @@ async function checkScreens(narrow) {
       const pulse = () => one('#screen-performance [data-case-pulse]');
       if (!await wait(selected)) { missed.push('tier-default'); continue; }
       selected().focus({ preventScroll: true });
-      if (pulse() || !one('#screen-performance [data-case=low][data-engaged=false]')) missed.push('tier-idle');
+      if (pulse() || !one('#screen-performance [data-case=low][data-engaged=true]')) missed.push('tier-playing');
       selected().click();
       if (!await wait(pulse) || !one('#screen-performance [data-running=low] [data-case=ultra] [data-instrument=electric]')) {
         missed.push('tier-preview');

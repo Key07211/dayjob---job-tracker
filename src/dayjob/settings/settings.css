@@ -189,6 +189,9 @@
 .art-disc { fill: var(--knob-disc); }
 .art-steel { fill: var(--track-ground); }
 .art-cable { fill: none; stroke: var(--knob-disc); stroke-linecap: round; }
+.art-grab { fill: none; stroke: transparent; stroke-width: 34; stroke-linecap: round; pointer-events: stroke; }
+.set-cable { cursor: grab; touch-action: none; }
+.set-cable.held { cursor: grabbing; }
 .art-wire { fill: none; stroke: var(--good); stroke-linecap: round; }
 .art-text { fill: var(--text); font-size: 19px; font-weight: 800; }
 .set-meter, .set-cables, .set-wave { display: block; width: 100%; margin: 0 auto; }
