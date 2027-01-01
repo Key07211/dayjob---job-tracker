@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { HttpError } from '../http.mjs';
-import { questions, reviewFields, canAsk } from './questions.mjs';
+import { questions, reviewFields, canAsk, requiredAgreement } from './questions.mjs';
 import scope from '../../desktop/review-fields.cjs';
 import fill from '../../desktop/autofill.cjs';
 import eligibility from '../../desktop/eligibility.cjs';
@@ -97,7 +97,10 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         notKept ??= field;
       }
       if (field.readOnly || field.disabled) continue;
-      if (before && scope.reviewed(type) && canAsk(field)) candidates.push(field);
+      // The setting settles required agreements locally. Readback above still applies.
+      if (before && scope.reviewed(type) && canAsk(field)) {
+        if (profile.acceptTerms === false || !requiredAgreement(field)) candidates.push(field);
+      }
       if (!type || browserOnly || (after && !scope.reviewed(type))) continue;
       const kept = after || !targeted;
       const proposed = kept ? value : targets.get(ref);

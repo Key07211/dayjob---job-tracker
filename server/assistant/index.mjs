@@ -58,6 +58,13 @@ const MODE_NOTES = {
   confirm: 'Apply mode: manual confirm. A click that sends an application waits for the user on a card in the chat.',
   takeover: 'Apply mode: full takeover. The user has let you send applications without asking each time.',
 };
+const TERMS_NOTE = (on, batch) => `Accept required terms: ${on ? 'on' : 'off'}. This covers every agreement required to apply or create a necessary account, `
+  + 'including a privacy policy or notice, terms, processing of application data, confirmation that the answers are true, and a signature (type the user’s name or initials and today’s date as requested). '
+  + (on ? 'Accept, tick or sign without asking or stopping. Open or scroll through the text first if needed to enable the box. Name what you accepted in the final report. '
+    : batch ? 'Stop and report needs-user for any required agreement or signature. '
+      : 'Ask the user about all of them in one message and wait for approval before ticking or signing. ')
+  + 'Leave optional boxes unticked (marketing, newsletters, SMS, talent community). A declaration about a personal fact (work permit, criminal record, relatives at the company, non-compete) '
+  + `is a question. Answer from the profile or memory, otherwise ${batch ? 'report needs-user' : 'ask the user'}. Never click a payment or attempt a human check.`;
 // 跑腿模型: said with each message while the helper is on. The steps for applying say what it means; without the
 // note the model took to answering the fields itself and the helper was never called.
 const HELPER_NOTE = 'Helper model: on. When you fill in a form, browser_fill_plan comes first on every page of it (step 5 of applying); browser_answers and the single-field tools only for what its check lists.';
@@ -154,8 +161,8 @@ const BATCH_NOTE = batch => 'A schedule the user set (定时投递) started this
   + (batch?.access === 'full' ? 'The schedule has full access: when a site refuses the saved sign-in of an account that is there, have it reset with browser_reset_sign_in '
     + '(once a site a day); create an account where the site needs one (browser_sign_up); and have Dayjob read a mailed code or link (browser_mail_code, browser_mail_link). '
     + 'You still never see a password, a code or a link, and never type one. ' : '')
-  + 'A required question about a fact of the user (work authorisation, sponsorship, dates, pay, degree, demographic questions and the like) that the application profile does not '
-  + 'answer is never guessed: report needs-user and name the question. So is a check that you are human, a payment, an assessment or test, a school\'s or company\'s single '
+  + 'A required question about a fact of the user (work authorisation, sponsorship, dates, pay, degree, demographic questions and the like) that neither the application profile nor memory '
+  + 'answers is never guessed: report needs-user and name the question. So is a check that you are human, a payment, an assessment or test, a school\'s or company\'s single '
   + `sign-on${batch?.access === 'full' ? '' : `, and a sign-in reset${batch?.signUp ? '' : ', and creating an account'}`}: stop and report needs-user. `
   + `You have at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and $${BATCH_LIMITS.cost.toFixed(2)} for this application.`;
 const BATCH_ENDS = {
@@ -267,6 +274,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const model = id => (typeof saved.models?.[id] === 'string' ? saved.models[id] : '');
     return { engine: ENGINES.includes(saved.engine) ? saved.engine : 'claude-cli', models: Object.fromEntries(ENGINES.map(id => [id, model(id)])),
       apply: APPLY_MODES.includes(saved.apply) ? saved.apply : 'confirm',
+      acceptTerms: saved.acceptTerms !== false,
       parallel: Number.isInteger(saved.parallel) && saved.parallel >= PARALLEL.min && saved.parallel <= PARALLEL.max ? saved.parallel : PARALLEL.default,
       // 邮箱验证码: whether Dayjob may read a verification code from the user's mail. Off until the user says so.
       mailCodes: saved.mailCodes === true,
@@ -290,6 +298,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (input.parallel !== undefined && !(Number.isInteger(input.parallel) && input.parallel >= PARALLEL.min && input.parallel <= PARALLEL.max)) {
       throw new HttpError(400, `parallel must be a whole number from ${PARALLEL.min} to ${PARALLEL.max}.`);
     }
+    if (input.acceptTerms !== undefined && typeof input.acceptTerms !== 'boolean') throw new HttpError(400, 'acceptTerms must be true or false.');
     if (input.mailCodes !== undefined && typeof input.mailCodes !== 'boolean') throw new HttpError(400, 'mailCodes must be true or false.');
     let helper = input.helper ?? current.helper;
     if (input.helper !== undefined && input.helper !== 'off' && !helperChoice(input.helper, current.engine)) throw new HttpError(400, 'Choose a helper model and its service.');
@@ -300,7 +309,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const selected = helperChoice(helper, current.engine);
     const claudeHelper = selected && PROVIDERS[selected.engine].family !== 'claude' ? claudeReader(current) : null;
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
-      mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
+      acceptTerms: input.acceptTerms ?? current.acceptTerms, mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
     if (current.mailCodes && input.mailCodes === false) {
       mailConsent.abort();
       mailConsent = new AbortController();
@@ -1175,7 +1184,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const remembered = memory.note({ applying: Boolean(run || conversation.check) });
     const cold = !engine?.live?.(conversation.id);
     const told = conversation.remembered ?? '';
-    const mode = browser && !conversation.check ? [run?.batch ? BATCH_NOTE(run.batch) : MODE_NOTES[apply], ...(settings().helper !== 'off' ? [HELPER_NOTE] : [])] : [];
+    const { acceptTerms, helper } = settings();
+    const mode = browser && !conversation.check ? [run?.batch ? BATCH_NOTE(run.batch) : MODE_NOTES[apply],
+      TERMS_NOTE(acceptTerms, run?.batch), ...(helper !== 'off' ? [HELPER_NOTE] : [])] : [];
     const notes = [...conversation.notes.splice(0), ...mode, ...(remembered ? (cold || told !== remembered ? [remembered] : []) : told ? [MEMORY_EMPTY] : [])];
     conversation.remembered = remembered;
     let message = withNotes(text, notes);

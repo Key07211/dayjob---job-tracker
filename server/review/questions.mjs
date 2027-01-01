@@ -60,6 +60,20 @@ const personOnly =
 const personalChoice = /\b(?:agree|consent|acknowledge|certify|attest|terms|marketing|privacy|voluntary|self.identification|disability|veteran|gender|sex|sexual orientation|race|racial|hispanic|latin[ox]|ethnic\w*|optional disclosure)\b|自愿|同意|性别|性取向|种族|退伍|残疾/i;
 const secret =
   /password|passcode|password reset|验证码|密码|verification (?:code|link)|信用卡|card number|银行|captcha|one.time (?:password|code)|\botp\b/i;
+
+// A required check alone says nothing about what is being certified.
+const personalFact = /\b(?:work permit|visa|citizen\w*|criminal|convict\w*|felony|relatives?|family member|related to|non[ -]?compete|conflict of interest|at least \d+|years old)\b|工作许可|签证|犯罪|亲属|竞业/i;
+const agreement = /\b(?:privacy|terms|user agreement|data processing|process(?:ing)?\b.*\b(?:data|information)|(?:answers?|information|details)\b.*\b(?:true|truthful|accurate|correct))\b|隐私|条款|处理.*(?:数据|信息)|(?:信息|回答|资料).*属实/i;
+const bareAgreement = /^(?:(?:i )?(?:agree|accept|consent|acknowledge)|同意)[.!。]?$/i;
+const signature = /\b(?:signature|initials|date signed|sign here|type (?:your )?(?:full )?name to sign)\b|签名|签署日期|签字/i;
+export function requiredAgreement(field) {
+  if (!field.required) return false;
+  const text = [field.label, field.instruction].filter(Boolean).join(' ');
+  if (eligibility.question(text) || personalFact.test(text) || /marketing|newsletter|\bsms\b|talent community|营销|订阅|短信|人才库/i.test(text)) return false;
+  if (field.kind === 'text' || field.kind === 'textarea') return signature.test(text);
+  return ['check', 'checkbox'].includes(field.kind) && (agreement.test(text) || bareAgreement.test(normalize(text)));
+}
+
 function profileValue(key, profile) {
   if (key === 'fullName') return profile.firstName && profile.lastName ? profile.firstName + ' ' + profile.lastName : '';
   if (key === 'currentCompany') {
@@ -150,7 +164,10 @@ export function questions(data, profile, targets) {
     q.options = (f.options || []).map(option => ({ id: id(), text: sanitize(option, profile) }));
     const info = { f, q, meaning: 'unknown', proof: [], rule: 'unknown', matches: () => false, actual: hasValue(f) };
     const subject = eligibility.question(raw);
-    if (personalChoice.test(raw)) {
+    if (requiredAgreement(f)) {
+      if (profile.acceptTerms !== false) info.personal = true;
+      else info.meaning = 'manual';
+    } else if (personalChoice.test(raw) && !subject && !personalFact.test(raw)) {
       // The existing browser consent and scheduled self-identification
       // checks own these choices. Never ask a reviewer to choose for someone.
       info.personal = true;
