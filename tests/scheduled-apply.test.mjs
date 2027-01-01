@@ -210,6 +210,25 @@ test('a closed primary exposes its live alternate and a pending source never cos
   assert.deepEqual([result.sent, result.tried, result.failed, batches.sentToday()], [1, 1, 0, 1]);
 });
 
+test('a pending send fills the last daily slot and is skipped without a new charge in later batches', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  for (let i = 0; i < 5; i++) place.add('job-' + i, { status: 'saved' });
+  const { apps, started } = fakeApps({ parallel: 3, decide: () => ({ outcome: 'unconfirmed', cost: 0.1, steps: 1 }) });
+  const batches = batchesOn(place, { apps });
+  const insert = place.db.prepare("INSERT INTO batch_tries (schedule_id,posting_id,outcome,started_at,ended_at) VALUES ('other',?,'submitted',?,?)");
+  const at = place.now().toISOString();
+  for (let i = 1; i < BATCH_LIMITS.sentPerDay; i++) insert.run('old-' + i, at, at);
+  const first = await batches.run({ schedule: schedule({ count: 3 }), runId: 1 });
+  assert.deepEqual([first.ended, first.unconfirmed, first.failed, started.length], ['day', 1, 0, 1]);
+  assert.equal(batches.sentToday(), BATCH_LIMITS.sentPerDay);
+  place.now.advance(86400000);
+  const second = await batchesOn(place, { apps }).run({ schedule: schedule({ count: 1 }), runId: 2 });
+  assert.deepEqual([second.ended, second.unconfirmed, second.tried, started.length], ['count', 1, 1, 2]);
+  assert.notEqual(started[0], started[1]);
+  assert.equal(batches.sentToday(), 1);
+});
+
 // ---------- 2. how a run ends ----------
 test('a run ends at its count, its tries, its budget, its hours, the day\'s limit, nothing left, or a stop, with true counts', async () => {
   const run = async ({ options, decide, shelfSize = 12, prepare = () => {}, signal = null, now, parallel = 1 }) => {
@@ -227,11 +246,11 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
   const count = await run({ options: { count: 3 }, decide: sent });
   assert.deepEqual([count.result.ended, count.result.sent, count.result.tried, count.result.cost], ['count', 3, 3, 0.9]);
   let attempts = 0;
-  const unsure = await run({ options: { count: 4 }, decide: () => attempts++ ? sent() : { outcome: 'unconfirmed', cost: 0.3, steps: 10 } });
-  assert.deepEqual([unsure.result.ended, unsure.result.sent, unsure.result.unconfirmed], ['count', 4, 1]);
+  const unsure = await run({ options: { count: 4 }, parallel: 3, decide: () => attempts++ ? sent() : { outcome: 'unconfirmed', cost: 0.3, steps: 10 } });
+  assert.deepEqual([unsure.result.ended, unsure.result.sent, unsure.result.unconfirmed, unsure.started.length], ['count', 3, 1, 4]);
   assert.equal(unsure.batches.sentToday(), 4);
   unsure.place.repo.confirmApplication(unsure.place.repo.applicationForPosting(unsure.started[0]).id);
-  assert.equal(unsure.batches.sentToday(), 5);
+  assert.equal(unsure.batches.sentToday(), 4, 'confirming a pending send does not count it twice');
 
   const tries = await run({ options: { count: 4 }, decide: failed });
   assert.equal(tries.result.ended, 'tries');
@@ -258,7 +277,7 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
     // Yesterday's are not today's.
     insert.run('older', 'submitted', '2026-12-06T16:00:00Z', '2026-12-06T16:10:00Z');
   } });
-  assert.deepEqual([day.result.ended, day.result.sent], ['day', 1]);
+  assert.deepEqual([day.result.ended, day.result.sent, day.started.length], ['day', 0, 0]);
 
   const controller = new AbortController();
   const stopped = await run({ options: { count: 5 }, signal: controller.signal, decide: () => { controller.abort(); return sent(); } });

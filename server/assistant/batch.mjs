@@ -14,7 +14,7 @@ import { runStatus } from './run-status.mjs';
 //   the user starts meanwhile goes next (index.mjs pump runs it before the batch feeds its next).
 // - Before a posting whose site can say whether it is still open (and that was not found open in the last three
 //   days) is started, its site is asked, with no model; a closed one is put down and costs no step.
-// - It ends when `count` were confirmed sent, when the tries reach count + half, when
+// - It ends when `count` were sent (submitted and unconfirmed both count), when the tries reach count + half, when
 //   nothing is left to pick, when the run's hours or budget are used up, or when it is stopped. Applications at work
 //   then finish under their own limits (60 steps, 25 minutes, 2 dollars); a stop stops them.
 // - A site that ended twice in a run as "needs you" gets no more tries in that run (its postings stay pickable).
@@ -58,10 +58,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
 
   const startOfDay = () => { const day = new Date(now()); day.setHours(0, 0, 0, 0); return day.toISOString(); };
   // Sent today by every apply schedule together (local day).
-  const sentToday = () => q(`SELECT COUNT(*) AS n FROM batch_tries t WHERE t.ended_at >= ? AND
-    (t.outcome='submitted' OR (t.outcome='unconfirmed' AND t.again_at IS NULL AND EXISTS (
-      SELECT 1 FROM applications a WHERE a.posting_id=t.posting_id AND a.to_check_at IS NULL
-    )))`).get(startOfDay()).n;
+  const sentToday = () => q(`SELECT COUNT(*) AS n FROM batch_tries WHERE ended_at >= ? AND outcome IN ('submitted', 'unconfirmed')`).get(startOfDay()).n;
 
   // A run of a schedule. -> its result, for the schedule's row: counts and the cost.
   function run({ schedule, runId = null, signal = null }) {
@@ -93,6 +90,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     let letGo = () => {};
     try { letGo = keepAwake() || (() => {}); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     const unfinished = () => [...mine.keys()].filter(id => { const info = applications.info(id); return info && info.state !== 'done'; });
+    const sentSoFar = () => tally.sent + tally.unconfirmed;
     // 标签页分组 (T2): the run's group of tabs in the Dayjob browser, named for the schedule and when the run began.
     const began = now();
     const two = value => String(value).padStart(2, '0');
@@ -147,7 +145,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     function stopReason() {
       if (signal?.aborted) return 'stopped';
       if ((tally.silentRow || 0) >= limits.silentTries) return 'browser';
-      if (tally.sent >= options.count) return 'count';
+      if (sentSoFar() >= options.count) return 'count';
       if (tally.tried >= cap) return 'tries';
       // What the ones still at work have spent so far counts too.
       const spending = unfinished().reduce((sum, id) => sum + (applications.info(id)?.priced ?? applications.info(id)?.cost ?? 0), 0);
@@ -191,7 +189,7 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
         why = stopReason();
         // Feed the list while there is room for one more of its own, and one more could still be needed.
         let fed = false;
-        while (!why && unfinished().length < applications.parallel() && tally.sent + unfinished().length < options.count
+        while (!why && unfinished().length < applications.parallel() && sentSoFar() + unfinished().length < options.count
           && sentToday() + unfinished().length < limits.sentPerDay && tally.tried < cap) {
           const pick = await next();
           if (signal?.aborted) { why = 'stopped'; break; }
