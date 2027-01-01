@@ -309,6 +309,6 @@ test('the words: BATCH_LIMITS.silentTries, the notification in both languages an
   assert.equal(zh.body, '投出 0 · 待核实 0 · 需要你 0 · 没成 3 · $0.00。连续 3 个申请卡在浏览器里的网页上（网页没有响应），恢复浏览器后仍无响应，本轮停止。一共试了 3 个。');
   const en = message('en', 'batchDone', { name: 'Morning', sent: 1, unconfirmed: 0, needsUser: 0, failed: 3, cost: 0, ended: 'browser', tried: 4 });
   assert.match(en.body, /\. 3 applications in a row were held up by a page in the browser that did not answer, and the browser did not recover\. 4 were tried\.$/);
-  assert.match(resultText({ state: 'done', ended: 'browser', sent: 0, failed: 3 }, 'zh'), /，连续 3 个申请卡在没有响应的网页上$/);
-  assert.match(resultText({ state: 'done', ended: 'browser', sent: 0, failed: 3 }, 'en'), /, 3 applications in a row held up by a page that did not answer$/);
+  assert.match(resultText({ state: 'done', ended: 'browser', sent: 0, failed: 3 }, 'zh'), /，浏览器没有响应$/);
+  assert.match(resultText({ state: 'done', ended: 'browser', sent: 0, failed: 3 }, 'en'), /, the browser stopped answering$/);
 });
