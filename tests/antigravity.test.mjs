@@ -384,7 +384,7 @@ test('app scoring, skills, assistant and review use the selected subscription, w
   assert.equal(turn.text, 'Ready');
   const view = await app.protection.manage({ type: 'view' });
   await app.protection.manage({ type: 'policy', nonce: view.nonce, baseRevision: view.profile.revision,
-    settings: { ...view.review, mode: 'independent', service: id, model } });
+    settings: { ...view.review, mode: 'smart' } });
   const { epoch, revision } = app.protection.profile();
   await app.protection.review({ op: 'before', data: { epoch, revision, task: 'review', tab: 1, document: 1,
     fields: [{ ref: 'a', label: 'Desired salary', kind: 'text', value: '' }] } });

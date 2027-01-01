@@ -1,7 +1,7 @@
 // Real Electron DOM and private review service. All requests are intercepted
 // in a fresh, temporary partition. No model or employer is contacted.
 const { app, BrowserWindow, session, webContents } = require('electron');
-require('../desktop/smoke/quiet.cjs')(app);
+require('../desktop/smoke/quiet.cjs')(app, 'needed', { focus: true });
 const { createBrowser } = require('../desktop/browser.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -89,11 +89,10 @@ async function main() {
     choice: 'save',
     value: { country: 'US', authorized: 'yes', now: 'no', future: 'yes', indefinite: '' },
   });
-  // Exercise a real refusal with review enabled, independently of the
-  // user's opt-out. No review request may escape the fixture process.
+  // Exercise a refusal from the private review port. All provider calls use the fixture.
   let unavailable = false;
   async function availability(off) {
-    await manage({ type: 'policy', settings: { ...prefs, mode: 'independent' } });
+    await manage({ type: 'policy', settings: { ...prefs, mode: 'smart' } });
     unavailable = off;
   }
   browser = createBrowser({
@@ -132,7 +131,7 @@ async function main() {
     '<button>Submit application</button></form>';
   if (process.argv.includes('--matrix')) {
     await confirmScope();
-    await manage({ type: 'policy', settings: { ...prefs, mode: 'independent', daily: 100 } });
+    await availability(false);
     await require('./review-matrix.cjs').matrix({ browser, agent, pages, origin, question, requests, received });
     browser.dispose();
     win.destroy();
@@ -158,13 +157,11 @@ async function main() {
   assert.equal(result.filled.length, 2);
   assert.equal(await page.executeJavaScript('document.querySelector("select").value'), 'Yes');
   assert.equal(await page.executeJavaScript('document.querySelector("input").value'), 'Pat');
-  assert.deepEqual(
-    requests.map(r => r.phase),
-    ['before', 'after']
-  );
+  assert.deepEqual(phases.slice(-2), ['before', 'after']);
+  assert.deepEqual(requests.map(r => r.phase), ['before']);
   assert.ok(!JSON.stringify(requests).includes('Pat'));
   assert.ok(!JSON.stringify(requests).includes('applicant@example.invalid'));
-  console.log('One blind pre-check and one independent readback for the whole page');
+  console.log('One smart pre-check and local readback for the whole page');
   const button = (await agent('read')).elements.find(e => e.name === 'Submit application');
   const attempt = agent('click', { ref: button.ref });
   for (let i = 0; i < 80 && !cards.length; i++) await wait(50);
@@ -213,6 +210,28 @@ async function main() {
   assert.equal(phases.length, previousChecks + 4);
   assert.equal(requests.length, callsBeforeReplacement);
   assert.equal(await files.executeJavaScript('document.querySelector("input").files.length'), 1);
+  const uploadPages = [
+    '<form><label>Resume<input type="file" accept=".txt"></label><input required style="display:none"></form>' +
+      '<iframe src="https://www.google.com/recaptcha/api2/anchor?k=test" width="250" height="60"></iframe>',
+    '<form><label>Resume<input type="file" accept=".txt" onchange="document.getElementById(\'city\').value=\'Seattle\'"></label>' +
+      '<label>City<input id="city"></label></form>',
+  ];
+  let uploadId = 2100;
+  for (const mode of ['basic', 'smart']) {
+    await manage({ type: 'policy', settings: { ...prefs, mode } });
+    for (const [index, html] of uploadPages.entries()) {
+      const page = await visit(++uploadId, html);
+      const calls = requests.length;
+      const result = await agent('upload', { resumeId: 'r1' });
+      assert.equal(result.uploaded.resume, 'candidate.txt');
+      assert.deepEqual(await page.executeJavaScript(
+        '[document.querySelector("input").files[0].name,document.getElementById("city")?.value || ""]'
+      ), ['candidate.txt', index ? 'Seattle' : '']);
+      assert.equal(requests.length, calls);
+    }
+  }
+  await availability(false);
+  console.log('Basic and smart uploads keep the file across a captcha, unseen required input and resume parsing');
   // Cross-site application behind a same-origin wrapper and an open
   // shadow tree. A manual edit while the model is pending survives.
   const inner = 'https://job-boards.greenhouse.io/embed/job_app?for=synthetic';
@@ -284,6 +303,40 @@ async function main() {
   assert.equal(await moved.executeJavaScript('window.changes'), 0, 'option reordering between two writes stops before change');
   assert.equal(sent, 1);
   console.log('A late edit and reordered options block before any stale DOM write');
+  const rerendered = await visit(5002,
+    '<form><label>First name<input value="Old" oninput="this.form.replaceWith(this.form.cloneNode(true))"></label></form>');
+  const first = (await agent('read')).elements.find(item => item.name === 'First name');
+  const changed = await agent('answers', { answers: [{ ref: first.ref, value: 'Pat' }] });
+  assert.equal(changed.answered, 1);
+  assert.equal(await rerendered.executeJavaScript('document.querySelector("input").value'), 'Pat');
+  const many = Array.from({ length: 201 }, (_, i) => '<option>School ' + i + '</option>').join('');
+  await visit(5003, '<form><label>School<select>' + many + '</select></label>' + fields + '</form>');
+  const school = (await agent('read')).elements.find(item => item.name === 'School');
+  const priorCalls = requests.length;
+  const local = await agent('select', { ref: school.ref, option: 'School 200' });
+  assert.equal(local.selected.value, 'School 200');
+  assert.match(local.reviewNote, /basic/i);
+  assert.equal(requests.length, priorCalls);
+  await agent('autofill', { resume: false });
+  assert.deepEqual(requests.slice(priorCalls).map(r => r.phase), ['before']);
+  console.log('A replacement survives a re-render and an oversized list falls back for one action');
+  await manage({ type: 'save-profile', applicant: { city: 'Seattle', coverLetter: 'Dear team' } });
+  for (const [index, mode] of ['basic', 'smart'].entries()) {
+    await manage({ type: 'policy', settings: { ...prefs, mode } });
+    const blank = await visit(5010 + index, '<form><label>City<input role="combobox" aria-autocomplete="list" ' +
+      'aria-haspopup="listbox" aria-controls="cities" oninput="this.value=String()"></label>' +
+      '<div role="listbox" id="cities"><div role="option">Paris</div><div role="option">London</div></div>' +
+      '<label>Cover letter<textarea required oninput="this.value=String()"></textarea></label>' +
+      '<label>First name<input name="firstName"></label></form>');
+    const result = await agent('autofill', { resume: false });
+    assert.deepEqual(result.filled.map(f => f.key), ['firstName']);
+    assert.deepEqual(result.left.map(f => f.label).sort(), ['City', 'Cover letter']);
+    assert.equal(await blank.executeJavaScript('document.querySelector("[name=firstName]").value'), 'Pat');
+    await visit(5020 + index, '<label>Cover letter<textarea oninput="this.value=this.value.slice(0,3)"></textarea></label>');
+    assert.deepEqual((await agent('autofill', { resume: false })).left, [{ label: 'Cover letter', kind: 'text', changed: true }]);
+  }
+  await manage({ type: 'save-profile', applicant: { city: '', coverLetter: '' } });
+  console.log('Discarded suggestion text and a cleared automatic cover letter stay unanswered');
   const submissions = async (id, html, name, action = 'click') => {
     await visit(id, html);
     const ref = (await agent('read')).elements.find(e => e.name === name)?.ref;
@@ -324,25 +377,50 @@ async function main() {
   );
   cases.next = await submissions(6003, primary + '<button>Confirm and continue</button></form>', 'Confirm and continue');
   cases.implicit = await submissions(6004, primary + '<button type="submit">Continue</button></form>', 'Continue');
-  cases.hidden = await submissions(
-    6005,
-    primary +
-      '<select hidden name="sponsorship"><option selected>No</option></select><button>Submit application</button></form>',
-    'Submit application'
-  );
-  cases.concealed = await submissions(
-    6006,
-    primary + '<input type="hidden" name="needs_sponsorship" value="no"><button>Submit application</button></form>',
-    'Submit application'
-  );
-  const shadowForm = primary + '<button>Submit application</button></form>';
-  cases.shadowDuplicate = await submissions(
-    6008,
-    '<div id="host"><form><input required name="other"></form></div><script>document.querySelector("#host").attachShadow({mode:"open"}).innerHTML=' +
-      JSON.stringify(shadowForm) +
-      ';</script>',
-    'Submit application'
-  );
+  // Compare one send per posting. A second attempt on a reviewed, confirmed
+  // posting must still be stopped by the ledger.
+  let job = 7000;
+  const buttonHtml = '<button>Submit application</button></form>';
+  const hidden = value => primary + '<select hidden name="sponsorship"><option value="42" selected>' + value + '</option></select>' + buttonHtml;
+  const concealed = value => primary + '<input type="hidden" name="needs_sponsorship" value="' + value + '">' + buttonHtml;
+  const shadow = '<div id="host"><form><input required name="other"></form></div><script>document.querySelector("#host").attachShadow({mode:"open"}).innerHTML=' +
+    JSON.stringify(primary + buttonHtml) + ';</script>';
+  const unseen = primary + '<input required style="display:none" name="other">' + buttonHtml;
+  async function sendOnce(html, failure, label) {
+    const page = await visit(++job, failure ? html.replace('value="applicant@example.invalid"', '') : html);
+    const read = await agent('read');
+    const ref = read.elements.find(e => e.name === 'Submit application').ref;
+    const click = () => agent('click', { ref }, { ...ctx, takeover: true });
+    const before = sent;
+    if (failure) {
+      const input = read.elements.find(e => e.name === 'Email');
+      await agent('type', { ref: input.ref, text: 'applicant@example.invalid' });
+      await assert.rejects(click(), e => e.code === failure && e.message.includes('hidden answer "' + label + ': yes"'));
+      await assert.rejects(click(), e => e.code === failure && /stop retrying.*report/i.test(e.message));
+    } else {
+      if (html === unseen) await page.executeJavaScript('window.invalid=0;document.addEventListener("invalid",()=>window.invalid++,true);true');
+      const result = await click();
+      if (html === unseen) {
+        assert.equal(await page.executeJavaScript('window.invalid'), 1);
+        if (protection.profile().reviewEnabled) assert.match(result.reviewNote, /basic/i);
+      } else if (protection.profile().reviewEnabled) await assert.rejects(click(), /ALREADY_SENT/);
+    }
+    await wait(130);
+    return sent - before;
+  }
+  const matching = { hidden: hidden('No'), concealed: concealed('false'), shadowDuplicate: shadow, unseen };
+  const basic = {};
+  await manage({ type: 'policy', settings: { ...prefs, mode: 'basic' } });
+  for (const [key, html] of Object.entries(matching)) basic[key] = await sendOnce(html);
+  assert.deepEqual(basic, { hidden: 1, concealed: 1, shadowDuplicate: 1, unseen: 0 });
+  await availability(false);
+  for (const [key, html] of Object.entries(matching)) cases[key] = await sendOnce(html);
+  cases.hiddenConflict = await sendOnce(hidden('Yes'), 'REVIEW_MISMATCH', 'sponsorship');
+  cases.concealedConflict = await sendOnce(concealed('true'), 'REVIEW_MISMATCH', 'needs_sponsorship');
+  await manage({ type: 'decision', choice: 'remove', id: protection.facts.view().confirmed[0].id });
+  cases.hiddenMissing = await sendOnce(hidden('Yes'), 'FACT_MISSING', 'sponsorship');
+  cases.concealedMissing = await sendOnce(concealed('true'), 'FACT_MISSING', 'needs_sponsorship');
+  await confirmScope();
   console.log('Endpoint counts', JSON.stringify(cases));
   assert.deepEqual(cases, {
     disguised: 0,
@@ -350,9 +428,11 @@ async function main() {
     dual: 1,
     next: 2,
     implicit: 2,
-    hidden: 0,
-    concealed: 0,
-    shadowDuplicate: 0,
+    ...basic,
+    hiddenConflict: 0,
+    concealedConflict: 0,
+    hiddenMissing: 0,
+    concealedMissing: 0,
   });
   const pageNext = await visit(6007, primary + '<button type="button" onclick="window.advanced=true">Next</button></form>');
   const next = (await agent('read')).elements.find(e => e.name === 'Next');
@@ -433,7 +513,7 @@ async function main() {
   await agent('read');
   const calls = requests.length;
   for (const enabled of [true, false, true]) {
-    await manage({ type: 'policy', settings: { ...prefs, mode: enabled ? 'independent' : 'basic' } });
+    await manage({ type: 'policy', settings: { ...prefs, mode: enabled ? 'smart' : 'basic' } });
     await navigation.executeJavaScript('document.querySelector("input").focus();true');
     for (const key of ['Tab', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageDown', 'PageUp']) {
       assert.equal((await agent('key', { key })).pressed, key);
@@ -473,6 +553,26 @@ async function main() {
   const outstanding = await pending();
   await dispatch();
   assert.equal(await pending(), outstanding);
+  await manage({ type:'policy', settings:{ ...prefs, mode:'basic' } });
+  const basicPage = async (key, opening) => {
+    const context = { by:'assistant', takeover:true, run:{ key, own:true, job:'Sample opening' } };
+    const url = origin + '/careers/form?opening=' + opening;
+    pages.set(url, '<form onsubmit="event.preventDefault();fetch(\'/submitted\',{method:\'POST\'})"><input aria-label="City" value="Austin"><button>Submit application</button></form>');
+    await agent('open', {url}, context);
+    const button = (await agent('read', {}, context)).elements.find(e => e.name === 'Submit application');
+    return () => agent('click', { ref:button.ref }, context);
+  };
+  const sendOne = await basicPage('first',77);
+  const sendTwo = await basicPage('second',77);
+  const separate = await basicPage('other',78);
+  const before = sent;
+  const attempts = await Promise.allSettled([sendOne(), sendTwo()]);
+  assert.equal(sent, before + 1);
+  assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+  await sendOne();
+  await separate();
+  assert.equal(sent,before+3);
+  console.log('Concurrent sends of opening 77 dispatched once. A later retry and opening 78 each dispatched once.');
   browser.dispose();
   win.destroy();
   await service.close();

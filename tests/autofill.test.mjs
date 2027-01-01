@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
+import guard from '../desktop/application-guard.cjs';
 import os from 'node:os';
 import path from 'node:path';
 import autofill from '../desktop/autofill.cjs';
@@ -36,10 +38,10 @@ test('an upload needs a stable receipt within the original six-second wait', asy
   assert.equal((await run((at, probe) => probe)).accepted, false, 'the final read can still reject an upload');
 });
 
-const PROFILE = { ...DEFAULT_APPLICANT, firstName: 'Yuan', lastName: 'Li', email: 'yuan@example.com', phone: '+1 510 555 0100',
-  city: 'Berkeley', state: 'CA', country: 'United States', linkedin: 'https://www.linkedin.com/in/yuan', website: 'https://yuan.dev',
-  education: [{ school: 'University of California, Berkeley', degree: 'Master of Engineering', major: 'Industrial Engineering', start: '2025-08', end: '2026-05', gpa: '3.9/4.0' },
-    { school: 'Tsinghua University', degree: 'Bachelor of Science', major: 'Mathematics', start: '2021-09', end: '2025-06', gpa: '' }],
+const PROFILE = { ...DEFAULT_APPLICANT, firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com', phone: '+1 510 555 0100',
+  city: 'Pinehaven', state: 'CA', country: 'United States', linkedin: 'https://www.linkedin.com/in/jane', website: 'https://jane.example',
+  education: [{ school: 'Example University, Pinehaven', degree: 'Master of Engineering', major: 'Industrial Engineering', start: '2025-08', end: '2026-05', gpa: '3.9/4.0' },
+    { school: 'Maplecrest University', degree: 'Bachelor of Science', major: 'Mathematics', start: '2021-09', end: '2025-06', gpa: '' }],
   experience: [{ company: 'Acme', title: 'Data Science Intern', location: 'San Francisco, CA', start: '2025-06', end: '', current: true, summary: 'Built churn models\nShipped a dashboard' },
     { company: 'Beta Labs', title: 'Analyst', location: 'Beijing', start: '2023-01', end: '2024-12', current: false, summary: '' }],
   eligibility: { country: 'US', authorized: 'yes', now: 'no', future: 'no' },
@@ -95,9 +97,9 @@ test('the fill plan only answers empty fields it is sure about', () => {
   const { fills, used } = planFill(fields, { ...PROFILE, coverLetter: 'Dear team' });
   const byLabel = Object.fromEntries(fills.map(item => [fields.find(entry => entry.index === item.index).label + (item.frame ? ' (frame 1)' : ''), item.value ?? item.option]));
   assert.deepEqual(byLabel, {
-    'First Name *': 'Yuan', 'Last Name *': 'Li', Email: 'yuan@example.com', Phone: '+1 510 555 0100', 'LinkedIn Profile': 'https://www.linkedin.com/in/yuan',
+    'First Name *': 'Jane', 'Last Name *': 'Doe', Email: 'jane@example.com', Phone: '+1 510 555 0100', 'LinkedIn Profile': 'https://www.linkedin.com/in/jane',
     'Are you legally authorized to work in the United States?': 1, 'Will you now or in the future require sponsorship?': 2, 'Are you willing to relocate?': 0,
-    Country: 1, Gender: 2, 'Years of experience': '3', 'Cover letter': 'Dear team', 'Location (City)': 'Berkeley', 'Full legal name': 'Yuan Li',
+    Country: 1, Gender: 2, 'Years of experience': '3', 'Cover letter': 'Dear team', 'Location (City)': 'Pinehaven', 'Full legal name': 'Jane Doe',
     'State (frame 1)': 1,
   });
   assert.equal(fills.find(item => item.frame === 1).index, fields.at(-1).index, 'each fill names the frame its field is in');
@@ -108,10 +110,10 @@ test('the fill plan only answers empty fields it is sure about', () => {
 });
 
 test('contact details are read from a resume', () => {
-  assert.deepEqual(contactFromResume('Yuan Li\nBerkeley, CA · yuan.li@berkeley.edu · (510) 555-0100\nlinkedin.com/in/yuan-li · github.com/yuanli\nEducation 2024 - 2026'), {
-    email: 'yuan.li@berkeley.edu', phone: '(510) 555-0100', linkedin: 'https://linkedin.com/in/yuan-li', github: 'https://github.com/yuanli', firstName: 'Yuan', lastName: 'Li',
+  assert.deepEqual(contactFromResume('Jane Doe\nPinehaven, CA · jane.doe@example.com · (510) 555-0100\nlinkedin.com/in/jane-doe · github.com/janedoe\nEducation 2024 - 2026'), {
+    email: 'jane.doe@example.com', phone: '(510) 555-0100', linkedin: 'https://linkedin.com/in/jane-doe', github: 'https://github.com/janedoe', firstName: 'Jane', lastName: 'Doe',
   });
-  assert.deepEqual(contactFromResume('李远锦\n电话 +86 138 0013 8000'), { phone: '+86 138 0013 8000', lastName: '李', firstName: '远锦' });
+  assert.deepEqual(contactFromResume('林小样\n电话 +86 138 0013 8000'), { phone: '+86 138 0013 8000', lastName: '林', firstName: '小样' });
   assert.deepEqual(contactFromResume('RESUME OF A DATA SCIENTIST WITH TEN YEARS\nCall 2024-2026'), {}, 'a heading is not a name and a year range is not a phone');
 });
 
@@ -133,21 +135,21 @@ test('a web page finds the posting it belongs to', () => {
 });
 
 test('the application profile is validated, and pages look up their posting', async () => {
-  assert.deepEqual(settingsPatch({ applicant: { firstName: ' Yuan ', linkedin: ' yuan-li ', github: 'github.com/yuan', workAuthorized: 'yes', declineEeo: false } }).applicant,
-    { firstName: 'Yuan', linkedin: 'yuan-li', github: 'https://github.com/yuan', workAuthorized: 'yes', declineEeo: false }, 'LinkedIn is kept as typed');
+  assert.deepEqual(settingsPatch({ applicant: { firstName: ' Jane ', linkedin: ' jane-doe ', github: 'github.com/jane', workAuthorized: 'yes', declineEeo: false } }).applicant,
+    { firstName: 'Jane', linkedin: 'jane-doe', github: 'https://github.com/jane', workAuthorized: 'yes', declineEeo: false }, 'LinkedIn is kept as typed');
   assert.deepEqual(settingsPatch({ applicant: {
-    education: [{ school: ' UC Berkeley ', degree: 'MEng', start: 'Aug 2025', end: '2026/5', _key: 'entry-1' }, { school: '', degree: '' }],
+    education: [{ school: ' Example University ', degree: 'MEng', start: 'Aug 2025', end: '2026/5', _key: 'entry-1' }, { school: '', degree: '' }],
     experience: [{ company: 'Acme', title: 'Intern', start: '2025-06', end: '2025-09', current: true, summary: 'One\nTwo' }],
   } }).applicant, {
-    education: [{ school: 'UC Berkeley', degree: 'MEng', major: '', start: '2025-08', end: '2026-05', gpa: '' }],
+    education: [{ school: 'Example University', degree: 'MEng', major: '', start: '2025-08', end: '2026-05', gpa: '' }],
     experience: [{ company: 'Acme', title: 'Intern', location: '', start: '2025-06', end: '', current: true, summary: 'One\nTwo' }],
   }, 'entries keep their own fields, dates become months, empty entries go and a current job has no end');
   assert.throws(() => settingsPatch({ applicant: { education: [{ school: 'x', end: 'Spring 2026' }] } }), /2024-08 or 2024/);
   assert.throws(() => settingsPatch({ applicant: { experience: Array.from({ length: 11 }, () => ({ company: 'x' })) } }), /up to 10/);
   assert.throws(() => settingsPatch({ applicant: { experience: { company: 'x' } } }), /must be a list/);
-  assert.throws(() => settingsPatch({ applicant: { email: 'yuan at example' } }), /name@example\.com/);
+  assert.throws(() => settingsPatch({ applicant: { email: 'jane at example' } }), /name@example\.com/);
   assert.throws(() => settingsPatch({ applicant: { website: 'javascript:alert(1)' } }), /web link/);
-  assert.throws(() => settingsPatch({ applicant: { github: 'yuan li' } }), /http\(s\) link/);
+  assert.throws(() => settingsPatch({ applicant: { github: 'jane doe' } }), /http\(s\) link/);
   assert.throws(() => settingsPatch({ applicant: { needsSponsorship: 'maybe' } }), /yes, no or empty/);
   assert.throws(() => settingsPatch({ applicant: { firstName: 'x'.repeat(81) } }), /80/);
 
@@ -162,12 +164,12 @@ test('the application profile is validated, and pages look up their posting', as
   };
   try {
     assert.deepEqual(settings.applicant, DEFAULT_APPLICANT, 'an empty profile that declines self-identification questions');
-    const saved = await call('/api/settings', 'PATCH', { applicant: { firstName: 'Yuan', email: 'yuan@example.com' } });
-    assert.deepEqual([saved.body.applicant.firstName, saved.body.applicant.email, saved.body.applicant.declineEeo], ['Yuan', 'yuan@example.com', true]);
+    const saved = await call('/api/settings', 'PATCH', { applicant: { firstName: 'Jane', email: 'jane@example.com' } });
+    assert.deepEqual([saved.body.applicant.firstName, saved.body.applicant.email, saved.body.applicant.declineEeo], ['Jane', 'jane@example.com', true]);
 
-    const resume = Buffer.from(`Yuan Li\nyuan@example.com | 510-555-0100\n${'Data scientist. Python, SQL, experimentation, forecasting. '.repeat(12)}`).toString('base64');
+    const resume = Buffer.from(`Jane Doe\njane@example.com | 510-555-0100\n${'Data scientist. Python, SQL, experimentation, forecasting. '.repeat(12)}`).toString('base64');
     assert.equal((await call('/api/resumes', 'POST', { name: 'cv.txt', mime: 'text/plain', data: resume })).status, 201);
-    assert.deepEqual((await call('/api/applicant/from-resume')).body, { email: 'yuan@example.com', phone: '510-555-0100', firstName: 'Yuan', lastName: 'Li' });
+    assert.deepEqual((await call('/api/applicant/from-resume')).body, { email: 'jane@example.com', phone: '510-555-0100', firstName: 'Jane', lastName: 'Doe' });
 
     const job = (await call('/api/postings', 'POST', { title: 'Data Analyst', company: 'Acme', jobUrl: 'https://jobs.lever.co/acme/1234', status: 'saved' })).body;
     const lookup = page => call(`/api/postings/lookup?url=${encodeURIComponent(page)}`);
@@ -197,7 +199,7 @@ test('schools and jobs fill their own parts of a form, in order', () => {
     field('Current company'), field('Graduation date', { type: 'month' }), field('Earliest start date'),
     field('LinkedIn Profile'), field('LinkedIn URL', { type: 'url' }),
   ];
-  const { fills } = planFill(fields, { ...PROFILE, linkedin: 'yuan-li', startDate: '' });
+  const { fills } = planFill(fields, { ...PROFILE, linkedin: 'jane-doe', startDate: '' });
   const got = fills.map(item => {
     const asked = fields.find(entry => entry.index === item.index);
     return `${asked.section || '-'} · ${asked.label} = ${item.value ?? (item.check ? 'checked' : asked.options[item.option])}`;
@@ -206,38 +208,38 @@ test('schools and jobs fill their own parts of a form, in order', () => {
     'My Experience · Job Title = Data Science Intern', 'My Experience · Company = Acme', 'My Experience · Location = San Francisco, CA',
     'My Experience · I currently work here = checked', 'My Experience · From = 06/2025', 'My Experience · Role Description = Built churn models\nShipped a dashboard',
     'Work Experience 2 · Job Title = Analyst', 'Work Experience 2 · Company = Beta Labs', 'Work Experience 2 · From = 01/2023', 'Work Experience 2 · To = 12/2024',
-    'Education · School = University of California, Berkeley', "Education · Degree = Master's", 'Education · Discipline = Industrial Engineering',
+    'Education · School = Example University, Pinehaven', "Education · Degree = Master's", 'Education · Discipline = Industrial Engineering',
     'Education · Start Date Month = August', 'Education · Start Date Year = 2025', 'Education · End Date Month = May', 'Education · End Date Year = 2026',
     'Education · GPA = 3.9/4.0', 'Education · Discipline = Mathematics',
     '- · Current company = Acme', '- · Graduation date = 2026-05',
-    '- · LinkedIn Profile = https://www.linkedin.com/in/yuan-li', '- · LinkedIn URL = https://www.linkedin.com/in/yuan-li',
+    '- · LinkedIn Profile = https://www.linkedin.com/in/jane-doe', '- · LinkedIn URL = https://www.linkedin.com/in/jane-doe',
   ]);
-  const named = planFill([field('LinkedIn'), field('LinkedIn profile URL', { type: 'url' })], { ...PROFILE, linkedin: 'Yuan Li' }).fills;
-  assert.deepEqual(named.map(item => item.value), ['Yuan Li'], 'a LinkedIn name goes into a text box but never into a link box');
+  const named = planFill([field('LinkedIn'), field('LinkedIn profile URL', { type: 'url' })], { ...PROFILE, linkedin: 'Jane Doe' }).fills;
+  assert.deepEqual(named.map(item => item.value), ['Jane Doe'], 'a LinkedIn name goes into a text box but never into a link box');
   assert.equal(keyFor(field('Start date')), 'startDate', 'outside a work or education part, a start date is when one can start');
   assert.equal(keyFor(field('Are you currently employed?', { kind: 'checkbox', type: 'checkbox' })), null);
 });
 
 test('the profile is read from the whole resume and old profiles move to lists', async () => {
   assert.deepEqual(['2024-08', '8/2024', 'Aug 2024', 'Sept. 2024', '2024年8月', '2024', 'Spring 2026', ''].map(monthOf), ['2024-08', '2024-08', '2024-08', '2024-09', '2024-08', '2024', null, '']);
-  assert.deepEqual(migrateApplicant({ firstName: 'Yuan', school: 'UCB', degree: 'MEng', major: 'IEOR', graduation: 'Spring 2026', company: 'Acme', title: 'Intern' }), {
-    firstName: 'Yuan', education: [{ school: 'UCB', degree: 'MEng', major: 'IEOR', start: '', end: '2026', gpa: '' }],
+  assert.deepEqual(migrateApplicant({ firstName: 'Jane', school: 'EXU', degree: 'MEng', major: 'CSE', graduation: 'Spring 2026', company: 'Acme', title: 'Intern' }), {
+    firstName: 'Jane', education: [{ school: 'EXU', degree: 'MEng', major: 'CSE', start: '', end: '2026', gpa: '' }],
     experience: [{ company: 'Acme', title: 'Intern', location: '', start: '', end: '', current: false, summary: '' }],
   });
   assert.ok(PROFILE_SCHEMA.required.includes('experience') && PROFILE_SCHEMA.properties.education.items.additionalProperties === false);
-  assert.deepEqual(normalizeProfile({ firstName: ' Yuan ', email: 'not an email', yearsExperience: 'about three', linkedin: 'linkedin.com/in/yuan',
-    education: [{ school: 'UC Berkeley', degree: 'MEng', major: 'IEOR', start: 'Aug 2025', end: 'May 2026', gpa: '3.9' }, { school: '', degree: 'BS' }],
+  assert.deepEqual(normalizeProfile({ firstName: ' Jane ', email: 'not an email', yearsExperience: 'about three', linkedin: 'linkedin.com/in/jane',
+    education: [{ school: 'Example University', degree: 'MEng', major: 'CSE', start: 'Aug 2025', end: 'May 2026', gpa: '3.9' }, { school: '', degree: 'BS' }],
     experience: [{ company: 'Acme', title: 'Intern', location: 'SF', start: '2025-06', end: 'Present', current: false, summary: '• Built models\n  - Shipped   a dashboard' }] }), {
-    firstName: 'Yuan', linkedin: 'linkedin.com/in/yuan',
-    education: [{ school: 'UC Berkeley', degree: 'MEng', major: 'IEOR', start: '2025-08', end: '2026-05', gpa: '3.9' }],
+    firstName: 'Jane', linkedin: 'linkedin.com/in/jane',
+    education: [{ school: 'Example University', degree: 'MEng', major: 'CSE', start: '2025-08', end: '2026-05', gpa: '3.9' }],
     experience: [{ company: 'Acme', title: 'Intern', location: 'SF', start: '2025-06', end: '', current: true, summary: 'Built models\nShipped a dashboard' }],
   });
 
   const asked = [];
   let available = true;
-  const reply = { firstName: 'Yuan', lastName: 'Li', preferredName: '', email: '', phone: '', address: '', city: 'Berkeley', state: 'CA', postalCode: '', country: 'United States',
+  const reply = { firstName: 'Jane', lastName: 'Doe', preferredName: '', email: '', phone: '', address: '', city: 'Pinehaven', state: 'CA', postalCode: '', country: 'United States',
     linkedin: '', github: '', website: '', yearsExperience: '2',
-    education: [{ school: 'UC Berkeley', degree: 'Master of Engineering', major: 'IEOR', start: '2025-08', end: '2026-05', gpa: '' }],
+    education: [{ school: 'Example University', degree: 'Master of Engineering', major: 'CSE', start: '2025-08', end: '2026-05', gpa: '' }],
     experience: [{ company: 'Acme', title: 'Data Analyst', location: '', start: '2023-07', end: '2025-07', current: false, summary: 'Built dashboards' }] };
   const provider = { id: 'claude-cli', status: async () => (available ? { available: true, detail: 'test' } : { available: false, detail: 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.' }),
     ask: async request => { asked.push(request); return { value: reply, provider: 'claude-cli', model: 'claude-opus-5-5' }; } };
@@ -245,29 +247,32 @@ test('the profile is read from the whole resume and old profiles move to lists',
     notify: () => {}, log: () => {}, detectJobspy: async () => ({ available: false }), providers: { 'claude-cli': provider } });
   const url = await app.listen(0);
   const { csrfToken } = await (await fetch(`${url}/api/bootstrap`)).json();
-  const extract = async () => {
-    const response = await fetch(`${url}/api/applicant/extract`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', 'x-dayjob-token': csrfToken } });
+  const fill = async () => {
+    const response = await fetch(`${url}/api/applicant/fill`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json', 'x-dayjob-token': csrfToken } });
     return { status: response.status, body: await response.json() };
   };
   try {
-    assert.equal((await extract()).status, 409, 'needs a resume');
-    app.repo.addResume({ name: 'cv.txt', mime: 'text/plain', size: 1, text: 'Yuan Li\nyuan@example.com · 510-555-0100\nUC Berkeley, MEng IEOR 2026\nAcme, Data Analyst 2023–2025' });
-    const read = await extract();
+    assert.deepEqual(await fill(), { status: 409, body: { error: 'Upload a resume first.' } });
+    app.repo.addResume({ name: 'cv.txt', mime: 'text/plain', size: 1, text: 'Jane Doe\njane@example.com · 510-555-0100\nExample University, MEng CSE 2026\nAcme, Data Analyst 2023–2025' });
+    const read = await fill();
     assert.equal(read.status, 200);
     assert.equal(read.body.ai, true);
-    assert.deepEqual([read.body.profile.email, read.body.profile.phone], ['yuan@example.com', '510-555-0100'], 'contact details the AI left out still come from the text');
-    assert.equal(read.body.profile.experience[0].company, 'Acme');
+    assert.deepEqual([read.body.after.email, read.body.after.phone], [PROFILE.email, '510-555-0100'], 'contact details the AI left out still come from the text');
+    assert.equal(read.body.after.experience[0].company, reply.experience[0].company);
+    assert.deepEqual(app.repo.getSettings().applicant, { ...DEFAULT_APPLICANT, ...read.body.after });
     assert.match(asked[0].prompt, /<resume name="cv.txt">[\s\S]*Acme, Data Analyst/);
     assert.equal(asked[0].schema, PROFILE_SCHEMA);
     available = false;
-    const basic = await extract();
-    assert.deepEqual([basic.body.ai, basic.body.profile.firstName, basic.body.profile.education], [false, 'Yuan', []]);
+    app.repo.updateSettings({ applicant: DEFAULT_APPLICANT });
+    const basic = await fill();
+    assert.deepEqual([basic.body.ai, basic.body.after.firstName, basic.body.education.added], [false, PROFILE.firstName, []]);
+    assert.deepEqual(app.repo.getSettings().applicant.education, []);
     assert.match(basic.body.reason, /Claude Code was not found/);
 
     // A profile saved by 0.11 or earlier opens with its school and job as entries.
-    app.repo.saveSettings({ ...app.repo.getSettings(), applicant: { ...DEFAULT_APPLICANT, education: undefined, experience: undefined, school: 'UCB', company: 'Acme', title: 'Analyst' } });
+    app.repo.saveSettings({ ...app.repo.getSettings(), applicant: { ...DEFAULT_APPLICANT, education: undefined, experience: undefined, school: 'EXU', company: 'Acme', title: 'Analyst' } });
     const { settings } = await (await fetch(`${url}/api/bootstrap`)).json();
-    assert.deepEqual([settings.applicant.education.map(item => item.school), settings.applicant.experience.map(item => item.company), 'school' in settings.applicant], [['UCB'], ['Acme'], false]);
+    assert.deepEqual([settings.applicant.education.map(item => item.school), settings.applicant.experience.map(item => item.company), 'school' in settings.applicant], [['EXU'], ['Acme'], false]);
   } finally { await app.close(); }
 });
 
@@ -291,18 +296,63 @@ test('a phone number goes into the number field alone: not into its extension, i
   assert.equal(planFill([field('Phone'), field('Phone Extension')], PROFILE).fills[0].value, '+1 510 555 0100');
 });
 
+// Exercise the injected listener itself, including the submit event following a click.
+function watchPress(innerText, click = true) {
+  const listeners = {};
+  const document = {
+    body: { childNodes: [] }, querySelectorAll: () => [],
+    addEventListener(type, fn) { listeners[type] = fn; },
+  };
+  const context = vm.createContext({ document, location: new URL('https://juniper-kite.example.test/apply'), setTimeout });
+  const watch = () => vm.runInContext(autofillScript('testWatch', 'watch'), context);
+  const submitter = { innerText, type: 'submit', form: {}, closest: () => submitter };
+  watch();
+  if (click) listeners.click({ target: submitter });
+  listeners.submit({ submitter });
+  return watch();
+}
+
 test('a way out to the employer\'s site is never a send, whatever its words; a send still is', () => {
   const { isWayOut } = autofill;
   for (const words of ['Apply externally', 'Apply on company site', 'Apply on Company Website', 'Apply on employer website', 'Apply on employer’s website', "Apply on employer's site",
     'Apply at company site', 'View application', 'View your application', 'Continue to Wayout Co', 'Step 2: External Application', '外部申请', '前往申请']) {
     assert.equal(isWayOut(words), true, words);
+    const { sentAt, advancedAt } = watchPress(words);
+    assert.equal(sentAt || advancedAt, 0, words);
   }
   for (const words of ['Apply', 'Apply now', 'Submit application', 'Submit Application', 'Send application', 'Finish', 'Apply for this job', '提交申请', '申请']) {
     assert.equal(isWayOut(words), false, words);
+    assert.ok(watchPress(words).sentAt, words);
   }
-  // The page's watch hears it so: the script it runs is given the same list.
-  assert.match(autofillScript('dayjobWatchX', 'watch'), /apply\\s\+\(externally/);
-  assert.match(fs.readFileSync(new URL('../desktop/autofill.cjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n'), /if \(WAY_OUT\.test\(words\)\) return;\n\s*if \(\(button\.type === 'submit' && button\.form\) \|\| SENDS\.test\(words\)\) sent\(\);/);
+});
+
+test('a submit with or without a preceding click is classified by its submitter in the page and guard', () => {
+  const page = { fields: [{}], actions: [{ ref: 'submit', submits: true }], browse: [] };
+  for (const name of ['Next', 'Save and continue', 'Review', '核对', '继续', 'Submit application']) {
+    const sends = name === 'Submit application';
+    for (const click of [true, false]) {
+      const { sentAt, advancedAt } = watchPress(name, click);
+      assert.equal(Boolean(sentAt), sends, name);
+      assert.equal(Boolean(advancedAt), !sends, name);
+    }
+    assert.equal(guard.reviewAction(page, { name, ref: 'submit' }), sends ? 'send' : 'advance', name);
+  }
+  assert.equal(watchPress('Apply externally', false).sentAt, 0);
+});
+
+test('aside buttons leave tracking alone and keep the usual guard rules for native submitters', () => {
+  const page = { fields: [{ required: true, value: '' }], browse: [] };
+  for (const name of ['Back', 'Save', 'Preview', '返回', '保存', '预览']) {
+    for (const click of [true, false]) {
+      const { sentAt, advancedAt } = watchPress(name, click);
+      assert.equal(sentAt || advancedAt, 0, name);
+    }
+    for (const submits of [true, false]) {
+      const target = { name, ref: 'button' };
+      page.actions = [{ ref: target.ref, submits }];
+      assert.equal(guard.reviewAction(page, target), submits ? 'send' : undefined, name);
+    }
+  }
 });
 
 test('a separate phoneCountry menu gets the dialing country, the tel field only local digits', () => {

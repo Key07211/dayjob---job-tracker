@@ -1,6 +1,6 @@
 {
   "name": "dayjob",
-  "version": "0.89.0",
+  "version": "0.90.1",
   "private": true,
   "type": "module",
   "description": "Dayjob · 本地岗位抓取、AI 简历匹配与投递追踪",
@@ -12,7 +12,8 @@
     "build": "vite build",
     "start": "node server/index.mjs",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-    "test:forms": "electron scripts/check-forms.cjs && electron scripts/check-account-forms.cjs && electron scripts/check-application-review.cjs && electron scripts/check-review-scenarios.cjs",
+    "test:preflight": "electron scripts/check-application-start.cjs",
+    "test:forms": "electron scripts/check-forms.cjs && electron scripts/check-account-forms.cjs && electron scripts/check-application-review.cjs && electron scripts/check-review-scenarios.cjs && electron scripts/check-review-pages.cjs && electron scripts/check-sent-proof.cjs && npm run test:preflight",
     "mcp": "node integrations/mcp-server.mjs",
     "desktop": "electron .",
     "desktop:preview": "npm run build && electron .",

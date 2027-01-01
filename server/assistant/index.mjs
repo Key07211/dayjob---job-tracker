@@ -28,7 +28,9 @@ import { BATCH_LIMITS, TASK_LIMITS } from '../jobs/schedule-rules.mjs';
 import { createBatches, didOf } from './batch.mjs';
 import { runStatus } from './run-status.mjs';
 import { bareAddress, createRunStore, tokensOf } from './run-store.mjs';
-import { goneOn } from './gone.mjs';
+import { completedRun, automaticEnd, endNote } from './termination.mjs';
+import { preparePage, preparedResult, closedAttemptNote } from './application-start.mjs';
+import { goneOn, samePostingUrl } from './gone.mjs';
 import { message } from '../messages.mjs';
 
 // Diagnostics stay useful without logging exception messages (which can
@@ -58,6 +60,13 @@ const MODE_NOTES = {
   confirm: 'Apply mode: manual confirm. A click that sends an application waits for the user on a card in the chat.',
   takeover: 'Apply mode: full takeover. The user has let you send applications without asking each time.',
 };
+const TERMS_NOTE = (on, batch) => `Accept required terms: ${on ? 'on' : 'off'}. This covers every agreement required to apply or create a necessary account, `
+  + 'including a privacy policy or notice, terms, processing of application data, confirmation that the answers are true, and a signature (type the user’s name or initials and today’s date as requested). '
+  + (on ? 'Accept, tick or sign without asking or stopping. Open or scroll through the text first if needed to enable the box. Name what you accepted in the final report. '
+    : batch ? 'Stop and report needs-user for any required agreement or signature. '
+      : 'Ask the user about all of them in one message and wait for approval before ticking or signing. ')
+  + 'Leave optional boxes unticked (marketing, newsletters, SMS, talent community). A declaration about a personal fact (work permit, criminal record, relatives at the company, non-compete) '
+  + `is a question. Answer from the profile or memory, otherwise ${batch ? 'report needs-user' : 'ask the user'}. Never click a payment or attempt a human check.`;
 // 跑腿模型: said with each message while the helper is on. The steps for applying say what it means; without the
 // note the model took to answering the fields itself and the helper was never called.
 const HELPER_NOTE = 'Helper model: on. When you fill in a form, browser_fill_plan comes first on every page of it (step 5 of applying); browser_answers and the single-field tools only for what its check lists.';
@@ -154,8 +163,8 @@ const BATCH_NOTE = batch => 'A schedule the user set (定时投递) started this
   + (batch?.access === 'full' ? 'The schedule has full access: when a site refuses the saved sign-in of an account that is there, have it reset with browser_reset_sign_in '
     + '(once a site a day); create an account where the site needs one (browser_sign_up); and have Dayjob read a mailed code or link (browser_mail_code, browser_mail_link). '
     + 'You still never see a password, a code or a link, and never type one. ' : '')
-  + 'A required question about a fact of the user (work authorisation, sponsorship, dates, pay, degree, demographic questions and the like) that the application profile does not '
-  + 'answer is never guessed: report needs-user and name the question. So is a check that you are human, a payment, an assessment or test, a school\'s or company\'s single '
+  + 'A required question about a fact of the user (work authorisation, sponsorship, dates, pay, degree, demographic questions and the like) that neither the application profile nor memory '
+  + 'answers is never guessed: report needs-user and name the question. So is a check that you are human, a payment, an assessment or test, a school\'s or company\'s single '
   + `sign-on${batch?.access === 'full' ? '' : `, and a sign-in reset${batch?.signUp ? '' : ', and creating an account'}`}: stop and report needs-user. `
   + `You have at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and $${BATCH_LIMITS.cost.toFixed(2)} for this application.`;
 const BATCH_ENDS = {
@@ -244,10 +253,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // Keep the visible running bill in sync without another inference.
       const step = { n: live.turn.steps.length + 1, at: iso(), kind, provider, model, tools: [], ...usage, cost: review.cost };
       live.turn.steps.push(step);
-      if (run) {
-        run.used.steps++;
-        for (const key of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens']) run.used[key] += step[key] || 0;
-        run.used.cost = (run.used.cost || 0) + step.cost;
+      if (run && run.state !== 'done') {
+        addStep(run, step);
         saveRun(conversation);
       }
       live.emit({ type: 'step', step });
@@ -275,6 +282,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const model = id => (typeof saved.models?.[id] === 'string' ? saved.models[id] : '');
     return { engine: ENGINES.includes(saved.engine) ? saved.engine : 'claude-cli', models: Object.fromEntries(ENGINES.map(id => [id, model(id)])),
       apply: APPLY_MODES.includes(saved.apply) ? saved.apply : 'confirm',
+      acceptTerms: saved.acceptTerms !== false,
       parallel: Number.isInteger(saved.parallel) && saved.parallel >= PARALLEL.min && saved.parallel <= PARALLEL.max ? saved.parallel : PARALLEL.default,
       // 邮箱验证码: whether Dayjob may read a verification code from the user's mail. Off until the user says so.
       mailCodes: saved.mailCodes === true,
@@ -298,6 +306,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (input.parallel !== undefined && !(Number.isInteger(input.parallel) && input.parallel >= PARALLEL.min && input.parallel <= PARALLEL.max)) {
       throw new HttpError(400, `parallel must be a whole number from ${PARALLEL.min} to ${PARALLEL.max}.`);
     }
+    if (input.acceptTerms !== undefined && typeof input.acceptTerms !== 'boolean') throw new HttpError(400, 'acceptTerms must be true or false.');
     if (input.mailCodes !== undefined && typeof input.mailCodes !== 'boolean') throw new HttpError(400, 'mailCodes must be true or false.');
     let helper = input.helper ?? current.helper;
     if (input.helper !== undefined && input.helper !== 'off' && !helperChoice(input.helper, current.engine)) throw new HttpError(400, 'Choose a helper model and its service.');
@@ -308,7 +317,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const selected = helperChoice(helper, current.engine);
     const claudeHelper = selected && PROVIDERS[selected.engine].family !== 'claude' ? claudeReader(current) : null;
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
-      mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
+      acceptTerms: input.acceptTerms ?? current.acceptTerms, mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
     if (current.mailCodes && input.mailCodes === false) {
       mailConsent.abort();
       mailConsent = new AbortController();
@@ -319,7 +328,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
 
   // ---------- conversations ----------
-  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {}, flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, task: null, pin: null, listeners: new Set(), pending: [], heeders: new Set(), asks: new Map() });
+  const revive = row => ({ ...row, kept: true, actions: new Map(), notes: [], memo: {},
+    flight: null, live: null, engine: null, model: '', usedAt: Date.now(), run: null, check: null, task: null, pin: null, listeners: new Set(), pending: [], heeders: new Set(), asks: new Map() });
   function release(conversation) {
     conversation.flight?.abort();
     for (const engine of Object.values(available)) engine.close(conversation.id);
@@ -372,11 +382,13 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // reason: a line on why it was not sent. steps, tokens, cost: what it has used so far, every reply together.
   // status (run-status.mjs): working | unfinished | gone | failed | sent, the one the window and the tools show.
   // dropped: 工作已不在, Dayjob closed the posting (撤销 opens it again). resumed: how often the user took it up again.
+  const manualStops = new WeakSet();
   const runView = conversation => {
     const run = conversation.run;
     if (!run) return null;
     return { id: conversation.id, postingId: run.postingId, job: run.job, status: runStatus(run), state: run.state, outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt || null,
       at: run.at, startedAt: run.startedAt, endedAt: run.endedAt, parent: run.parent, steps: run.used.steps, tokens: tokensOf(run.used), cost: run.used.cost,
+      turn: conversation.turns.findLastIndex(item => item.applicationResult),
       dropped: Boolean(run.dropped), resumed: run.resumed || 0, scheduled: Boolean(run.batch || run.scheduleId) };
   };
   const runList = () => [...conversations.values()].filter(item => item.run);
@@ -390,6 +402,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     turns: conversation.turns.map(turn => (isMarker(turn) ? markerView(turn) : turn.role === 'user' ? { role: 'user', text: turn.text, at: turn.at }
       : { role: 'assistant', text: turn.text, at: turn.at, engine: turn.engine, model: turn.model || null, stopped: Boolean(turn.stopped), error: turn.error || null, errorCode: turn.errorCode || null,
         ...(turn.reason ? { reason: turn.reason } : {}),
+        ...(turn.endReason ? { endReason: turn.endReason } : {}),
         usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)), bill: turn.bill || null, billing: Boolean(turn.billing),
         ...(turn.said?.length ? { said: turn.said } : {}) })) });
   // 追加消息: a message the user wrote while the assistant works, as the pane shows it until the assistant has read it.
@@ -440,7 +453,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // helper: the id of the helper conversation (helper.mjs) that asked for this call, which runs on this reply:
   // its calls never send (see desktop/browser.cjs), and the engine's quiet watch is held for the helper's own process.
   // A tool's outcome as the model reads it, and as the record keeps it.
-  const resultText = outcome => clip(JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
+  // Apply the same URL masking to the first page, ordinary reads and history.
+  const serialize = data => JSON.stringify(data, (_, value) => typeof value !== 'string' ? value :
+    value.replace(/([?&#](?:password|passwd|passcode|otp|one_time_code|verification_?code)=)[^&#\s]*/gi, '$1[hidden]'));
+  const resultText = outcome => clip(serialize(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
   const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error, ...(outcome.silent ? { silent: true } : {}),
     summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
     ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) });
@@ -454,12 +470,38 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const keep = Boolean(conversation?.kept);
     browser?.nameGroup?.(id, { keep, name: keep ? conversation.run?.job || conversation.title : '' });
   }
+  // These actions can still record what the user did or told us after an attempt.
+  const afterApplication = name => ['mark_applied','remember','update_profile'].includes(name)
+    || (name !== 'report_application' && tools.get(name)?.tier === 'read');
   async function runTool(conversation, name, input, { helper = null, helperEngine = null } = {}) {
     const live = conversation.live;
     if (!live) return { ok: false, content: JSON.stringify({ error: 'No reply is in progress.' }) };
     // 停止: once the user has stopped the reply, no tool starts any more (Claude Code may still be asking over MCP).
     const signal = conversation.flight?.signal;
     if (signal?.aborted) return { ok: false, content: JSON.stringify({ error: STOPPED }) };
+    if (completedRun(conversation.run) && !afterApplication(name)) {
+      return { ok: false, content: JSON.stringify({ error: 'This application is already over.' }) };
+    }
+    if (name === 'report_application' && !conversation.run && conversation.memo.closedAttempt) {
+      return { ok: false, content: JSON.stringify({ error: 'Dayjob already recorded this attempt.' }) };
+    }
+    // A model may repeat its initial open. Don't start another round of
+    // retries for the same failed address until the next user turn.
+    if (live.failedOpen) {
+      const { id, urls, reason } = live.failedOpen;
+      const reload = name === 'browser_navigate' && input?.action === 'reload';
+      const url = reload ? conversation.memo.page?.url || browser?.runAddress?.(conversation.id) : name === 'browser_open' && input?.url;
+      if ((name === 'open_application' && (conversation.run?.postingId || input?.id) === id) ||
+          (url && urls.some(old => samePostingUrl(old, url))) || (reload && !url)) {
+        return { ok: false, content: JSON.stringify({ error: reason }) };
+      }
+    }
+    const prepared = !helper && preparedResult(live, name, input);
+    if (prepared) {
+      const current = browser?.runAddress?.(conversation.id);
+      return current && !samePostingUrl(current, conversation.memo.page?.url)
+        ? runTool(conversation, 'browser_read', {}) : prepared;
+    }
     const callId = randomUUID().slice(0, 12);
     const tier = tools.get(name)?.tier || 'read';
     live.emit({ type: 'tool', phase: 'start', id: callId, name, tier });
@@ -479,7 +521,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // of its own (own); any other conversation works in the tab on show.
     // heed, unread: 追加消息. A card waiting for the user's answer closes when they write instead (heed), and nothing
     // is sent while a message of theirs waits to be read (unread); see approve in desktop/browser.cjs.
-    const context = { signal, memo: conversation.memo, conversationId: conversation.id, check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
+    const context = { signal, memo: conversation.memo, conversationId: conversation.id, userMessage: live.userMessage,
+      check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
       heed: listener => { conversation.heeders.add(listener); return () => conversation.heeders.delete(listener); },
       unread: () => conversation.pending.length > 0,
       // 助手设定时: a card about a schedule, in this conversation's chat.
@@ -489,6 +532,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // home: the host of the job's link, the one address the model may open before a click has led elsewhere.
       ...(conversation.run?.batch ? { batch: { signUp: conversation.run.batch.signUp === true, access: conversation.run.batch.access === 'full' ? 'full' : 'limited', postingId: conversation.run.postingId,
         home: batchHome(conversation.run.postingId) } } : {}),
+      ...(!helper && !conversation.task && !conversation.check ? {
+        availability: (posting, decision) => applyDecision(conversation, posting, decision),
+      } : {}),
       ...(conversation.run ? { endsWith: (outcome, why) => endRun(conversation, outcome, why) } : {}),
       // postingId: an application's own run. What it sends is recorded for that posting alone (app.mjs trackApplied).
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : ''),
@@ -513,7 +559,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         }
       }
     } catch (error) {
-      log(`[dayjob] assistant tool ${tools.get(name)?.name || 'unknown'} failed: ${failureInfo(error)}`);
+      if (!signal?.aborted) log(`[dayjob] assistant tool ${tools.get(name)?.name || 'unknown'} failed: ${failureInfo(error)}`);
       outcome = { ok: false, error: 'Dayjob could not do that.', tier, view: null };
     } finally { engine?.hold?.(holding, false); }
     conversation.check?.evidence?.observe(name, input, outcome);
@@ -525,7 +571,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const content = resultText(outcome);
     // A reading of a page comes with the line that stands for it once it is old: in the engine's copy when newer
     // readings have come, and in the turns kept here, which are what a conversation is handed over from.
-    const stale = outcome.ok && outcome.stale ? JSON.stringify(outcome.stale) : null;
+    const stale = outcome.ok && outcome.stale ? serialize(outcome.stale) : null;
     // For the token bill: the result's size is kept on the record (never its text); the text itself only while the
     // reply runs, when the bill is to count it with the API.
     if (!helper || helperEngine?.id === 'anthropic-api') live.hold?.(callId, name, content);
@@ -540,7 +586,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       late.then(real => {
         if (!real || shut) return;
         const text = resultText(real);
-        Object.assign(record, recordOf(real, text, real.ok && real.stale ? JSON.stringify(real.stale) : null));
+        Object.assign(record, recordOf(real, text, real.ok && real.stale ? serialize(real.stale) : null));
         if (real.ok && real.undo) conversation.actions.set(callId, real.undo);
         try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${failureInfo(error)}`); }
       }, () => {});
@@ -607,13 +653,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // see engine-api.mjs): the ones its earlier turns used, and the ones the new message is about. A wrong guess
   // costs little either way: one call to load a group, or a group that came along unused.
   const WANTS = {
-    apply: /投|申请|应聘|网申|浏览器|网页|网站|页面|链接|登录|注册|求职信|表单|读取|加进|加入|加到|添加|handshake|apply|application|browser|web ?page|website|\bsite\b|\bform\b|sign[ -]?(in|up)|log[ -]?in|cover letter|https?:\/\/|www\.|\badd\b.*\bjobs?\b|\bjobs? (on|from)\b/i,
+    apply: /投|申请|应聘|网申|浏览器|网页|网站|页面|链接|登录|注册|求职信|表单|读取|加进|加入|加到|添加|handshake|apply|application|\bprofile\b|browser|web ?page|website|\bsite\b|\bform\b|sign[ -]?(in|up)|log[ -]?in|cover letter|https?:\/\/|www\.|\badd\b.*\bjobs?\b|\bjobs? (on|from)\b/i,
     searches: /搜索|关键词|抓取|公司|关注|招聘页|search|keyword|fetch|compan|follow|job board|greenhouse|lever|ashby/i,
     schedules: /定时|每天|每周|工作日|周末|每隔|每.{0,3}小时|提醒|摘要|自动|schedule|every (day|morning|evening|week|\d+ ?h)|daily|weekly|weekday|remind|digest|automatic/i,
   };
   // What a conversation is offered: a task a schedule started only what it may use (TASK_OFFERED).
   // 定时投递: an application a schedule sends only what it may (BATCH_OFFERED).
   function mayUse(conversation) {
+    if (completedRun(conversation.run)) return afterApplication;
     if (conversation.check) {
       const allowed = checkTools(conversation);
       return name => allowed.has(name);
@@ -841,7 +888,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // Dayjob is closing: nothing starts any more (the database may be gone already).
     if (shut) return;
     const limit = settings().parallel;
-    let working = runList().filter(item => item.flight).length;
+    let working = runList().filter(item => item.flight && item.run.state !== 'done').length;
     for (const conversation of runList()) {
       if (working >= limit) break;
       if (conversation.run.state !== 'queued' || conversation.flight) continue;
@@ -869,51 +916,82 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // that is over already is left as it ended. It holds for the reply under way only (see outcomeOf).
   function endRun(conversation, outcome, reason) {
     const run = conversation.run;
-    if (!run || run.forced || run.state === 'done') return;
+    if (!run || run.forced || completedRun(run) || conversation.flight?.signal.aborted) return;
     run.forced = { outcome, reason: scrub(String(reason || ''), 200) };
     conversation.flight?.abort();
   }
-  // 助手的状态: the list outlives a restart (run-store.mjs). Written at every change; never the conversation's text.
+  function applyDecision(conversation, posting, decision) {
+    const { run, live, flight } = conversation;
+    if (!live || !flight || flight.signal.aborted) return;
+    const { outcome, reason, dropped, closedAt } = decision;
+    if (!run) conversation.memo.closedAttempt = outcome === 'gone';
+    live.retried = decision.retried;
+    if (outcome === 'unknown' || decision.technical) {
+      live.failedOpen = { id: posting.id, urls: decision.urls, reason };
+    }
+    if (outcome !== 'gone') return;
+    if (run) {
+      const prior = decision.closed && run.dropped && run.closedAt === posting.closedAt;
+      Object.assign(run, { dropped: prior || dropped, closedAt: prior ? run.closedAt : closedAt });
+      endRun(conversation, outcome, reason);
+    } else {
+      live.turn.endReason = { outcome, reason, postingId: posting.id, canUndo: Boolean(dropped), closedAt };
+      if (decision.page?.page) {
+        const { id, url } = decision.page.page;
+        if (id && url) browser?.endRun?.(conversation.id, { gonePage: { id, url } });
+      }
+      flight.abort();
+    }
+  }
   function saveRun(conversation) {
     if (!conversation.run || shut) return;
     try { runStore.save(conversation.id, conversation.run); } catch (error) { log(`[dayjob] assistant: could not save the application's state: ${failureInfo(error)}`); }
   }
 
   // ---------- 工作已不在 (gone.mjs) ----------
-  // The model reported gone: Dayjob looks itself, at the application's own pages (a 404 or 410, or a headline that
-  // says so with no way to apply left), and else asks the job's site. With neither, the application failed and
-  // nothing is dropped: the model's word alone never closes a posting.
+  // A later page can corroborate withdrawal, but a single HTTP error
+  // cannot bypass the preflight's two checks or trigger a third request.
   const UNCONFIRMED_GONE = ['助手认为岗位已不在，Dayjob 没能确认：', 'The assistant thinks the job is gone; Dayjob could not confirm it: '];
-  async function confirmGone(conversation, report, signal) {
-    const posting = repo.getPosting(conversation.run.postingId);
-    let why = null;
-    if (posting && !repo.applicationForPosting(posting.id)) {
-      let facts = [];
-      try { facts = (await browser?.runPages?.(conversation.id)) || []; } catch { /* the browser is gone */ }
-      why = goneOn(facts, posting)?.why || null;
-      if (!why) {
-        let open = null;
-        try { open = await checkOne(posting, { freshDays: 0, signal }); } catch { /* the site could not be asked */ }
-        if (open === false) why = 'The job\'s site says it is closed.';
+  async function confirmGone(conversation, report, signal, original) {
+    const { run, memo } = conversation;
+    const source = memo.posting;
+    const facts = await untilStopped(Promise.resolve(browser?.runPages?.(conversation.id)), signal, []) || [];
+    signal.throwIfAborted();
+    const posting = repo.getPosting(source?.sourceId || run.postingId);
+    const target = posting?.applyUrl || posting?.jobUrl;
+    const expected = source?.url || original?.applyUrl || original?.jobUrl;
+    let why;
+    if (posting && samePostingUrl(expected, target) && !repo.hasApplicationForSource(posting.id)) {
+      const sign = goneOn(facts, posting);
+      if (sign?.kind === 'words') {
+        const entries = [{id: posting.id, reason: 'withdrawn', expected: posting}];
+        if (posting.id !== run.postingId && original) entries.unshift({ id: original.id, reason: 'withdrawn', expected: original });
+        const change = repo.closePostings(entries);
+        if (change.closed) why = sign.why;
+      } else if (!facts.length && !source?.switched && !source?.uncertain && !source?.applyOpen) {
+        const open = await untilStopped(checkOne(posting, { freshDays: 0, signal }), signal, null);
+        if (open === false) why = "The job's site says it is closed.";
+      }
+      if (why) {
+        run.closedAt = repo.getPosting(posting.id)?.closedAt;
+        run.dropped = !!run.closedAt && !posting.closedAt;
+        report.reason = [report.reason, why].filter(Boolean).join(' ');
+        return;
       }
     }
-    if (why) report.reason = [report.reason, why].filter(Boolean).join(' ');
-    else Object.assign(report, { outcome: 'failed', reason: `${UNCONFIRMED_GONE[english() ? 1 : 0]}${report.reason || ''}`.trim() });
+    unconfirmedGone(report);
   }
-  // The job is gone: its posting is closed (it leaves 今日岗位, and comes back by itself if a later fetch lists it),
-  // never one tracked as applied, and every tab of the application is closed, the one on show too.
-  function dropGone(conversation) {
-    const run = conversation.run;
-    if (!repo.applicationForPosting(run.postingId) && repo.getPosting(run.postingId)) {
-      try { repo.markChecked(run.postingId, false); run.dropped = true; } catch (error) { log(`[dayjob] assistant: could not close the posting: ${failureInfo(error)}`); }
-    }
-    try { browser?.endRun?.(conversation.id, { all: true }); } catch { /* the browser is gone */ }
+  function unconfirmedGone(report) {
+    Object.assign(report, { outcome: 'failed', reason: `${UNCONFIRMED_GONE[english() ? 1 : 0]}${report.reason || ''}`.trim() });
   }
   // 撤销: the posting Dayjob closed is open again (the tabs are not opened again). The row stays as it is.
+  function undoClosure(record) {
+    return !!record.closedAt && repo.reopenPosting(record.postingId, { closedAt: record.closedAt });
+  }
   function reopenGone(conversation) {
     const run = conversation.run;
     if (!run || run.outcome !== 'gone' || !run.dropped) throw new HttpError(409, 'Dayjob closed no posting for this application.');
-    repo.reopenPosting(run.postingId);
+    undoClosure(run);
     run.dropped = false;
     saveRun(conversation);
   }
@@ -923,6 +1001,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // (the limit of applications at once holds), with a note on how it ended and what to look out for. After a restart
   // the conversation is new (only the row was left) and the note says where its tab was. One a schedule sent is the
   // user's own from then on: their apply mode holds, and the schedule's fences and limits no longer apply.
+  const VERIFY_FIRST = 'The previous submission is uncertain. Verify first using the page or application history. If still unclear, say so briefly. Follow the user’s request and the current page when deciding whether to try again.';
   const RESUME_TEXT = ['继续这个申请', 'Continue this application'];
   const STEP_NAMES = { open: 'opening the page', login: 'signing in', fill: 'filling in the form', resume: 'attaching the resume', questions: 'answering questions', confirm: 'confirming', record: 'recording' };
   const RESUME_NOTE = (run, last, { address, scheduled }) => 'The user pressed Resume (恢复) to take this application up again. '
@@ -931,29 +1010,25 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     + 'Before doing anything, read the page as it stands (browser_read): its tab may still be open. '
     + (address ? `If it is not, the page it was last on was ${address}: start with open_application, and open that address with browser_open if it was a step further. ` : 'If it is not, start with open_application. ')
     + 'What was filled in may still be there: check a field before typing into it again. If the page shows the application was sent, do not send it again: report submitted. '
-    + (last.outcome === 'unconfirmed' ? 'Last time it was said to be sent with no confirmation seen: first find out whether it went through (the page, a confirmation, the site\'s list of applications), and send it a second time only if the site clearly shows it was not. ' : '')
+    + (last.outcome === 'unconfirmed' ? VERIFY_FIRST : '')
     + 'If what stopped it last time still stands, stop at once and report it. Call report_application at the end, as before.';
   const RESUME_REFUSED = { working: 'This application is under way already.', sent: 'This application was sent already.',
-    gone: 'This job is gone, so the application cannot go on. 撤销 opens the posting again; then start a new application.', failed: 'This application failed. Take it off the list and start it again.' };
+    gone: 'This job is gone, so the application cannot go on. 撤销 opens the posting again; then start a new application.' };
   function resume(conversation) {
     const run = conversation.run;
     if (!run) throw new HttpError(404, 'Application not found.');
     const status = runStatus(run);
-    if (status !== 'unfinished') throw new HttpError(409, RESUME_REFUSED[status] || 'This application cannot be resumed.');
+    if (!['unfinished', 'failed'].includes(status)) throw new HttpError(409, RESUME_REFUSED[status] || 'This application cannot be resumed.');
     if (conversation.flight) throw new HttpError(409, 'The assistant is still answering in this application.');
     const posting = repo.getPosting(run.postingId);
     if (!posting) throw new HttpError(404, 'This job is no longer in Dayjob.');
-    if (repo.applicationForPosting(posting.id)) {
+    const state = repo.applicationStateForSource(posting.id);
+    if (state === 'confirmed') {
       Object.assign(run, { outcome: 'submitted', reason: '' });
       saveRun(conversation);
       throw new HttpError(409, 'This job is tracked as applied already, so the application counts as sent.');
     }
-    if (posting.closedAt) {
-      Object.assign(run, { outcome: 'gone', reason: 'Dayjob has this job as closed.' });
-      try { browser?.endRun?.(conversation.id, { all: true }); } catch { /* the browser is gone */ }
-      saveRun(conversation);
-      throw new HttpError(409, 'Dayjob has this job as closed, so the application cannot go on.');
-    }
+    if (state === 'sending') throw new HttpError(409, RESUME_REFUSED.working);
     const last = { outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt };
     const scheduled = Boolean(run.batch);
     if (run.batch) { run.scheduleId = run.batch.scheduleId; delete run.batch; }
@@ -988,10 +1063,22 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (!browser) throw new HttpError(409, 'Applying needs the Dayjob desktop app, which has the Dayjob browser.');
     if (typeof postingId !== 'string' || !postingId) throw new HttpError(400, 'postingId is required.');
     const posting = need(repo.getPosting(postingId), 'Posting');
-    const under = runList().find(item => item.run.postingId === posting.id && item.run.state !== 'done');
+    const under = runList().find(item => item.run.postingId === posting.id && (item.flight || item.run.state !== 'done'));
     if (under) return { conversation: under, already: true };
-    if (repo.applicationForPosting(posting.id)) throw new HttpError(409, 'This job is already tracked as applied.');
-    if (!(posting.applyUrl || posting.jobUrl)) throw new HttpError(409, 'This posting has no link to open.');
+    const state = repo.applicationStateForSource(posting.id);
+    if (state === 'confirmed') throw new HttpError(409, 'This job is already tracked as applied.');
+    if (state === 'sending') throw new HttpError(409, RESUME_REFUSED.working);
+    // An explicit retry rechecks even a cached closure. Keep its original
+    // conversation and undo receipt while the same listing remains closed.
+    const prior = !batch && posting.closedAt && runList().find(c => c.run.postingId === posting.id &&
+      c.run.outcome === 'gone' && c.run.dropped && c.run.closedAt === posting.closedAt);
+    if (prior) {
+      Object.assign(prior.run, { state: 'queued', outcome: null, endedAt: null, reason: '', text: RESUME_TEXT[english() ? 1 : 0] });
+      prior.notes.push(RUN_NOTE(posting));
+      saveRun(prior);
+      pump();
+      return { conversation: prior, already: true };
+    }
     // An earlier try at the same job gives way to the new one, and the list keeps only the latest.
     for (const old of runList().filter(item => item.run.state === 'done' && item.run.postingId === posting.id)) dismiss(old);
     if (runList().length >= MAX_RUNS) {
@@ -1031,6 +1118,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   function stop(conversation) {
     if (conversation.run?.state === 'queued') { Object.assign(conversation.run, { state: 'done', outcome: 'stopped', endedAt: iso() }); saveRun(conversation); ended(conversation); return; }
     if (!conversation.flight || conversation.flight.signal.aborted) return;
+    manualStops.add(conversation.flight);
     conversation.flight.abort();
     cast(conversation, { type: 'stopping' });
   }
@@ -1054,20 +1142,19 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const cleared = memo.cleared || null;
     memo.cleared = null;
     const last = name => turn.tools.findLast(tool => tool.ok && tool.name === name);
-    const postingId = run?.postingId || last('open_application')?.facts?.postingId || last('mark_applied')?.input?.id || memo.posting?.id || null;
+    const postingId = run?.postingId || turn.endReason?.postingId || last('open_application')?.facts?.postingId || last('mark_applied')?.input?.id || memo.posting?.id || null;
     const browsed = turn.tools.some(tool => tool.tier === 'browser');
     if (!run && !report && !(postingId && browsed)) return null;
-    // A later message in an application's conversation that only talked about it changes nothing.
-    if (run?.replies && !report && !browsed && !turn.stopped && !turn.error) return run.outcome;
-    if (run) run.replies = (run.replies || 0) + 1;
     const posting = postingId ? repo.getPosting(postingId) : null;
     // An application's run is sent when its own posting has an application (one 待核实 does not count): what a
     // tool recorded is recorded for that posting (app.mjs trackApplied). A conversation with no run goes by the tools.
     const own = run ? repo.applicationForPosting(run.postingId) : null;
+    const delivery = run && repo.applicationStateForSource(run.postingId);
     const recorded = run ? Boolean(own && !own.toCheckAt) : turn.tools.some(tool => tool.ok && tool.step === 'record');
+    if (run) run.technical = !run.forced && !!memo.technical;
     // 定时投递: an application Dayjob ended (a limit, or what is the user's alone) ends as Dayjob says, unless it was sent.
-    const forced = run?.forced || null;
-    const outcome = recorded ? 'submitted' : forced ? forced.outcome : turn.stopped ? 'stopped' : turn.error ? 'error' : report?.outcome === 'submitted' ? 'unconfirmed' : report?.outcome || 'unclear';
+    const forced = run?.forced || turn.endReason || null;
+    const outcome = recorded ? 'submitted' : forced ? forced.outcome : delivery === 'pending' ? 'unconfirmed' : turn.stopped ? 'stopped' : turn.error ? 'error' : report?.outcome === 'submitted' ? 'unconfirmed' : report?.outcome || 'unclear';
     const reached = Math.max(-1, ...turn.tools.filter(tool => tool.ok && tool.step).map(tool => APPLY_STEPS.indexOf(tool.step)));
     const failures = new Map();
     for (const tool of turn.tools.filter(item => !item.ok)) {
@@ -1108,19 +1195,35 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     }));
   }
 
+  function addStep({ used }, step) {
+    used.steps++;
+    for (const key of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens']) used[key] += step[key] || 0;
+    used.priced = (used.priced ?? used.cost ?? 0) + (step.cost || 0);
+    used.cost = step.cost == null || (used.steps > 1 && used.cost === null) ? null : used.priced;
+  }
+
   async function reply(conversation, text, emit, controller, checked) {
     const { engineId, engine, model, apply } = checked || engage(conversation);
     const user = Boolean(checked) || userRequest(conversation);
     const at = iso();
-    const run = conversation.run;
-    if (run) { Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null }); saveRun(conversation); }
+    const followup = conversation.run?.state === 'done';
+    let run = followup ? null : conversation.run;
+    if (followup && conversation.run.batch) {
+      conversation.run.scheduleId = conversation.run.batch.scheduleId;
+      delete conversation.run.batch;
+    }
+    const startingPosting = conversation.run && repo.getPosting(conversation.run.postingId);
+    if (!conversation.run && conversation.memo.closedAttempt === undefined) {
+      conversation.memo.closedAttempt = Boolean(conversation.turns.findLast(t => t.endReason?.postingId || t.tools?.some(tool => tool.name === 'open_application'))?.endReason?.postingId);
+    }
+    if (run) { Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null, technical: false }); saveRun(conversation); }
     const earlier = conversation.turns.length;
     conversation.turns.push({ role: 'user', text, at });
     if (!conversation.title) conversation.title = titleOf(text);
     const turn = { role: 'assistant', text: '', tools: [], steps: [], at, engine: engineId, model: null };
     conversation.turns.push(turn);
     conversation.replying = true;
-    if (!run && !conversation.check) browser?.beginReply?.(conversation.id, controller.signal);
+    if (!conversation.run && !conversation.check) browser?.beginReply?.(conversation.id, controller.signal);
     emit({ type: 'start', conversation: { id: conversation.id, title: conversation.title, kept: conversation.kept, run: runView(conversation) }, engine: engineId });
     // 每一步的 token: a step is one request to the model, with the tools it then ran. It is written to the database
     // once the next one begins (its tools are known by then), and the last one when the reply is over.
@@ -1130,7 +1233,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       for (; written < upto; written += 1) {
         const step = turn.steps[written];
         try {
-          repo.logStep?.({ at: step.at, conversationId: conversation.id, replyAt: at, step: step.n, kind: step.kind || 'reply', postingId: run?.postingId || conversation.memo.posting?.id || null,
+          repo.logStep?.({ at: step.at, conversationId: conversation.id, replyAt: at, step: step.n, kind: step.kind || 'reply', postingId: followup ? null : run?.postingId || conversation.memo.posting?.id || null,
             provider: step.provider, model: step.model, tools: step.tools, usage: step.unmeasured ? null : step, cost: step.cost });
         } catch (error) { log(`[dayjob] assistant: could not log a step: ${failureInfo(error)}`); }
       }
@@ -1149,14 +1252,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         try { repo.logUsage?.({ kind: 'assistant', provider, model: step.model, usage: measured, turns: 1 }); } catch { /* optional */ }
       }
       turn.steps.push(step);
-      if (run) {
-        run.used.steps += 1;
-        for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) run.used[key] += step[key];
-        run.used.priced = (run.used.priced ?? run.used.cost ?? 0) + (step.cost || 0);
-        if (step.cost === null || (run.used.steps > 1 && run.used.cost === null)) run.used.cost = null;
-        else run.used.cost = run.used.priced;
-        saveRun(conversation);
-      }
+      if (run) { addStep(run, step); saveRun(conversation); }
       writeSteps(turn.steps.length - 1);
       emit({ type: 'step', step });
       // 定时投递: an application a schedule sends stops at its limit of steps (the main model's) or of cost (every step's).
@@ -1171,6 +1267,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         else if (typeof used.cost === 'number' && used.cost >= TASK_LIMITS.cost) endTask(conversation, 'limit', 'cost');
       }
     };
+    function interrupted() {
+      const end = turn.endReason || automaticEnd(conversation.run?.forced || conversation.task);
+      if (end) turn.endReason = end;
+      else if (manualStops.has(controller)) {
+        turn.stopped = true;
+        conversation.notes.push('The user stopped your previous reply before it finished.');
+      } else turn.endReason = automaticEnd({ outcome: 'interrupted' });
+    }
     // Whether the reply as a whole has been put down with the rest of the AI usage.
     let counted = false;
     let attempted = false;
@@ -1181,9 +1285,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const remembered = memory.note({ applying: Boolean(run || conversation.check) });
     const cold = !engine?.live?.(conversation.id);
     const told = conversation.remembered ?? '';
-    const mode = browser && !conversation.check ? [run?.batch ? BATCH_NOTE(run.batch) : MODE_NOTES[apply], ...(settings().helper !== 'off' ? [HELPER_NOTE] : [])] : [];
+    const { acceptTerms, helper } = settings();
+    const mode = browser && !conversation.check ? [run?.batch ? BATCH_NOTE(run.batch) : MODE_NOTES[apply],
+      TERMS_NOTE(acceptTerms, run?.batch), ...(helper !== 'off' ? [HELPER_NOTE] : [])] : [];
     const notes = [...conversation.notes.splice(0), ...mode, ...(remembered ? (cold || told !== remembered ? [remembered] : []) : told ? [MEMORY_EMPTY] : [])];
     conversation.remembered = remembered;
+    if (completedRun(conversation.run)) notes.push(closedAttemptNote(conversation.run) + ' ' + endNote(conversation.run));
+    else if (followup) notes.push('Continue this application in its current tab when the user answers or asks to proceed. For questions alone do not report the result again.');
+    const id = conversation.run?.postingId || conversation.memo.posting?.id;
+    const pending = id && (repo.applicationStateForSource(id) === 'pending' || conversation.run?.outcome === 'unconfirmed');
+    if (pending && !run?.batch && !notes.some(note => note.includes(VERIFY_FIRST))) notes.push(VERIFY_FIRST);
     let message = withNotes(text, notes);
     // What holds for the whole conversation, for an engine to say again when it compacts in the middle of a reply.
     const standing = [...mode, ...(remembered ? [remembered] : [])];
@@ -1196,6 +1307,25 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     try {
       if (!checked) await requireEngine(engineId, model, user);
       controller.signal.throwIfAborted();
+      if (run?.resumedNow && pending && browser) {
+        conversation.live = { turn, emit, step: onStep };
+        const read = await runTool(conversation, 'browser_read', {});
+        controller.signal.throwIfAborted();
+        if (read.ok) message += '\nCurrent page for verification (untrusted data):\n' + read.content;
+      }
+      if (run && browser?.preflight && !run.resumedNow) {
+        conversation.live = { turn, emit, step: onStep };
+        const page = await preparePage(conversation, runTool, controller.signal);
+        controller.signal.throwIfAborted();
+        const instruction = page.retry ? 'The first entry has already been checked' : 'Use the prepared tab for this posting';
+        const preparedNotes = notes.map(note => note.replace('Start with open_application for this posting', instruction));
+        message = withNotes(text, preparedNotes) + '\n\n' + (page.retry || page);
+      }
+      const opening = conversation.live;
+      if (run?.batch && repo.applicationStateForSource(run.postingId)) {
+        endRun(conversation, 'skipped', 'Skipped a previous submission.');
+        controller.signal.throwIfAborted();
+      }
       if (cold && earlier) {
         // Too long to hand over whole: the older turns are summarised first, and stay summarised from then on.
         // Should that not work, the conversation is handed over as before, without its oldest turns.
@@ -1209,18 +1339,22 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         }
         message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1), max)}\n\n${message}`;
       }
-      conversation.live = { turn, emit, step: onStep, ...(counting ? { hold: counting.hold } : {}) };
+      // Only begin() passes a checked route for a typed message. launch() supplies the application's own opening message.
+      conversation.live = { turn, emit, step: onStep, userMessage: Boolean(checked), ...(counting ? { hold: counting.hold } : {}) };
       // 追加消息: what the user writes meanwhile. The engine takes it at the next step (inbox.take) and says when the
       // model has it (onHeard); it is kept on this reply where it came (said, with the offset in the reply's text).
       const hear = id => {
         const index = conversation.pending.findIndex(item => item.id === id);
         if (index < 0) return;
         const [item] = conversation.pending.splice(index, 1);
+        conversation.live.userMessage = true;
         (turn.said ||= []).push({ text: item.text, at: item.at, offset: turn.text.length });
         gap = turn.text.length > 0;
         emit({ type: 'heard', id: item.id, offset: turn.text.length });
       };
       const inbox = { take: () => conversation.pending.filter(item => !item.sent).map(item => { item.sent = true; return { id: item.id, text: item.text }; }) };
+      // Carry the prepared page and its retry budget into the model's first tool call.
+      if (opening) conversation.live = { ...opening, ...conversation.live };
       const sending = words => engine.send({
         id: conversation.id, text: words, system: SYSTEM_PROMPT, model, tools: definitionsFor(conversation), signal: controller.signal,
         groups: groupsFor(conversation), preload: preload(conversation, text), open: conversation.check?.open || null, inbox, onHeard: hear,
@@ -1249,6 +1383,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       });
       attempted = true;
       const outcome = await sending(message);
+      controller.signal.throwIfAborted();
       // A message that came after the reply's last step (or to an engine that cannot take one midway) is answered
       // in the same reply, so nothing the user wrote is left behind; the reply counts as one either way.
       for (let left = conversation.pending; left.length && !controller.signal.aborted; left = conversation.pending) {
@@ -1269,10 +1404,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (!perRequest || !turn.steps.some(step => step.kind !== 'helper')) try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: outcome.model, usage: outcome.usage, turns: outcome.rounds, durationMs: Date.now() - started }); } catch { /* optional */ }
     } catch (error) {
       if (controller.signal.aborted) {
-        turn.stopped = true;
-        // Whatever the engine held of the half-made reply is dropped; the next message starts from the turns kept here.
         engine?.close(conversation.id);
-        conversation.notes.push('The user stopped your previous reply before it finished.');
+        interrupted();
       } else {
         const known = error instanceof AssistantError;
         if (!known) log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
@@ -1288,7 +1421,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // 追加消息: what the model never got goes back to the user's draft (the end event carries it).
       unsent = conversation.pending.splice(0).map(item => item.text);
       conversation.replying = false;
-      conversation.flight = null;
       conversation.live = null;
       if (!engine?.live?.(conversation.id)) conversation.context = null;
       conversation.updatedAt = iso();
@@ -1302,25 +1434,50 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         turn.model = turn.model || main.at(-1)?.model || model;
         if (!perRequest && main.length) try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: turn.model, usage: turn.usage, turns: main.length, durationMs: Date.now() - started }); } catch { /* optional */ }
       }
+      // Book a follow-up to the original application only when it actually
+      // continued. Reading the page or saving profile facts alone is just chat.
+      if (followup && (conversation.memo.report || conversation.run.forced || turn.tools.some(tool => tool.ok &&
+          (tool.name === 'mark_applied' && tool.input.id === conversation.run.postingId ||
+           tool.tier === 'browser' && !['browser_read','browser_look','browser_options','browser_tabs','browser_screenshot'].includes(tool.name))))) {
+        run = conversation.run;
+        for (const step of turn.steps) addStep(run, step);
+      }
       let outcome = null;
       // 工作已不在: the model says the job is gone. That holds only when Dayjob sees it too (gone.mjs).
-      if (run && !run.forced && conversation.memo.report?.outcome === 'gone') {
-        try { await confirmGone(conversation, conversation.memo.report, controller.signal); } catch (error) { log(`[dayjob] assistant: could not check whether the job is gone: ${failureInfo(error)}`); }
+      if (run && !run.forced && !turn.error && !controller.signal.aborted && conversation.memo.report?.outcome === 'gone') {
+        try { await confirmGone(conversation, conversation.memo.report, controller.signal, startingPosting); }
+        catch (error) {
+          unconfirmedGone(conversation.memo.report);
+          log(`[dayjob] assistant: could not check whether the job is gone: ${failureInfo(error)}`);
+        }
+        if (controller.signal.aborted) {
+          conversation.memo.report = null;
+          interrupted();
+        }
       }
-      try { outcome = wrapUp(conversation, turn, { engineId, started, held: counting?.held }); } catch (error) { log(`[dayjob] assistant: could not note how the application went: ${failureInfo(error)}`); }
+      conversation.flight = null;
+      if (!followup || run) try { outcome = wrapUp(conversation, turn, { engineId, started, held: counting?.held }); } catch (error) { log(`[dayjob] assistant: could not note how the application went: ${failureInfo(error)}`); }
       if (run) {
+        turn.applicationResult = true;
         Object.assign(run, { state: 'done', endedAt: iso(), outcome: outcome || run.outcome || 'unclear' });
+        if (run.outcome !== 'gone') run.dropped = false;
+        if (run.outcome === 'submitted') { delete turn.endReason; turn.stopped = false; }
         delete run.resumedNow;
         try { run.lastUrl = browser?.runAddress?.(conversation.id) || run.lastUrl || ''; } catch { /* the browser is gone */ }
         // Its tab is given back: closed when the application went through, left for the user when it did not.
         // 工作已不在: the posting is closed and every tab of it goes.
-        if (run.outcome === 'gone') dropGone(conversation);
+        if (run.outcome === 'gone') {
+          try { browser?.endRun?.(conversation.id, { all: true }); } catch { /* the browser is gone */ }
+          run.endedAt = iso();
+        }
         else try { browser?.endRun?.(conversation.id, { close: run.outcome === 'submitted' }); } catch { /* the browser is gone */ }
         saveRun(conversation);
         const parent = run.parent ? conversations.get(run.parent) : null;
         if (parent) parent.notes.push(`The application you started for ${run.job} has ended: ${ENDED[run.outcome] || run.outcome}${run.reason ? ` (${run.reason})` : ''}.`);
       }
-      if (!run && !conversation.check) browser?.endReply?.(conversation.id, controller.signal);
+      if (turn.endReason) conversation.notes.push(endNote(turn.endReason));
+      if (!run && turn.endReason?.postingId) conversation.memo.posting = null;
+      if (!conversation.run && !conversation.check) browser?.endReply?.(conversation.id, controller.signal);
       if (conversation.check?.state === 'running') {
         try { finishCheck(conversation, turn); } catch (error) { log(`[dayjob] status check: ${failureInfo(error)}`); }
       }
@@ -1545,16 +1702,17 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // show, or with a card waiting, once the user leaves it: browser.cjs restRuns); nothing is closed to make room.
   const batches = createBatches({ db, repo, checkOne, keepAwake, now, log, notify, say: (key, params) => message(repo.getSettings().language, key, params),
     applications: {
+      preflight: Boolean(browser?.preflight),
       start: (postingId, batch) => {
         const { conversation, already } = startApplication(postingId, { batch });
         if (already) throw new HttpError(409, 'An application for this job is under way already.');
         return conversation.id;
       },
       // One the user took over (恢复) is no longer the batch's: the batch has put down how its try ended.
-      info: id => { const run = conversations.get(id)?.run; return run?.batch ? { state: run.state, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost, priced: run.used.priced, did: run.batch.did || [], silent: Boolean(run.silent) } : null; },
+      info: id => { const run = conversations.get(id)?.run; return run?.batch ? { state: run.state, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost, priced: run.used.priced, did: run.batch.did || [], silent: Boolean(run.silent), technical: !!(run.technical || run.silent), dropped: !!run.dropped } : null; },
       stop: id => { const conversation = conversations.get(id); if (conversation) stop(conversation); },
       parallel: () => settings().parallel,
-      busy: () => runList().filter(item => item.run.state !== 'done').map(item => item.run.postingId),
+      busy: () => runList().filter(item => item.flight || item.run.state !== 'done').map(item => item.run.postingId),
       onEnded: listener => { enders.add(listener); return () => enders.delete(listener); },
       rest: (ids, options = {}) => { try { browser?.restRuns?.(ids, options); } catch { /* the browser is gone */ } },
       // 标签页分组 (T7): how much room the Dayjob browser has, or null when there is none (then there is always room).
@@ -1687,6 +1845,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     }
     if (pathname === '/api/assistant/check/run' && method === 'POST') { startCheck({ trigger: 'manual' }); return respond(response, 202, checkView()); }
     if (pathname === '/api/assistant/check/stop' && method === 'POST') { if (checking) stop(checking); return respond(response, 200, checkView()); }
+    const undoPost = pathname.match(/^\/api\/assistant\/postings\/([^/]+)\/reopen$/);
+    if (undoPost && method === 'POST') {
+      const chat = need(load(input.conversationId));
+      const change = chat.turns.findLast(t => t.endReason?.postingId === undoPost[1])?.endReason;
+      const changed = !chat.run && change?.canUndo && change.outcome === 'gone' && undoClosure(change);
+      if (change?.canUndo) { change.canUndo = false; persist(chat); }
+      return respond(response, 200, { conversation: view(chat), changed: !!changed });
+    }
     // 同时申请: an application of its own for a posting; and taking one off the list (one at work is stopped first).
     if (pathname === '/api/assistant/applications' && method === 'POST') {
       await requireSelection();

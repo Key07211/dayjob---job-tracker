@@ -18,22 +18,6 @@ export function Meter({ value }) {
   );
 }
 
-// Dayjob and the two Claude apps: a cable runs to each one that is connected.
-export function Cables({ clients }) {
-  const box = (x, y, name) => <g key={name}><rect x={x} y={y} width="200" height="74" rx="16" className="art-box" strokeWidth="3" /><text x={x + 100} y={y + 44} textAnchor="middle" className="art-text">{name}</text></g>;
-  const jack = (x, y) => <g key={`${x}${y}`}><circle cx={x} cy={y} r="17" className="art-steel" /><circle cx={x} cy={y} r="8" className="art-disc" /></g>;
-  const plug = (x, y) => <g key={`p${x}${y}`}><rect x={x} y={y - 11} width="36" height="22" rx="5" className="art-disc" /><path d={`M${x + 22} ${y - 11}V${y + 11}`} className="art-ring" strokeWidth="4" /></g>;
-  const ends = clients.map(({ name, on }, i) => ({ name, on, y: clients.length === 1 ? 116 : i ? 173 : 57 }));
-  const live = ends.filter(end => end.on);
-  return (
-    <svg className="set-cables" viewBox="0 0 724 240" aria-hidden="true">
-      {box(2, 79, 'Dayjob')}{ends.map(end => box(520, end.y - 37, end.name))}{jack(202, 116)}{ends.map(end => jack(520, end.y))}
-      {live.map(end => <g key={end.name}><path d={`M236 116C320 ${end.y + 66} 360 ${end.y + 74} 476 ${end.y}`} className="art-cable" strokeWidth="13" /><path d={`M236 116C320 ${end.y + 66} 360 ${end.y + 74} 476 ${end.y}`} className="art-wire" strokeWidth="8" /></g>)}
-      {live.length ? plug(202, 116) : null}{live.map(end => plug(484, end.y))}
-    </svg>
-  );
-}
-
 const BARS = [12, 22, 34, 40, 30, 20, 28, 36, 24, 14];
 const DOTS = [1, 2, 4, 5, 3, 2, 3, 4, 2];
 // The three waves across a page's top while music plays, standing still.

@@ -9,12 +9,13 @@ import { createProtection } from '../server/protection.mjs';
 import fill from '../desktop/autofill.cjs';
 
 test('the latest ordinary answer supersedes a conflicting confirmation across every mode change', async () => {
-  const modes = ['basic', 'smart', 'independent'];
+  const modes = ['basic', 'smart'];
   const edits = [
     ['needsSponsorship', 'yes', 'Do you require visa sponsorship in the US?'],
     ['workAuthorized', 'no', 'Are you authorized to work in the US?'],
   ];
-  for (const from of modes) for (const to of modes) for (const [key, answer, label] of edits) {
+  const sources = ['settings', 'desktop', 'assistant'];
+  for (const from of modes) for (const to of modes) for (const via of sources) for (const [key, answer, label] of edits) {
     const { db } = openDatabase(':memory:');
     const repo = createRepository(db);
     const service = createProtection({ db, repo, now: () => new Date(), options: {} });
@@ -30,9 +31,9 @@ test('the latest ordinary answer supersedes a conflicting confirmation across ev
       const id = saved.profile.confirmed[0].id;
       const tools = createTools({ repo: { ...repo, updateSettings: service.facts.saveSettings }, memory: createMemory(repo) });
       const applicant = { [key]: answer };
-      if (from === 'basic') service.facts.saveSettings({ applicant });
-      if (from === 'smart') await manage('save-profile', { applicant });
-      if (from === 'independent') await tools.run('update_profile', applicant, {});
+      if (via === 'settings') service.facts.saveSettings({ applicant });
+      if (via === 'desktop') await manage('save-profile', { applicant });
+      if (via === 'assistant') await tools.run('update_profile', applicant, {});
       await manage('policy', { settings: { mode: to } });
       assert.equal(db.prepare('SELECT status FROM profile_facts WHERE id=?').get(id).status, 'superseded');
       const read = (await tools.run('get_profile', {}, { run: { own: true } })).result;

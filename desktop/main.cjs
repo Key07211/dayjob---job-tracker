@@ -25,13 +25,23 @@ if (smokeArg >= 0 && (!smokeOutput || !path.isAbsolute(smokeOutput))) {
   app.exit(1);
 }
 const smoke = Boolean(smokeOutput);
-if (smoke) require('./smoke/quiet.cjs')(app, 'extra');
 // The smoke in parts (scripts/verify-windows-build.ps1): --smoke-part <name> runs one part alone, in the profile
 // beside its own report; without it every part runs in one process, in this order. The families are the built-in
 // browser's (smokeBrowser); app is the rest: language, frame, guide, update, music, JobSpy and closing the window.
 const { SMOKE_FAMILIES, SMOKE_REQUIRED } = smoke || process.argv.includes('--smoke-part') ? require('./smoke/manifest.cjs') : {};
 const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
+if (smoke) {
+  // These smoke steps exercise keyboard input or switch focus between views.
+  const focus = !smokePart || ['app', 'forms', 'accounts', 'lists', 'assistant', 'schedules', 'records'].includes(smokePart);
+  require('./smoke/quiet.cjs')(app, 'extra', { focus });
+}
+const reviewModeArg = process.argv.indexOf('--smoke-review-mode');
+const smokeReviewMode = reviewModeArg >= 0 ? process.argv[reviewModeArg + 1] : 'basic';
+if (smoke && !['basic', 'smart'].includes(smokeReviewMode)) {
+  console.error('--smoke-review-mode takes basic or smart.');
+  app.exit(1);
+}
 const backendSmoke = smoke && smokePart === 'backend';
 let smokeOwner;
 if (smokePartArg >= 0 && !['app', 'backend', 'settings', 'application-review', ...SMOKE_FAMILIES].includes(smokePart)) {
@@ -113,7 +123,7 @@ const TEXT = {
   en: { title: 'Dayjob · Job tracker', tooltip: 'Dayjob · daily job search and application tracking', open: 'Open Dayjob', run: 'Search for new jobs now', data: 'Open data folder', quit: 'Quit Dayjob',
     portable: 'Install Dayjob before adding a lasting Claude MCP connection.', cannotStart: 'Dayjob cannot start',
     portInUse: port => `Local port ${port} is in use. Close the Dayjob already running (npm start) or the program using that port, then open Dayjob again.`, failed: message => `Dayjob failed to start: ${message}`,
-    approval: ({ action, name, site, way }) => ({ title: 'Claude is asking first', body: action === 'account' && way === 'google' ? `Create an account on ${site} with the Google account ${name}; Google gives the site your name, email and picture` : action === 'account' ? `Create an account on ${site} for ${name}, with a password Dayjob makes up and keeps in the vault` : action === 'enter' ? `Press Enter in “${name}” on ${site}` : `Click “${name}” on ${site}` }),
+    approval: ({ action, name, site, way }) => ({ title: 'An agent is asking first', body: action === 'account' && way === 'google' ? `Create an account on ${site} with the Google account ${name}; Google gives the site your name, email and picture` : action === 'account' ? `Create an account on ${site} for ${name}, with a password Dayjob makes up and keeps in the vault` : action === 'enter' ? `Press Enter in “${name}” on ${site}` : `Click “${name}” on ${site}` }),
     browser: { openTab: 'Open link in new tab', openExternal: 'Open link in your browser', copyLink: 'Copy link address', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select all', back: 'Back', forward: 'Forward', reload: 'Reload' } },
 };
 // Chinese on a Chinese system, English on any other: the same rule the page follows on a first launch (src/i18n.jsx).
@@ -438,7 +448,7 @@ async function createWindow() {
 const SMOKE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Data Analyst · Smoke Co</title>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Data Analyst","datePosted":"2026-10-20",
 "hiringOrganization":{"@type":"Organization","name":"Smoke Co"},"employmentType":"FULL_TIME",
-"jobLocation":{"@type":"Place","address":{"addressLocality":"Berkeley","addressRegion":"CA","addressCountry":"US"}},
+"jobLocation":{"@type":"Place","address":{"addressLocality":"Pinehaven","addressRegion":"CA","addressCountry":"US"}},
 "description":"&lt;p&gt;Analyse data with SQL.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Dashboards&lt;/li&gt;&lt;/ul&gt;"}</script></head>
 <body><h1>Data Analyst</h1><p>Analyse data with SQL.</p><form action="/submitted" method="get">
 <label>Full name <input name="name" required></label> <label>Email <input name="email" type="email"></label> <label>Phone <input name="phone"></label>
@@ -1028,7 +1038,7 @@ city.addEventListener('input', () => {
   const typed = city.value.split(',')[0].trim().toLowerCase();
   if (typed) wait = setTimeout(() => {
     const list = make('ul', '', { id: 'city-list', class: 'pop', role: 'listbox', style: 'left:' + city.offsetLeft + 'px;top:' + (city.offsetTop + city.offsetHeight) + 'px' });
-    for (const text of ['Menlo Park, CA', 'Menlo Park, CA', 'West Menlo Park, CA', 'Berkeley, CA', 'New York, NY'].filter(place => place.toLowerCase().includes(typed))) {
+    for (const text of ['Menlo Park, CA', 'Menlo Park, CA', 'West Menlo Park, CA', 'Pinehaven, CA', 'New York, NY'].filter(place => place.toLowerCase().includes(typed))) {
       const row = make('li', text, { role: 'option' });
       row.addEventListener('click', () => { city.value = text; list.remove(); city.setAttribute('aria-expanded', 'false'); });
       list.append(row);
@@ -1304,10 +1314,10 @@ body{font:14px sans-serif;margin:16px}.select{margin:10px 0;max-width:420px}.sel
 <p><label><input type="checkbox" name="truth" value="yes"> I confirm that the information above is true</label></p>
 <p><button type="submit">Submit application</button></p></form>
 <script>
-const LISTS = { places: ['San Jose, California, United States', 'San Jose, Costa Rica', 'San Jose del Monte, Bulacan, Philippines', 'Berkeley, California, United States'],
-  schools: ['Acupuncture and Integrative Medicine College - Berkeley', 'Berkeley College', 'University of California - Berkeley', 'University of California - Davis', 'Stanford University'] };
+const LISTS = { places: ['San Jose, California, United States', 'San Jose, Costa Rica', 'San Jose del Monte, Bulacan, Philippines', 'Pinehaven, California, United States'],
+  schools: ['Sample Arts and Science College - Pinehaven', 'Pinehaven College', 'Example University - Pinehaven', 'Example University - Lakehaven', 'Meadowridge University'] };
 const TREES = 'Alder|Aspen|Birch|Cedar|Cypress|Dogwood|Elm|Fir|Hazel|Hemlock|Juniper|Larch|Linden|Magnolia|Maple|Oak|Palm|Pine|Poplar|Redwood|Spruce|Willow'.split('|');
-const PRELOAD = ['Acupuncture and Integrative Medicine College - Berkeley'].concat(TREES.map(name => name + ' Valley College'), TREES.map(name => name + ' Technical Institute'), ['Stanford University']);
+const PRELOAD = ['Sample Arts and Science College - Pinehaven'].concat(TREES.map(name => name + ' Valley College'), TREES.map(name => name + ' Technical Institute'), ['Meadowridge University']);
 const COUNTRIES = ['United States +1'].concat('Afghanistan +93|Albania +355|Algeria +213|Andorra +376|Angola +244|Argentina +54|Armenia +374|Australia +61|Austria +43|Bahamas +1|Bahrain +973|Bangladesh +880|Belgium +32|Bolivia +591|Brazil +55|Bulgaria +359|Cambodia +855|Cameroon +237|Canada +1|Chile +56|China +86|Colombia +57|Croatia +385|Cuba +53|Cyprus +357|Denmark +45|Ecuador +593|Egypt +20|Estonia +372|Ethiopia +251|Fiji +679|Finland +358|France +33|Georgia +995|Germany +49|Ghana +233|Greece +30|Hungary +36|Iceland +354|India +91|Indonesia +62|Ireland +353|Italy +39|Japan +81|Kenya +254|United Kingdom +44|United States Minor Outlying Islands +1'.split('|'));
 for (const host of document.querySelectorAll('[data-select]')) {
   const id = host.dataset.select, multi = host.dataset.multi === '1', source = host.dataset.async, need = host.dataset.required === '1', pre = host.dataset.preload === '1' ? PRELOAD : null;
@@ -2066,8 +2076,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     // open, and a plain form.
     if (url.pathname === '/states/closed') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return void response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
-        + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>');
+      return void smokeStates.gate('closed').then(() => response.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>State Closed Analyst · State Co</title></head><body><main><h1>State Closed Analyst</h1>'
+        + '<p role="alert">This job is no longer available.</p><h2>Job description</h2><p>Analyse data. Apply by December 20.</p></main></body></html>'));
     }
     // live404: a live job page the site serves through its not-found page (status 404, a way to apply on it).
     if (url.pathname === '/states/live' || url.pathname === '/states/form' || url.pathname === '/states/live404') {
@@ -3697,7 +3707,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       && cleared.box === '' && cleared.open === 0 && cleared.source === 'LinkedIn';
     // A field that keeps what was typed only when it is left hears that it was left, in a window nobody is typing in.
     await call('type', { ref: wd('Address Line 1').ref, text: '1 Smoke St' });
-    await call('type', { ref: wd('City').ref, text: 'Berkeley' });
+    await call('type', { ref: wd('City').ref, text: 'Pinehaven' });
     steps.workdayLeft = (await answered()).line1 === '1 Smoke St';
     // All five lists are read in one go, the long ones with how many rows there are, and every one is closed again
     // (a prompt's by a click beside it) with nothing chosen.
@@ -3714,7 +3724,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const { nonce, profile } = await service.protection.manage({ type: 'view' });
     await service.protection.manage({ type: 'save-profile', nonce, baseRevision: profile.revision, changeId: require('node:crypto').randomUUID(),
       applicant: { city: 'San Jose', state: 'CA', country: 'China', declineEeo: true,
-      education: [{ school: 'University of California, Berkeley', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }] } });
+      education: [{ school: 'Example University, Pinehaven', degree: 'Master of Science', major: 'Statistics', start: '2024-08', end: '2026-05' }] } });
     await call('open', { url: `${base}/boxed` });
     const boxed = await call('read');
     const box = name => boxed.elements.find(item => item.name.startsWith(name)) || {};
@@ -3731,12 +3741,12 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       && (await call('select', { ref: box('Country').ref, option: 'United States' })).selected.value === 'United States +1' && (await holds('Country')) === 'United States +1';
     // A list that is searched, and writes the school its own way: the whole name finds nothing, its leading part
     // does, and the row is the one that holds every word asked for.
-    const schooled = await call('select', { ref: box('School').ref, option: 'University of California, Berkeley' });
-    steps.boxedSearched = schooled.selected.value === 'University of California - Berkeley' && (await boxedForm()).includes('school--0=University+of+California+-+Berkeley') && await atRest();
-    // The list opens with rows that merely hold the word (… College - Berkeley): it is searched before one of
+    const schooled = await call('select', { ref: box('School').ref, option: 'Example University, Pinehaven' });
+    steps.boxedSearched = schooled.selected.value === 'Example University - Pinehaven' && (await boxedForm()).includes('school--0=Example+University+-+Pinehaven') && await atRest();
+    // The list opens with rows that merely hold the word (… College - Pinehaven): it is searched before one of
     // them is taken, the looked-up rows are waited for, and the one that starts with the word wins.
-    steps.boxedWeak = (await call('select', { ref: box('School').ref, option: 'Berkeley' })).selected.value === 'Berkeley College' && await atRest();
-    await call('select', { ref: box('School').ref, option: 'University of California - Berkeley' });
+    steps.boxedWeak = (await call('select', { ref: box('School').ref, option: 'Pinehaven' })).selected.value === 'Pinehaven College' && await atRest();
+    await call('select', { ref: box('School').ref, option: 'Example University - Pinehaven' });
     // A row that only holds the words, in a long list whose search finds nothing for them: that row after all.
     steps.boxedFallback = (await call('select', { ref: box('Country').ref, option: 'States United' })).selected.value === 'United States +1' && await atRest();
     // What a search lists first is the site's best match: the San Jose in California, not the shorter row.
@@ -3748,7 +3758,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       && !/still open/.test(noDegreeSaid) && await atRest() && (await holds('Degree')) === "Master's Degree";
     const noSchool = await post('select', { ref: box('School').ref, option: 'Hogwarts School, Scotland' });
     steps.boxedNotFound = noSchool.status === 409 && /Searching it for that, and for parts of it, found nothing/.test((await noSchool.json()).error || '') && await atRest()
-      && (await holds('School')) === 'University of California - Berkeley';
+      && (await holds('School')) === 'Example University - Pinehaven';
     await call('select', { ref: box('How would you describe').ref, option: 'Woman' });
     await call('select', { ref: box('How would you describe').ref, option: 'Non-binary' });
     steps.boxedMulti = (await holds('How would you describe')) === 'Woman, Non-binary' && (await boxedForm()).includes('identity=Woman%3B+Non-binary');
@@ -3796,7 +3806,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.boxedAutofillKeys = boxFill.filled.map(item => item.key).sort().join(',');
     steps.boxedAutofillLeft = boxFill.left.map(item => item.label).join('|');
     steps.boxedAutofill = steps.boxedAutofillKeys === 'city,country,degree,eduStart,eduStart,eeoGender,firstName,location,phone,school,workAuthorized' && !boxFill.left.length
-      && ['first=Smoke', 'country=United+States+%2B1', 'location=San+Jose%2C+California%2C+United+States', 'school--0=University+of+California+-+Berkeley', 'degree--0=Master%27s+Degree',
+      && ['first=Smoke', 'country=United+States+%2B1', 'location=San+Jose%2C+California%2C+United+States', 'school--0=Example+University+-+Pinehaven', 'degree--0=Master%27s+Degree',
         'start-month--0=August', 'startYear=2024', 'auth=Yes', 'identity=I+prefer+not+to+answer', 'based=San+Jose%2C+CA'].every(part => boxFilled.includes(part))
       && (await pageAt(`${base}/boxed?again`).executeJavaScript("document.querySelectorAll('.select__menu').length + '|' + [...document.querySelectorAll('.select__input')].map(item => item.value).join('')")) === '0|';
     steps.boxedAutofillRepeat = (await browser.autofill({})).filled.length === 0;
@@ -4142,7 +4152,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       return (seen.minimized && seen.hidden && presses === 2) || JSON.stringify({ seen, presses });
     })().catch(error => String(error.message || error));
     // With the bring-back turned off, the hidden window's application ends at its first action that needs the page,
-    // as window (未完成) with the fixed reason, after that one tool call.
+    // as window (未完成) before any model tool can act on it.
     steps.runWindowNone = await (async () => {
       const windowJob = service.repo.upsertPosting(billPosting({ site: 'manual', externalId: 'smoke-window', title: 'Window Analyst', company: 'Window Co', jobUrl: `${base}/pop/press`, description: 'A job for the window steps.' }));
       browser.setBringBack(false);
@@ -4155,7 +4165,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const { run } = windowConversation;
       const calls = smokeWindowSeen.map(item => `${item.name}:${item.ok}`);
       const ended = over && run.outcome === 'window' && /Dayjob 的窗口没有显示/.test(run.reason) && /window is not shown/.test(run.reason)
-        && calls.join(',') === 'open_application:true,browser_click:false' && /minimized or hidden/.test(smokeWindowSeen[1]?.error || '');
+        && calls.length === 0 && run.used.steps === 0 && windowConversation.turns.at(-1)?.endReason?.outcome === 'window'
+        && !windowConversation.turns.at(-1)?.stopped;
       await fetch(`${origin}/api/assistant/runs/${windowConversation.id}`, { method: 'DELETE', body: '{}', headers: { 'Content-Type': 'application/json', 'X-Dayjob-Token': token } });
       return ended || JSON.stringify({ over, outcome: run?.outcome, reason: run?.reason, calls });
     })().catch(error => String(error.message || error));
@@ -4183,10 +4194,10 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const planSecond = { fields: [{ label: 'City', ref: planTwo.City, value: 'Oakland' }, { label: 'Citizenship', ref: planTwo.Citizenship, value: 'United States' },
       { label: 'Nationality', ref: planTwo.Nationality, value: 'Korea, Republic of' }] };
     const planAll = (await planChat(`smoke-call browser_fill_plan ${JSON.stringify(planSecond)}`)).seen;
-    await pageAt(`${base}/plan-form?step=2`).executeJavaScript("(() => { const city = document.getElementById('city'); city.value = 'Berkeley'; city.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
+    await pageAt(`${base}/plan-form?step=2`).executeJavaScript("(() => { const city = document.getElementById('city'); city.value = 'Pinehaven'; city.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
     const planOff = (await planChat(`smoke-call browser_check_plan ${JSON.stringify(planSecond)}`)).seen;
     steps.planCheck = planAll?.value?.check === 'all 3 match' && planOff?.value?.check === '2 of 3 match' && planOff.value.differ?.length === 1
-      && planOff.value.differ[0].label === 'City' && planOff.value.differ[0].planned === 'Oakland' && planOff.value.differ[0].actual === 'Berkeley' || JSON.stringify({ planAll, planOff });
+      && planOff.value.differ[0].label === 'City' && planOff.value.differ[0].planned === 'Oakland' && planOff.value.differ[0].actual === 'Pinehaven' || JSON.stringify({ planAll, planOff });
     // "United" is no option of either list: the helper is refused with the closest ones, leaves it, and the check says so.
     const planOptions = (await planChat(`smoke-call browser_options ${JSON.stringify({ refs: [planTwo.Citizenship], wanted: 'United' })}`)).seen;
     const planVague = { fields: [{ label: 'Citizenship', ref: planTwo.Citizenship, value: 'United' }, { label: 'Nationality', ref: planTwo.Nationality, value: 'United' }] };
@@ -4689,7 +4700,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const seenOf = kind => smokeStates.seen.filter(item => item.talk === talks[kind]?.id);
       const tabsAt = words => browser.state().tabs.filter(tab => tab.url.includes(words));
 
-      // Six at once (three work, three wait their turn). Closed waits until its tab is on show.
+      // The closed page responds once its tab is on show, before any model call.
       for (const kind of ['Closed', 'Resume', 'Live', 'Blank', 'Gone', 'Fail', 'Live404']) begin(kind);
       let closedTab = null;
       await until(() => (closedTab = browser.state().runs.find(run => run.key === talks.Closed.id)?.tabId || null), 15000);
@@ -4704,11 +4715,13 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const gone = runs.Gone;
         const closedNow = Boolean(service.repo.getPosting(ids.Closed).closedAt) && Boolean(service.repo.getPosting(ids.Gone).closedAt);
         const tabsGone = !tabsAt('/states/closed').length && !tabsAt('/posting/gone').length && browser.state().activeId !== closedTab;
-        // 404 at open_application: one model step, nothing after the open.
-        const goneAtOnce = gone?.status === 'gone' && /answered 404/.test(gone.reason) && seenOf('Gone').map(item => item.name).join() === 'open_application';
+        // Both a withdrawal notice and a confirmed 404 finish before the engine gets a turn.
+        const local = talks.Gone.turns.at(-1);
+        const goneAtOnce = gone?.status === 'gone' && /answered 404/.test(gone.reason) && seenOf('Gone').length === 0 &&
+          gone.steps === 0 && gone.tokens === 0 && !local.stopped && local.endReason?.outcome === 'gone';
         const undo = await statePost(`/api/assistant/runs/${closed?.id}/reopen`);
         const reopened = undo.status === 200 && service.repo.getPosting(ids.Closed).closedAt === null && undo.body.run.status === 'gone' && undo.body.run.dropped === false;
-        return allOver && closedShown && closed?.status === 'gone' && closed.dropped === true && /no longer available/.test(closed.reason) && closedNow && tabsGone && goneAtOnce && reopened
+        return allOver && closedShown && !seenOf('Closed').length && closed?.steps === 0 && closed?.status === 'gone' && closed.dropped === true && /no longer available/.test(closed.reason) && closedNow && tabsGone && goneAtOnce && reopened
           || JSON.stringify({ allOver, closedShown, closed, gone, closedNow, tabsGone, goneAtOnce, undo: undo.status, tabs: browser.state().tabs.map(tab => tab.url) });
       })().catch(error => String(error.message || error));
       // The model says gone on a page that is still open: 申请失败, the posting stays open, its tab stays.
@@ -4777,14 +4790,24 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const first = startLang === 'en' ? 'en' : 'zh';
         const one = await until(shows(first), 10000);
         const oneRows = await rowWords();
+        // A zero-step closure must still explain itself in the chat, with an undo action.
+        await ui("[...document.querySelectorAll('.asst-runs li[data-status=gone]')].find(row => row.textContent.includes('State Gone Analyst'))?.querySelector('.asst-run-open')?.click(); true");
+        const explains = lang => async () => ui(`(() => {
+          const box = document.querySelector('.asst-scroll');
+          const text = box?.querySelector('.asst-note')?.textContent || '';
+          return text.includes('404') && !/已停止|Stopped/i.test(text) &&
+            [...box.querySelectorAll('button')].some(button => button.textContent.includes(${JSON.stringify(lang === 'zh' ? '撤销自动关闭' : 'Undo closing')}));
+        })()`);
+        const explanation = await until(explains(first), 6000);
         await ui("document.querySelector('.language-toggle').click(); true");
         const other = first === 'en' ? 'zh' : 'en';
         const two = await until(shows(other), 5000);
         const twoRows = await rowWords();
+        const translated = await until(explains(other), 5000);
         await ui("document.querySelector('.language-toggle').click(); true");
         await until(() => ui(`document.documentElement.lang === ${JSON.stringify(startLang)}`), 5000);
         const head = await ui("document.querySelector('.asst-runs-head small')?.textContent || ''");
-        return one && two && /工作中|working/.test(head) && /未完成|unfinished/.test(head) || JSON.stringify({ one, oneRows, two, twoRows, head });
+        return one && two && explanation && translated && /工作中|working/.test(head) && /未完成|unfinished/.test(head) || JSON.stringify({ one, oneRows, two, twoRows, explanation, translated, head });
       })().catch(error => String(error.message || error));
 
       // Left alone (nothing at work), nothing in the list moves: no endless animation, and no row shifts.
@@ -5567,7 +5590,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         steps.batchFactUnanswered = of('fact').outcome === 'needs-user' && /sponsorship/i.test(of('fact').reason) && Boolean(factClick) && !factClick.ok
           && !batchHits['/batch/fact/checked'] && !batchHits['/batch/fact/sent'] && !/\bNo\b|\bYes\b/.test(of('fact').reason.replace(/require sponsorship/i, ''))
           || JSON.stringify({ fact: of('fact'), click: factClick || null, hits: batchHits });
-        steps.batchClosedFree = of('gone').outcome === 'closed' && of('gone').steps === 0 && !of('gone').conversationId && seenFor('gone').length === 0
+        steps.batchClosedFree = of('gone').outcome === 'closed' && of('gone').steps === 0 && Boolean(of('gone').conversationId) && seenFor('gone').length === 0
           && Boolean(service.repo.getPosting(ids.gone)?.closedAt) && result.closed === 1
           || JSON.stringify({ gone: of('gone'), seen: seenFor('gone').length, closedAt: service.repo.getPosting(ids.gone)?.closedAt || null });
         const notices = (await api('/api/notifications?limit=200')).filter(item => item.kind === 'scheduled-applying');
@@ -5618,7 +5641,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const at = (host, route) => `http://g${host}.localhost:${site.address().port}${route}`;
       const jobs = { sent: ['sent', at('sent', '/groups/form?k=sent&to=thanks')], unsure: ['unsure', at('unsure', '/groups/form?k=unsure&to=saved')],
         hand: ['hand', at('hand', '/groups/form?k=hand&to=thanks')], room1: ['room', at('room', '/groups/form?k=room1&to=saved')],
-        room2: ['room', at('room', '/groups/form?k=room2&to=saved')], room3: ['room', at('room', '/groups/form?k=room3&to=saved')] };
+        room2: ['room', at('room', '/groups/form?k=room2&to=saved')], room3: ['room', at('room', '/groups/form?k=room3&to=saved')],
+        talk1: ['talk', at('talk', '/groups/form?k=talk1&to=thanks')], talk2: ['talk', at('talk', '/groups/form?k=talk2&to=thanks')] };
       const ids = {};
       for (const [key, [what, jobUrl]] of Object.entries(jobs)) {
         ids[key] = service.repo.upsertPosting(posting({ site: 'manual', externalId: `smoke-groups-${key}`, title: `Group ${what} analyst`, company: `Group ${key} Co`,
@@ -5628,7 +5652,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const setStatus = service.db.prepare('UPDATE postings SET status = ? WHERE id = ?');
       for (const row of aside) setStatus.run('dismissed', row.id);
       for (const key of ['sent', 'unsure', 'hand']) service.repo.setPostingStatus(ids[key], 'saved');
-      for (const key of ['room1', 'room2', 'room3']) setStatus.run('dismissed', ids[key]);
+      for (const key of ['room1', 'room2', 'room3', 'talk1', 'talk2']) setStatus.run('dismissed', ids[key]);
       const postings = () => service.db.prepare('SELECT COUNT(*) AS n FROM postings').get().n;
       const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       const tabAt = test => window.contentView.children.find(child => test(child.webContents?.getURL() || ''))?.webContents || null;
@@ -5762,20 +5786,20 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const other = contextFor('other', true);
         const firstAt = at('first', '/groups/saved');
         const firstPage = (await browser.agent('open', { url: firstAt }, first)).page;
-        const secondPage = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
+        const secondPage = (await browser.agent('open', { url: jobs.talk1[1] }, second)).page;
         const stillPlain = () => strip().some(item => item.id === restoredPlain.id && item.url === plainAt && !item.conversation);
         steps.convGroups = stillPlain() && firstPage.group === 'conv-first' && secondPage.group === 'conv-second' && strip().some(item => item.id === firstPage.id && item.url === firstAt)
           || JSON.stringify(strip());
         browser.endReply('first');
         browser.setAutoTrack(true);
-        const send = async () => {
+        const send = async address => {
           // A plain chat has no posting key. Give its form the three visible fields required for automatic tracking.
-          await tabAt(url => url === jobs.sent[1]).executeJavaScript(`document.querySelector('form').insertAdjacentHTML('afterbegin',
+          await tabAt(url => url === address).executeJavaScript(`document.querySelector('form').insertAdjacentHTML('afterbegin',
             '<label>Email <input type="email" name="email"></label><label>Phone <input type="tel" name="phone"></label>'); true`);
           await browser.agent('read', {}, second);
           return browser.agent('click', { text: 'Submit application' }, second);
         };
-        const sentAgain = await send();
+        const sentFirst = await send(jobs.talk1[1]);
         const keptDuring = browser.keptNow().tabs.some(item => item.conversation === 'second');
         browser.endReply('second');
         const shownStill = strip().some(item => item.id === secondPage.id);
@@ -5787,10 +5811,11 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         browser.nameGroup('first', { name: '', keep: false });
         const retracted = !onDisk().includes('Kept question');
         browser.command('switch', firstPage.id);
-        steps.convSentCloses = Boolean(sentAgain.recorded && keptDuring && shownStill && !strip().some(item => item.id === secondPage.id) && strip().some(item => item.id === firstPage.id))
-          || JSON.stringify({ sentAgain, keptDuring, shownStill, strip: strip() });
-        const next = (await browser.agent('open', { url: jobs.sent[1] }, second)).page;
-        const submitted = await send();
+        steps.convSentCloses = Boolean(sentFirst.recorded && keptDuring && shownStill && !strip().some(item => item.id === secondPage.id) && strip().some(item => item.id === firstPage.id))
+          || JSON.stringify({ sentFirst, keptDuring, shownStill, strip: strip() });
+        // A job that was sent is never sent again, so the next one is another job.
+        const next = (await browser.agent('open', { url: jobs.talk2[1] }, second)).page;
+        const submitted = await send(jobs.talk2[1]);
         browser.endReply('second');
         const takenAt = at('taken', '/groups/saved');
         browser.go(takenAt);
@@ -6468,7 +6493,7 @@ function smokeAssistantEngines() {
       }
       const postingId = /posting (\S+) \(/.exec(text)?.[1];
       // 助手的状态: "State <Kind> Analyst". At first it opens its job and reports what its kind says (Wait waits until it
-      // is stopped; Closed waits for the smoke to put its tab on show; Blank opens a window that stays empty);
+      // is stopped; Blank opens a window that stays empty);
       // resumed ("继续这个申请"), it reads the page first, and Resume then records the application.
       const stateKind = /State (\w+) Analyst/.exec(text)?.[1];
       if (postingId && stateKind) {
@@ -6488,7 +6513,6 @@ function smokeAssistantEngines() {
         } else {
           await use('open_application', { id: postingId });
           if (stateKind === 'Wait') { if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); stopped(); }
-          if (stateKind === 'Closed') { await smokeStates.gate('closed'); stopped(); }
           if (stateKind === 'Live404') await use('browser_read', {});
           if (stateKind === 'Blank') {
             const read = await use('browser_read', {});
@@ -6908,8 +6932,7 @@ async function runSmoke() {
     ? await require('./smoke/backend.cjs').checkBackend({ backend, origin, window, browser, until, crash: () => smokeOwner.kill() })
     : smokePart === 'settings' ? await smokeSettings()
     : smokePart === 'application-review' ? await require('./smoke/application-review.cjs').check({
-        browser, protection: service.protection, mode: process.argv.includes('--smoke-review-mode')
-          ? process.argv[process.argv.indexOf('--smoke-review-mode') + 1] : 'basic', until })
+        browser, protection: service.protection, mode: smokeReviewMode, until })
     : families.length ? await smokeBrowser(state.csrfToken, families, timings) : null;
   if (browserCheck) timings.browser = Date.now() - started;
   const closing = appSteps ? await smokeClosing(started, timings) : {};
@@ -6963,7 +6986,7 @@ async function boot() {
   const desktop = { notify: desktopNotification, letterPdf,
     onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },
     onProfile: applicationChanged,
-    browser: { run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
+    browser: { preflight: true, run: (action, input, context) => (browser ? browser.agent(action, input, context) : Promise.reject(Object.assign(new Error('The Dayjob window is still opening.'), { status: 503 }))),
       // 同时申请: an application's reply is over, or its conversation is gone (see endRun in browser.cjs).
       nameGroup: (key, options) => browser?.nameGroup(key, options),
       beginReply: (key, signal) => browser?.beginReply(key, signal),

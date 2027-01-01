@@ -41,7 +41,7 @@ function setup(t, seed = () => {}) {
 async function switchReview(service, review) {
   const state = await service.manage({ type: 'view' });
   return service.manage({ type: 'policy', nonce: state.nonce, baseRevision: state.profile.revision,
-    settings: { ...state.review, mode: review ? 'independent' : 'basic' } });
+    settings: { ...state.review, mode: review ? 'smart' : 'basic' } });
 }
 
 test('migration leaves the f8daefb applicant usable before any confirmation', t => {
@@ -77,14 +77,14 @@ test('a stable application path or posting identifies a send without a recognize
   assert.throws(() => ledger.reserve({ url: 'https://example.test/join/design/apply/?utm_source=two' }), /SEND_UNKNOWN/);
   ledger.confirmed(intent);
   assert.throws(() => ledger.reserve({ url: 'https://example.test/join/design/apply' }), /ALREADY_SENT/);
-  assert.throws(() => ledger.reserve({ url: 'about:blank' }), /TARGET_UNKNOWN/);
+  assert.equal(ledger.previous({ url: 'about:blank' }), undefined);
   assert.ok(ledger.reserve({ url: 'https://example.test/apply' }));
   await switchReview(service, true);
   const ctx = { run: { postingId: 'detached' } };
   await guard.commit(tab, ctx, await guard.ready(tab, ctx), 'send');
 });
 
-test('a hand-entered tracker record allows review and the ledger still prevents repeat sends', async t => {
+test('a hand-entered tracker record allows review but not another send', async t => {
   const { service, repo, db, guard, tab } = setup(t);
   db.prepare(`INSERT INTO postings(id,site,external_id,title,company,job_url,first_seen_at,last_seen_at)
     VALUES ('draft','example','draft','Role','','https://example.test/join/design','1','1')`).run();
@@ -92,9 +92,7 @@ test('a hand-entered tracker record allows review and the ledger still prevents 
   await switchReview(service, true);
   const ctx = { run: { postingId: 'draft' } };
   const ticket = await guard.ready(tab, ctx);
-  await guard.commit(tab, ctx, ticket, 'send');
-  await guard.outcome(ticket, { confirmed: true });
-  await assert.rejects(async () => guard.commit(tab, ctx, await guard.ready(tab, ctx), 'send'), /ALREADY_SENT/);
+  await assert.rejects(guard.commit(tab, ctx, ticket, 'send'), /ALREADY_SENT/);
 });
 
 test('an automatically recorded receipt still protects an application sent before review was enabled', async t => {
@@ -120,6 +118,13 @@ test('only validation or an invalid field on the returned form allows a retry', 
     assert.equal(rejectedForm(before, { ...returned, ...change }), false);
   }
   assert.equal(rejectedForm({ ...before, validation: true }, returned), true);
+});
+
+test('a validated form is still the same form after its menu closes', () => {
+  const list = { label: 'City', kind: 'choice', value: 'London' };
+  const before = { fields: [{ ...list, options: ['London', 'Paris'] }] };
+  assert.equal(rejectedForm(before, { fields: [list], validation: true }), true);
+  assert.equal(rejectedForm(before, { fields: [list], validation: false }), false);
 });
 
 test('settings and MCP patches, including imported profile fields, are available immediately with review off', async t => {
@@ -213,7 +218,7 @@ test('live modes abstain from ambiguous eligibility while legacy inputs retain f
     assert.deepEqual(planFill(fields, active).fills, []);
     for (const field of fields) assert.ok(factVerdict(field, 'Yes', active).missing);
     const { reviewMode, ...profile } = active;
-    assert.equal(reviewMode, enabled ? 'independent' : 'basic');
+    assert.equal(reviewMode, enabled ? 'smart' : 'basic');
     assert.equal(guard.enabled(), enabled);
     assert.deepEqual(planFill(fields, profile).fills.map(f => f.option), enabled ? [] : [1, 1, 0, 0]);
     for (const [i, field] of fields.entries()) {
@@ -273,7 +278,7 @@ function reviewPage(t, field, decide) {
   return { data, before, after, policy, ledger };
 }
 
-test('a narrative is checked for contradictions before and after writing without requiring a matching fact', async t => {
+test('a narrative is checked once for contradictions and its readback is verified locally', async t => {
   const field = { label: 'Why are you interested in this role?', required: true };
   const phases = [];
   const draft = 'I enjoy solving problems.';
@@ -285,7 +290,10 @@ test('a narrative is checked for contradictions before and after writing without
   });
   const pre = await before(draft);
   assert.ok((await after(pre.receipt, draft)).ready);
-  assert.deepEqual(phases, ['before', 'after']);
+  assert.deepEqual(phases, ['before']);
+  const changed = reviewPage(t, field, () => ({ meaning: 'open', status: 'SUPPORTED' }));
+  const checked = await changed.before(draft);
+  await assert.rejects(changed.after(checked.receipt, 'A different answer.'), /REVIEW_NOT_KEPT/);
   const conflict = reviewPage(t, field, () => ({ meaning: 'open', status: 'CONFLICT' }));
   conflict.data.confirm = true;
   await assert.rejects(conflict.before(draft), /REVIEW_MISMATCH/);
@@ -321,6 +329,7 @@ test('only explicit retry approval can replace the named unresolved send', async
   await switchReview(service, true);
   const ledger = createLedger(db);
   const previous = ledger.reserve({ url: 'https://example.test/jobs/123' });
+  ledger.unconfirmed(previous);
   for (const context of [{ batch: {} }, { scheduled: true }, { unattended: true }]) {
     await assert.rejects(guard.ready(tab, context), error => error.ends === 'needs-user' &&
       error.why.includes(previous.slice(0, 8)) && error.why.includes('SEND_UNKNOWN'));
@@ -334,6 +343,7 @@ test('only explicit retry approval can replace the named unresolved send', async
   stale.retry = previous;
   ledger.reconcile(previous, 'not-sent');
   const concurrent = ledger.reserve({ url: 'https://example.test/jobs/123' });
+  ledger.unconfirmed(concurrent);
   await assert.rejects(guard.commit(tab, ctx, stale, 'send'), /SEND_UNKNOWN/);
   assert.equal(ledger.status().pending[0].id, concurrent);
   const next = await guard.ready(tab, ctx);
@@ -349,7 +359,7 @@ test('releasing the same form clears the matching reservation exactly once', asy
   const { service, guard, tab } = setup(t);
   const view = await service.manage({ type: 'view' });
   await service.manage({ type: 'policy', baseRevision: view.profile.revision, nonce: view.nonce,
-    settings: { ...view.review, mode: 'independent' } });
+    settings: { ...view.review, mode: 'smart' } });
   const ctx = {};
   const send = async () => {
     const ticket = await guard.ready(tab, ctx);
@@ -430,4 +440,54 @@ test('off-mode plans use the f8daefb date, compensation and option matching rule
   assert.deepEqual(fills.map(item => item.index), [0, 3]);
   assert.ok(factVerdict(fields[3], 'No', legacy).ok);
   assert.ok(!factVerdict(fields[3], 'Yes', legacy).ok);
+});
+
+test('basic review permits another send after an uncertain response, but not after confirmation', async t => {
+  const { guard, db, tab } = setup(t);
+  const ledger = createLedger(db);
+  const data = { postingId: 'same-form', url: 'https://example.test/jobs/700' };
+  const ctx = { run: {key: 'first'} };
+  const first = await guard.reserve(tab, ctx, data);
+  await guard.outcome(first, {});
+  const second = await guard.reserve(tab, ctx, data);
+  await guard.outcome(second, { confirmed: true });
+  assert.equal(ledger.state(data), 'confirmed');
+  await assert.rejects(guard.reserve(tab, ctx, data), /ALREADY_SENT/);
+});
+
+test('basic review leaves earlier pending evidence intact and admits only one simultaneous sender', async t => {
+  const { guard, db, tab } = setup(t);
+  const ledger = createLedger(db);
+  const data = { postingId: 'parallel', url: 'https://example.test/careers/form?opening=77' };
+  const old = ledger.reserve(data);
+  ledger.unconfirmed(old);
+  let sends = 0;
+  const results = await Promise.allSettled(['one', 'two'].map(async key => {
+    const ticket = await guard.reserve({ ...tab, id: key }, {run:{key}}, data);
+    sends++;
+    return ticket;
+  }));
+  assert.equal(sends, 1);
+  assert.match(results.find(r => r.status === 'rejected').reason.message, /SEND_UNKNOWN/);
+  await guard.outcome(results.find(r => r.status === 'fulfilled').value, {});
+  assert.equal(ledger.previous(data).id, old);
+  await guard.outcome(await guard.reserve(tab, {}, data), {confirmed: true});
+  assert.equal(ledger.state(data), 'confirmed');
+});
+
+test('a pending receipt must also cover a new landing address during a basic send', async t => {
+  const { guard, db, tab } = setup(t);
+  const ledger = createLedger(db);
+  const original = { postingId: 'source-1', url: 'https://example.test/jobs/319' };
+  const previous = ledger.reserve(original);
+  ledger.unconfirmed(previous);
+  const url = 'https://other.test/careers/form?opening=77';
+  const other = { postingId: 'source-2', url };
+  const first = await guard.reserve(tab, {}, { ...original, url });
+  await assert.rejects(guard.reserve(tab, {}, other), /SEND_UNKNOWN/);
+  await guard.outcome(first, {});
+  assert.equal(ledger.state(other), null);
+  assert.equal(ledger.previous(original).id, previous);
+  await guard.outcome(await guard.reserve(tab, {}, { ...original, url }), { confirmed: true });
+  assert.equal(ledger.state(other), 'confirmed');
 });

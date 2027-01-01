@@ -253,9 +253,10 @@ test('the pane can look in on an application and leave again; only asking stops 
   await sent.catch(() => {});
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(engine.waiting('second'), true, 'leaving did not stop it');
-  assert.equal((await runs())[0].state, 'working');
+  assert.equal((await runs())[0].state, 'done', 'a follow-up does not reopen an application');
+  assert.equal((await call(`/api/assistant/conversations/${run.id}`)).body.busy, true);
   engine.open('second');
-  await until(async () => (await runs())[0].state === 'done', 'the second reply ending');
+  await until(async () => !(await call(`/api/assistant/conversations/${run.id}`)).body.busy, 'the second reply ending');
   assert.equal((await call(`/api/assistant/conversations/${run.id}`)).body.turns.at(-1).text, 'Went on.');
 
   // An ordinary conversation is as before: leaving it stops the reply.

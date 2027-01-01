@@ -272,8 +272,8 @@ function BrowserData({ browser, active }) {
           <AgentControl state={browser} />
         </Group>
       ) : null}
-      <Group title={t('数据', 'Data')} tip={t('浏览器里的登录状态和 Cookie 只保存在这台电脑的 Dayjob 数据里，和 Chrome、Edge 分开。连接 Claude 后，Claude 能在里面打开和阅读网页、填写表单；没有开启自动提交时，提交或发送之前会先请你在 Dayjob 里确认。密码和文件上传不会交给 Claude。在这里或浏览器工具栏里可以随时关掉“允许 Claude 使用”。',
-        'Sign-ins and cookies in the browser stay in Dayjob\'s data on this computer, separate from Chrome and Edge. With Claude connected, Claude can open and read pages there and fill in forms; before anything is submitted or sent it asks you in Dayjob unless auto-submit is on. It never gets passwords or file uploads. Turn off “Let Claude use it” here or in the browser toolbar.')}>
+      <Group title={t('数据', 'Data')} tip={t('浏览器里的登录状态和 Cookie 只保存在这台电脑的 Dayjob 数据里，和 Chrome、Edge 分开。连接 agent 后，它能在里面打开和阅读网页、填写表单；没有开启自动提交时，提交或发送之前会先请你在 Dayjob 里确认。密码和文件上传不会交给它。在这里或浏览器工具栏里可以随时关掉“允许 agent 使用”。',
+        'Sign-ins and cookies in the browser stay in Dayjob\'s data on this computer, separate from Chrome and Edge. With an agent connected, it can open and read pages there and fill in forms; before anything is submitted or sent it asks you in Dayjob unless auto-submit is on. It never gets passwords or file uploads. Turn off “Let agents use it” here or in the browser toolbar.')}>
         {active ? <FormRecords /> : null}
         <ActionRow icon={Trash2} data-fx="sweep" onClick={clear} disabled={state === 'busy'}>{t('清除登录状态和缓存', 'Clear sign-ins and cache')}</ActionRow>
         {state === 'done' ? <p className="set-note" role="status">{t('已清除。', 'Cleared.')}</p> : null}
@@ -953,16 +953,16 @@ function Appearance({ boot }) {
 
 // icon, name, tile colour, the first group the guide explains there, and other words the search finds it by.
 const screens = {
-  models: [Cpu, '模型', 'Models', 'a', 'models', [['用哪个 AI', 'Provider'], ['推理强度', 'Reasoning effort'], ['跑腿', 'Helper'], ['Claude Code'], ['Codex'], ['Gemini']]],
+  models: [Cpu, '模型', 'Models', 'a', 'models', [['投递策略', 'Application strategy'], ['最便宜', 'Cheapest'], ['准确性最高', 'Most accurate'], ['用哪个 AI', 'Provider'], ['推理强度', 'Reasoning effort'], ['跑腿', 'Helper'], ['Claude Code'], ['Codex'], ['Gemini']]],
   scoring: [Sparkles, '打分', 'Scoring', 'b', 'scoring', [['每次最多打分', 'Scores per run'], ['同时打几个', 'At the same time'], ['低分线', 'Low-score line'], ['分析语言', 'Analysis language'], ['什么时候打分', 'When to score'], ['评分公式', 'Score formula'], ['权重', 'Weights'], ['技能需求', 'Skills'], ['词表', 'Word list'], ['用量', 'Usage']]],
   accounts: [Wallet, '账号与花费', 'Accounts & spending', 'c', 'keys', [['API key'], ['API 消费', 'API spending'], ['预算', 'Budget'], ['Claude Code 路径', 'Claude Code path'], ['Codex 路径', 'Codex path'], ['命令行更新', 'Command line updates'], ['登录', 'Sign in']]],
   mcp: [Link2, '连接助手', 'Connect an assistant', 'd', 'mcp', [['MCP'], ['Claude Desktop'], ['Codex'], ['Gemini CLI'], ['Antigravity']]],
   daily: [Search, '每日抓取', 'Daily search', 'a', 'daily', [['时间', 'Time'], ['岗位保留', 'Keep jobs'], ['每个来源抓多少', 'Results per source'], ['JobSpy'], ['Python']]],
   tracking: [BriefcaseBusiness, '投递追踪', 'Application tracking', 'd', 'tracking', [['跟进提醒', 'Follow-up reminder'], ['无回音提示', 'No-reply flag'], ['申请状态检查', 'Status check'], ['岗位是否关闭', 'Closed jobs'], ['读邮件', 'Read mail']]],
   notify: [Bell, '通知', 'Notifications', 'b', 'notify', [['高匹配分数线', 'Strong-match score'], ['Windows 桌面通知', 'Windows desktop notifications']]],
-  assistant: [Bot, '助手', 'Assistant', 'c', 'assistant', [['替你投递', 'Applying for you'], ['全权接管', 'Full takeover'], ['同时申请', 'At the same time'], ['邮箱', 'Mailbox'], ['Gmail'], ['Outlook'], ['验证码', 'Codes by mail'], ['记忆', 'Memory'], ['工作许可', 'Work authorization'], ['申请账单', 'Token bills'], ['问题反馈文件', 'Feedback file']]],
+  assistant: [Bot, '助手', 'Assistant', 'c', 'assistant', [['替你投递', 'Applying for you'], ['全权接管', 'Full takeover'], ['自动同意条款', 'Accept terms'], ['隐私政策', 'Privacy policy'], ['同时申请', 'At the same time'], ['邮箱', 'Mailbox'], ['Gmail'], ['Outlook'], ['验证码', 'Codes by mail'], ['记忆', 'Memory'], ['工作许可', 'Work authorization'], ['申请账单', 'Token bills'], ['问题反馈文件', 'Feedback file']]],
   vault: [KeyRound, '密码保管', 'Passwords', 'b', 'vault', [['开箱密码', 'Vault password'], ['从浏览器导入', 'Import from a browser'], ['自动登录', 'Sign in by itself'], ['用 Google 注册', 'Sign up with Google']]],
-  browser: [Globe, '浏览器', 'Browser', 'a', 'browser', [['自动提交', 'Auto-submit'], ['投出后自动收录', 'Record applications by itself'], ['允许 Claude 使用', 'Let Claude use it'], ['清除登录状态和缓存', 'Clear sign-ins and cache']]],
+  browser: [Globe, '浏览器', 'Browser', 'a', 'browser', [['自动提交', 'Auto-submit'], ['投出后自动收录', 'Record applications by itself'], ['允许 agent 使用', 'Let agents use it'], ['清除登录状态和缓存', 'Clear sign-ins and cache']]],
   look: [Palette, '语言、外观与数据', 'Language, look and data', 'd', 'look', [['深色', 'Dark'], ['夜晚', 'Night'], ['English'], ['中文', 'Chinese'], ['打开动画', 'Opening'], ['数据文件夹', 'Data folder']]],
   performance: [Layers, '性能与审核', 'Performance & review', 'c', 'performance', [['休闲', 'Casual'], ['商务', 'Business'], ['运动', 'Sport'], ['审核模式', 'Review mode'], ['本地模型', 'Local models']]],
   sound: [Volume2, '声音', 'Sound', 'b', 'sound', [['提示音', 'Sounds'], ['琴键音效', 'Key sounds'], ['按键间隔', 'Key gap'], ['跟随音乐', 'Follow music'], ['声浪样式', 'Wave style']]],
@@ -1116,7 +1116,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   }, [selection, waiting]);
 
   const content = {
-    models: <ModelSettings ai={ai} scoring={scoring} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
+    models: <ModelSettings ai={ai} scoring={scoring} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} active={id === 'models'} />,
     scoring: <>
       <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
       <SkillWordsSettings active={id === 'scoring'} reload={reload} />

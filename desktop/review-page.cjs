@@ -1,6 +1,6 @@
 // Executed only in the isolated page world. This inventory never goes to
 // the conversational model. Separate live references from display labels.
-function makeInventory({
+function makeInventory(receipts, { eligibilityLabel, represented }, {
   roots,
   controls,
   refFor,
@@ -22,7 +22,7 @@ function makeInventory({
     if (!tokens.has(element)) tokens.set(element, ++next);
     return tokens.get(element);
   }
-  function inventory() {
+  function inventory({ sendRef } = {}) {
     const { found, frames } = roots(),
       fields = [],
       actions = [],
@@ -30,6 +30,7 @@ function makeInventory({
     const group = new Map();
     let incomplete = false;
     let validation = false;
+    let validationLabel;
     let code = false;
     const compact = value =>
       String(value || '')
@@ -45,19 +46,6 @@ function makeInventory({
     const consequential =
       /sponsor|eligib|authorized|authori[sz]ation|work.?permit|visa|citizen|salary|compensation|consent|signature|担保|签证|工作许可|薪资|授权|同意/i;
     for (const root of found) {
-      // Hidden inputs can be included in a native submit. Do not read,
-      // expose or forward their values. Flag critical hidden fields and
-      // non-empty form controls omitted by the interactive page reader.
-      for (const input of root.querySelectorAll('input,select,textarea')) {
-        if (input.disabled || !input.form || nodes.has(input) || input.type === 'file') continue;
-        const signature = [input.name, input.id, input.getAttribute('aria-label'), input.autocomplete].join(' ');
-        if (
-          consequential.test(signature) ||
-          (input.type !== 'hidden' &&
-            (input.required || (['radio', 'checkbox'].includes(input.type) ? input.checked : !!input.value)))
-        )
-          incomplete = true;
-      }
       for (const form of root.querySelectorAll('form')) {
         const inputs = Array.from(form.elements);
         if (!inputs.some(e => e.type === 'search' || e.getAttribute('role') === 'searchbox') &&
@@ -88,9 +76,10 @@ function makeInventory({
         const constraint = /\b(?:must|should) (?:have|contain|be)\b.{0,60}\b(?:digits?|characters?|letters?|numbers?)\b/i.test(message);
         if (!inForm && !error && !(constraint && /\b(?:phone|mobile|postal|zip)\b/i.test(message))) continue;
         if (error || constraint ||
-            /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message))
+            /\b(?:required fields?|is required|invalid (?:input|value|format|answer)|validation (?:failed|errors?)|please (?:fill|enter|select|correct|complete)|(?:fix|correct) (?:the |these |highlighted )?(?:errors?|fields?)|application (?:was )?not submitted)\b|必填|请填写|请更正|格式错误|申请未提交/i.test(message)) {
           validation = true;
-        else alerts.push(message.slice(0, 500));
+          validationLabel ||= message.match(/\b(?:phone(?: number)?|mobile|postal code|zip(?: code)?)\b/i)?.[0];
+        } else alerts.push(message.slice(0, 500));
       }
     }
     for (const element of nodes) {
@@ -103,7 +92,10 @@ function makeInventory({
         browse.push(ref);
         continue;
       }
-      if (element.getAttribute('aria-invalid') === 'true' || element.matches(':user-invalid')) validation = true;
+      if (element.getAttribute('aria-invalid') === 'true' || element.matches(':user-invalid')) {
+        validation = true;
+        validationLabel ||= name(element);
+      }
       if (['button', 'link'].includes(type)) {
         actions.push({
           ref,
@@ -143,12 +135,13 @@ function makeInventory({
         .filter(Boolean)
         .map(k => element.getRootNode().getElementById?.(k)?.textContent || '')
         .join(' ');
-      if (label.length >= 120 || description.length > 600) {
+      let overflow = false;
+      if (label.length >= 120) {
         // A cropped qualifier or negation is never a safe question.
         const whole =
           element.getAttribute('aria-label') ||
           (element.labels?.length === 1 && !selector && !radio && element.labels[0].innerText);
-        if (!whole || whole.length >= 900 || description.length > 600) incomplete = true;
+        if (!whole || whole.length > 900) overflow = true;
         else meta.label = compact(whole);
       }
       const field = {
@@ -160,7 +153,9 @@ function makeInventory({
         label: meta.label || label,
         required: !!meta.required,
         disabled: disabled(element),
-        instruction: compact(description),
+        readOnly: !!element.readOnly || element.getAttribute('aria-readonly') === 'true',
+        ...(overflow ? { overflow: true } : {}),
+        instruction: description.length > 600 ? '' : compact(description),
         section: meta.section || '',
       };
       if (radio) {
@@ -181,7 +176,7 @@ function makeInventory({
         question.options.push(option);
         question.refs.push(ref);
         if (element.checked || element.getAttribute('aria-checked') === 'true') question.value = option;
-        if (question.options.length > 100 || option.length >= 120) incomplete = true;
+        if (option.length >= 120) question.overflow = true;
         continue;
       }
       if (file) {
@@ -192,19 +187,36 @@ function makeInventory({
         field.options = Array.from(element.options, o => compact(o.text));
         field.optionState = Array.from(element.options, o => [token(o), !!o.disabled, o.value]);
         field.value = element.selectedIndex < 0 || !element.value ? '' : field.options[element.selectedIndex];
-        if (element.multiple || field.options.some(s => s.length > 500)) incomplete = true;
+        if (element.multiple) field.overflow = true;
       } else {
         field.value = field.kind === 'text' ? answerOf(element) : value(element) || '';
         if (meta.options) field.options = meta.options;
       }
-      if (String(field.value || '').length > 5000) incomplete = true;
       field.invalid = !!field.value && (element.getAttribute('aria-invalid') === 'true' || element.validity?.valid === false);
       fields.push(field);
     }
-    const received = /\bapplication (?:has been |was )?(?:successfully )?(?:submitted|received|sent)\b|\breceived your application\b|申请已(?:提交|收到)|投递成功/i
-      .test((document.body?.innerText || '').slice(0, 30000));
-    return { fields, actions, alerts, frames, browse, validation, received, code, incomplete: incomplete || fields.length > 100 };
+    // Only a send can inspect the submitting form's hidden eligibility answers.
+    // Native validity tells us about unseen required fields without reading them.
+    const hidden = [];
+    let nativeValidation = false;
+    const submitter = sendRef && [...nodes].find(node => refFor(node) === sendRef);
+    const visible = submitter?.form && fields.filter(f => f.owner === ownerOfField(submitter));
+    if (submitter?.form) for (const input of submitter.form.elements) {
+      if (nodes.has(input) || input.matches(':disabled') || shown(input)) continue;
+      if (input.required && input.willValidate && input.validity.valueMissing) nativeValidation = true;
+      if (!input.matches('input,select') || /^(file|password|submit|image|reset|button)$/.test(input.type)) continue;
+      if (['radio', 'checkbox'].includes(input.type) && !input.checked) continue;
+      const label = [input.getAttribute('aria-label'), input.name, input.id].find(eligibilityLabel);
+      if (!label || represented(label, visible) || !input.value) continue;
+      const value = [input.selectedOptions?.[0]?.text, input.value].map(compact).find(v => /^(yes|no|true|false)$/i.test(v));
+      if (value) hidden.push({ label, value: /^(yes|true)$/i.test(value) ? 'yes' : 'no' });
+    }
+    const evidence = receipts.read(found, shown);
+    const received = receipts.accepts(evidence);
+    return { fields, actions, alerts, frames, browse, hidden, nativeValidation, validation, validationLabel, received, evidence, code, incomplete };
   }
   return inventory;
 }
-module.exports = { INVENTORY_SOURCE: '(' + makeInventory.toString() + ')' };
+const { RECEIPT_SOURCE } = require('./receipt.cjs');
+const { LABEL_SOURCE } = require('./eligibility.cjs');
+module.exports = { INVENTORY_SOURCE: '(' + makeInventory + ').bind(null, ' + RECEIPT_SOURCE + ', ' + LABEL_SOURCE + ')' };

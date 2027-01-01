@@ -52,14 +52,12 @@ test('summary distinguishes all assistant channels, confirmed plans, unknown CLI
       assert.equal(rows('smart', 'subscription')[3], 'Not needed');
       assert.match(rows('smart', 'api')[3], /CLI/);
     }
-    const other = combination((zh, en) => zh, { service: 'openai-api', mode: 'independent', model: '' }, assistant);
-    if (service !== 'openai-api') assert.match(other[2][1], /需要/);
-    assert.match(other[3][1], /计入/);
+    assert.deepEqual(rows('basic', 'api').slice(2), ['Not needed', 'None']);
   }
 });
-function render(View, review = false) {
+function render(View, review = false, organize = false) {
   window.snapshot = {
-    review: { mode: review ? 'independent' : 'basic', service: 'claude-cli', organize: false, model: '', organizer: '', daily: 1, limit: 1 },
+    review: { mode: review ? 'smart' : 'basic', service: 'claude-cli', organize, model: '', organizer: '', daily: 1, limit: 1 },
     profile: { pending: [], confirmed: [], unverified: [], mode: 'manual' },
     keys: {},
     usage: { spent: 0, held: 0, unknown: 1, phases: [] },
@@ -80,9 +78,11 @@ test('the local tier screen describes optional review and never requires a paid 
 
 test('review-off settings hide stale failures, pauses, payment prompts and mandatory review wording', () => {
   const settings = render(ReviewSettings).text;
-  assert.equal(render(ReviewSettings).querySelectorAll('[name=review-mode]').length, 3);
+  assert.equal(render(ReviewSettings).querySelectorAll('[name=review-mode]').length, 2);
   assert.equal(render(ReviewSettings).querySelectorAll('input[type=number]').length, 0);
-  assert.equal(render(ReviewSettings, true).querySelectorAll('input[type=number]').length, 2);
+  assert.equal(render(ReviewSettings, true).querySelectorAll('input[type=number]').length, 0, 'a strict review has no limits of its own');
+  assert.equal(render(ReviewSettings, false, true).querySelectorAll('input[type=number]').length, 2, 'organizing notes keeps its limits');
+  assert.match(render(ReviewSettings, true).text, /Strict review/);
   const status = render(ReviewStatus).text;
   assert.equal(render(ReviewSettings).querySelector('[name=review-mode][checked]').getAttribute('value'), 'basic');
   assert.match(settings, /Basic review.*No cost/);

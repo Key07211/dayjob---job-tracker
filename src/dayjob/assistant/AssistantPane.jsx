@@ -11,7 +11,8 @@ import { APPLY_STEPS, applyRun, stepStates } from './apply.js';
 import { Gramophone } from './Gramophone.jsx';
 import { guide } from '../guide/store.js';
 import { pageOf, pagesOf } from './pages.js';
-import { ResumeLine, RunsStrip, StepUsage } from './Runs.jsx';
+import { endText, resultTurn } from './end-reason.js';
+import { ResumeLine, RunsStrip, StepUsage, runStatus } from './Runs.jsx';
 import { ScheduleCard } from './ScheduleCard.jsx';
 import { assistant, useAssistant } from './store.js';
 import { ClaudeSignInButton } from '../ClaudeSignIn.jsx';
@@ -45,6 +46,7 @@ const STARTERS = [
   ['今天有哪些高分的新岗位？', 'Which new jobs score highest today?'],
   ['哪些投递该跟进了？', 'Which applications need a follow-up?'],
   ['这周我投了多少份，离目标还差多少？', 'How many did I apply to this week, and how far from my goal?'],
+  ['按简历填写我的申请资料', 'Fill in my application profile from my resume'],
 ];
 const APPLY_STARTER = ['帮我投今天分数最高的那个岗位', 'Apply to today\'s best-scoring job for me'];
 // What went wrong, in the user's language; anything not listed shows the server's own words.
@@ -225,8 +227,31 @@ export function ApplySwitch({ mode, bare = false }) {
 // While a reply is still arriving, a "**" that has not met its partner yet would show as two stars; it waits offstage.
 const settled = text => ((text.match(/\*\*/g) || []).length % 2 ? text.slice(0, text.lastIndexOf('**')) + text.slice(text.lastIndexOf('**') + 2) : text);
 
-// A reply: its text with each tool call shown where it happened.
-function Reply({ turn, busy, openItem }) {
+// Opens a job again that Dayjob closed by itself because its page was gone. It goes away once the store says so.
+function ReopenButton({ onUndo }) {
+  const { t } = useI18n();
+  const [working, setWorking] = useState(false);
+  async function undo() {
+    setWorking(true);
+    try { await onUndo(); } catch { assistant.fail(t('没能重新打开这个岗位，再试一次。', 'The job could not be opened again. Try once more.')); } finally { setWorking(false); }
+  }
+  return <button type="button" className="button small" disabled={working} title={t('撤销：把这个岗位重新打开', 'Undo: open this job again')} onClick={undo}><Undo2 size={13} />{t('撤销自动关闭', 'Undo closing')}</button>;
+}
+
+// Why a reply, or the application it worked on, ended without the user stopping it (end-reason.js), as plain text.
+function EndNote({ ended, onUndo = null }) {
+  const { t } = useI18n();
+  const failed = ended.outcome === 'error';
+  return (
+    <>
+      <p className={`asst-note${failed ? ' error' : ''}`} style={{ overflowWrap: 'anywhere' }}>{failed ? <TriangleAlert size={14} /> : null}{endText(ended, t)}</p>
+      {onUndo ? <ReopenButton onUndo={onUndo} /> : null}
+    </>
+  );
+}
+
+// A reply: its text with each tool call shown where it happened. ended: why it ended by itself, when it did.
+function Reply({ turn, ended = null, onUndo = null, busy, openItem }) {
   const { t } = useI18n();
   const tools = turn.tools || [];
   // 追加消息: what the user wrote while this reply ran stands where the assistant read it, among its words and tools.
@@ -245,6 +270,9 @@ function Reply({ turn, busy, openItem }) {
   if (turn.text.length > from) parts.push({ text: turn.text.slice(from) });
   const waiting = turn.writing && !turn.text && !tools.length;
   const known = turn.errorCode && ERRORS[turn.errorCode];
+  // An error is told once: in its own words when there are any, otherwise as the reason it ended.
+  const failed = ended?.outcome === 'error';
+  const ownError = Boolean(turn.error && (known || !failed || !ended.reason));
   return (
     <div className="asst-reply">
       {parts.map((part, index) => (part.tools
@@ -252,8 +280,8 @@ function Reply({ turn, busy, openItem }) {
         : part.said ? <div key={part.key} className="asst-said asst-said-mid"><p>{part.said.text}</p></div>
         : <Markdown key={`text-${index}`} text={turn.writing ? settled(part.text) : part.text} />))}
       {waiting ? <i className="asst-dots" role="status" aria-label={t('正在想', 'Thinking')}><b /><b /><b /></i> : null}
-      {turn.stopped ? <p className="asst-note">{t('已停止', 'Stopped')}</p> : null}
-      {turn.error ? <p className="asst-note error"><TriangleAlert size={14} />{known ? t(...known) : serverText(turn.error)}</p> : null}
+      {ended ? (failed && ownError ? null : <EndNote ended={ended} onUndo={onUndo} />) : turn.stopped ? <p className="asst-note">{t('已停止', 'Stopped')}</p> : null}
+      {ownError ? <p className="asst-note error"><TriangleAlert size={14} />{known ? t(...known) : serverText(turn.error)}</p> : null}
       {turn.errorCode === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
       <StepUsage turn={turn} />
     </div>
@@ -376,6 +404,21 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
   const run = applyRun(turns);
   const showRun = run && run.turn >= turns.length - 3;
   const setDraft = assistant.setDraft;
+  // How the application this conversation is ended, as the list has it now, and the reply that tells it. A question
+  // asked afterwards is a reply of its own and does not take the result away.
+  const listed = (conversation?.id && runs.find(item => item.id === conversation.id)) || null;
+  const current = listed || conversation?.run || null;
+  const result = current ? { ...conversation.run, ...listed } : null;
+  const runEnd = result?.state === 'done' && result.outcome && result.outcome !== 'submitted' ? result : null;
+  const resultAt = runEnd ? resultTurn(turns, runEnd) : -1;
+  const undoRun = runEnd && runStatus(current) === 'gone' && current.dropped ? () => assistant.reopenRun(conversation.id) : null;
+  const resumable = Boolean(listed && listed.state === 'done' && runStatus(listed) === 'unfinished');
+  const endOf = (turn, index) => turn.endReason || (index === resultAt && !(turn.stopped && runEnd.outcome === 'stopped') ? runEnd : null);
+  const undoOf = (turn, index) => {
+    if (result) return index === resultAt ? undoRun : null;
+    const { canUndo, postingId } = turn.endReason || {};
+    return canUndo && postingId ? () => assistant.reopenPosting(postingId) : null;
+  };
 
   useEffect(() => { void assistant.refresh(); }, []);
   useEffect(() => { field.current?.focus(); }, [conversation?.id]);
@@ -480,13 +523,17 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
         <div className="asst-scroll" ref={scroller} onScroll={event => { const node = event.currentTarget; pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48; }}>
           {turns.length ? turns.map((turn, index) => (turn.role === 'compact' ? <Compacted key={`compact-${turn.at}`} turn={turn} />
             : turn.role === 'user' ? <div key={index} className="asst-said"><p>{turn.text}</p></div>
-              : <Reply key={index} turn={turn} busy={busy} openItem={openItem} />)) : conversation?.run ? (
+              : <Reply key={index} turn={turn} ended={endOf(turn, index)} onUndo={undoOf(turn, index)} busy={busy} openItem={openItem} />)) : conversation?.run ? (
             <div className="asst-empty">
               <Gramophone key={short ? 'short' : 'tall'} scale={short ? 2 : 3} label={t('助手留声机', 'Assistant gramophone')} />
               <p><strong>{conversation.run.job}</strong></p>
               <p>{queued ? t('这个申请在排队。前面的做完一个，它就自己开始。', 'This application is waiting in line. It starts by itself when one before it is done.')
-                : conversation.run.state === 'done' ? (conversation.run.outcome === 'interrupted' ? t('Dayjob 关闭时这个申请还没做完。按“恢复”，助手接着申请。', 'Dayjob was closed before this application was done. Press Resume and the assistant goes on with it.')
-                  : t('这个申请没有开始就停下了。', 'This application was stopped before it started.')) : t('马上开始…', 'Starting…')}</p>
+                : result.state !== 'done' ? t('马上开始…', 'Starting…')
+                  : result.outcome === 'submitted' ? t('助手已投递这个申请。', 'The assistant sent this application.')
+                    : result.outcome === 'interrupted' && resumable ? t('Dayjob 关闭时这个申请还没做完。按“恢复”，助手接着申请。', 'Dayjob was closed before this application was done. Press Resume and the assistant goes on with it.')
+                      : result.outcome === 'stopped' && listed && !listed.steps ? t('这个申请没有开始就停下了。', 'This application was stopped before it started.') : endText(result, t)}</p>
+              {resumable && result.outcome !== 'interrupted' ? <p>{t('按“恢复”，助手接着申请。', 'Press Resume and the assistant goes on with it.')}</p> : null}
+              {undoRun ? <ReopenButton onUndo={undoRun} /> : null}
             </div>
           ) : (
             <div className="asst-empty">
@@ -502,6 +549,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
               </div>
             </div>
           )}
+          {runEnd && turns.length && resultAt < 0 ? <div className="asst-reply"><EndNote ended={runEnd} onUndo={undoRun} /></div> : null}
           {conversation?.localOnly && <p className="asst-note">{t('后台已重启。上面的消息只保留在本窗口，发送消息会开始新对话。', 'The backend restarted. Earlier messages remain in this window. Sending a message starts a new conversation.')}</p>}
           {(conversation?.pending || []).map(item => (
             <div key={item.id} className="asst-said asst-said-waiting"><p>{item.text}</p><small>{t('等助手读到', 'Waiting for the assistant to read it')}</small></div>
@@ -526,7 +574,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
           </p>
         ) : null}
         {/* 一键恢复: the application this conversation is, as the list has it now, when it is unfinished. */}
-        {conversation?.id && !busy ? <ResumeLine run={runs.find(item => item.id === conversation.id)} /> : null}
+        {!busy ? <ResumeLine run={listed} /> : null}
         {info?.browser ? <ApplySwitch mode={info.settings.apply} /> : null}
         <form className="asst-compose" onSubmit={event => { event.preventDefault(); send(); }}>
           <textarea ref={field} rows={1} value={draft} maxLength={8000} disabled={queued} placeholder={queued ? t('轮到这个申请后才能说话', 'You can write once this application has started') : t('问点什么，或让它帮你做', 'Ask something, or hand it a job')} title={t('输入 /compact 可以压缩上文', 'Type /compact to compact the conversation')} aria-label={t('给助手的消息', 'Message to the assistant')}

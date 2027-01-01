@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { transaction } from '../jobs/db.mjs';
+import { jobKeys } from '../jobs/posting-url.mjs';
 import { HttpError } from '../http.mjs';
 
 const refuse = code => {
@@ -7,44 +8,9 @@ const refuse = code => {
 };
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-// Stable IDs bind aliases. Never use a company/title similarity or the
-// current task ID as an application identity.
-function aliases({ postingId, url, postingUrl, applyUrl }) {
-  const keys = new Set();
-  if (String(postingId ?? '').trim()) keys.add('posting:' + String(postingId).trim());
-  let fallback;
-  for (const address of [postingUrl, applyUrl, url]) {
-    if (!address) continue;
-    let link;
-    try {
-      link = new URL(address);
-    } catch {
-      continue;
-    }
-    if (!/^https?:$/.test(link.protocol)) continue;
-    const query = [...link.searchParams].filter(([key]) =>
-      /^(?:gh_jid|job_?id|job|reqid|jobreqid|requisitionid|career_job_req_id|jk|requisition|positionid)$/i.test(key)
-    );
-    if (link.pathname === '/embed/job_app' && link.hostname.endsWith('.greenhouse.io')) {
-      for (const k of ['for', 'token']) if (link.searchParams.has(k)) query.push([k, link.searchParams.get(k)]);
-    }
-    const path = link.pathname.replace(/\/+$/, '');
-    const parts = path.replace(/\/(?:apply|application|submit|review|step[-_]?\d+)$/i, '');
-    // A tab may have only a named path. Ignore fragments and transient
-    // query parameters. A shared /apply endpoint cannot link two postings.
-    if (address === url && path) fallback = 'path:' + link.origin + (parts || path);
-    if (
-      !query.length &&
-      !/\/(?:jobs?|positions?|view|posting|requisition|careers?|roles?)\/[^/]+/i.test(parts) &&
-      !/\/(?:\d{4,}|[a-f0-9-]{20,})\b/i.test(parts)
-    )
-      continue;
-    keys.add('link:' + link.origin + parts + '?' + new URLSearchParams(query.sort()));
-  }
-  if (!keys.size && fallback) keys.add(fallback);
-  if (!keys.size) refuse('TARGET_UNKNOWN');
-  return [...keys].map(digest);
-}
+// All senders share a single in-flight registry on the backend connection.
+// A basic send may reuse a pending receipt. The strict path requires its card.
+const dispatches = new WeakMap();
 
 export function createLedger(db, now = () => new Date()) {
   const q = sql => db.prepare(sql);
@@ -55,18 +21,92 @@ export function createLedger(db, now = () => new Date()) {
       ON CONFLICT(rule) DO UPDATE SET hits=hits+1,reason=excluded.reason,updated_at=excluded.updated_at,
       blocked=0`).run(rule, reason, stamp());
   }
-  function previous(target) {
-    for (const alias of aliases(target)) {
-      const row = q(`SELECT id, state, created_at FROM submission_attempts
-          JOIN submission_aliases ON intent=id WHERE alias=?`).get(alias);
-      if (row) return row;
+  if (!dispatches.has(db)) dispatches.set(db, new Map());
+  const sending = dispatches.get(db);
+  // Receipt-only migration fixtures may not include the posting-link columns.
+  const hasLinks = q("SELECT 1 FROM pragma_table_info('postings') WHERE name='apply_url'").get();
+  const posting = hasLinks && q('SELECT job_url,apply_url,company FROM postings WHERE id=?');
+  const tracked = hasLinks && q(`SELECT a.posting_id, a.to_check_at, a.company,
+    COALESCE(NULLIF(a.job_url,''),NULLIF(p.apply_url,''),p.job_url) AS url
+    FROM applications a LEFT JOIN postings p ON p.id=a.posting_id`);
+  const stampOf = q('SELECT total_changes() AS local, data_version AS external FROM pragma_data_version');
+  let revision, records;
+  // Build the tracking index once per database revision, not once per candidate.
+  function applications() {
+    const { local, external } = stampOf.get();
+    const current = local + ':' + external;
+    if (revision === current) return records;
+    const index = new Map();
+    for (const row of tracked.iterate()) {
+      const keys = jobKeys(row.url, row.company);
+      if (row.posting_id) keys.push('posting:' + row.posting_id);
+      for (const key of keys) {
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push(row);
+      }
     }
+    if (!db.isTransaction) { revision = current; records = index; }
+    return index;
   }
-  function reserve(target, retry) {
-    const keys = aliases(target);
-    return transaction(db, () => {
+  // Match both the saved destination and the actual job-specific landing page.
+  function keysOf(target, legacy = false) {
+    const { postingId, postingUrl, applyUrl, url } = target;
+    const row = postingId && posting?.get(postingId);
+    const company = row?.company || target.company;
+    const address = applyUrl || row?.apply_url || postingUrl || row?.job_url || url;
+    const keys = new Set(jobKeys(address, company, { legacy }));
+    if (postingId) keys.add('posting:' + postingId);
+    for (const link of [postingUrl, url]) {
+      if (!link || link === address) continue;
+      for (const key of jobKeys(link, company, { legacy, transient: true })) keys.add(key);
+    }
+    return keys;
+  }
+  const aliases = (target, legacy) => [...keysOf(target, legacy)].map(digest);
+  const receipt = q(`SELECT id,state,created_at FROM submission_attempts
+    JOIN submission_aliases ON intent=id WHERE alias=?`);
+  function previous(target) {
+    let pending;
+    for (const alias of aliases(target, true)) {
+      const row = receipt.get(alias);
+      if (!row) continue;
+      if (row.state === 'confirmed' || sending.has(row.id)) return row;
+      pending = row;
+    }
+    return pending;
+  }
+  function recorded(target, otherOnly = false) {
+    if (!hasLinks) return null;
+    const keys = keysOf(target), index = applications();
+    let pending = false;
+    for (const key of keys) for (const row of index.get(key) || []) {
+      if (otherOnly && target.postingId && row.posting_id === target.postingId) continue;
+      if (!row.to_check_at) return 'confirmed';
+      pending = true;
+    }
+    return pending ? 'pending' : null;
+  }
+  const recordedElsewhere = target => recorded(target, true) === 'confirmed';
+  function state(target) {
+    const match = previous(target);
+    if (sending.has(match?.id)) return 'sending';
+    return match?.state === 'confirmed' ? 'confirmed' : recorded(target) || match?.state || null;
+  }
+  function reserve(target, retry, { local = false, overlap = [] } = {}) {
+    let added;
+    const intent = transaction(db, () => {
+      const keys = aliases(target);
+      if (recorded(target) === 'confirmed') refuse('ALREADY_SENT');
       const match = previous(target);
       if (match?.state === 'confirmed') refuse('ALREADY_SENT');
+      if (sending.has(match?.id) || overlap.some(other => aliases(other).some(key => keys.includes(key)))) refuse('SEND_UNKNOWN');
+      if (local && match) {
+        // Keep the old receipt. Only the links newly observed on this send
+        // are temporary until a confirmation comes back.
+        added = keys.filter(key => !receipt.get(key));
+        for (const alias of added) q('INSERT INTO submission_aliases VALUES(?,?)').run(alias, match.id);
+        return match.id;
+      }
       if (match?.id !== retry) refuse('SEND_UNKNOWN');
       if (match) {
         if (target.batch || target.scheduled) refuse('SEND_UNKNOWN');
@@ -77,7 +117,7 @@ export function createLedger(db, now = () => new Date()) {
       const id = randomUUID();
       q('INSERT INTO submission_attempts(id,target,state,created_at,updated_at,posting_id) VALUES(?,?,?,?,?,?)').run(
         id,
-        keys[0],
+        keys[0] || id,
         'pending',
         stamp(),
         stamp(),
@@ -86,6 +126,22 @@ export function createLedger(db, now = () => new Date()) {
       for (const alias of keys) q('INSERT INTO submission_aliases VALUES(?,?)').run(alias, id);
       return id;
     });
+    sending.set(intent, { local, added });
+    return intent;
+  }
+  function unconfirmed(id) {
+    const send = sending.get(id);
+    // A local click may just be Next or a validation error. Do not leave a
+    // new unresolved receipt or erase an older one for that same job.
+    if (send?.local) transaction(db, () => {
+      if (send.added) {
+        for (const alias of send.added) q('DELETE FROM submission_aliases WHERE alias=? AND intent=?').run(alias, id);
+      } else {
+        q('DELETE FROM submission_aliases WHERE intent=?').run(id);
+        q("DELETE FROM submission_attempts WHERE id=? AND state='pending'").run(id);
+      }
+    });
+    sending.delete(id);
   }
   function reconcile(id, decision) {
     if (!['sent', 'not-sent'].includes(decision)) refuse('SEND_UNKNOWN');
@@ -99,9 +155,13 @@ export function createLedger(db, now = () => new Date()) {
       if (updated.changes !== 1) refuse('SEND_UNKNOWN');
       if (state === 'cleared') q('DELETE FROM submission_aliases WHERE intent=?').run(id);
     });
+    sending.delete(id);
   }
   return {
     incident,
+    state,
+    unconfirmed,
+    recordedElsewhere,
     previous,
     reserve,
     reconcile,

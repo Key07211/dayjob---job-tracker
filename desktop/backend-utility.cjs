@@ -32,6 +32,7 @@ function changed(files = false) {
 }
 
 const browser = {
+  preflight: true,
   async run(action, input, options = {}) {
     const { signal, heed, unread, unanswered, ...context } = options;
     signal?.throwIfAborted();

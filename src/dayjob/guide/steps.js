@@ -282,7 +282,7 @@ export function settingsSteps({ browser = true } = {}) {
       id: 'mcp', target: group('mcp'),
       title: ['连接助手', 'Connect an assistant'],
       say: [
-        { text: ['MCP 是让别的 AI 程序使用 Dayjob 的接口。这里显示你正在用的服务对应的程序：Claude、Codex、Gemini CLI 或 Antigravity。连上以后，在那个程序里说一句话，它就能查看和修改 Dayjob 里的岗位和投递。', 'MCP is how other AI apps use Dayjob. This screen shows the app behind the service you use: Claude, Codex, Gemini CLI or Antigravity. Once connected, it can look up and change the jobs and applications in Dayjob when you ask.'] },
+        { text: ['MCP 是让别的 AI 程序使用 Dayjob 的接口。这里显示你正在用的服务对应的程序和已经连上的程序：Claude、Codex、Gemini CLI 或 Antigravity。连上以后，在那个程序里说一句话，它就能查看和修改 Dayjob 里的岗位和投递。', 'MCP is how other AI apps use Dayjob. This screen shows the app behind the service you use and every app that is connected: Claude, Codex, Gemini CLI or Antigravity. Once connected, it can look up and change the jobs and applications in Dayjob when you ask.'] },
         { text: ['侧边栏里的助手用不着它，不连也照常工作。', 'The assistant in the sidebar does not need it and works without it.'] },
       ],
       terms: [
@@ -395,7 +395,7 @@ export function settingsSteps({ browser = true } = {}) {
       ],
       terms: [
         { name: ['自动提交', 'Auto-submit'], means: ['自动收录会记下已投出的申请。开启自动提交后，填完必填项就会提交，Claude 也不再询问。重启后自动提交会关闭。', 'Record sent applications automatically. Auto-submit sends completed forms and lets Claude submit without asking. It turns off at restart.'] },
-        { name: ['允许 Claude 使用', 'Let Claude use it'], means: ['关闭后 Claude 不能打开或操作浏览器。', 'Turn this off to prevent Claude from opening or using the browser.'] },
+        { name: ['允许 agent 使用', 'Let agents use it'], means: ['关闭后，连接的 agent 不能打开或操作浏览器。', 'Turn this off to prevent connected agents from opening or using the browser.'] },
         { name: ['清除登录状态和缓存', 'Clear sign-ins and cache'], means: ['让里面所有网站都退出登录，并清空缓存。某个网站打不开或登录出错时可以试试；密码保管里的密码不受影响。', 'Signs you out of every site in it and empties the cache. Worth a try when a site will not load or a sign-in goes wrong. Passwords kept in the vault are not touched.'] },
         { name: ['记录申请页面的结构', 'Record how application pages are built'], means: ['打开时，见过的申请页面记成结构：几步、每步有哪些框和按钮、谁做了什么、成没成，留在本机做以后的测试。不记填的内容、选的答案、文件名和密码，资料里的名字换成占位符。旁边的按钮打开记录文件夹。',
           'When on, the application pages it sees are kept as structure: how many steps, which boxes and buttons each has, who did what and whether it worked, on this computer, for tests later. What is typed, the answers chosen, file names and passwords are never kept, and names from your profile become placeholders. The button beside it opens the records folder.'] },
@@ -420,7 +420,7 @@ export function settingsSteps({ browser = true } = {}) {
       say: [{text:['挡位有休闲、商务和运动三个，默认选中商务。下载后才会启用本地模型，唱针显示正在运行的挡位。','There are three tiers: Casual, Business and Sport. Business is selected at first. A local model runs only once it is downloaded, and the needle shows the tier that is running.']}],
       terms: [
         {name:['卸载并降级','Uninstall & downgrade'],means:['移除专用模型时保留资料和共享模型。','Removing managed models preserves your profile and shared models.']},
-        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。智能审核使用当前助手模型复核重要问题，独立高级审核使用另选的模型在填写前后复核。切换挡位不会改变审核模式或提交申请。','Basic review runs locally by default. Smart review rechecks important questions with the current assistant model. Independent advanced review uses a separately selected model before and after filling. Switching tiers never changes the review mode or submits an application.']},
+        {name:['审核模式','Review mode'],means:['基础审核默认在本地运行。严格审核再用当前助手的模型复核重要问题。切换挡位不会改变审核模式或提交申请。','Basic review runs locally by default. Strict review also rechecks important questions with the current assistant model. Switching tiers never changes the review mode or submits an application.']},
       ],
     }] : []),
     {

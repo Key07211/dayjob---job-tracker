@@ -22,9 +22,10 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   let last = null,
     policy;
   const saved = repo.getMeta('applicationReview');
-  if (saved && Object.hasOwn(saved, 'review')) repo.setMeta('applicationReview', readPolicy(saved));
+  if (saved && (Object.hasOwn(saved, 'review') || saved.mode === 'independent'))
+    repo.setMeta('applicationReview', readPolicy(saved));
   const settings = () => readPolicy(repo.getMeta('applicationReview'));
-  const reviewEnabled = () => settings().mode !== 'basic';
+  const reviewEnabled = () => settings().mode === 'smart';
   const channels = createChannels(repo, options, signal);
   const ledger = createLedger(db, now);
   const reviewer = createReviewer({
@@ -54,7 +55,9 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
   });
   const local = createLocalModels({ db, repo, directory: options.dataDir });
   repo.facts.suggest = local.suggest;
-  const profile = () => ({ ...facts.applicationProfile(), reviewEnabled: reviewEnabled(), reviewMode: settings().mode, epoch });
+  repo.facts.e5Ready = local.e5Ready;
+  const profile = () => ({ ...facts.applicationProfile(), reviewEnabled: reviewEnabled(), reviewMode: settings().mode,
+    acceptTerms: repo.getMeta('assistant')?.acceptTerms !== false, epoch });
   const remaining = data => {
     const used = repo.facts?.spent?.(data.task);
     const limit = data.batch ? BATCH_LIMITS.cost : data.scheduled ? TASK_LIMITS.cost : Infinity;
@@ -67,7 +70,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     ledger,
     profile,
     remaining,
-    channel: () => channels.select(settings()),
+    channel: () => channels.select(),
     onResult: item => {
       last = item;
     },
@@ -134,7 +137,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
       const sample = await local.suggest(input.query, { draft: input.draft === true, signal });
       return { ...view(), sample };
     } else if (input.type === 'policy') {
-      const next = parsePolicy(input.settings);
+      // Changing review mode alone must leave the organizer and its budgets intact.
+      const next = parsePolicy(input.settings, settings());
       if (!next) fail('REVIEW_INVALID');
       repo.setMeta('applicationReview', next);
       last = null;
@@ -148,6 +152,8 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     return view();
   }
   async function review(input, stop) {
+    if (input.op === 'reserve') return { intent: ledger.reserve(input.data, undefined, {local: true, overlap: input.overlap}) };
+    if (input.op === 'unconfirmed') return ledger.unconfirmed(input.intent);
     if (input.op === 'confirmed') return ledger.confirmed(input.intent);
     if (input.op === 'validation' || input.op === 'not-dispatched') return ledger.reconcile(input.intent, 'not-sent');
     if (!reviewEnabled() && (!input.data || !['before', 'after'].includes(input.op))) return { disabled: true };
@@ -188,7 +194,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     if (input.op === 'live') return policy.live(input.receipt, data, stop);
     try {
       const result = await policy.run(input, stop);
-      if (data.recorded && data.operation === 'send' && !result.local) fail('ALREADY_SENT');
+      if (data.recorded && data.operation === 'send' && !data.basic) fail('ALREADY_SENT');
       return result;
     } catch (error) {
       const code = /^([A-Z_]+)$/.test(error.message) ? error.message : 'REVIEW_UNAVAILABLE';

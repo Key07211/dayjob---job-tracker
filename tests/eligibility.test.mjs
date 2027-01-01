@@ -12,6 +12,59 @@ const plan = (label, scope = {}, options = ['No', 'Yes']) => {
   return options[entry?.option];
 };
 
+for (const [key, label, yes, no, unreadable] of [
+  ['workAuthorized', 'Are you legally authorized to work in the US?',
+    ['Yes, I am authorized', 'Yes, I am legally authorized to work in the United States.', 'Yes, I am authorized to work in the U.S.'],
+    ['No, I am not authorized', 'No, I am not legally authorised to work in the United States'],
+    ['No, I am authorized', 'Yes, I am not authorized', 'Yes, I need sponsorship', 'Yes, I am authorized until June']],
+  ['needsSponsorship', 'Do you require sponsorship in the US?',
+    ['Yes, I will require sponsorship now or in the future', 'Yes, I need visa sponsorship', 'I require sponsorship'],
+    ['No, I will not require sponsorship', "No, I don't need employer sponsorship", 'No, I do not require sponsorship now or in the future'],
+    ['Yes, I will not require sponsorship', 'No, I need sponsorship', 'Yes, I am authorized', 'No, I do not need sponsorship unless my visa expires']],
+  ['authorizedWithoutSponsorship', 'Are you authorized to work in the US without sponsorship?',
+    ['Yes, I am authorized to work without sponsorship', 'Yes, I can work in the US without employer sponsorship'],
+    ['No, I am not authorized to work without sponsorship', 'No, I cannot work without visa sponsorship'],
+    ['No, I can work without sponsorship', 'Yes, I cannot work without sponsorship', 'Yes, I am authorized', 'Yes, I require sponsorship']],
+]) test(key + ' accepts a row only when the statement agrees with its leading answer', () => {
+  for (const row of yes) assert.equal(eligibility.optionValue(row, key), 'yes', row);
+  for (const row of no) assert.equal(eligibility.optionValue(row, key), 'no', row);
+  for (const row of [...unreadable, 'Yes, but only with a permit', 'Yes, with sponsorship', 'Yes, if approved', 'No, I am authorized'])
+    assert.equal(eligibility.optionValue(row, key), '', row);
+  for (const [authorized, now] of [['yes', 'no'], ['no', 'yes']]) {
+    const profile = { eligibility: { ...base, authorized, now }, reviewMode: 'smart' };
+    const list = { ref: 'box', kind: 'combo', label, frame: 0, index: 0 };
+    const [pick] = fill.planFill([list], profile).picks;
+    const answer = key === 'needsSponsorship' ? now : authorized;
+    for (const rows of [[yes[0], no[0]], [no[0], yes[0]]]) {
+      const expected = answer === 'yes' ? yes[0] : no[0];
+      assert.equal(rows[fill.rowFor(pick, rows)], expected);
+      assert.equal(plan(label, { authorized, now }, rows), expected);
+    }
+    assert.equal(fill.rowFor(pick, ['Yes, with sponsorship', no[0]]), -1);
+  }
+});
+
+test('a row naming another country cannot be picked for a scoped work permit', () => {
+  const label = 'Are you authorized to work in the US?';
+  const rows = ['Yes, I am authorized to work in Canada', 'No, I am not authorized to work in Canada'];
+  const profile = { reviewMode: 'smart', eligibility: base };
+  assert.equal(plan(label, {}, rows), undefined);
+  const list = { ref: 'box', label, kind: 'combo', frame: 0, index: 0 };
+  const [pick] = fill.planFill([list], profile).picks;
+  assert.equal(fill.rowFor(pick, rows), -1);
+  assert.equal(fill.factVerdict(list, rows[0], profile, { kept: true }).ok, false);
+  assert.equal(plan(label.replace('the US', 'Canada'), { country: 'CA' }, rows), rows[0]);
+});
+
+test('a filtered authorization list can verify a kept answer but cannot approve a new pick', () => {
+  const profile = { reviewMode: 'smart', eligibility: base, reviewEnabled: false };
+  const field = { kind: 'combo', label: 'Are you authorized to work in the US?', options: ['Yes'] };
+  assert.equal(fill.factVerdict(field, 'Yes', profile).missing, true);
+  assert.equal(fill.factVerdict(field, 'Yes', profile, { kept: true }).ok, true);
+  assert.equal(fill.factVerdict(field, 'No', profile, { kept: true }).ok, false);
+  assert.equal(fill.factVerdict(field, 'Yes', { ...profile, eligibility: null }, { kept: true }).missing, true);
+});
+
 test('current and future sponsorship stay independent, with three-valued OR', () => {
   const both = 'Will you now or at any time in the future require employment visa sponsorship?';
   for (const now of ['no', 'yes', ''])
@@ -61,10 +114,8 @@ test('working without sponsorship through the future requires both periods to be
       const expected = authorized === 'no' || now === 'yes' || future === 'yes' ? 'no'
         : now === 'no' && future === 'no' ? 'yes' : '';
       assert.equal(eligibility.resolve(q, scope, 'US'), expected);
-      for (const reviewMode of ['smart', 'independent']) {
-        checkAnswer(label, { reviewMode, scopes: [scope], workAuthorized: 'yes', needsSponsorship: 'no' },
-          future ? expected : '');
-      }
+      checkAnswer(label, { reviewMode: 'smart', scopes: [scope], workAuthorized: 'yes', needsSponsorship: 'no' },
+        future ? expected : '');
     }
   }
 });
@@ -102,13 +153,11 @@ test('only explicit alternative periods or future sponsorship qualify for the co
 });
 
 test('scheduled review needs a matching scope and a confirmed future even when flat facts are present', () => {
-  for (const reviewMode of ['smart', 'independent']) {
-    const profile = { reviewMode, reviewEnabled: false, workAuthorized: 'yes', needsSponsorship: 'no' };
-    for (const scopes of [[], [{ ...base, country: 'CA' }], [{ ...base, now: 'yes', future: 'unknown' }]]) {
-      checkAnswer(withoutFuture[0], { ...profile, scopes }, '');
-    }
-    checkAnswer(withoutFuture[0], { ...profile, scopes: [base] }, 'no');
+  const profile = { reviewMode: 'smart', reviewEnabled: false, workAuthorized: 'yes', needsSponsorship: 'no' };
+  for (const scopes of [[], [{ ...base, country: 'CA' }], [{ ...base, now: 'yes', future: 'unknown' }]]) {
+    checkAnswer(withoutFuture[0], { ...profile, scopes }, '');
   }
+  checkAnswer(withoutFuture[0], { ...profile, scopes: [base] }, 'no');
 });
 
 test('a condition, ambiguous polarity, unconfirmed scope or missing evidence never becomes a flat yes/no', () => {

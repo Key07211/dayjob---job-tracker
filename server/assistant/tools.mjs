@@ -4,12 +4,13 @@ import { ambiguousResume } from '../jobs/keywords.mjs';
 import { transaction } from '../jobs/db.mjs';
 import { APPLICATION_STATUSES } from '../jobs/repository.mjs';
 import { SITE_IDS } from '../jobs/scrapers/index.mjs';
-import { APPLICANT_FIELDS } from '../jobs/applicant.mjs';
+import { CHANGED, saveProfile, undoProfile } from '../profile/edits.mjs';
+import { numberedProfile, profileDetail, profileLabel, profileShape } from './profile.mjs';
 import { applicationPatch, applyInput, BROWSER_ANSWERS_MAX, BROWSER_KEYS, BROWSER_OPTIONS_MAX, browserInput, JOB_TYPES, manualApplication, monthParam, searchInput, settingsPatch } from '../validation.mjs';
 import { planPage, profileOffer, resolveProfile } from './local-fill.mjs';
 import { leanReading, staleReading } from './page-lean.mjs';
 import { SCHEDULE_TOOLS, scheduleTools } from './schedule-tools.mjs';
-import { goneSign } from './gone.mjs';
+import { createPreflight } from './preflight.mjs';
 import { checkResult, closest, compare, exactOption, planProblem, planShape } from './fill-plan.mjs';
 import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
@@ -34,25 +35,16 @@ export const TIERS = ['read', 'undoable', 'browser'];
 export const APPLY_STEPS = ['open', 'login', 'fill', 'resume', 'questions', 'confirm', 'record'];
 export const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', 'resume', 'settings'];
 
-function checkProfileEdit(context) {
-  if (context?.run?.own || context?.batch || context?.check || context?.scheduled || context?.memo?.page)
-    throw new HttpError(409, 'Edit application details in Dayjob. A page cannot update your profile or memory.');
-}
-
 const id = z.string().min(1).max(200);
 // 同时申请: how many postings one start_applications call takes.
 export const BATCH_MAX = 15;
 const when = z.string().max(40).describe('ISO 8601 with a time zone offset, for example 2026-11-12T09:30:00-08:00.');
-const CHANGED = 'This was changed again afterwards, so it cannot be put back automatically.';
 // A search is still as the assistant left it when everything the user can edit is the same; having run in between does not count.
 const searchShape = search => (search ? JSON.stringify({ ...search, updatedAt: undefined, lastRunAt: undefined }) : '');
 const DESCRIPTION_CAP = 8000;
 const RESUME_CAP = 24000;
 const LETTER_CAP = 6000;
 const ref = z.string().regex(/^e\d{1,7}$/).describe('An element ref from browser_read, such as e12.');
-// What the user can be asked once and Dayjob then fills in by itself: the application profile's plain answers.
-const PROFILE_KEYS = Object.keys(APPLICANT_FIELDS).filter(key => key !== 'coverLetter');
-const profileShape = Object.fromEntries(PROFILE_KEYS.map(key => [key, (Array.isArray(APPLICANT_FIELDS[key]) ? z.enum(['yes', 'no', '']) : z.string().max(APPLICANT_FIELDS[key])).optional()]));
 const siteOf = url => { try { return new URL(url).host.replace(/^www\./, ''); } catch { return ''; } };
 const short = (text, max = 60) => { const line = String(text || '').replace(/\s+/g, ' ').trim(); return line.length > max ? `${line.slice(0, max)}…` : line; };
 
@@ -107,6 +99,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   // saying no) comes back in its own words for the model to read. context: the reply's stop signal, the
   // conversation's memo of the job being applied to, and whose step this is (run: an application with a
   // conversation of its own works in a tab of its own, see desktop/browser.cjs).
+  const inspect = createPreflight({ repo, now });
   async function inBrowser(action, input, context) {
     try {
       // A status check only looks (context.check): a click that would send something is refused, never asked about.
@@ -120,6 +113,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // says ends it (ends) ends the application.
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
         ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, access: context.batch.access === 'full' ? 'full' : 'limited', home: String(context.batch.home || '') } } : {}),
+        ...(context?.replacing ? { replacing: context.replacing } : {}),
+        ...(context?.inspectPosting ? { inspectPosting: true } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
         // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
@@ -127,6 +122,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       if (outcome?.page) delete outcome.page.favicon;
       if (context?.memo) {
         const memo = context.memo;
+        if (action === 'open' || action === 'read') {
+          const page = outcome.page;
+          if (action === 'open' || page?.url !== memo.page?.url) memo.failedUrl = [408,502,503,504].includes(outcome.status) ? page?.url : null;
+          memo.technical = !!(page?.loading || page?.stuck || outcome.note || (memo.failedUrl && memo.failedUrl === page?.url));
+        }
         if (action === 'read' && !context.helper) memo.planPage = planPage(outcome);
         else if (!['options', 'values', 'look'].includes(action)) delete memo.planPage;
         if (action === 'open' || (action === 'tabs' && input.action && input.action !== 'list')) {
@@ -157,6 +157,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       }
       return outcome;
     } catch (error) {
+      if (context?.memo && (action === 'open' || error.silent || (action === 'read' && [408, 409, 502, 503, 504].includes(error.status)))) context.memo.technical = true;
       if (error instanceof HttpError) throw error;
       // 定时投递: the browser met what is the user's alone (a human check, a fact the profile does not answer, a
       // single sign-on, ...): the application ends as soon as this call is answered. always: so does any
@@ -395,6 +396,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       run(input, context) {
         const posting = need(repo.getPosting(input.id), 'Posting');
         const tracked = repo.applicationForPosting(posting.id);
+        if (tracked?.toCheckAt) {
+          const confirmed = repo.confirmApplication(tracked.id, { source: 'mcp' });
+          return { result: applicationCard(confirmed), changed: true, step: 'record' };
+        }
         // Recorded a moment ago by the Dayjob browser, when the page confirmed what was sent: that is this application.
         if (tracked && tracked.events?.at(-1)?.source === 'auto' && now().getTime() - Date.parse(tracked.createdAt) < 30 * 60 * 1000) {
           if (context?.memo?.posting?.id === posting.id) context.memo.posting = null;
@@ -542,44 +547,79 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   ];
 
   // ---------- the application profile ----------
+  function profileEditRefusal(context) {
+    if (context?.batch || context?.check || context?.scheduled || context?.helper || (context?.run?.own && !context.userMessage))
+      return 'Automated replies cannot change the profile or memory.';
+    if ((context?.run?.own || context?.memo?.page) && repo.facts?.reviewEnabled?.() !== false)
+      return 'Strict review blocks changes to the profile or memory in application runs or while a page is open in this chat.';
+  }
+  function checkProfileEdit(context) {
+    const refusal = profileEditRefusal(context);
+    if (refusal) throw new HttpError(409, refusal);
+  }
+  function readProfile(context) {
+    const { unconfirmed, ...snapshot } = repo.facts?.forAssistant?.({ forEdit: !profileEditRefusal(context) }) || { profile: repo.getSettings().applicant };
+    const pending = unconfirmed ? {
+      unconfirmedNote: 'Saved but not confirmed by the user yet. Use these fields only to edit the profile, never to answer a form.',
+      unconfirmed: numberedProfile(unconfirmed),
+    } : {};
+    return { full: { ...snapshot, profile: numberedProfile(snapshot.profile), ...pending }, pending };
+  }
+
   const profileTools = [
     {
       name: 'get_profile', tier: 'read', view: 'resume',
-      description: 'Read the user\'s application profile (申请资料): the answers Dayjob fills into application forms, such as name, contact details, links, education, work history, '
-        + 'work authorization, expected salary, start date, and a general cover letter. Use it to answer a form\'s questions; never invent what it does not say.',
-      shape: { focus:z.string().min(3).max(800).optional().describe('Topic of an optional work-history question. Return up to three relevant experiences. Omit for the complete profile.') },
+      description: 'Read the user\'s application profile (申请资料), including contact details, education, work history, work authorization, salary, start date and cover letter. '
+        + 'Schools and jobs have numbers (n) for update_profile. '
+        + 'Use unconfirmed fields only for profile edits, never to answer a form. Never invent missing answers.',
+      shape: { focus:z.string().min(3).max(800).optional().describe('Work topic for up to three relevant jobs. Omit for the full profile, also the fallback in basic review.') },
       label: () => ['看了申请资料', 'Read the application profile'],
-      async run({focus}, context) {
-        const snapshot = repo.facts?.forAssistant?.() || { profile: repo.getSettings().applicant };
-        if (!focus || !repo.facts || repo.facts.reviewEnabled?.() === false) return { result: snapshot };
-        if (!repo.facts?.suggest || !snapshot.profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
-        const selection = await repo.facts.suggest(focus, { signal: context.signal });
-        if (snapshot.profileRevision !== repo.facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
-        const experience = selection.sources.map(key => snapshot.profile.experience[Number(key.slice(5))]).filter(Boolean);
-        return { result: { experience, limited: true, profileRevision: snapshot.profileRevision,
+      async run({ focus }, context) {
+        const { full, pending } = readProfile(context);
+        const { facts } = repo;
+        if (!focus || !facts) return { result: full };
+        const basic = facts.reviewEnabled?.() === false;
+        const { profile } = full;
+        let { profileRevision } = full;
+        let selection;
+        try {
+          if (basic) {
+            if (!profile.experience?.length || pending.unconfirmed?.experience || !facts.suggest || !facts.e5Ready?.()) return { result: full };
+            // Basic snapshots without dated answers omit the revision.
+            profileRevision ??= facts.current().revision;
+          } else {
+            if (pending.unconfirmed?.experience) return { result: { experience: [], limited: true, profileRevision, ...pending } };
+            if (!facts.suggest || !profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
+          }
+          selection = await facts.suggest(focus, { signal: context.signal });
+          if (profileRevision !== facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
+        } catch (error) {
+          if (!basic) throw error;
+          return { result: readProfile(context).full };
+        }
+        const experience = selection.sources.map(key => profile.experience[Number(key.slice(5))]).filter(Boolean);
+        if (basic && (!experience.length || selection.tier === 'low')) return { result: full };
+        return { result: { experience, limited: true, profileRevision, ...pending,
           note: 'Only relevant experience. Never infer eligibility or a negative answer from this selection.' } };
       },
     },
     {
       name: 'update_profile', tier: 'undoable', view: 'resume',
-      description: 'Save answers the user just gave you into the application profile, so Dayjob fills them in by itself next time (for example salary, startDate, workAuthorized, '
-        + 'needsSponsorship, willingToRelocate, heardFrom, linkedin). Only what the user said in this conversation, in their words; fields left out stay as they are. '
-        + 'Yes / no fields take "yes", "no" or "".',
+      description: 'Update the shared application profile. From "user" (default), change only what was requested. From "resume", copy facts and verbatim bullets, '
+        + 'completing matches and keeping filled fields unless the user asks to replace them (replace:true). Leave personal decisions to the user. '
+        + 'Add a school or job without n. To edit or remove, give its original n and was (exact school or company from get_profile), plus changed fields or remove:true.',
       shape: profileShape,
-      label: input => [`记进申请资料：${Object.keys(input).join('、')}`, `Saved to the application profile: ${Object.keys(input).join(', ')}`],
-      run(input, context) {
-        if (repo.facts?.reviewEnabled?.() !== false) checkProfileEdit(context);
-        if (!Object.keys(input).length) throw new HttpError(400, 'Give at least one field to save.');
-        const before = repo.getSettings().applicant;
-        const { applicant } = settingsPatch({ applicant: input });
-        const after = repo.updateSettings({ applicant: { ...before, ...applicant } });
-        onSettings(after);
-        const saved = Object.fromEntries(Object.keys(applicant).map(key => [key, after.applicant[key]]));
-        return { result: { saved }, changed: true, undo() {
-          const current = repo.getSettings().applicant;
-          if (Object.keys(saved).some(key => current[key] !== saved[key])) throw new HttpError(409, CHANGED);
-          onSettings(repo.updateSettings({ applicant: { ...current, ...Object.fromEntries(Object.keys(saved).map(key => [key, before[key]])) } }));
-        } };
+      label: profileLabel,
+      run({ from = 'user', replace = false, ...input }, context) {
+        checkProfileEdit(context);
+        if (!Object.values(input).some(value => !Array.isArray(value) || value.length)) throw new HttpError(400, 'Give at least one field to save.');
+        const { change, settings } = saveProfile(repo, input, { from, replace });
+        const { before, after: saved, ...report } = change;
+        const result = { ...report, saved };
+        if (!settings) return { result };
+        onSettings(settings);
+        return { result, changed: true, detail: profileDetail(input, change),
+          undo: () => onSettings(undoProfile(repo, { before, after: saved })) };
       },
     },
   ];
@@ -740,24 +780,40 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         // 定时投递: an application a schedule sends opens its own job only.
         if (context?.batch && context.batch.postingId && input.id !== context.batch.postingId) throw new HttpError(409, 'An application a schedule sends opens only its own job.');
         if (context?.batch && input.again === true) throw new HttpError(409, 'An application a schedule sends never applies a second time.');
-        const posting = need(repo.getPosting(input.id), 'Posting');
-        const application = repo.applicationForPosting(posting.id);
-        if (application && input.again !== true) throw new HttpError(409, `This job is already tracked as applied (${application.appliedAt}). Do not apply again unless the user asks for exactly that.`);
+        let posting = need(repo.getPosting(context?.run?.postingId || input.id), 'Posting');
+        const status = repo.applicationStateForSource(posting.id);
+        if (status === 'confirmed' && !input.again) throw new HttpError(409, 'This job is already tracked as applied.');
+        if (status === 'sending') throw new HttpError(409, 'This application is under way already.');
         const url = posting.applyUrl || posting.jobUrl;
-        if (!url) throw new HttpError(409, 'This posting has no link to open.');
-        const outcome = await inBrowser('open', browserInput('open', { url }), context);
-        // 工作已不在: the job's own page answered 404 or 410 (and was no sign-in page): an application of its own ends
-        // here, with no further model step, and Dayjob closes the posting (index.mjs).
-        // Only on a page that could be read: one that still shows a way to apply is no sign, whatever it answered.
-        const gone = outcome.facts && goneSign({ url: outcome.page?.url, status: outcome.status, requested: url, ...outcome.facts })?.kind === 'status' ? `The job's page answered ${outcome.status}.` : '';
+        if (!url) return { result: { retry: 'No saved link. Find another entry for this posting.', posting: card(posting) } };
+        const open = (address, retry) => inBrowser('open', browserInput('open', { url: address }), {
+          ...context, inspectPosting: true, ...(retry?.replace ? { replacing: { id: context.memo?.page?.id, url: context.memo?.page?.url } } : {}),
+        });
+        const decision = context?.availability ? await inspect({
+          posting, signal: context.signal, open, scheduled: !!context.batch,
+          canSwitch: item => {
+            const address = new URL(item.applyUrl || item.jobUrl);
+            return ['https:', 'http:'].includes(address.protocol) && !address.username && !address.password &&
+              (!context.batch || context.batch.access === 'full' || context.batch.home === address.hostname.toLowerCase());
+          },
+        }) : { outcome: 'open', page: await open(url) };
+        posting = repo.getPosting(posting.id) || posting;
+        const outcome = decision.page || {};
+        if (decision.outcome === 'unknown' && context?.memo) context.memo.technical = !!decision.technical;
+        if (context?.memo) context.memo.posting = { id: posting.id, uncertain: decision.uncertain, sourceId: decision.sourceId,
+          url: decision.switched ? outcome.page?.url : posting.applyUrl || posting.jobUrl,
+          applyOpen: outcome.facts?.applyOpen === true, switched: decision.switched };
         delete outcome.facts;
-        if (gone && context?.endsWith) context.endsWith('gone', gone);
+        context?.availability?.(posting, decision);
+        if (decision.outcome === 'unknown') return { result: { retry: decision.reason, posting: card(posting) } };
         const resume = posting.resumeId ? repo.listResumes().find(item => item.id === posting.resumeId) : null;
-        if (context?.memo) context.memo.posting = { id: posting.id };
-        return { result: { ...outcome, ...(gone && context?.endsWith ? { ended: `The job is gone (${gone}) Dayjob has ended this application and closed the posting: say so in one line and stop.` } : {}),
-          posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: posting.closedAt },
-          resume: resume ? { id: resume.id, name: resume.name, hasFile: Boolean(resume.hasFile) } : null,
-          ...(posting.closedAt ? { warning: 'Dayjob saw this posting closed. Check the page before going on.' } : {}) },
+        return { changed: decision.reopened || !!decision.dropped, result: { ...outcome,
+          ...(decision.outcome === 'gone' ? { ended: decision.reason } : decision.switched ? { alternate: true } : {}),
+          ...(decision.technical ? { note: decision.reason } : {}),
+          ...(status === 'pending' ? { warning: 'Previous send uncertain. Verify first. If still unclear, tell the user briefly.' }
+            : posting.closedAt && !decision.reopened ? { warning: 'This posting was closed earlier. Check its current page.' } : {}),
+          posting: { id: posting.id, company: posting.company, title: posting.title, location: posting.location, closedAt: decision.reopened ? null : decision.closedAt || posting.closedAt },
+          resume: resume ? { id: resume.id, name: resume.name, hasFile: Boolean(resume.hasFile) } : null },
           step: 'open', facts: { job: named(posting), postingId: posting.id } };
       },
     },
@@ -1192,10 +1248,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'browser_fill_plan', tier: 'browser', view: 'browser', when: () => Boolean(planner?.fill && planner.enabled()),
       description: 'Fill and verify the current form. For applicant details after browser_read with formOnly, pass profile (profile.id) and profileRefs (chosen keys '
-        + 'of profile.refs) alone. This uses local values once. requiredEmptyRefs are still unanswered. No files, navigation or second model. '
+        + 'of profile.refs) alone. This uses local values once. requiredEmptyRefs are still unanswered. No files, navigation or second model. Never give consent with this shortcut. '
         + 'For other plans pass fields with exact labels, refs and values or '
         + 'checked, optionally a resume or transcript and next (never submit). Dayjob fills exact plans locally, uses a restricted helper for complex plans, '
-        + 'and reports mismatches and missing items. Never guess facts, sign in, or give consent with this tool.',
+        + 'and reports mismatches and missing items. Follow the “Accept required terms” note for required boxes and signatures. Never guess facts or sign in with this tool.',
       shape: { ...planShape,
         profile: z.string().regex(/^[a-f0-9]{12}$/).optional().describe('One-use profile.id from the latest form reading. Use only with profileRefs.'),
         profileRefs: z.array(ref).min(1).max(BROWSER_ANSWERS_MAX).optional().describe('Review every offered applicant field, including current company and links. Select only applicable keys from profile.refs. Values stay local.'),
@@ -1678,7 +1734,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   const GROUPS = {
     apply: { about: 'working in the Dayjob browser and applying to a job there (open_application and every browser_ tool: open, read, click, type, select, autofill, sign in, create '
       + 'an account, fetch a code sent by mail, attach the resume, a transcript, cover letter), start_applications for several jobs at once, report_application for how one went, add_postings, which puts jobs read on a '
-      + 'web page (a careers site, a job board) into Today, handshake_jobs, which reads jobs on Handshake (company, facts and the whole description) into Today, and update_profile, which saves an answer the user gave into the application profile',
+      + 'web page (a careers site, a job board) into Today, handshake_jobs, which reads jobs on Handshake (company, facts and the whole description) into Today, and update_profile, which fills the application profile from resumes or edits it on request',
       has: tool => tool.tier === 'browser' || ['update_profile', 'report_application', 'list_application_runs', 'add_postings', 'handshake_jobs', 'list_transcripts'].includes(tool.name) },
     searches: { about: 'what Dayjob fetches every day (list_searches, save_search and run_search for saved searches; find_company_board and follow_company for a company\'s own job board)',
       has: tool => ['list_searches', 'save_search', 'run_search', 'find_company_board', 'follow_company'].includes(tool.name) },

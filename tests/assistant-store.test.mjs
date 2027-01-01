@@ -266,7 +266,8 @@ test('losing a backend keeps the unsent draft and transcript but cannot write to
   assert.equal(assistant.get().busy, false);
   assert.equal(assistant.get().conversation.id, null);
   assert.equal(assistant.get().conversation.turns.at(-1).writing, false);
-  assert.equal(assistant.get().conversation.turns.at(-1).stopped, true);
+  assert.equal(assistant.get().conversation.turns.at(-1).stopped, false);
+  assert.equal(assistant.get().conversation.turns.at(-1).endReason.outcome, 'interrupted');
   assert.match(assistant.get().draft, /Still queued[\s\S]+Being edited/);
   assert.equal(calls.length, 0);
   const next = assistant.send('new conversation');

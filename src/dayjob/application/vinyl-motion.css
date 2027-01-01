@@ -109,7 +109,7 @@
   }
 }
 
-/* Only a confirmed tier selection starts the animation, even if an installed model loads in the background. */
+/* Nothing moves while the screen is closed. */
 .dj-vm[data-engaged='false'] * {
   animation: none !important;
   transition: none !important;

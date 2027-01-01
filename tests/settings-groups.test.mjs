@@ -389,7 +389,7 @@ test('a saved tier is not a click, and each explicit case has a fixed instrument
   };
   for (const [tier, instrument] of [['low', 'acoustic'], ['ultra', 'electric'], ['persistent', 'drums']]) {
     const idle = deck(tier);
-    assert.ok(idle.querySelector('[data-case=low][data-engaged=false]'));
+    assert.ok(idle.querySelector('[data-case=low][data-engaged=true]'));
     assert.equal(idle.querySelector('[data-case-pulse]'), null);
     assert.ok(idle.querySelector('.dj-vm [data-instrument=acoustic]'));
     assert.equal(idle.querySelector('[aria-checked=true]').getAttribute('data-tier'), tier);
@@ -405,7 +405,7 @@ test('a saved tier is not a click, and each explicit case has a fixed instrument
     assert.ok(clicked.querySelector('[data-case-front] [data-vm=disc]'));
     assert.equal(clicked.querySelector('[data-vm=arm]').getAttribute('transform'), 'rotate(97)');
     const downgraded = deck(tier === 'low' ? 'ultra' : 'low', click);
-    assert.ok(downgraded.querySelector('[data-case=low][data-engaged=false]'));
+    assert.ok(downgraded.querySelector('[data-case=low][data-engaged=true]'));
     assert.equal(downgraded.querySelector('[data-case-pulse]'), null);
     const inactive = deck(tier, click, false);
     assert.ok(inactive.querySelector('[data-engaged=false]'));

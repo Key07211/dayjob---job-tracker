@@ -2,6 +2,7 @@ import { BOARD_SCRAPERS, JOBSPY_SITES, SITE_IDS } from './scrapers/index.mjs';
 import { fetchCompanyBoard } from './scrapers/company-boards.mjs';
 import { boardQuery, companyJobMatches, passesFilters } from './matching.mjs';
 import { postingId } from './normalize.mjs';
+import { createTracker } from './tracker.mjs';
 import { sourcePlan } from './source-quota.mjs';
 
 const COMPANY_DELAY_MS = 800;
@@ -38,6 +39,7 @@ function stoppable(http, signal) {
 // and stores what it finds. One run at a time; a second request joins it.
 // Stopping a run (its signal) keeps what was already found.
 export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () => new Date(), log = console.warn }) {
+  const tracker = createTracker({ repo, http: sharedHttp, now, log });
   let active = null;
   // Sources searched so far in the running search: each search on each site, then each company board.
   let progress = null;
@@ -64,6 +66,7 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
           if (!passesFilters(item, search)) continue;
           const stored = repo.upsertPosting(item, search.id);
           tally(totals, stored);
+          if (stored.recheck && totals.rechecks.size < 8) totals.rechecks.add(stored.id);
           kept += 1;
           if (stored.isNew) { fresh += 1; newIds.add(stored.id); }
         }
@@ -95,6 +98,7 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
           // The first search to store it says whether the job is new; the others only add their name to it.
           const stored = repo.upsertPostingWithSearches(item, matches.map(search => search.id));
           tally(totals, stored);
+          if (stored.recheck && totals.rechecks.size < 8) totals.rechecks.add(stored.id);
           kept += 1;
           if (stored.isNew) { fresh += 1; newIds.add(stored.id); }
         }
@@ -115,6 +119,7 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
     const detail = [];
     const totals = emptyTotals();
     const newIds = new Set();
+    totals.rechecks = new Set();
     const enabled = repo.listSearches().filter(search => search.enabled);
     // Each board's number is divided among every enabled search, so a search run on its own asks for what it asks for in the daily run.
     const plan = sourcePlan(repo.getSettings().sources, enabled, SITE_IDS);
@@ -127,6 +132,10 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
       for (const search of searches) await searchOne(search, plan.forSearch(search.id), detail, totals, newIds, { http, signal });
       // A company's jobs are kept when they match any enabled search, whichever searches this run asked the boards for.
       await companies(boards, enabled, detail, totals, newIds, { http, signal });
+      for (const id of totals.rechecks) {
+        if (signal?.aborted) break;
+        await tracker.recheckSource(id, signal);
+      }
     } catch (error) {
       if (!signal?.aborted) detail.push({ source: 'dayjob', error: error.message });
     }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../jobs/db.mjs';
+import { readPolicy } from '../review/settings.mjs';
 import { HttpError } from '../http.mjs';
 import { qualification, blankFacts, describeFacts, eligibilitySchema, suggest, topic, sensitive } from './extract.mjs';
 
@@ -41,7 +42,7 @@ export function applicationDay(input) {
 }
 
 export function createFacts({ db, repo, now = () => new Date(), timeZone, publish = () => {}, propose,
-  reviewEnabled = () => ['smart', 'independent'].includes(repo.getMeta('applicationReview')?.mode) }) {
+  reviewEnabled = () => readPolicy(repo.getMeta('applicationReview')).mode === 'smart' }) {
   let stopped = false,
     notifying = Promise.resolve(),
     acknowledged = -1;
@@ -176,13 +177,18 @@ export function createFacts({ db, repo, now = () => new Date(), timeZone, publis
   }
   // A compatibility projection saved yesterday can already have expired.
   // Compute what the assistant may rely on from the live snapshot.
-  function forAssistant() {
+  function forAssistant({ forEdit = false } = {}) {
     const status = current();
     const profile = liveApplicant(status, true);
     if (!reviewEnabled() && !status.dated) return { profile };
-    for (const key of status.unverified) delete profile[key];
+    const unconfirmed = {};
+    for (const key of status.unverified) {
+      if (forEdit) unconfirmed[key] = profile[key];
+      delete profile[key];
+    }
     return {
       profile,
+      ...(Object.keys(unconfirmed).length ? { unconfirmed } : {}),
       profileRevision: status.revision,
       eligibility: status.blocked ? [] : [...status.scopes, ...status.upcomingScopes],
       ...(!status.blocked && status.upcomingScopes.length ? {

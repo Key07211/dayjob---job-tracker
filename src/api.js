@@ -58,7 +58,7 @@ export async function api(path, { method = 'GET', body, signal, low = false } = 
   const value = await request(path, method, body, signal);
   if (method !== 'GET') {
     invalidateReads(writeTopic(path));
-    if (route === '/api/settings' || route === '/api/assistant/settings' || route.startsWith('/api/assistant/memory')
+    if (route === '/api/settings' || route === '/api/assistant/settings' || route.startsWith('/api/applicant/') || route.startsWith('/api/assistant/memory')
         || route.startsWith('/api/schedules') || (route.startsWith('/api/keys') && !route.endsWith('/reveal'))) {
       settingsChannel?.postMessage(route === '/api/settings' && body?.language ? 'language' : 'changed');
     }

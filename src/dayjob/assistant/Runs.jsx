@@ -8,6 +8,7 @@ import { assistant, useAssistant } from './store.js';
 import { pageOf } from './pages.js';
 import { Gramophone } from './Gramophone.jsx';
 import { billLine, estimatedBill } from './bill.js';
+import { endText } from './end-reason.js';
 import { RUN_STATUSES, STATUS_WORDS, runStatus as statusOf } from '../../../server/assistant/run-status.mjs';
 
 // 同时申请: the applications that have a conversation of their own, as the window shows them. A button at the top of
@@ -37,14 +38,8 @@ export function runLook(run, approvals = []) {
   return { status, phase, look: phase || status, words: phase ? PHASES[phase] : STATUS_WORDS[status] || STATUS_WORDS.unfinished };
 }
 export const RUN_STATUS = { ...STATUS_WORDS, ...PHASES };
-const OUTCOMES = { unconfirmed: ['助手说已提交，但没有看到确认页（待核实）', 'It says it was sent, but no confirmation page was seen (to check)'], 'needs-user': ['需要你来处理', 'It needs you'], failed: ['失败了', 'It failed'], skipped: ['跳过了', 'Skipped'],
-  stopped: ['你停止了它', 'You stopped it'], error: ['助手出错了', 'The assistant ran into an error'], unclear: ['没有投出去', 'It was not sent'], limit: ['到了上限', 'It reached its limit'],
-  window: ['Dayjob 的窗口没有显示', 'The Dayjob window was not shown'], interrupted: ['Dayjob 关闭时还没做完', 'Dayjob was closed before it finished'], gone: ['岗位已关闭或撤下', 'The job is closed or removed'] };
-// The reason, as the title of what shows the status: how it ended, and why. Dayjob's own reasons of interrupted and
-// window only say the outcome again, so those show the outcome's words alone.
-const OWN_WORDS = new Set(['interrupted', 'window']);
-const whyOf = (run, t) => (run.state === 'done' && run.outcome !== 'submitted'
-  ? [t(...(OUTCOMES[run.outcome] || OUTCOMES.unclear)), OWN_WORDS.has(run.outcome) ? '' : run.reason].filter(Boolean).join(t('：', ': ')) : '');
+// The reason, as the title of what shows the status: how it ended, and why, in the words the conversation uses too.
+const whyOf = (run, t) => (run.state === 'done' && run.outcome !== 'submitted' ? endText(run, t) : '');
 // Which unfinished (or skipped) it is, after the status in a row's small print, as the schedule's rows say it.
 const SHORT = { unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你处理', 'Needs you'], stopped: ['已停止', 'Stopped'], interrupted: ['被关闭打断', 'Interrupted'],
   window: ['窗口没显示', 'Window not shown'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], unclear: ['没投出去', 'Not sent'], skipped: ['已跳过', 'Skipped'] };
@@ -78,6 +73,8 @@ export function ApplyButton({ item, approvals = [], onError = () => {} }) {
   const [starting, setStarting] = useState(false);
   const run = runs.find(entry => entry.postingId === item.id);
   const job = [item.company, item.title].filter(Boolean).join(' · ');
+  // A job found closed, or gone: another try looks at its page first.
+  const again = t('重新检查并申请', 'Check again and apply');
   async function start() {
     setStarting(true);
     onError('');
@@ -94,14 +91,15 @@ export function ApplyButton({ item, approvals = [], onError = () => {} }) {
           <span className="detail-apply-text"><small>{status === 'working' ? t('助手 · 工作中', 'Assistant · Working') : t('助手', 'Assistant')}</small><strong><StatusIcon look={look} size={14} />{t(...words)}</strong></span>
         </button>
         {status === 'unfinished' ? <ResumeButton run={run} /> : null}
+        {status === 'gone' ? <button type="button" className="button run-resume" disabled={starting} onClick={start} aria-label={`${again}${t('：', ': ')}${job}`}><RotateCcw size={14} />{again}</button> : null}
       </span>
     );
   }
   return (
     <button type="button" className="detail-apply" disabled={starting} onClick={start}
-      title={t('让助手在 Dayjob 浏览器里申请这个岗位，可以同时让它申请几个', 'Have the assistant apply to this job in the Dayjob browser; several can run at once')} aria-label={t(`让助手申请：${job}`, `Have the assistant apply: ${job}`)}>
+      title={t('让助手在 Dayjob 浏览器里申请这个岗位，可以同时让它申请几个', 'Have the assistant apply to this job in the Dayjob browser; several can run at once')} aria-label={item.closedAt ? `${again}${t('：', ': ')}${job}` : t(`让助手申请：${job}`, `Have the assistant apply: ${job}`)}>
       <Gramophone scale={1} />
-      <span className="detail-apply-text"><strong>{t('让助手申请', 'Apply for me')}</strong></span>
+      <span className="detail-apply-text"><strong>{item.closedAt ? again : t('让助手申请', 'Apply for me')}</strong></span>
     </button>
   );
 }
@@ -127,10 +125,11 @@ export function RunChip({ item, approvals = [] }) {
 export function ResumeLine({ run }) {
   const { t } = useI18n();
   if (!run || runStatus(run) !== 'unfinished' || run.state !== 'done') return null;
+  const why = whyOf(run, t);
   return (
     <div className="asst-resume-line" role="status">
       <ShieldAlert size={14} />
-      <span title={run.reason || undefined}>{t('未完成：', 'Unfinished: ')}{whyOf(run, t)}</span>
+      <span title={why}>{t('未完成：', 'Unfinished: ')}{why}</span>
       <ResumeButton run={run} />
     </div>
   );
