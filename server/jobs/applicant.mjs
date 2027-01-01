@@ -94,14 +94,104 @@ export function contactFromResume(text) {
 // ---------- the whole resume, read by the AI ----------
 
 const MAX_RESUME = 16000;
-const SCALARS = ['firstName', 'lastName', 'preferredName', 'email', 'phone', 'address', 'city', 'state', 'postalCode', 'country', 'linkedin', 'github', 'website', 'yearsExperience'];
+export const RESUME_FIELDS = ['firstName', 'lastName', 'preferredName', 'email', 'phone', 'address', 'city', 'state', 'postalCode', 'country', 'linkedin', 'github', 'website', 'yearsExperience'];
+
+// Match the profile editor's school and employer names. Two distinct titles
+// at the same company are separate jobs.
+const sameName = (a, b) => {
+  const x = String(a || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const y = String(b || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return Boolean(x && y) && (x === y || (Math.min(x.length, y.length) >= 4 && (x.includes(y) || y.includes(x))));
+};
+const lists = {
+  education: { name: 'school', empty: EMPTY_EDUCATION, limit: MAX_EDUCATION },
+  experience: { name: 'company', empty: EMPTY_EXPERIENCE, limit: MAX_EXPERIENCE },
+};
+const newest = item => [item.current ? '9999' : monthOf(item.end || item.start), monthOf(item.start)].join(' ');
+export function profileSpelling(key, value) {
+  const text = String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+  return LINK_FIELDS.includes(key) || key === 'linkedin' ? text.replace(/^(?:https?:\/\/)?(?:www\.)?/, '').replace(/\/$/, '') : text;
+}
+
+function fillField(target, key, value, kept, overwrite) {
+  if (value === undefined) return;
+  if (overwrite) {
+    target[key] = value;
+    return;
+  }
+  if (!value || !profileSpelling(key, value)) return;
+  const stored = target[key];
+  // The end date and the current-job checkbox are two ways to answer one question.
+  const answered = (key === 'current' && target.end) || (key === 'end' && target.current);
+  if (!answered && (!stored || !profileSpelling(key, stored))) target[key] = value;
+  else if (profileSpelling(key, stored) !== profileSpelling(key, value)) kept.push({ key, stored, resume: value });
+}
+
+// The caller checks numbered edits against the stored names before merging.
+// Keep the originals paired with their copies until all final positions are known.
+export function mergeProfile(stored, incoming, { from = 'resume', replace = false } = {}) {
+  const resume = from === 'resume';
+  const overwrite = !resume || replace;
+  const result = { filled: [], education: { added: [], completed: [] }, experience: { added: [], completed: [] },
+    kept: [], before: {}, after: {} };
+  const { filled, kept, before, after } = result;
+  const profile = { ...stored };
+  for (const key of resume ? RESUME_FIELDS : [...Object.keys(APPLICANT_FIELDS), 'declineEeo']) {
+    fillField(profile, key, incoming[key], kept, overwrite);
+    if (profile[key] !== stored[key]) {
+      filled.push(key);
+      before[key] = stored[key] ?? '';
+      after[key] = profile[key];
+    }
+  }
+  for (const [list, { name, empty, limit }] of Object.entries(lists)) {
+    if (!incoming[list]?.length) continue;
+    const original = stored[list] || [];
+    const numbered = original.map(item => ({ original: item, item: { ...item }, kept: [] }));
+    const removed = new Set(incoming[list].filter(change => change.remove && overwrite).map(change => change.n));
+    const rows = numbered.filter((_, i) => !removed.has(i + 1));
+    for (const change of incoming[list]) {
+      if (change.remove) continue;
+      let row = change.n ? numbered[change.n - 1] : resume && rows.find(({ item }) => sameName(item[name], change[name])
+        && (!item.title || !change.title || sameName(item.title, change.title)));
+      if (!row) {
+        if (resume && rows.length >= limit) continue;
+        row = { item: { ...empty }, kept: [] };
+        rows.push(row);
+      }
+      for (const key of Object.keys(empty)) {
+        if (key === 'end' && change.current) continue;
+        fillField(row.item, key, change[key], row.kept, overwrite);
+      }
+      if (row.item.current) row.item.end = '';
+    }
+    const ordered = rows.filter(row => row.original);
+    for (const row of rows.filter(row => !row.original)) {
+      const at = ordered.findIndex(other => newest(other.item) < newest(row.item));
+      ordered.splice(at < 0 ? ordered.length : at, 0, row);
+    }
+    const { added, completed } = result[list];
+    ordered.forEach(({ item, original, kept: differences }, index) => {
+      const n = index + 1;
+      if (!original) added.push(n);
+      else if (Object.keys(empty).some(key => item[key] !== original[key])) completed.push(n);
+      for (const field of differences) kept.push({ list, n, name: item[name], ...field });
+    });
+    if (added.length || completed.length || removed.size) {
+      before[list] = original;
+      after[list] = ordered.map(row => row.item);
+    }
+  }
+  return result;
+}
+
 const string = description => ({ type: 'string', description });
 const DATE = 'YYYY-MM, or YYYY when only the year is given, or "" when absent.';
 
 export const PROFILE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: [...SCALARS, 'education', 'experience'],
+  required: [...RESUME_FIELDS, 'education', 'experience'],
   properties: {
     firstName: string('Given name, in the script the resume uses.'),
     lastName: string('Family name.'),
@@ -165,7 +255,7 @@ const PRESENT = /^(present|current|now|today|ongoing|至今|现在|目前)$/i;
 export function normalizeProfile(value) {
   if (!value || typeof value !== 'object') throw new Error('The AI reply is not a JSON object.');
   const profile = {};
-  for (const key of SCALARS) {
+  for (const key of RESUME_FIELDS) {
     const text = clean(value[key], APPLICANT_FIELDS[key]);
     if (text) profile[key] = text;
   }
