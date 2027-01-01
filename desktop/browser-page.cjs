@@ -7,6 +7,7 @@ const { PICK_SOURCE } = require('./page-pick.cjs');
 const { OVERLAYS_SOURCE } = require('./page-overlays.cjs');
 const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const { CODE_SOURCE } = require('./page-code.cjs');
+const { questionKey, sameOptions, matchesProof } = require('./review-fields.cjs');
 const { INVENTORY_SOURCE } = require('./review-page.cjs');
 const { DATE_SOURCE } = require('./page-date.cjs');
 
@@ -14,7 +15,7 @@ const { DATE_SOURCE } = require('./page-date.cjs');
 // pickOption: page-pick.cjs, which says which row of a list some words mean.
 // makeOverlays: page-overlays.cjs, which says what lies over a spot and how it is cleared.
 // makeShadow: page-shadow.cjs, the ways through the shadow roots of a page built of web components.
-function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dateSegment, makeInventory, prefix = 'e') {
+function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dateSegment, makeInventory, matchesProof, prefix = 'e') {
   if (globalThis.dayjobPage && globalThis.dayjobPrefix === prefix) return globalThis.dayjobPage;
   globalThis.dayjobPrefix = prefix;
   const hidden = makeHidden();
@@ -1200,12 +1201,9 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
   const inventory=makeInventory({roots, controls, refFor, factOf, ownerOfField, name, role, shown, secret, editable, value, answerOf, disabled, around});
   function stillApproved(proof) {
     const live=inventory();
-    if (live.incomplete) return false;
-    const observed=live.fields.find(f=>f.ref===proof.ref);
-    // CDP serializes object keys in a different order. Arrays, particularly
-    // select options, must still be identical in their original order.
-    return !!observed && !observed.disabled && Object.keys(observed).length===Object.keys(proof).length
-      && Object.keys(observed).every(key=>JSON.stringify(observed[key])===JSON.stringify(proof[key]));
+    const target = find(proof.ref);
+    const observed = target && live.fields.find(f => f.ref === refFor(target));
+    return matchesProof(observed, proof);
   }
   return (globalThis.dayjobPage = {
     reviewRef: refFor, inventory, stillApproved,
@@ -2183,10 +2181,12 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       if (!editable(element)) return { error: 'not-editable', role: role(element) };
       if (secret(element)) return { error: 'secret', name: name(element) };
       if (disabled(element) || element.readOnly) return { error: 'disabled' };
-      if (expected?.proof && !stillApproved(expected.proof)) return {error:'FRAME_CHANGED'};
-      if (keepEdits && ((!expected?.proof?.invalid && answerOf(element)) || !shown(element) || (expected && (expected.name !== name(element)
-          || expected.role !== role(element) || (expected.owner && expected.owner !== ownerOfField(element)))))) {
-        return { error: 'The form changed. Read it again before filling.' };
+      if (expected?.proof && !stillApproved(expected.proof)) return { error: 'FIELD_EDITED', name: expected.proof.label };
+      if (keepEdits) {
+        const changed = expected && (expected.name !== name(element) || expected.role !== role(element) ||
+          (expected.owner && expected.owner !== ownerOfField(element)));
+        if (!shown(element) || (!expected?.proof && (answerOf(element) || changed)))
+          return { error: 'FIELD_EDITED', name: name(element) };
       }
       const next = append ? `${element.isContentEditable ? element.innerText : element.value}${text}` : text;
       if (element.isContentEditable) element.textContent = next;
@@ -2214,7 +2214,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
         || options.find(item => clean(item.text).toLowerCase().includes(wanted));
       if (!match) return { error: 'no-option', name: name(element), options: options.slice(0, 40).map(item => clean(item.text, 80)), all: options.slice(0, 1000).map(item => clean(item.text, 80)), count: options.length };
       element.focus();
-      if (proof && (!element.isConnected || !stillApproved(proof))) return {error:'FRAME_CHANGED'};
+      if (proof && (!element.isConnected || !stillApproved(proof))) return { error: 'FIELD_EDITED', name: proof.label };
       element.value = match.value;
       element.dispatchEvent(new Event('input', { bubbles: true }));
       element.dispatchEvent(new Event('change', { bubbles: true }));
@@ -2571,6 +2571,6 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
   });
 }
 
-const source = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE}, ${DATE_SOURCE}, ${INVENTORY_SOURCE}`;
+const source = `(${install.toString()})(${HIDDEN_SOURCE}, ${PICK_SOURCE}, ${OVERLAYS_SOURCE}, ${SHADOW_SOURCE}, ${CODE_SOURCE}, ${DATE_SOURCE}, ${INVENTORY_SOURCE}, (() => { ${questionKey} ${sameOptions} return ${matchesProof}; })()`;
 exports.PAGE_SOURCE = source + ')';
 exports.pageInFrame = prefix => source + ', ' + JSON.stringify(prefix) + ')';

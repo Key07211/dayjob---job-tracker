@@ -1,7 +1,7 @@
 // The browser runs its normal assistant actions. Intercept all site traffic
 // inside the test partition and count only requests to the sample endpoint.
 const { app, BrowserWindow, session, webContents } = require('electron');
-require('../desktop/smoke/quiet.cjs')(app);
+require('../desktop/smoke/quiet.cjs')(app, 'needed', { focus: true });
 const { execFileSync } = require('node:child_process');
 const { createRequire } = require('node:module');
 const { compileFunction } = require('node:vm');
@@ -16,7 +16,7 @@ app.setPath('userData', dir);
 app.commandLine.appendSwitch('disable-background-networking');
 const origin = 'https://application.example.test';
 const pages = new Map();
-const modes = ['7ddf176', 'basic', 'smart', 'smart-failing', 'independent'];
+const modes = ['7ddf176', 'basic', 'smart', 'smart-failing'];
 const results = new Map();
 let posts = 0, calls = 0, cards = 0, current = 'setup';
 const clock = Date.now;
@@ -81,8 +81,8 @@ async function run(mode, modules) {
   const { openDatabase, createRepository, createProtection } = modules;
   const baseline = mode === '7ddf176';
   const failing = mode === 'smart-failing';
-  const reviewed = mode === 'smart' || mode === 'independent';
-  const n = baseline || mode === 'basic' ? 0 : mode === 'independent' ? 2 : 1;
+  const reviewed = mode === 'smart';
+  const n = reviewed || failing ? 1 : 0;
   const { db } = openDatabase(':memory:');
   const repo = createRepository(db);
   repo.updateSettings({ applicant: { firstName: 'Sample', phone: '000' } });
@@ -96,7 +96,7 @@ async function run(mode, modules) {
   const policy = async selected => {
     const view = await service.manage({ type: 'view' });
     await service.manage({ type: 'policy', nonce: view.nonce, baseRevision: view.profile.revision,
-      settings: { ...view.review, mode: selected, daily: 500 } });
+      settings: { ...view.review, mode: selected } });
   };
   let onCard, cardError, page, id = 0;
   const { createBrowser } = baseline ? reference() : require('../desktop/browser.cjs');

@@ -136,7 +136,7 @@ function resolve(q, facts, jobCountry, reviewMode) {
     case 'without':
       return authorized && now ? (authorized === 'yes' && now === 'no' ? 'yes' : 'no') : '';
     case 'withoutFuture':
-      if (!future && (reviewMode === 'smart' || reviewMode === 'independent')) return '';
+      if (!future && reviewMode === 'smart') return '';
       if (authorized === 'no' || now === 'yes' || future === 'yes') return 'no';
       return authorized && now && future ? 'yes' : '';
     case 'indefinite':
@@ -200,24 +200,74 @@ function answer(field, profile, key) {
   return resolve(q, scope, profile.jobCountry, profile.reviewMode);
 }
 
-function optionValue(option, key) {
+function answerCountry(field, profile) {
+  const raw = field.label || field.name || field.placeholder;
+  const subject = question(raw);
+  return subject?.country || profile.jobCountry || scopeFor(raw, profile, '', subject)?.country;
+}
+
+function optionValue(option, key, country) {
   const value = text(option)
     .replace(/[.!。*]+$/g, '')
     .trim();
   if (/^(yes|是|有|是的)$/.test(value)) return 'yes';
   if (/^(no|否|没有)$/.test(value)) return 'no';
-  const match = /^(?:(yes|no)[,:， ]+)?i (do not |don't |do )?(need|require) (?:visa |employer )?sponsorship$/.exec(value);
-  if (key === 'needsSponsorship' && match) {
-    const stated = match[2]?.includes('n') ? 'no' : 'yes';
-    if (!match[1] || match[1] === stated) return stated;
-  }
+  // A prefix alone does not establish the meaning of a longer row. Match
+  // the entire statement so a condition or a second claim cannot slip in.
+  const lead = /^(yes|no)[,:，–— ]+(.+)$/.exec(value);
+  const statement = lead ? lead[2] : value;
+  const agrees = polarity => !lead || lead[1] === polarity ? polarity : '';
+  const sponsor = /^i (?:(do|will|do not|don't|will not|won't) )?(?:need|require) (?:(?:visa|employer|employment|company) ){0,2}sponsorship(?: now| in the future| now or (?:at any time )?in (?:the )?future)?$/.exec(statement);
+  if (sponsor && key === 'needsSponsorship')
+    return agrees(/not|n't/.test(sponsor[1]) ? 'no' : 'yes');
+  if (!lead || !['workAuthorized', 'authorizedWithoutSponsorship'].includes(key)) return '';
+
+  const without = / (?:without (?:requiring |needing |the need for )?|and (?:i )?(?:do not|don't) (?:need|require) )(?:(?:employer|employment|visa|company) ){0,2}sponsorship$/;
+  const combined = key === 'authorizedWithoutSponsorship';
+  if (without.test(statement) !== combined) return '';
+  const claim = statement.replace(without, '');
+  const place = / in (?:the )?(?:us|usa|united states(?: of america)?|canada|uk|united kingdom|australia|india|germany|china|france|singapore)$/.exec(claim);
+  if (place && country && question('authorized to work' + place[0])?.country !== country) return '';
+  const work = place ? claim.slice(0, place.index) : claim;
+  const permit = /^(?:i am|i'm) (not )?(?:legally )?authori[sz]ed(?: to work)?$/.exec(work);
+  if (permit) return agrees(permit[1] ? 'no' : 'yes');
+  const able = /^i (can|cannot|can't|can not) (?:legally )?work$/.exec(work);
+  if (able) return agrees(able[1] === 'can' ? 'yes' : 'no');
   return '';
 }
-function optionIndex(key, wanted, options) {
+function optionIndex(key, wanted, options, country) {
   if (!binary(wanted)) return -1;
-  const values = options.map(option => optionValue(option, key));
+  const values = options.map(option => optionValue(option, key, country));
   const index = values.indexOf(wanted);
   return index >= 0 && index === values.lastIndexOf(wanted) && values.includes(invert(wanted)) ? index : -1;
 }
 const keys = ['workAuthorized', 'needsSponsorship', 'authorizedWithoutSponsorship', 'eligibilityReview'];
-module.exports = { question, resolve, answer, scopeFor, optionIndex, optionValue, keys };
+// Forms often store a binary answer under a machine name instead of the question text.
+function eligibilityLabel(raw) {
+  const label = String(raw || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim();
+  if (/consent|privacy|signature|salary|compensation|terms|token|password|secret|同意|隐私|薪资/i.test(label)) return '';
+  if (/^(?:visa |employer )?sponsorship$/i.test(label)) return 'Need sponsorship';
+  if (/^work authori[sz]ed$/i.test(label)) return 'Authorized to work';
+  const q = question(label);
+  return q && q !== deny ? label : '';
+}
+
+function represented(label, fields) {
+  const hidden = question(eligibilityLabel(label));
+  if (!hidden) return false;
+  return fields.some(field => {
+    const visible = question(eligibilityLabel(field.label));
+    return visible && visible.meaning === hidden.meaning &&
+      (!hidden.country || !visible.country || visible.country === hidden.country);
+  });
+}
+
+// Use the same classifier in the isolated reader before accessing a hidden value.
+const LABEL_SOURCE = `(() => {
+  const text = ${text}, deny = {}, asksNow = ${asksNow};
+  ${question}
+  ${eligibilityLabel}
+  ${represented}
+  return { eligibilityLabel, represented };
+})()`;
+module.exports = { question, resolve, answer, scopeFor, answerCountry, optionIndex, optionValue, keys, eligibilityLabel, represented, LABEL_SOURCE };

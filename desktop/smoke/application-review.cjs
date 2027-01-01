@@ -48,7 +48,7 @@ async function check({ browser, protection, mode, until }) {
   const run = (action, args = {}, context = {}) => browser.agent(action, args, { by: 'assistant', ...context });
   try {
     const state = await manage({ type: 'save-profile', applicant: { city: 'test', salary: '100' } });
-    if (mode !== 'basic') await manage({ type: 'policy', settings: { ...state.review, mode } });
+    await manage({ type: 'policy', settings: { ...state.review, mode } });
     result.mode = protection.profile().reviewMode === mode;
     browser.setAutoTrack(false);
     browser.setAutoSubmit(false);
@@ -61,7 +61,7 @@ async function check({ browser, protection, mode, until }) {
     const click = name => run('click', { ref: ref(name) });
     await click('Add another');
     await click('Next');
-    const expected = { basic: '', smart: 'before', independent: 'before,after' }[mode];
+    const expected = mode === 'smart' ? 'before' : '';
     result.navigation = phases.join() === expected && !browser.state().approval;
     const filled = await run('answers', { answers: [
       { ref: ref('City'), value: 'test' },
@@ -69,8 +69,7 @@ async function check({ browser, protection, mode, until }) {
       { ref: ref('Desired salary'), value: '100' },
     ] });
     result.filled = filled.answered === 3;
-    const reviewed = mode === 'independent' ? expected + ',after' : expected;
-    result.review = phases.join() === reviewed;
+    result.review = phases.join() === expected;
     async function send() {
       const action = click('Submit application').then(() => true, () => false);
       if (!await until(() => !!browser.state().approval, 5000)) return false;
@@ -92,7 +91,7 @@ async function check({ browser, protection, mode, until }) {
     result.singleSend = (await protection.manage({ type: 'view' })).issues.pending.length === 0 && await run('read').then(view =>
       view.elements.filter(e => e.name === 'Dry run complete').length === 1);
     result.noSubmission = received === 0;
-    result.reused = phases.join() === reviewed;
+    result.reused = phases.join() === expected;
     result.ok = Object.values(result).every(Boolean);
   } catch (error) {
     result.error = /^[A-Z_]+$/.test(error.message) ? error.message : 'SMOKE_FAILED';

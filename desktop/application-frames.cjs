@@ -351,17 +351,28 @@ function applicationFrames(contents, beforeAction = () => {}) {
     if (!['snapshot', 'inventory', 'values', 'dropdowns', 'answers', 'uploaders', 'cardHere', 'unhide', 'fileShown'].includes(method)) return main;
     const frames = await collect();
     for (const doc of frames) {
-      const embedded = await read(doc, method, args);
+      let embedded;
+      try { embedded = await read(doc, method, args); }
+      catch (error) {
+        // Keep the host's readable fields. Writes and navigation still use
+        // the original frame route and its document checks.
+        if (method !== 'inventory') throw error;
+        main.incomplete = true;
+        continue;
+      }
       if (method === 'unhide') continue;
       if (method === 'cardHere' || method === 'fileShown') {
         if (embedded?.card || embedded?.shown) return embedded;
         continue;
       }
       if (method === 'inventory') {
+        if (embedded.hidden?.length) (main.hidden ||= []).push(...embedded.hidden);
+        main.nativeValidation ||= embedded.nativeValidation;
         main.incomplete ||= embedded.incomplete;
         main.password ||= embedded.password;
         main.code ||= embedded.code;
         main.validation ||= embedded.validation;
+        main.validationLabel ||= embedded.validationLabel;
         main.received ||= embedded.received;
         for (const key of ['fields','actions','alerts','browse']) main[key].push(...embedded[key]);
         main.frames = main.frames.filter(src => src.split('#')[0] !== doc.href);

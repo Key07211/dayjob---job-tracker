@@ -1,4 +1,5 @@
 const eligibility = require('./eligibility.cjs');
+const { sameAnswer, keepsWords } = require('./review-values.cjs');
 // 自动填写 (autofill) for application forms in the Dayjob browser. A small
 // script lists each frame's form fields with their labels; the matching to the
 // user's application profile happens here, outside the page, and each frame
@@ -18,7 +19,7 @@ const { SHADOW_SOURCE } = require('./page-shadow.cjs');
 const WAY_OUT = /\bapply\s+(externally|(on|at|via|through)\s+(the\s+)?(company|employer|external)(['’]?s)?(\s+(career\s+|careers\s+)?(site|website|page|portal))?)\b|\bexternal\s+application\b|\bview\s+(the\s+|your\s+|my\s+)?application\b|\bcontinue\s+to\b|外部申请|前往申请|跳转申请/i;
 const isWayOut = text => WAY_OUT.test(String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
 
-function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
+function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, keepsWords) {
   if (globalThis[name]) return globalThis[name];
   const hidden = makeHidden();
   let registry = [];
@@ -222,7 +223,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
       const element = group?.[0];
       const changed = () => item.proof && (!globalThis.dayjobPage?.stillApproved(item.proof) || !element.isConnected);
       if (!element?.isConnected) { refused.push(item.index); continue; }
-      if (changed()) { refused.push(item.index); break; }
+      if (changed()) { refused.push(item.index); continue; }
       if (typeof item.value === 'string') {
         const segment = dateSegment(element);
         if (segment) {
@@ -231,7 +232,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
           continue;
         }
         element.focus({ preventScroll: true });
-        if (changed()) { refused.push(item.index); break; }
+        if (changed()) { refused.push(item.index); continue; }
         const set = setter(element);
         if (set) set.call(element, item.value); else element.value = item.value;
         element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: item.value }));
@@ -254,7 +255,7 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
         group[item.option].click();
         glow(group[item.option].labels?.[0] || group[item.option]);
         filled += 1;
-      }
+      } else refused.push(item.index);
     }
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur?.();
     return { filled, refused };
@@ -620,9 +621,10 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment) {
     const after = fileText(doc);
     return expected.every(({ name, prior }) => !prior && after.includes(name.normalize('NFC')));
   }
-  function textKept({ index, text }) {
+  function textKept({ index, text, completion = false }) {
     const box = registry[index]?.[0];
-    return box?.isConnected && box.tagName === 'TEXTAREA' && box.value === text.replace(/\r\n?/g, '\n');
+    if (!box?.isConnected || box.tagName !== 'TEXTAREA') return false;
+    return completion ? keepsWords(text, box.value) : box.value === text.replace(/\r\n?/g, '\n');
   }
   function references() {
     const identify = item => item?.isConnected ? globalThis.dayjobPage?.reviewRef(item) : null;
@@ -894,11 +896,14 @@ const range = text => {
   return [numbers[0], numbers[1] ?? numbers[0]];
 };
 
+const byValue = key => key === 'salary' || key === 'startDate';
+const hasDigit = text => /\p{Nd}/u.test(text);
+
 // Which option answers the question, or -1.
-function optionFor(key, answer, options, review = true) {
+function optionFor(key, answer, options, review = true, country) {
   const list = options.map(option => norm(option));
   const pick = test => list.findIndex((option, index) => option && test(option, index));
-  if (review && eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options);
+  if (review && eligibility.keys.includes(key)) return eligibility.optionIndex(key, answer, options, country);
   if (YES_NO_KEYS.includes(key)) {
     if (answer === 'yes') return pick(option => /^(yes|是)\b/.test(option) || option === '是');
     if (answer === 'no') return pick(option => /^(no|否)\b/.test(option) || option === '否');
@@ -952,9 +957,13 @@ function optionFor(key, answer, options, review = true) {
     const year = /\b(19|20)\d\d\b/.exec(answer)?.[0];
     return year ? pick(option => option === year) : -1;
   }
-  const exact = pick(option => option === value);
+  const exact = byValue(key) ? options.findIndex(option => sameAnswer(option, answer)) : pick(option => option === value);
   if (exact >= 0) return exact;
-  return value.length >= 3 ? pick(option => option.length >= 3 && (option.includes(value) || value.includes(option))) : -1;
+  // "Immediately available" can match "Immediately". Never infer an
+  // amount, band or date from a substring of a numeric answer or row.
+  if (value.length < 3 || (byValue(key) && hasDigit(answer))) return -1;
+  return pick((option, index) => option.length >= 3 && (!byValue(key) || !hasDigit(options[index])) &&
+    (option.includes(value) || value.includes(option)));
 }
 
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -1024,7 +1033,7 @@ function placeOf(text) {
 const searchFor = pick => (pick.place ? pick.place.city : pick.answer);
 function rowFor(pick, options) {
   if (pick.place) return placeRow(options, pick.place);
-  const index = optionFor(pick.key, pick.answer, options, pick.reviewEnabled);
+  const index = optionFor(pick.key, pick.answer, options, pick.reviewEnabled, pick.eligibilityCountry);
   if (index >= 0 || pick.key === 'major' || !SEARCH_KEYS.includes(pick.key)) return index;
   // A school or a subject is listed in the list's own way ("University of California - Berkeley"): the row
   // that holds every word of the answer.
@@ -1070,7 +1079,7 @@ function scopedQuestion(field, profile) {
   return Boolean(profile.reviewMode || profile.scopes?.some(scope => scope.upcoming))
     && !!eligibility.question(field.label || field.name || field.placeholder);
 }
-function factVerdict(field, value, profile = {}) {
+function factVerdict(field, value, profile = {}, { kept = false } = {}) {
   const review = profile.reviewEnabled !== false;
   const strict = review || scopedQuestion(field, profile);
   const key = keyFor(field, strict);
@@ -1080,11 +1089,15 @@ function factVerdict(field, value, profile = {}) {
   if (answer && DATE_KEYS.includes(key)) answer = dateAnswer(answer, field, review);
   if (!answer) return { key, ok: false, missing: true };
   if (strict && eligibility.keys.includes(key)) {
-    const options = field.options || [];
-    const index = options.length ? eligibility.optionIndex(key, answer, options) : -1;
+    // Picking a row requires an unambiguous pair. A searchable menu can
+    // hide either row after the pick, so verify the kept text directly.
+    const searchable = field.kind === 'combo' || (field.kind === 'choice' && !field.optionState);
+    const options = kept && searchable ? [] : field.options || [];
+    const country = eligibility.answerCountry(field, profile);
+    const index = options.length ? eligibility.optionIndex(key, answer, options, country) : -1;
     if (options.length && index < 0) return { key, ok: false, missing: true };
     const expected = options[index] || (answer === 'yes' ? 'Yes' : 'No');
-    return { key, ok: eligibility.optionValue(value, key) === answer, missing: false, expected };
+    return { key, ok: eligibility.optionValue(value, key, country) === answer, missing: false, expected };
   }
   const given = norm(value);
   const options = Array.isArray(field.options) ? field.options.map(option => String(option || '')) : [];
@@ -1092,6 +1105,8 @@ function factVerdict(field, value, profile = {}) {
     const index = optionFor(key, answer, options, review);
     if (index < 0) return { key, ok: false, missing: true };
     const expected = options[index];
+    // A numeric prefix can point to a different amount even if unique.
+    if (byValue(key)) return { key, ok: sameAnswer(value, expected), missing: false, expected };
     const want = norm(expected);
     // The option itself, or the start of its words when no other option starts so.
     const ok = given === want || (given.length > 0 && want.startsWith(given) && options.filter(option => norm(option).startsWith(given)).length === 1);
@@ -1103,7 +1118,7 @@ function factVerdict(field, value, profile = {}) {
     return { key, ok: answer === 'yes' ? yes && !no : no && !yes, missing: false, expected: answer === 'yes' ? 'Yes' : 'No' };
   }
   if (key.startsWith('eeo')) return { key, ok: answer === 'decline' && DECLINE.test(given), missing: false, expected: 'decline to answer' };
-  return { key, ok: given === norm(answer), missing: false, expected: answer };
+  return { key, ok: byValue(key) ? sameAnswer(value, answer) : given === norm(answer), missing: false, expected: answer };
 }
 
 function planFill(fields, profile) {
@@ -1176,13 +1191,14 @@ function planFill(fields, profile) {
     // The country asked in the phone's own part of the form is the number's.
     if (key === 'country' && PHONE_WORDS.test(words(field.section))) answer = phoneCountry(profile.phone, profile.country) || answer;
     if (!answer) continue;
+    const eligibilityCountry = strict && eligibility.keys.includes(key) && eligibility.answerCountry(field, profile);
     if (field.kind === 'checkbox') {
       if (key !== 'workCurrent' || answer !== 'yes') continue;
       fills.push({ frame: field.frame, index: field.index, check: true });
     } else if (field.kind === 'select' || field.kind === 'radio') {
       const list = field.options || [];
       const option = review && (key === 'city' || key === 'location') && list.some(row => String(row).includes(','))
-        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list, strict);
+        ? placeRow(list, { city: profile.city, state: profile.state, country: profile.country }) : optionFor(key, answer, list, strict, eligibilityCountry);
       if (option < 0) continue;
       fills.push({ frame: field.frame, index: field.index, option });
     } else if (field.kind === 'combo' && PICK_KEYS.includes(key)) {
@@ -1192,7 +1208,8 @@ function planFill(fields, profile) {
       if (!field.ref) continue;
       const place = !PLACE_KEYS.includes(key) ? null : key === 'workLocation' ? placeOf(answer) : { city: profile.city || placeOf(answer).city, state: profile.state || '', country: profile.country || '' };
       const text = SEARCH_KEYS.includes(key) && typed(field, key, answer) ? answer : '';
-      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(!strict && eligibility.keys.includes(key) ? { reviewEnabled: false } : {}), ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
+      picks.push({ frame: field.frame, index: field.index, ref: field.ref, key, answer, ...(eligibilityCountry ? { eligibilityCountry } : {}),
+        ...(!strict && eligibility.keys.includes(key) ? { reviewEnabled: false } : {}), ...(place?.city ? { place } : {}), ...(text ? { text } : {}), kind: 'combo', label: field.label || field.name || field.placeholder });
       continue;
     } else {
       if (!typed(field, key, answer)) continue;
@@ -1360,7 +1377,7 @@ function autofillScript(name, method, args) {
   // Only the registry which attached the file can have its receipt. Avoid
   // resending the entire installer on every poll.
   if (method === 'fileKept') return `globalThis[${JSON.stringify(name)}]?.fileKept(${JSON.stringify(args)}) ?? false`;
-  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
+  return `(${installAutofill.toString()})(${JSON.stringify(name)}, ${HIDDEN_SOURCE}, ${SHADOW_SOURCE}, ${WAY_OUT}, ${DATE_SOURCE}, ${keepsWords}).${method}(${args === undefined ? '' : JSON.stringify(args)})`;
 }
 
 module.exports = { autofillScript, waitForUpload, isWayOut, planFill, keyFor, factVerdict, FACT_KEYS, SEND_FACT_KEYS, optionFor, placeRow, rowFor, searchFor, SEARCH_KEYS, pickFileField, pickUploader, pickSourceItem, pickCloser, prefillOnly, safeFileName, acceptsFile, isTrap };

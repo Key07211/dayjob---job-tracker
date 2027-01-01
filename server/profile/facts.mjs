@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../jobs/db.mjs';
+import { readPolicy } from '../review/settings.mjs';
 import { HttpError } from '../http.mjs';
 import { qualification, blankFacts, describeFacts, eligibilitySchema, suggest, topic, sensitive } from './extract.mjs';
 
@@ -41,7 +42,7 @@ export function applicationDay(input) {
 }
 
 export function createFacts({ db, repo, now = () => new Date(), timeZone, publish = () => {}, propose,
-  reviewEnabled = () => ['smart', 'independent'].includes(repo.getMeta('applicationReview')?.mode) }) {
+  reviewEnabled = () => readPolicy(repo.getMeta('applicationReview')).mode === 'smart' }) {
   let stopped = false,
     notifying = Promise.resolve(),
     acknowledged = -1;

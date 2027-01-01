@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../server/jobs/db.mjs';
 import { createRepository } from '../server/jobs/repository.mjs';
+import { createChannels } from '../server/review/channels.mjs';
 import { createReviewer } from '../server/review/provider.mjs';
 
 const usage = { inputTokens: 43, outputTokens: 18 };
@@ -9,44 +10,72 @@ const task = { task: 'fake-task' };
 function setup(t, transport, patch = {}) {
   const { db } = openDatabase(':memory:');
   const repo = createRepository(db);
-  const settings = { model: 'claude-opus-5-6', review: true, organize: false, limit: 2, daily: 10, ...patch };
-  const reviewer = createReviewer({ db, repo, transport, settings: () => settings, timeout: 140 });
+  repo.setMeta('assistant', { engine: 'anthropic-api', models: { 'anthropic-api': 'claude-opus-5-6' } });
+  const settings = { mode: 'smart', service: 'openai-api', model: 'gpt-6.3-astra',
+    organize: false, organizer: 'gpt-6.3-astra', limit: 2, daily: 10, ...patch };
+  const channels = createChannels(repo, { reviewTransport: transport });
+  const reviewer = createReviewer({ db, repo, channels, transport, settings: () => settings, timeout: 140 });
   t.after(() => {
     reviewer.close();
     db.close();
   });
   return { db, reviewer, settings, repo };
 }
-test('organizing memory and reviewing an application require separate consent and a known premium model', async t => {
-  let calls = 0;
-  const { reviewer, settings } = setup(
-    t,
-    async () => {
-      calls++;
-      return { text: '{}', usage };
-    },
-    { review: false }
-  );
+test('memory organization and smart review require separate consent and readback is always local', async t => {
+  const calls = [];
+  const { reviewer, settings } = setup(t, async ({ provider }) => {
+    calls.push(provider);
+    return { text: '{}', usage };
+  }, { mode: 'basic' });
   await assert.rejects(reviewer.ask('before', {}, task), /REVIEW_UNAVAILABLE/);
   await assert.rejects(reviewer.ask('organize', {}, task), /REVIEW_UNAVAILABLE/);
-  settings.review = true;
-  settings.model = 'unknown-endpoint';
-  await assert.rejects(reviewer.ask('before', {}, task), /REVIEW_UNAVAILABLE/);
-  assert.equal(calls, 0);
+  settings.organize = true;
+  await reviewer.ask('organize', {}, task);
+  settings.organizer = 'unknown-endpoint';
+  await assert.rejects(reviewer.ask('organize', {}, task), /REVIEW_UNAVAILABLE/);
+  settings.mode = 'smart';
+  await reviewer.ask('before', {}, task);
+  await assert.rejects(reviewer.ask('after', {}, task), /REVIEW_UNAVAILABLE/);
+  assert.deepEqual(calls, ['openai-api', 'anthropic-api']);
 });
-test('an in-flight reservation excludes the next job, and a timeout never retries', async t => {
+
+test('only memory organization uses its own key and daily and per-task limits', async t => {
+  const calls = [];
+  const { db, repo, reviewer, settings } = setup(t, async ({ provider, model }) => {
+    calls.push([provider, model]);
+    return { text: '{}', usage };
+  }, { organize: true, limit: 0.01, daily: 1 });
+  repo.updateSettings({ apiKeys: [
+    { id: 'assistant', service: 'anthropic', key: 'fake-a', active: true },
+    { id: 'organizer', service: 'openai', key: 'fake-b', active: true },
+  ] });
+  await reviewer.ask('before', {}, task);
+  await assert.rejects(reviewer.ask('organize', {}, task), /REVIEW_BUDGET/);
+  settings.limit = 1;
+  settings.daily = 0.01;
+  await assert.rejects(reviewer.ask('organize', {}, task), /REVIEW_BUDGET/);
+  // Historical review usage must not spend today's memory budget.
+  db.prepare("UPDATE review_usage SET cost=2 WHERE phase='before'").run();
+  settings.daily = 1;
+  await reviewer.ask('organize', {}, task);
+  assert.deepEqual(calls, [['anthropic-api', 'claude-opus-5-6'], ['openai-api', 'gpt-6.3-astra']]);
+  assert.deepEqual(db.prepare('SELECT key_id FROM review_usage ORDER BY phase').all().map(x => x.key_id),
+    ['assistant', 'organizer']);
+});
+
+test('an in-flight organizer reservation excludes the next extraction, and a smart timeout never retries', async t => {
   const gate = Promise.withResolvers();
   let calls = 0;
   const { reviewer, settings } = setup(t, async () => {
     calls++;
     await gate.promise;
     return { text: '{}', usage };
-  });
-  const first = reviewer.ask('before', {}, task);
+  }, { organize: true });
+  const first = reviewer.ask('organize', {}, task);
   const held = reviewer.spend().held;
   assert.ok(held > 0);
   settings.daily = held;
-  await assert.rejects(reviewer.ask('before', {}, { task: 'job-2' }), /BUDGET/);
+  await assert.rejects(reviewer.ask('organize', {}, { task: 'job-2' }), /BUDGET/);
   gate.resolve();
   assert.deepEqual(await first, {});
   assert.equal(calls, 1);
@@ -57,8 +86,8 @@ test('an in-flight reservation excludes the next job, and a timeout never retrie
     attempts++;
     return new Promise(() => {});
   });
-  await assert.rejects(second.reviewer.ask('after', {}, task), /REVIEW_TIMEOUT/);
-  await assert.rejects(second.reviewer.ask('after', {}, task), /REVIEW_UNKNOWN/);
+  await assert.rejects(second.reviewer.ask('before', {}, task), /REVIEW_TIMEOUT/);
+  await assert.rejects(second.reviewer.ask('before', {}, task), /REVIEW_UNKNOWN/);
   assert.equal(attempts, 1);
   assert.equal(second.reviewer.spend().unknown, 1);
 });
@@ -92,7 +121,7 @@ test('account and scheduled limits include in-flight reservations before a paid 
   await assert.rejects(reviewer.ask('before', {}, task), /REVIEW_BUDGET/);
   assert.equal(sent, 0);
   repo.updateSettings({ apiKeys: [] });
-  await assert.rejects(reviewer.ask('after', {}, { ...task, remaining: 0.001 }), /REVIEW_BUDGET/);
+  await assert.rejects(reviewer.ask('before', {}, { ...task, remaining: 0.001 }), /REVIEW_BUDGET/);
   assert.equal(sent, 0);
 });
 
@@ -123,8 +152,8 @@ test('an interrupted usage write holds the reservation and cannot start a second
   repo.logUsage = () => {
     throw new Error('simulated storage failure');
   };
-  await assert.rejects(reviewer.ask('after', {}, task), /REVIEW_UNAVAILABLE/);
+  await assert.rejects(reviewer.ask('before', {}, task), /REVIEW_UNAVAILABLE/);
   assert.ok(reviewer.spend().held > 0);
-  await assert.rejects(reviewer.ask('after', {}, task), /REVIEW_UNKNOWN/);
+  await assert.rejects(reviewer.ask('before', {}, task), /REVIEW_UNKNOWN/);
   assert.equal(hits, 1);
 });
