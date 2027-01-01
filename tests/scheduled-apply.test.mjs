@@ -164,6 +164,65 @@ test('a closed job found on the way is put down as closed and costs no step; a t
   assert.equal(listed[1].again, true);
 });
 
+test('technical failures retry in two later batches only, while ordinary failures need an explicit retry', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const retry = place.add('timeout', { status: 'saved' });
+  const other = place.add('ordinary', { status: 'saved' });
+  const copy = place.add('copy', { status: 'saved', url: place.repo.getPosting(retry.id).jobUrl+'?utm_source=board', posted:'2026-11-01' });
+  const { apps, started } = fakeApps({ decide: id => ({ outcome: 'failed', reason: 'Timeout', technical: id === retry.id, steps: 2, cost: 0.02 }) });
+  for (const runId of [1, 1, 2, 3, 4]) await batchesOn(place, { apps }).run({ schedule: schedule(), runId });
+  assert.equal(started.filter(id => id === other.id).length, 1);
+  assert.ok(!started.includes(copy.id));
+  const rows = batchesOn(place, { apps }).tries('batch-1').filter(row => row.postingId === retry.id);
+  assert.deepEqual(rows.map(row => row.runId), [3, 2, 1]);
+  assert.ok(rows.every(row => row.cost === 0.02 && row.steps === 2 && row.outcome === 'failed' && !row.again && !row.did.length));
+});
+
+test('a closed primary exposes its live alternate and a pending source never costs a try', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const { add, db, repo } = place;
+  const root = add('primary', { status: 'saved' });
+  const other = add('fallback', { status: 'saved' });
+  db.prepare('UPDATE postings SET duplicate_of=? WHERE id=?').run(root.id, other.id);
+  repo.markChecked(root.id, false);
+  for (const toCheck of [true, false]) {
+    const url = 'https://jobs.example.test/jobs/' + (toCheck ? '90103' : '90104');
+    const prior = add('prior-' + toCheck, { url });
+    repo.createApplication({ postingId: prior.id, company: 'Example', title: 'Analyst', toCheck });
+    add('again-' + toCheck, { status: 'saved', url: url + '?utm_source=board', posted: '2026-12-02' });
+  }
+  const { apps, started } = fakeApps();
+  const checked = [];
+  const { createLedger } = await import('../server/review/ledger.mjs');
+  const ledger = createLedger(db);
+  const live = add('sending', { status: 'saved', posted: '2026-12-03' });
+  ledger.reserve({ postingId: live.id });
+  const uncertain = add('lost', { status: 'saved', posted: '2026-12-03' });
+  ledger.unconfirmed(ledger.reserve({ postingId: uncertain.id }));
+  const batches = batchesOn(place, { apps, checkOne: async job => { checked.push(job.id); } });
+  const result = await batches.run({ schedule: schedule({ count: 1 }), runId: 1 });
+  assert.deepEqual(checked, [other.id]);
+  assert.deepEqual(started, [other.id]);
+  assert.deepEqual([result.sent, result.tried, result.failed, batches.sentToday()], [1, 1, 0, 1]);
+});
+
+test('a site incident skips one link without a closure, failure or company charge', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const first = place.add('offline', { status: 'saved', company: 'Sample', posted: '2026-12-02' });
+  const next = place.add('online', { status: 'saved', company: 'Sample' });
+  const { apps, started } = fakeApps({ parallel: 1, decide: id => id === first.id
+    ? { outcome: 'gone', technical: true, dropped: false } : { outcome: 'submitted', steps: 1 } });
+  apps.preflight = true;
+  const batches = batchesOn(place, { apps });
+  const result = await batches.run({ schedule: schedule({ count: 1, perCompany: 1 }), runId: 1 });
+  assert.deepEqual(started, [first.id, next.id]);
+  assert.deepEqual([result.closed, result.failed, result.needsUser, result.tried, result.sent], [0, 0, 0, 1, 1]);
+  assert.deepEqual(batchCandidates(place.db).map(row => row.id), [first.id]);
+});
+
 // ---------- 2. how a run ends ----------
 test('a run ends at its count, its tries, its budget, its hours, the day\'s limit, nothing left, or a stop, with true counts', async () => {
   const run = async ({ options, decide, shelfSize = 12, prepare = () => {}, signal = null, now, parallel = 1 }) => {
@@ -173,17 +232,19 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
     const { apps, started } = fakeApps({ decide, parallel });
     const batches = batchesOn(place, { apps });
     const result = await batches.run({ schedule: schedule(options), runId: 1, signal });
-    return { result, started, place };
+    return { result, started, place, batches };
   };
   const sent = () => ({ outcome: 'submitted', cost: 0.3, steps: 10 });
   const failed = () => ({ outcome: 'failed', cost: 0.1, steps: 4 });
 
   const count = await run({ options: { count: 3 }, decide: sent });
   assert.deepEqual([count.result.ended, count.result.sent, count.result.tried, count.result.cost], ['count', 3, 3, 0.9]);
-  // Unconfirmed ones count as sent.
-  let flip = false;
-  const unsure = await run({ options: { count: 4 }, decide: () => { flip = !flip; return flip ? sent() : { outcome: 'unconfirmed', cost: 0.3, steps: 10 }; } });
-  assert.deepEqual([unsure.result.ended, unsure.result.sent, unsure.result.unconfirmed], ['count', 2, 2]);
+  let attempts = 0;
+  const unsure = await run({ options: { count: 4 }, decide: () => attempts++ ? sent() : { outcome: 'unconfirmed', cost: 0.3, steps: 10 } });
+  assert.deepEqual([unsure.result.ended, unsure.result.sent, unsure.result.unconfirmed], ['count', 4, 1]);
+  assert.equal(unsure.batches.sentToday(), 4);
+  unsure.place.repo.confirmApplication(unsure.place.repo.applicationForPosting(unsure.started[0]).id);
+  assert.equal(unsure.batches.sentToday(), 5);
 
   const tries = await run({ options: { count: 4 }, decide: failed });
   assert.equal(tries.result.ended, 'tries');
@@ -205,7 +266,8 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
   // The day's limit counts every apply schedule's sends of the local day.
   const day = await run({ options: { count: 5 }, decide: sent, prepare: place => {
     const insert = place.db.prepare("INSERT INTO batch_tries (schedule_id, posting_id, outcome, started_at, ended_at) VALUES ('another', ?, ?, ?, ?)");
-    for (let index = 0; index < BATCH_LIMITS.sentPerDay - 1; index += 1) insert.run(`old-${index}`, index % 2 ? 'submitted' : 'unconfirmed', '2026-12-07T16:00:00Z', '2026-12-07T16:10:00Z');
+    for (let index = 0; index < BATCH_LIMITS.sentPerDay - 1; index += 1) insert.run(`old-${index}`, 'submitted', '2026-12-07T16:00:00Z', '2026-12-07T16:10:00Z');
+    insert.run('still-pending', 'unconfirmed', '2026-12-07T16:00:00Z', '2026-12-07T16:10:00Z');
     // Yesterday's are not today's.
     insert.run('older', 'submitted', '2026-12-06T16:00:00Z', '2026-12-06T16:10:00Z');
   } });
