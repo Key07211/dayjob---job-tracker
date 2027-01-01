@@ -14,6 +14,11 @@ test('a fill says what it filled in, added and completed, and where the resume d
     ['AI 现在用不了（<No key>），只读了联系方式；填了 1 项，已保存', 'The AI is not available (<No key>), so only contact details were read; 1 filled in, saved']);
 });
 
+test('what was left out is counted: not in the resume word for word, or no room for it', () => {
+  assert.deepEqual(fillSummary(result({ skipped: [{ key: 'website' }, { list: 'experience', name: 'Example Co', key: 'title' }, { list: 'education', name: 'Example University', full: true }] })),
+    ['2 项在简历原文里对不上，没填；1 段放不下，没加', '2 not found word for word in your resume, left out; 1 entry does not fit, left out']);
+});
+
 test("the resume's side replaces only the box it is about, and nothing that changed since", () => {
   const jobs = [{ company: 'Example Co', title: 'Intern', end: '', current: true }, { company: 'Sample Ltd', title: 'Analyst', end: '2023-05', current: false }];
   const applicant = { phone: '510-555-0100', experience: jobs };

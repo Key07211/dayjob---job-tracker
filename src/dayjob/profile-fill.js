@@ -2,16 +2,20 @@
 // difference. Plain functions, so that they can be tested without a window.
 
 // -> [zh, en]. say: how the server's reason reads in the user's language.
-export function fillSummary({ ai, reason, filled, education, experience, kept = [] }, say = text => text) {
+export function fillSummary({ ai, reason, filled, education, experience, kept = [], skipped = [] }, say = text => text) {
   const schools = education.added.length;
   const jobs = experience.added.length;
   const completed = education.completed.length + experience.completed.length;
   const zh = [filled.length && `填了 ${filled.length} 项`, schools && `新增 ${schools} 段教育`, jobs && `新增 ${jobs} 段工作`, completed && `补全 ${completed} 段经历`].filter(Boolean);
   const en = [filled.length && `${filled.length} filled in`, schools && `${schools} ${schools === 1 ? 'school' : 'schools'} added`, jobs && `${jobs} ${jobs === 1 ? 'job' : 'jobs'} added`,
     completed && `${completed} ${completed === 1 ? 'entry' : 'entries'} completed`].filter(Boolean);
-  const done = zh.length ? [`${zh.join('，')}，已保存`, `${en.join(', ')}, saved`] : kept.length ? null : ['没有可填的新内容', 'Nothing new to fill in'];
+  const done = zh.length ? [`${zh.join('，')}，已保存`, `${en.join(', ')}, saved`] : kept.length || skipped.length ? null : ['没有可填的新内容', 'Nothing new to fill in'];
   const differ = kept.length ? [`${kept.length} 处和简历不同`, `${kept.length} ${kept.length === 1 ? 'differs' : 'differ'} from your resume`] : null;
-  const parts = [ai ? null : [`AI 现在用不了（${say(reason)}），只读了联系方式`, `The AI is not available (${say(reason)}), so only contact details were read`], done, differ].filter(Boolean);
+  const unsure = skipped.filter(item => !item.full).length;
+  const full = skipped.length - unsure;
+  const left = [unsure && [`${unsure} 项在简历原文里对不上，没填`, `${unsure} not found word for word in your resume, left out`],
+    full && [`${full} 段放不下，没加`, `${full} ${full === 1 ? 'entry does' : 'entries do'} not fit, left out`]].filter(Boolean);
+  const parts = [ai ? null : [`AI 现在用不了（${say(reason)}），只读了联系方式`, `The AI is not available (${say(reason)}), so only contact details were read`], done, differ, ...left].filter(Boolean);
   return [parts.map(part => part[0]).join('；'), parts.map(part => part[1]).join('; ')];
 }
 

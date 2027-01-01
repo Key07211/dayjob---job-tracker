@@ -340,7 +340,7 @@ function ApplicantProfile({ boot, reload, pointed }) {
   };
   const unsaved = profileChanged(form, stored);
   useEffect(() => { if (!unsaved) { from.current = {}; setBehind([]); } }, [unsaved]);
-  const shown = value => (typeof value === 'boolean' ? t(...(value ? ['是', 'Yes'] : ['否', 'No'])) : value);
+  const shown = value => (typeof value === 'boolean' ? t(...(value ? ['是', 'Yes'] : ['否', 'No'])) : value || '—');
   return (
     <form className="card-section" id="applicant" ref={card} onSubmit={save}>
       <Fold name="applicant" title={<><UserRound size={18} />{t('申请资料', 'Application profile')}</>} summary={profileSummary(form)} want={pointed}
