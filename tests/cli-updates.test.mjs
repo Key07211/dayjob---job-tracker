@@ -300,7 +300,7 @@ test('overlapping scores and reviews block only their own CLI until the last cal
   };
   await blocked();
   const reviewing = Promise.withResolvers(), asked = Promise.withResolvers();
-  const reviewer = createReviewer({ db: app.db, repo: app.repo, during: cliUpdates.during, settings: () => ({ mode: 'independent' }),
+  const reviewer = createReviewer({ db: app.db, repo: app.repo, during: cliUpdates.during, settings: () => ({ mode: 'smart' }),
     channels: { select: () => ({ service: claude, model: 'stand-in' }), status: () => ({ available: true }),
       ask() { asked.resolve(); return reviewing.promise; } } });
   const review = reviewer.ask('before', {}, { task: 'test' });
