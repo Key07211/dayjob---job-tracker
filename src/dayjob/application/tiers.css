@@ -60,10 +60,10 @@
 .dj-levels [data-tier] > :nth-last-child(2) {
   margin-bottom: 8px;
 }
-.dj-levels [data-tier] {
+.set-pick {
   position: relative;
 }
-/* What a tier does, over its tile while the pointer or the keyboard is on it. */
+/* What a choice does, over its tile while the pointer or the keyboard is on it. */
 .dj-hint {
   position: absolute;
   z-index: 3;
@@ -101,22 +101,22 @@
   background: var(--card);
   transform: rotate(45deg);
 }
-.dj-levels [data-tier]:is(:hover, :focus-visible) .dj-hint {
+.set-pick:is(:hover, :focus-visible) .dj-hint {
   opacity: 1;
   visibility: visible;
   transform: translate(-50%, 0);
   transition-delay: 0.12s, 0.12s, 0s;
 }
-.dj-levels [data-tier]:last-of-type .dj-hint {
+.set-pick:last-of-type .dj-hint {
   left: auto;
   right: 0;
   transform-origin: 80% 100%;
   transform: translateY(6px) scale(.94);
 }
-.dj-levels [data-tier]:last-of-type:is(:hover, :focus-visible) .dj-hint {
+.set-pick:last-of-type:is(:hover, :focus-visible) .dj-hint {
   transform: none;
 }
-.dj-levels [data-tier]:last-of-type .dj-hint::after {
+.set-pick:last-of-type .dj-hint::after {
   left: auto;
   right: 22%;
 }

@@ -124,6 +124,14 @@ Anthropic keys come in two kinds. A key made for one workspace works as soon as 
 
 ### Model and reasoning effort
 
+**Application strategy**, at the top of **Settings → AI → Models**, sets the performance tier, the review mode and the models in one go:
+
+- **Cheapest**: the quick model does everything, with basic review and no helper.
+- **Balanced**: the recommended model decides, the quick one helps and scores, with basic review.
+- **Most accurate**: the most capable model fills in, with strict review, and the recommended one scores.
+
+A strategy changes models only within the services you chose, and never downloads a local model. After you change any part yourself it reads **Your own mix**, and you can go back to what you had. The levels rest on separate tests of each part; the whole combinations were not compared with each other.
+
 Under **Settings → AI → Models**, choose a service for scoring, the assistant and the helper, then one of that service's models. The services are Claude Code, Codex, Gemini CLI and Antigravity on this computer and every service with a saved API key: add one under **Accounts & spending** and it appears. The light beside each title says whether the service is ready; when it is not, the reason and what to do stand below it, and above the assistant's message box. Dayjob never switches to another service by itself. Upgrading preserves saved choices.
 
 For **Other models**, add a key with a trusted base URL such as `https://example.invalid/v1/` and an ID such as `example/model`. Dayjob appends `chat/completions`. Use HTTPS except for HTTP on localhost, 127.0.0.1 or [::1]. Leave credentials, query and fragment out of the URL. Changing the origin requires re-entering the key. Dayjob does not follow redirects. Only this provider accepts a slash in a model ID. The service receives the content you ask it to process, including resume text for scoring.

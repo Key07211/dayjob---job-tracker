@@ -952,7 +952,7 @@ function Appearance({ boot }) {
 
 // icon, name, tile colour, the first group the guide explains there, and other words the search finds it by.
 const screens = {
-  models: [Cpu, '模型', 'Models', 'a', 'models', [['用哪个 AI', 'Provider'], ['推理强度', 'Reasoning effort'], ['跑腿', 'Helper'], ['Claude Code'], ['Codex'], ['Gemini']]],
+  models: [Cpu, '模型', 'Models', 'a', 'models', [['投递策略', 'Application strategy'], ['最便宜', 'Cheapest'], ['准确性最高', 'Most accurate'], ['用哪个 AI', 'Provider'], ['推理强度', 'Reasoning effort'], ['跑腿', 'Helper'], ['Claude Code'], ['Codex'], ['Gemini']]],
   scoring: [Sparkles, '打分', 'Scoring', 'b', 'scoring', [['每次最多打分', 'Scores per run'], ['同时打几个', 'At the same time'], ['低分线', 'Low-score line'], ['分析语言', 'Analysis language'], ['什么时候打分', 'When to score'], ['评分公式', 'Score formula'], ['权重', 'Weights'], ['技能需求', 'Skills'], ['词表', 'Word list'], ['用量', 'Usage']]],
   accounts: [Wallet, '账号与花费', 'Accounts & spending', 'c', 'keys', [['API key'], ['API 消费', 'API spending'], ['预算', 'Budget'], ['Claude Code 路径', 'Claude Code path'], ['Codex 路径', 'Codex path'], ['登录', 'Sign in']]],
   mcp: [Link2, '连接助手', 'Connect an assistant', 'd', 'mcp', [['MCP'], ['Claude Desktop'], ['Codex'], ['Gemini CLI'], ['Antigravity']]],
@@ -1115,7 +1115,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
   }, [selection, waiting]);
 
   const content = {
-    models: <ModelSettings ai={ai} scoring={scoring} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} />,
+    models: <ModelSettings ai={ai} scoring={scoring} reload={reload} openItem={openItem} signedOut={status?.claude?.signedOut || boot.claude?.signedOut} active={id === 'models'} />,
     scoring: <>
       <ScoringSettings boot={boot} reload={reload} scoring={status?.scoring || boot.scoring} openItem={openItem} active={id === 'scoring'} />
       <SkillWordsSettings active={id === 'scoring'} reload={reload} />

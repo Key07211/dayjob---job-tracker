@@ -11,6 +11,8 @@ import { cue } from './groove/sound.js';
 import { pop, shake } from './groove/fx.js';
 import { ActionRow, ChoiceRow, Columns, Field, Group, Lamp, LinkRow, Row, StepRow, SwitchRow, Value } from './settings/controls.jsx';
 import { useAutoSave, useFlashSaved } from './settings/autosave.js';
+import { helperFor } from './settings/strategy.js';
+import { Strategy } from './settings/Strategy.jsx';
 import { ScoreFormula, formulaForm, formulaFrom } from './ScoreFormula.jsx';
 import { Select } from './groove/Picker.jsx';
 import { ASSISTANT_ENGINES, ASSISTANT_NAMES, CLAUDE_HELPERS, claudeReader, helperChoice, ASSISTANT_PROVIDERS as PROVIDERS, PROVIDER_IDS, effortFor, effortsFor, modelInfo } from '../../server/jobs/scoring/models.mjs';
@@ -105,9 +107,6 @@ function choices(ai, info, signedOut, scoring, t) {
   return { state, services, models };
 }
 
-// The model a service starts with as the helper: its quick one.
-const helperFor = id => (PROVIDERS[id].family === 'claude' ? CLAUDE_HELPERS[0] : PROVIDERS[id].models.find(item => item.tag === 'fast')?.id || '');
-
 function SetupLink({ id, state, openItem }) {
   const { t } = useI18n();
   if (!state.need && id !== 'compatible-api') return null;
@@ -173,7 +172,7 @@ function ScoringModel({ ai, reload, options, openItem }) {
   );
 }
 
-export function ModelSettings({ ai, scoring, reload, openItem, signedOut }) {
+export function ModelSettings({ ai, scoring, reload, openItem, signedOut, active }) {
   const { t } = useI18n();
   const { info } = useAssistant();
   const { engine, models, helper } = info?.settings || {};
@@ -185,6 +184,7 @@ export function ModelSettings({ ai, scoring, reload, openItem, signedOut }) {
   }
   return (
     <div className="set-stack" id="models" data-guide="models">
+      <Strategy ai={ai} settings={info?.settings} reload={reload} active={active} />
       <Columns>
         <ScoringModel ai={ai} reload={reload} options={options} openItem={openItem} />
         {info ? <div className="set-stack">

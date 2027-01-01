@@ -78,19 +78,22 @@ async function checkScreens(narrow) {
       missed.push({ id, overflow, top: Math.round(heading.top - bounds.top), outer: outer.scrollHeight - outer.clientHeight });
     }
     if (id === 'models') {
+      // 投递策略: one of three or a mix of one's own, with the tier and the review beside it.
+      if (!await wait(() => all('#models [data-strategy]').length === 3)) missed.push('strategies');
+      if (all('#models .set-strategy [role=combobox]').map(item => item.dataset.name).join() !== 'strategyTier,strategyReview') missed.push('strategy-pickers');
       // The heading, the sheets and the last row's sheet start on one line.
       const sheets = all('#models .set-sheet');
       const words = document.createRange();
       words.selectNodeContents(screen.querySelector('h2'));
       const edge = words.getBoundingClientRect().left;
-      if (!visible(one('#models .manage-accounts')) || sheets.length !== 4) missed.push('models-link');
+      if (!visible(one('#models .manage-accounts')) || sheets.length !== 5) missed.push('models-link');
       else if ([sheets[0], sheets.at(-1)].some(sheet => Math.abs(sheet.getBoundingClientRect().left - edge) > 1)) missed.push('models-link-left');
     }
     if (id === 'scoring' && all('#scoring [data-skills-model=link]').length !== 1) missed.push('skills-model-link');
     if (id === 'models') {
       // Service and model for each kind of work: a service list names services only, and a model list holds the models
       // of the service chosen above it.
-      const pickers = all('#models [role=combobox]');
+      const pickers = all('#models [role=combobox]').filter(item => !item.closest('.set-strategy'));
       if (pickers.length !== 7) missed.push(id + '-pickers');
       const FAMILY = { Claude: /^Claude /, Codex: /^GPT-/, OpenAI: /^GPT-/, Gemini: /^Gemini / };
       for (const [index, control] of pickers.entries()) {

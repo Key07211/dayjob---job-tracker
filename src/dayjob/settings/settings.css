@@ -301,3 +301,12 @@
 @media (prefers-reduced-motion: reduce) {
   .settings-hub *, .settings-hub *::before { transition: none !important; }
 }
+
+/* 投递策略: a level meter on each tile. */
+.set-strategy .set-tiles { width: 100%; max-width: 560px; margin: 0 auto; }
+.set-strategy .set-strategy-now .set-name { font-weight: 800; }
+.set-strategy .set-strategy-now small { font-weight: 500; }
+.set-meter { fill: none; stroke: var(--muted); stroke-width: 3; stroke-linecap: round; }
+.set-meter .hot { stroke: var(--green); }
+.set-meter .needle { stroke: var(--text); stroke-width: 3.5; }
+.set-meter circle { fill: var(--text); stroke: none; }
