@@ -72,3 +72,13 @@ test('undo checks whole lists and scalars together and accepts only matching set
   }
   assert.equal(writes.length, 1);
 });
+
+test('unsubstantiated extracted names, links, titles and grades reject the entire fill', async t => {
+  const { post, writes, repo } = await start(t, () => ({ lastName: 'Do', website: 'example.test', city: 'West',
+    education: [{ school: 'Example College', gpa: '4.0' }], experience: [{ company: 'Example Co', title: 'Editor in Chief' }] }));
+  const { status, body } = await post('fill');
+  assert.equal(status, 400);
+  for (const field of ['lastName', 'website', 'gpa', 'title']) assert.ok(body.error.includes(field));
+  assert.deepEqual(repo.getSettings().applicant, DEFAULT_SETTINGS.applicant);
+  assert.deepEqual(writes, []);
+});

@@ -336,6 +336,8 @@ const RULE_TEXT = {
 };
 
 const PATTERNS = [
+  [/^These fields were not found in the saved resumes: (.+)\.$/, (all, keys) => `已保存的简历中找不到这些内容：${keys}。没有修改申请资料。`],
+  [/^Only the user can supply these fields: (.+)\.$/, (all, keys) => `这些内容需要你亲自提供：${keys}。`],
   [/^Codex was not found\.$/, () => '没有找到 Codex。'],
   [/^Neither Gemini CLI nor Antigravity was found\.$/, () => '没有找到 Gemini CLI 或 Antigravity。'],
   [/^Registered in (Codex|Gemini), but the Dayjob MCP health check failed\. Keep Dayjob running and retry\.$/, (all, name) => `已经写入 ${name} 配置，但 Dayjob MCP 检查没有通过。请保持 Dayjob 运行后重试。`],
