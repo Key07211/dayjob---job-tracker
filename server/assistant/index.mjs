@@ -855,18 +855,22 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (conversationId !== undefined && conversationId !== null && typeof conversationId !== 'string') throw new HttpError(400, 'conversationId must be text.');
     const conversation = conversationId ? need(load(conversationId)) : create();
     await settled(conversation);
-    if (conversation.flight) throw new HttpError(409, 'The assistant is still answering.');
-    if (conversation.run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
-    if (conversation.run?.state === 'parked') {
-      // An incoming chat message alone is not a signal that the page is ready.
-      // Keep it in this conversation until the same scheduled job continues.
-      return { conversation, run: emit => {
-        conversation.turns.push({ role: 'user', at: iso(), text: text.trim() });
-        (conversation.waitingMessages ||= []).push(saidText(text.trim()));
-        persist(conversation);
-        emit({ type: 'end', conversation: view(conversation) });
-      } };
+    const run = conversation.run;
+    const continuing = run?.batch && run.resumedNow;
+    if (continuing && conversation.flight && conversation.replying) {
+      // A second chat request can beat the pane's switch to the /say route.
+      say(conversation.id, { text });
+      return { conversation };
     }
+    if (conversation.flight) throw new HttpError(409, 'The assistant is still answering.');
+    if (run?.state === 'parked' || (continuing && run.state === 'queued')) {
+      conversation.turns.push({ role: 'user', at: iso(), text: text.trim() });
+      (conversation.waitingMessages ||= []).push(saidText(text.trim()));
+      persist(conversation);
+      requestContinuation(conversation, true);
+      return { conversation };
+    }
+    if (run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
     const controller = new AbortController();
     conversation.flight = controller;
     const route = engage(conversation);
@@ -1032,9 +1036,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     run.batch.stagnant = 0;
     Object.assign(run, { state: 'queued', outcome: null, reason: '', endedAt: null, forced: null,
       text: RESUME_TEXT[english() ? 1 : 0], resumed: (run.resumed || 0) + 1, resumedNow: true, restored: false });
-    if (conversation.waitingMessages?.length) {
-      run.text += '\n' + conversation.waitingMessages.splice(0).join('\n');
-    }
     conversation.notes.push(`Continue the scheduled application for ${run.job} (posting ${run.postingId}) after ${wait.kind}. Check the current page and updated profile. Preserve completed answers. Never repeat a send. Only open_application if the tab is gone.`);
     saveRun(conversation);
     pump();
@@ -1397,8 +1398,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       conversation.memo.closedAttempt = Boolean(conversation.turns.findLast(t => t.endReason?.postingId || t.tools?.some(tool => tool.name === 'open_application'))?.endReason?.postingId);
     }
     if (run) { Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null, technical: false }); saveRun(conversation); }
-    const earlier = conversation.turns.length;
-    conversation.turns.push({ role: 'user', text, at });
+    // Answers are already visible in the transcript. Include them once in the
+    // current request, even when several arrived while waiting for a slot.
+    const answers = run?.batch && run.resumedNow ? conversation.waitingMessages?.splice(0) : null;
+    const earlier = conversation.turns.length - (answers?.length || 0);
+    if (answers?.length) text += '\n' + answers.join('\n');
+    else conversation.turns.push({ role: 'user', text, at });
     if (!conversation.title) conversation.title = titleOf(text);
     const turn = { role: 'assistant', text: '', tools: [], steps: [], at, engine: engineId, model: null };
     conversation.turns.push(turn);
@@ -1524,7 +1529,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
             if (!(error instanceof AssistantError)) log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
           }
         }
-        message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1), max)}\n\n${message}`;
+        message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - (answers?.length || 1)), max)}\n\n${message}`;
       }
       // Only begin() passes a checked route for a typed message. launch() supplies the application's own opening message.
       conversation.live = { turn, emit, step: onStep, userMessage: Boolean(checked), ...(counting ? { hold: counting.hold } : {}) };
@@ -1974,6 +1979,13 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     let finished = false;
     response.writeHead(200, NDJSON);
     const write = writer(response);
+    // The scheduled run owns its stream. Acknowledge just this message
+    // without broadcasting a premature end to anyone following the run.
+    if (!run) {
+      write({ type: 'end', conversation: view(conversation) });
+      response.end();
+      return;
+    }
     conversation.listeners.add(write);
     response.on('close', () => {
       conversation.listeners.delete(write);
