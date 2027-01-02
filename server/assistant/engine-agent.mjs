@@ -99,6 +99,9 @@ function codexRequest(model, outputSchema) {
 }
 
 // The last message is the answer. Codex can also write a to-do list, a warning or a passing connection error.
+// tool_call: Codex gives the GPT-6 models a script to run, a clock and a question, and no setting takes them away
+// (seen with Codex 0.180). That script has no files, no network and no commands, so the answer stands. Whatever does reach the computer comes as an item of its own (command_execution, file_change ...).
+const ownScript = type => type === 'tool_call';
 function codexReply(stdout) {
   let text;
   let completed = false;
@@ -112,7 +115,7 @@ function codexReply(stdout) {
     if (event.type === 'turn.completed') {
       completed = true;
       usage = openAiUsage({ ...event.usage, input_tokens_details: { cached_tokens: event.usage?.cached_input_tokens } });
-    } else if (item && usesTool(event.item?.type)) tool = event.item.type;
+    } else if (item && !ownScript(event.item?.type) && usesTool(event.item?.type)) tool = event.item.type;
     else if (event.type === 'item.completed' && event.item?.type === 'agent_message') text = event.item.text;
   }
   if (tool) throw Object.assign(nativeTool(tool), { usage });

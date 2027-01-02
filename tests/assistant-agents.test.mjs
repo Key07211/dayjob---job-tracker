@@ -230,6 +230,8 @@ test('what Codex notes for itself does not end a reply, and its last message is 
     { type: 'item.started', item: list },
     { type: 'item.updated', item: list },
     { type: 'item.completed', item: { type: 'error', message: 'a warning' } },
+    { type: 'item.started', item: { type: 'tool_call', tool: 'exec' } },
+    { type: 'item.completed', item: { type: 'tool_call', tool: 'exec' } },
     { type: 'item.completed', item: { type: 'reasoning', text: 'thinking' } },
     { type: 'item.completed', item: { type: 'agent_message', text: 'I will look at the listings first.' } },
   ];
