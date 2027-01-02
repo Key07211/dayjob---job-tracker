@@ -509,7 +509,7 @@ function App() {
   // The browser's key carries what is going on in a browser that is not on show: a step waiting for the user (never
   // out of sight), how many pages it has open, and Claude at work.
   const badges = { feed: stats.newPostings, saved: stats.savedPostings, applications: openApplications, browser: browser?.approval ? '!' : folded && browserPages ? browserPages : null };
-  const shared = { boot, reload, setView: goTo, dataVersion, refreshStatus: async () => setStatus(await api('/api/status')), runStarted };
+  const shared = { boot, sourceStates: status?.sourceStates || boot?.sourceStates || null, reload, setView: goTo, dataVersion, refreshStatus: async () => setStatus(await api('/api/status')), runStarted };
   const focusFor = target => (focus?.view === target ? focus.id : null);
   const focusAt = target => (focus?.view === target ? focus.at : 0);
   const assistantForm = assistantFull ? 'full' : assistantOpen ? 'side' : 'closed';

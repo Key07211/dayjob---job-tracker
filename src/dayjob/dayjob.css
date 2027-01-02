@@ -419,6 +419,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .site-picker label { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 11px; font-size: 14px; }
 .site-picker label small { color: var(--muted); font-size: 11.5px; }
 .site-picker label.unavailable { opacity: 0.75; }
+.site-picker label small.trouble { color: var(--orange); }
 .search-list, .company-list, .resume-list, .run-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 /* Rows wrap before anything in them is squeezed: the name keeps a readable width and the buttons go to a line below it. */
 .search-list li, .company-list li, .resume-list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
@@ -480,6 +481,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .run-head span:not(.run-status) { color: var(--muted); }
 button.run-head { width: 100%; align-items: center; text-align: left; }
 .run-head span.run-flag { color: var(--red); }
+.run-head span.run-flag.held { color: var(--orange); }
 .run-chev { margin-left: auto; color: var(--muted); transition: transform 156ms cubic-bezier(.2, .8, .2, 1), color 156ms; }
 button.run-head:hover .run-chev { color: var(--text); }
 button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
@@ -490,6 +492,10 @@ button.run-head[aria-expanded="true"] .run-chev { transform: rotate(180deg); }
 .run-status.partial { color: var(--orange); }
 .run-status.failed { color: var(--red); }
 .run-status.cancelled { color: var(--muted); }
+.source-notes { display: flex; align-items: flex-start; gap: 4px 14px; }
+.source-notes ul { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 22px; }
+.source-notes li { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.source-notes li span { color: var(--muted); }
 .run-detail { list-style: none; margin: 6px 0 0; padding: 0 0 0 20px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
 /* What a source found stands beside its name, or under it when the column is too narrow for both. */
 .run-detail li { display: flex; flex-wrap: wrap; gap: 0 10px; }

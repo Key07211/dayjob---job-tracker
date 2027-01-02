@@ -25,6 +25,7 @@ import { cue } from './groove/sound.js';
 import { leaveThen, shake, unfold } from './groove/fx.js';
 import { formatTime } from './format.js';
 import { CliUpdates } from './settings/CliUpdates.jsx';
+import { JobSpyVersion } from './settings/JobSpyVersion.jsx';
 import { SavedLabel, useSaved } from './groove/Fx.jsx';
 import { DayNight } from './groove/DayNight.jsx';
 import { ActionRow, Columns, Field, Group, Lamp, LinkRow, Row, Segments, SliderRow, StepRow, SwitchRow, Value } from './settings/controls.jsx';
@@ -806,10 +807,11 @@ function SourceQuota({ value, onChange, sites, searches }) {
   );
 }
 
-function DailyFields({ form, set, sites, searches, onCheck, checking }) {
+function DailyFields({ form, set, sites, searches, onCheck, checking, version, onVersion }) {
   const { t } = useI18n();
   const jobspy = sites.find(site => site.engine === 'jobspy');
   const own = form.runner === 'own';
+  const inBrowser = sites.some(site => site.engine === 'browser');
   return (
     <>
       <Columns>
@@ -825,7 +827,8 @@ function DailyFields({ form, set, sites, searches, onCheck, checking }) {
       </Columns>
       <SourceQuota value={form.sources} onChange={value => set('sources', value)} sites={sites} searches={searches} />
       <Group id="jobspy" data-guide="jobspy" as="h2" title="JobSpy" help={<GuideHelp id="jobspy" />}
-        tip={jobspy?.builtIn ? t('Glassdoor、ZipRecruiter、Google Jobs 通过 JobSpy 抓取。Dayjob 自带 JobSpy，装好就能用，不需要另外安装 Python。LinkedIn、Indeed 和公司招聘页不经过它。',
+        tip={jobspy?.builtIn ? inBrowser ? t('Glassdoor 通过 JobSpy 抓取。Dayjob 自带 JobSpy，不需要另外安装 Python。Google Jobs 和 ZipRecruiter 在 Dayjob 自己的浏览器里读，其他来源直接抓。',
+          'Glassdoor is fetched through JobSpy. Dayjob carries its own: no Python to install. Google Jobs and ZipRecruiter are read in Dayjob\'s own browser, the other sources directly.') : t('Glassdoor、ZipRecruiter、Google Jobs 通过 JobSpy 抓取。Dayjob 自带 JobSpy，装好就能用，不需要另外安装 Python。LinkedIn、Indeed 和公司招聘页不经过它。',
           'Glassdoor, ZipRecruiter and Google Jobs are fetched through JobSpy. Dayjob carries its own, ready to use: no Python to install. LinkedIn, Indeed and company boards do not go through it.') : null}>
         {jobspy?.builtIn ? (
           <Row label={t('用哪一个', 'Which one')}>
@@ -838,7 +841,8 @@ function DailyFields({ form, set, sites, searches, onCheck, checking }) {
         )}
         {!jobspy?.builtIn || own ? <Field label={t('Python 命令', 'Python command')}><input value={form.pythonCommand} onChange={event => set('pythonCommand', event.target.value)} maxLength={1024} placeholder="python" /></Field> : null}
         {jobspy?.builtIn && own ? <p className="set-note">{t('你的 Python 里要先装好 JobSpy：', 'Your Python needs JobSpy first: ')}<code>pip install python-jobspy</code></p> : null}
-        <Row label={t('状态', 'Status')}><Lamp on={Boolean(jobspy?.available)} off={!jobspy?.available}>{checking ? t('检查中…', 'Checking…') : jobspy?.available
+        {version && jobspy?.builtIn && !own ? <JobSpyVersion status={version} auto={form.jobspyAuto} onAuto={value => set('jobspyAuto', value)} onChanged={onVersion} /> : null}
+        <Row label={t('状态', 'Status')}><Lamp on={Boolean(jobspy?.available)} off={!jobspy?.available}>{checking ? t('检查中…', 'Checking…') : jobspy?.available && version && !own && jobspy.builtIn ? t('可用', 'Working') : jobspy?.available
           ? `${jobspy.detail}${jobspy.using === 'builtin' ? t('（Dayjob 自带）', ' (inside Dayjob)') : ''}` : t('没有找到', 'Not found')}</Lamp></Row>
         {jobspy?.available ? null : <p className="set-note">{jobspy?.using === 'builtin' ? t('Dayjob 自带的 JobSpy 没能启动。重新安装 Dayjob 可以把它放回来；也可以先改用自己的 Python。', 'The JobSpy inside Dayjob did not start. Installing Dayjob again puts it back; or use your own Python meanwhile.')
           : /No module named '?jobspy/i.test(jobspy?.reason || '')
@@ -857,6 +861,8 @@ function SearchSettings({ screen, boot, reload, active }) {
   const { form, set, saved: clearSaved, dirty } = useSettingsDraft(stored, { quiet: true });
   const [sites, setSites] = useState(boot.sites);
   useEffect(() => { setSites(boot.sites); }, [boot.sites]);
+  const [version, setVersion] = useState(boot.jobspyStatus || null);
+  useEffect(() => { setVersion(boot.jobspyStatus || null); }, [boot.jobspyStatus]);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   async function check() {
@@ -875,14 +881,15 @@ function SearchSettings({ screen, boot, reload, active }) {
       await reload();
       clearSaved();
       // Another Python, or another JobSpy: whether it works is found out straight away.
-      if (body.jobspy) void check();
+      if (Object.keys(body.jobspy || {}).some(key => key !== 'autoUpdate')) void check();
       return true;
     } catch (failure) { setError(failure.message); return false; }
   } });
 
   return (
     <div className="set-stack" {...auto}>
-      {screen === 'daily' ? <DailyFields form={form} set={set} sites={sites} searches={boot.searches} onCheck={check} checking={checking} /> : null}
+      {screen === 'daily' ? <DailyFields form={form} set={set} sites={sites} searches={boot.searches} onCheck={check} checking={checking}
+        version={version} onVersion={next => { setVersion(next); void check(); }} /> : null}
       {screen === 'tracking' ? (
         <>
           <Group data-guide="tracking" title={t('提醒', 'Reminders')}>

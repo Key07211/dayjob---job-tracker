@@ -6,6 +6,7 @@ import { formatTime, label, labels, relativeDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
 import { serverText } from './server-text.js';
 import { knownParts } from './run-outcome.js';
+import { isFailed, isHeld, rowName, rowText, runRows, stateWord } from './source-state.js';
 import { BEAT, cue, playLift, playNeedle } from './groove/sound.js';
 import { E8, fadeIn, flyTo, leave, leaveThen, unfold } from './groove/fx.js';
 import { Eq } from './groove/Fx.jsx';
@@ -42,8 +43,11 @@ const EMPTY = { name: '', keywords: '', location: '', sites: ['linkedin', 'indee
 
 // initial without an id is a draft (a suggestion) that is saved as a new search.
 // quota: the boards' numbers are set under Settings, so the search's own number is not used.
-function SearchForm({ initial, sites, countries, quota, onSaved, onCancel }) {
+function SearchForm({ initial, sites, states, countries, quota, onSaved, onCancel }) {
   const { t, lang } = useI18n();
+  const trouble = site => site.available && stateWord(states?.[site.id]?.status, t);
+  const siteNote = site => trouble(site) || (site.engine === 'browser' ? t('在浏览器里读', 'read in the browser')
+    : site.engine !== 'jobspy' ? '' : site.available ? t('通过 JobSpy', 'via JobSpy') : t('需要 JobSpy', 'needs JobSpy'));
   const existing = Boolean(initial?.id);
   const [form, setForm] = useState(() => initial ? { ...initial, jobType: initial.jobType || '', hoursOld: initial.hoursOld ?? '',
     titleInclude: initial.titleInclude.join(', '), excludeKeywords: initial.excludeKeywords.join(', ') } : EMPTY);
@@ -101,7 +105,7 @@ function SearchForm({ initial, sites, countries, quota, onSaved, onCancel }) {
         {sites.map(site => (
           <label key={site.id} className={site.available ? '' : 'unavailable'} title={serverText(site.detail || '')}>
             <input type="checkbox" checked={form.sites.includes(site.id)} onChange={() => toggleSite(site.id)} />
-            {site.label}{site.engine === 'jobspy' ? <small>{site.available ? t('通过 JobSpy', 'via JobSpy') : t('需要 JobSpy', 'needs JobSpy')}</small> : null}
+            {site.label}{siteNote(site) ? <small className={trouble(site) ? 'trouble' : undefined}>{siteNote(site)}</small> : null}
           </label>
         ))}
       </fieldset>
@@ -429,15 +433,18 @@ function Runs({ runs }) {
       <ul className="run-list" ref={list}>
         {all.slice(0, shown).map((run, index) => {
           const open = isOpen(run, index);
-          const failed = run.detail?.filter(entry => entry.error).length || 0;
+          const rows = runRows(run.detail);
+          const held = rows.filter(row => isHeld(row.entry)).length;
+          const failed = run.detail?.filter(isFailed).length || 0;
           // Where the jobs it found that were not new stand: why a search that found jobs may add nothing to Today.
           const known = knownParts(run.outcome, t);
           const head = (
             <>
               <span className={`run-status ${run.cancelled ? 'cancelled' : run.status}`}>{run.cancelled ? <CircleStop size={14} /> : run.status === 'failed' ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}{t(...(RUN_STATUS[run.cancelled ? 'cancelled' : run.status] || [run.status, run.status]))}</span>
-              <span>{formatTime(run.startedAt)}{run.trigger === 'schedule' ? t(' · 每日自动', ' · daily') : t(' · 手动', ' · manual')}</span>
+              <span>{formatTime(run.startedAt)}{run.trigger === 'retry' ? t(' · 补抓', ' · catch-up') : run.trigger === 'schedule' ? t(' · 每日自动', ' · daily') : t(' · 手动', ' · manual')}</span>
               <span>{t(`${run.found} 个岗位 · ${run.newCount} 个新 · ${run.scored} 个已打分`, `${run.found} jobs · ${run.newCount} new · ${run.scored} scored`)}</span>
               {failed && !open ? <span className="run-flag">{t(`${failed} 个来源出错`, `${failed} ${failed === 1 ? 'source' : 'sources'} failed`)}</span> : null}
+              {held && !open ? <span className="run-flag held">{t(`${held} 个来源没抓到`, `${held} ${held === 1 ? 'source' : 'sources'} held back`)}</span> : null}
             </>
           );
           return (
@@ -448,7 +455,13 @@ function Runs({ runs }) {
               {run.detail?.length && open ? (
                 <ul className="run-detail">
                   {known.length ? <li className="known"><span>{t('已经有的', 'Already had')}</span><em>{known.join(t('，', ', '))}</em></li> : null}
-                  {run.detail.map((entry, index) => (
+                  {rows.map(({ entry, held: left }, index) => (entry.status ? (
+                    <li key={index} className={isFailed(entry) ? 'error' : isHeld(entry) ? 'warning' : ''} title={entry.reason && !isFailed(entry) ? serverText(entry.reason) : undefined}>
+                      <span>{rowName(entry, left)}</span>
+                      <em>{[rowText(entry, left, t), isFailed(entry) ? serverText(entry.reason || '') : ''].filter(Boolean).join(t('：', ': '))}
+                        {entry.warnings?.length ? t(`（${entry.warnings.map(serverText).join('；')}）`, ` (${entry.warnings.join('; ')})`) : ''}</em>
+                    </li>
+                  ) : (
                     <li key={index} className={entry.error ? 'error' : entry.warning ? 'warning' : ''}>
                       <span>{entry.source}</span>
                       {entry.error ? <em>{serverText(entry.error)}{entry.blocked && !/limit|限流/i.test(serverText(entry.error)) ? t('（网站在限流，稍后会再试）', ' (the site is rate limiting; Dayjob tries again later)') : ''}</em>
@@ -456,7 +469,7 @@ function Runs({ runs }) {
                           : <em>{t(`${entry.found} 个`, `${entry.found} found`)}{entry.new ? t(`，${entry.new} 个新`, `, ${entry.new} new`) : ''}{entry.closed ? t(`，${entry.closed} 个已下线`, `, ${entry.closed} closed`) : ''}
                             {entry.warnings?.length ? t(`（${entry.warnings.map(serverText).join('；')}）`, ` (${entry.warnings.join('; ')})`) : ''}</em>}
                     </li>
-                  ))}
+                  )))}
                 </ul>
               ) : null}
             </li>
@@ -475,7 +488,7 @@ function Runs({ runs }) {
   );
 }
 
-export function SearchesView({ boot, reload, status, setView, refreshStatus, runStarted }) {
+export function SearchesView({ boot, reload, sourceStates = null, status, setView, refreshStatus, runStarted }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(null);
   const [error, setError] = useState('');
@@ -542,7 +555,7 @@ export function SearchesView({ boot, reload, status, setView, refreshStatus, run
         <div className="header-actions"><PageSwitch current="searches" setView={setView} /><button className="button primary" onClick={() => (editing === 'new' ? leave(document.querySelector('.searches-page > .panel-form'), 'up', () => setEditing(null)) : setEditing('new'))}><Plus size={15} />{t('新建搜索', 'New search')}</button></div>
       </header>
       {editing ? (
-        <SearchForm initial={editing === 'new' ? null : editing} sites={boot.sites} countries={boot.countries} quota={boot.settings.sources.mode !== 'search'}
+        <SearchForm initial={editing === 'new' ? null : editing} sites={boot.sites} states={sourceStates} countries={boot.countries} quota={boot.settings.sources.mode !== 'search'}
           onCancel={() => setEditing(null)} onSaved={async saved => { setEditing(null); cue('note'); await reload(); markArrived(saved.id); }} />
       ) : null}
       {error ? <p className="notice error">{error}</p> : null}
