@@ -503,6 +503,27 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
     return item;
   }
 
+  // A private semantic address for a form control. It survives node replacement
+  // and a reloaded document. Coordinates, element IDs and ordinal positions do not.
+  function anchor(element, item) {
+    let doc = element.ownerDocument;
+    const owners = [];
+    while (doc) {
+      const owner = doc.defaultView?.frameElement;
+      const { origin, pathname } = doc.location;
+      owners.push([origin, doc.defaultView === doc.defaultView.top ? '' : pathname + doc.location.search,
+        owner?.getAttribute('title') || owner?.getAttribute('name') || '']);
+      doc = owner?.ownerDocument;
+    }
+    const part = section(element);
+    const type = element.type || item.type || '';
+    const key = JSON.stringify([owners, item.role, type, item.name, item.group || '', part]);
+    // Only data already visible in a normal reading goes to the desktop. It
+    // converts the value to a comparison key and removes this private property.
+    return { key, name: item.name || item.group, role: item.role, required: !!item.required || /\*\s*$/.test(item.name || item.group || ''),
+      state: secret(element) ? null : [item.value ?? '', item.checked, item.pressed, item.valueLength || 0] };
+  }
+
   // What a ref stood for when the page was last read: its kind and what it says. A page that draws a form again
   // (many do when one answer changes) throws the old element away and puts one just like it in its place; the ref
   // then goes to that one. Only when nothing else it could be mistaken for was there, at the reading (only) or is
@@ -1218,7 +1239,20 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       }
       return read;
     },
-    snapshot({ query = '', maxChars = 15000, maxElements = 250, formOnly = false } = {}) {
+    // Only inspect the requested controls here. If a ref no longer points
+    // to the original node, the desktop obtains one full fresh reading.
+    bindings({ refs: wanted }) {
+      const list = [];
+      for (const ref of wanted) {
+        const element = refs.get(ref)?.deref();
+        if (!element?.isConnected) continue;
+        const item = describe(element,ref,{mark:false});
+        const hidden = !shown(element) || (!choice(element) && !dateSegment(element) && !element.checkVisibility({ visibilityProperty: true }));
+        list.push({ref, hidden, ...anchor(element,item)});
+      }
+      return list;
+    },
+    snapshot({ query = '', maxChars = 15000, maxElements = 250, formOnly = false, bindings = false } = {}) {
       const { found, frames } = roots();
       const wanted = clean(query, 200).toLowerCase();
       const elements = [];
@@ -1236,6 +1270,7 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
         alike.set(markKey(mark), alike.has(markKey(mark)) ? null : mark);
         if (wanted && ![item.name, item.href, item.value].some(text => text?.toLowerCase().includes(wanted))) continue;
         count += 1;
+        if (bindings && elements.length < maxElements) item.locator = anchor(element,item);
         if (elements.length < maxElements) elements.push(item);
       }
       for (const mark of alike.values()) if (mark) mark.only = true;
@@ -2248,7 +2283,10 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
     // edit would, so page frameworks notice it.
     fill({ ref, text, append = false, focused: mustFocus = false, keepEdits = false, expected }) {
       const element = find(ref);
-      if (!element || (mustFocus && focused() !== element)) return { error: 'missing' };
+      if (!element) return { error: 'missing' };
+      // The original element still exists. A person moved focus while we waited;
+      // this isn't a detached control to search for and write again.
+      if (mustFocus && focused() !== element) return { error: 'FIELD_EDITED', name: name(element) };
       if (!editable(element)) return { error: 'not-editable', role: role(element) };
       if (secret(element)) return { error: 'secret', name: name(element) };
       if (disabled(element) || element.readOnly) return { error: 'disabled' };
@@ -2408,16 +2446,42 @@ function install(makeHidden, pickOption, makeOverlays, makeShadow, makeCode, dat
       } catch (error) { return { error: String(error?.message || error).slice(0, 200) }; }
     },
     // Whether the page shows a file's name (a form that has taken a file says which).
-    fileShown({ names = [] }) {
+    fileShown({ names = [], kind = '', ref, size }) {
       const { found } = roots();
-      const text = pageText(found).toLowerCase();
-      const held = found.flatMap(root => [...root.querySelectorAll('input[type="file"]')]).flatMap(input => [...(input.files || [])].map(file => file.name.toLowerCase()));
-      const shown = names.filter(Boolean).some(fileName => {
-        const whole = String(fileName).toLowerCase();
+      const lower = s => String(s ?? '').normalize('NFC').toLowerCase();
+      const text = lower(pageText(found));
+      const own = ref && find(ref);
+      const controls = own?.type === 'file' ? [own] : found.flatMap(root => [...root.querySelectorAll('input[type="file"]')]);
+      const files = controls.flatMap(input => [...(input.files || [])]);
+      const visible = names.filter(Boolean).some(fileName => {
+        const whole = lower(fileName);
         const stem = whole.replace(/\.[a-z0-9]+$/, '');
-        return held.includes(whole) || text.includes(whole) || (stem.length >= 8 && text.includes(stem));
+        if (files.some(f => lower(f.name) === whole && (size == null || f.size === size))) return true;
+        // A long upload name may be shortened in the middle or at the end.
+        // Match both visible fragments, never just the extension.
+        return text.split('\n').some(line => {
+          if (/previously selected|previous upload|之前选择|上次上传/.test(line)) return false;
+          if (line.includes(whole) || (stem.length >= 8 && line.includes(stem) && !line.includes(stem + '.'))) return true;
+          if (line.trim() === stem && !/^(?:resume|résumé|cv|transcript|cover letter|简历|成绩单|求职信)$/.test(stem)) return true;
+          const pieces = line.split(/\s*(?:…|\.{3})\s*/);
+          if (pieces.length !== 2) return false;
+          const [start, end] = pieces;
+          const at = start.lastIndexOf(whole.slice(0, 5));
+          if (at < 0) return false;
+          const prefix = start.slice(at);
+          const suffix = end.split(/\s/, 1)[0];
+          return whole.startsWith(prefix) && (!end || whole.endsWith(suffix) || stem.endsWith(suffix)
+            || end.startsWith(whole.slice(-Math.min(8, whole.length - prefix.length))));
+        });
       });
-      return { shown };
+      if (!kind) return { shown: visible };
+      const type = {resume:/résumé|resume|\bcv\b|简历/i,transcript:/transcript|成绩单/i,coverLetter:/cover.?letter|求职信/i}[kind];
+      const failed = /failed|invalid|rejected|unsupported|too (?:large|big)|not (?:allowed|accepted|supported)|could not (?:upload|attach)|上传失败|文件过大|不支持|格式错误/i;
+      const matches = line => failed.test(line) && (names.some(n => lower(line).includes(lower(n))) || type?.test(line));
+      const linkedError = own && (own.getAttribute('aria-describedby') || '').split(/\s+/)
+        .map(id => own.getRootNode().getElementById?.(id)).some(node => node && shown(node) && failed.test(node.innerText));
+      const error = !!linkedError || text.split('\n').some(matches);
+      return { shown: visible, error };
     },
 
     // 来源菜单 (see menuList and giveFile). menuBefore: just before the button is pressed, what is on show; a menu

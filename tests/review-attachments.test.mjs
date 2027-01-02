@@ -69,3 +69,24 @@ test('a replacement picker can receive a new verified file but never silently ov
   keep(3);
   await assert.rejects(send(4, async () => assert.fail('overwrote manual file')), /ATTACHMENT_UNCONFIRMED/);
 });
+
+test('a server-confirmed file can outlive its picker without a second handoff', async () => {
+  const { send, field, calls } = fixture();
+  const result = await send(9, async () => {
+    field.ref = 'replacement';
+    field.identity++;
+    return { attached: true, attachmentStatus:'confirmed' };
+  });
+  assert.equal(result.attachmentStatus, 'confirmed');
+  const again = await send(9, () => assert.fail('repeated the upload'));
+  assert.equal(again.attachmentStatus, 'confirmed');
+  assert.deepEqual(calls,['before','live','after']);
+});
+
+test('a missing receipt is reported once without aborting the next review or repeating the upload', async () => {
+  const { send, calls } = fixture();
+  const result = await send(11, async () => ({attached:false, reason:'unverified', attachmentStatus:'uncertain'}));
+  assert.equal(result.attachmentStatus, 'uncertain');
+  assert.equal((await send(11, () => assert.fail('repeated a handoff without a visible error'))).attachmentStatus, 'uncertain');
+  assert.deepEqual(calls,['before','live']);
+});

@@ -359,7 +359,7 @@ gate('an application is opened once per posting, with the resume that fits it, a
   const browser = fakeBrowser({
     autofill: input => ({ filled: [{ key: 'firstName', label: 'First name' }, { key: 'email', label: 'Email' }], missing: [],
       resume: input.resumeId ? { attached: true, resume: { id: input.resumeId, name: 'data.pdf' }, field: 'Resume/CV' } : { attached: false, reason: 'no-file' } }),
-    upload: input => ({ uploaded: { resume: 'data.pdf', field: 'Resume/CV', resumeId: input.resumeId } }),
+    upload: input => ({ attachmentStatus:'confirmed', uploaded: { resume: 'data.pdf', field: 'Resume/CV', resumeId: input.resumeId } }),
   });
   const { app, chat, engines, add } = await start({ browser });
   t.after(() => app.close());
@@ -385,7 +385,7 @@ gate('an application is opened once per posting, with the resume that fits it, a
   assert.deepEqual(filled.tool.facts, { filled: 2, resume: 'data.pdf' });
   const attached = await chat('call:browser_upload_resume {}', opened.id);
   assert.equal(browser.calls[2].input.resumeId, resume.id);
-  assert.deepEqual(attached.tool.facts, { resume: 'data.pdf' });
+  assert.deepEqual(attached.tool.facts, { resume: 'data.pdf', attachmentStatus:'confirmed' });
   // In another conversation nothing was opened, so the browser picks by the page.
   await chat('call:browser_upload_resume {}');
   assert.equal(browser.calls[3].input.resumeId, null);

@@ -714,8 +714,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const unread = Boolean(context.unread?.());
     if (plan.next && !incomplete && allMatch(outcome) && !unread) {
       const went = await tools.run('browser_click', plan.next, { ...context, noSend: true });
-      next = went.ok ? { clicked: went.result.clicked?.name || plan.next.text || plan.next.ref, page: went.result.page ? { title: went.result.page.title, url: went.result.page.url } : null,
-        note: 'Read the new page before planning it.' } : { notClicked: went.error };
+      next = went.ok && !went.result.skipped ? { clicked: went.result.clicked?.name || plan.next.text || plan.next.ref, page: went.result.page ? { title: went.result.page.title, url: went.result.page.url } : null,
+        note: 'Read the new page before planning it.' } : { notClicked: went.result?.note || went.error, ...(went.result?.reading ? {reading:went.result.reading} : {}) };
     } else if (plan.next) next = { notClicked: unread ? 'The user has written to you: read their message before going on.' : 'Dayjob goes on to the next page only when everything matches.' };
     return { ...result, helper, ...(batch ? { local: true } : {}),
       ...(incomplete ? { note: 'The form changed or a field was refused. Check the current page before continuing.' } : {}), ...(next ? { next } : {}) };

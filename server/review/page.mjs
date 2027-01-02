@@ -162,11 +162,9 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     // A failed consultation contributes no verdict, including at readback.
     if (!smart || local || failure) return { local: true, failure, ready: true, issues: [], deferred: [], warnings: [] };
     if (notKept) refuse('REVIEW_NOT_KEPT', notKept);
-    for (const field of data.fields) {
-      if (after && targets.size && !targets.has(field.ref)) continue;
-      if (field.kind === 'file' && present(field.value) && !(field.verified || field.planned))
-        refuse('ATTACHMENT_UNCONFIRMED', field);
-    }
+    // The desktop already reports whether each file was accepted by the
+    // picker, the page or its upload endpoint. Do not turn an uncertain
+    // handoff into a refusal or ask the reviewer to authorize a re-upload.
     // Readback is local. Carry the blind verdict through to the receipt.
     const issues = codes ? [] : pre?.issues || [];
     for (const [index, code] of (codes || []).entries()) {

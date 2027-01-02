@@ -205,6 +205,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   }
 
   // 跑腿的核对: the names of the files that went into the form in this conversation, for the check to look for.
+  function attachmentLabel(result) {
+    if (result.attachmentStatus === 'failed') return ['网站未接受附件', 'The site rejected the attachment'];
+    if (result.attachmentStatus === 'uncertain') return ['附件待核实', 'Attachment unconfirmed'];
+  }
   function noteUploaded(context, what, names) {
     if (!context?.memo || !names?.length) return;
     context.memo.uploaded = { ...(context.memo.uploaded || {}), [what]: names.filter(Boolean).map(String) };
@@ -597,7 +601,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'Use unconfirmed fields only for profile edits, never to answer a form. Never invent missing answers.',
       shape: { focus:z.string().min(3).max(800).optional().describe('Work topic for up to three relevant jobs. Omit for the full profile, also the fallback in basic review.') },
       label: () => ['看了申请资料', 'Read the application profile'],
-      async run({ focus }, context) {
+      run: async function focused({ focus }, context, retried = false) {
         const { full, pending } = readProfile(context);
         const { facts } = repo;
         if (!focus || !facts) return { result: full };
@@ -615,8 +619,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
             if (!facts.suggest || !profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
           }
           selection = await facts.suggest(focus, { signal: context.signal });
-          if (profileRevision !== facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
+          if (profileRevision !== facts.current().revision)
+            return basic || retried ? { result: readProfile(context).full } : focused({ focus }, context, true);
         } catch (error) {
+          if ((error.code || error.message) === 'PROFILE_STALE')
+            return retried ? { result: readProfile(context).full } : focused({ focus }, context, true);
           if (!basic) throw error;
           return { result: readProfile(context).full };
         }
@@ -958,7 +965,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         if (input.wanted && !input.refs?.length) throw new HttpError(400, 'Give the refs of the lists wanted is for.');
         const outcome = await inBrowser('options', { ...(input.refs?.length ? { refs: input.refs } : {}), ...(input.wanted ? { all: true } : {}) }, context);
-        if (!input.wanted) return { result: outcome };
+        if (!input.wanted || outcome.skipped) return { result: outcome };
         // 长列表: only the options closest to the wanted value, and how many there are in all.
         const narrowed = ({ options, more, ...entry }) => {
           if (!options) return entry;
@@ -1061,9 +1068,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'file in; you get its name and the field\'s label, never the file. When it answers that the user has to choose the file themselves, stop and ask them; do not send the form without it. Without resumeId it is the resume matched to the posting from open_application, else the one that fits the page. '
         + 'Only resumes whose file Dayjob keeps can be attached (hasFile in list_resumes). It never submits.',
       shape: { resumeId: id.optional() },
-      label: (input, result) => result.check ? ['请核对已选的简历', 'Check the selected resume'] : [`附上简历：${short(result.uploaded.resume, 40)}`, `Attached the resume: ${short(result.uploaded.resume, 40)}`],
+      label: (input, result) => attachmentLabel(result) || (result.check ? ['请核对已选的简历', 'Check the selected resume'] : [`附上简历：${short(result.uploaded.resume, 40)}`, `Attached the resume: ${short(result.uploaded.resume, 40)}`]),
       async run(input, context) {
         const outcome = await inBrowser('upload', browserInput('upload', { resumeId: resumeOf(context, input.resumeId) }), context);
+        if (attachmentLabel(outcome)) return { result: outcome, step: 'resume', facts: { attachmentStatus: outcome.attachmentStatus } };
         noteUploaded(context, 'resume', [outcome.uploaded.resume]);
         return { result: outcome, step: 'resume', facts: { resume: outcome.uploaded.resume } };
       },
@@ -1084,9 +1092,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'transcriptIds (from list_transcripts) when the form says which one it wants and Dayjob could not know; several only for a field that takes several files. A form that takes the file through its own upload button is handled as in '
         + 'browser_upload_resume. It never submits.',
       shape: { transcriptIds: z.array(id).min(1).max(4).optional() },
-      label: (input, result) => result.check ? ['请核对已选的成绩单', 'Check the selected transcript'] : [`附上成绩单：${short(result.uploaded.transcripts.map(item => item.name).join('、'), 40)}`, `Attached the transcript: ${short(result.uploaded.transcripts.map(item => item.name).join(', '), 40)}`],
+      label: (input, result) => attachmentLabel(result) || (result.check ? ['请核对已选的成绩单', 'Check the selected transcript'] : [`附上成绩单：${short(result.uploaded.transcripts.map(item => item.name).join('、'), 40)}`, `Attached the transcript: ${short(result.uploaded.transcripts.map(item => item.name).join(', '), 40)}`]),
       async run(input, context) {
         const outcome = await inBrowser('transcript', browserInput('transcript', { transcriptIds: input.transcriptIds ?? null }), context);
+        if (attachmentLabel(outcome)) return { result: outcome, step: 'resume', facts: { attachmentStatus: outcome.attachmentStatus } };
         noteUploaded(context, 'transcript', outcome.uploaded.transcripts.map(item => item.name));
         return { result: outcome, step: 'resume', facts: { transcript: outcome.uploaded.transcripts.map(item => item.name).join(', ') } };
       },
@@ -1242,8 +1251,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'invented. The user can read it in the chat.',
       shape: { postingId: id.optional().describe('For a manually opened form, the job whose saved letter to use.'),
         text: z.string().min(40).max(LETTER_CAP).optional().describe('Leave out to use the letter saved for this posting with save_cover_letter.') },
-      label: (input, result) => result.check ? ['请核对已选的求职信', 'Check the selected cover letter'] : (result.letter.as === 'file' ? [`附上了求职信（${short(result.letter.file, 40)}）`, `Attached the cover letter (${short(result.letter.file, 40)})`]
-        : ['把求职信填进了表单', 'Put the cover letter into the form']),
+      label: (input, result) => attachmentLabel(result) || (result.check ? ['请核对已选的求职信', 'Check the selected cover letter'] : (result.letter.as === 'file' ? [`附上了求职信（${short(result.letter.file, 40)}）`, `Attached the cover letter (${short(result.letter.file, 40)})`]
+        : ['把求职信填进了表单', 'Put the cover letter into the form'])),
       async run(input, context) {
         // The job being applied to (open_application noted it): its saved letter is used when none is passed, and
         // a letter that is passed is kept in the cover letter folder as well.
@@ -1260,6 +1269,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const binding = context?.memo?.letterTarget;
         const bound = !input.postingId && !input.text && binding && binding.postingId === target;
         const outcome = await inBrowser('letter', { text, ...(bound ? { expectedPage: binding.page } : {}) }, context);
+        if (outcome.skipped) return { result:outcome };
         let kept = null;
         if (input.text && posting) {
           try { kept = (await letters.save({ posting, text })).letter; } catch { /* the form has the letter; the folder is a convenience */ }
@@ -1349,9 +1359,15 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
           context.park?.({ kind: input.kind || 'missing', missing: input.missing });
           return { result: { noted: true } };
         }
+        const skipped = [...(context?.memo?.obstructions || [])];
         if (context?.memo) {
+          delete context.memo.obstructions;
           context.memo.report = { outcome: input.outcome, stoppedAt: input.stoppedAt || null, reason: (input.reason || '').trim(),
             problems: (input.problems || []).map(problem => ({ at: problem.at || null, what: problem.what.trim(), why: (problem.why || '').trim() })) };
+        }
+        if (skipped.length) {
+          for (const label of skipped) context.memo.report.problems.push({at:'questions', what:label, why:'Covered or hidden after two attempts.'});
+          return { result:{ noted:true, skippedFields:skipped } };
         }
         return { result: { noted: true } };
       },

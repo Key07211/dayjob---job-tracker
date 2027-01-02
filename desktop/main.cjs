@@ -2485,7 +2485,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.resumeUploaded = kept.hasFile === true && uploaded.uploaded.resume === 'Smoke Resume.txt' && uploaded.uploaded.field.includes('Resume/CV')
       && await until(async () => (await embedded.executeJavaScript("document.getElementById('got').textContent")) === expected, 5000)
       && (await uploadPage.executeJavaScript("document.getElementById('cover').files.length")) === 0;
-    steps.resumeOnce = (await post('upload')).status === 409;
+    steps.resumeOnce = (await call('upload')).attachmentStatus === 'confirmed'
+      && (await embedded.executeJavaScript("document.getElementById('got').textContent")) === expected;
     // 助手投递: a cover letter the assistant wrote goes into the form's cover letter field as a PDF that Dayjob
     // makes. Neither that nor signing in is offered to Claude over MCP.
     const letter = await browser.agent('letter', { text: 'Dear Smoke Co team,\n\nI build dashboards that people use every week.\n\nSmoke Tester' }, { by: 'assistant' });
@@ -2546,7 +2547,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.transcriptUploaded = transcribed.uploaded.transcripts.length === 1 && transcribed.uploaded.transcripts[0].name === 'Smoke Transcript.pdf'
       && transcribed.uploaded.field === 'College Transcript' && transcribed.uploaded.chosenBy === 'default' && transcribed.others.length === 1
       && await until(async () => (await fabricGot()).transcript === `Smoke Transcript.pdf|${pdf('one').length}`, 5000)
-      && (await fabricGot()).cover === undefined && (await post('transcript')).status === 409;
+      && (await fabricGot()).cover === undefined && (await call('transcript')).attachmentStatus === 'confirmed'
+      && (await fabricGot()).transcript === `Smoke Transcript.pdf|${pdf('one').length}`;
     const fabric = await call('read');
     const trapBox = fabric.elements.find(item => item.name === '请将此栏留空');
     steps.trapLeftEmpty = trapBox?.trap === true && (await post('type', { ref: trapBox.ref, text: 'Smoke' })).status === 409
@@ -2658,7 +2660,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const byChooser = await call('upload');
     steps.uploadByChooser = byChooser.uploaded.resume === 'Smoke Resume.txt' && byChooser.uploaded.field === 'Browse for résumé' && /own upload button/.test(byChooser.uploaded.through || '')
       && !byChooser.check && (await wrote(buttonPage, 'got')) === resumeGot && (await wrote(buttonPage, 'asked')) === '1'
-      && (await post('upload')).status === 409 && (await wrote(buttonPage, 'asked')) === '1';
+      && (await call('upload')).attachmentStatus === 'confirmed' && (await wrote(buttonPage, 'asked')) === '1';
     const transcriptByChooser = await call('transcript');
     steps.transcriptByChooser = transcriptByChooser.uploaded.transcripts[0]?.name === 'Smoke Transcript.pdf' && /own upload button/.test(transcriptByChooser.uploaded.through || '')
       && (await wrote(buttonPage, 'got2')) === `Smoke Transcript.pdf|${pdf('one').length}|%PDF-1.4` && (await wrote(buttonPage, 'got')) === resumeGot;
@@ -2670,7 +2672,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.letterByChooser = letterByChooser.letter.as === 'file' && letterByChooser.letter.file === 'Cover Letter - Smoke Tester.pdf' && letterByChooser.letter.field === 'Upload cover letter'
       && /own upload button/.test(letterByChooser.letter.through || '') && !letterByChooser.check && /^Cover Letter - Smoke Tester\.pdf\|\d+\|%PDF-/.test(await wrote(buttonPage, 'got3'))
       && (await wrote(buttonPage, 'got')) === resumeGot && (await wrote(buttonPage, 'got2')) === `Smoke Transcript.pdf|${pdf('one').length}|%PDF-1.4`
-      && (await browser.agent('letter', { text: letterWords }, { by: 'assistant' }).then(() => 200, error => error.status)) === 409 && (await wrote(buttonPage, 'asked')) === askedAfterLetter;
+      && (await browser.agent('letter', { text: letterWords }, { by: 'assistant' })).attachmentStatus === 'confirmed' && (await wrote(buttonPage, 'asked')) === askedAfterLetter;
     const handedNow = handedFolders().filter(name => !handedBefore.includes(name));
     // A page that only takes a file dropped on it: the file is dropped there, and counts once its name shows.
     await call('open', { url: `${base}/upload-zone` });
