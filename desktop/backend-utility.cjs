@@ -78,12 +78,12 @@ async function fileFor(kind, id, maxMiB) {
 }
 
 const link = channel(epoch, message => parent.postMessage(message), {
-  async boot({ dataDir, distDir, jobspyDir, startScheduler, recovery, cliDiscovery }) {
+  async boot({ dataDir, distDir, jobspyDir, startScheduler, recovery, cliDiscovery, portPatience }) {
     if (started || closing) throw new Error('Backend already started.');
     started = true;
     const { createApp } = await import('../server/app.mjs');
     const service = await createApp({
-      dataDir, distDir, jobspyDir, startScheduler, recovery, cliDiscovery, allowedOrigins: [], browser,
+      dataDir, distDir, jobspyDir, startScheduler, recovery, cliDiscovery, portPatience, allowedOrigins: [], browser,
       mailbox: (input, { signal } = {}) => link.call('mailbox', input, { signal, timeout: 25000 }),
       notify: ({ kind, title, body }) => push('notify', { kind, title, body }),
       onSettings: () => changed(), onFiles: () => changed(true), onProfile: () => changed(),

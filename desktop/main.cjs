@@ -117,12 +117,12 @@ const smokeLog = [];
 const TEXT = {
   zh: { title: 'Dayjob · 求职追踪', tooltip: 'Dayjob · 每日岗位抓取与投递追踪', open: '打开 Dayjob', run: '立即抓取新岗位', data: '打开数据文件夹', quit: '退出 Dayjob',
     portable: '请先安装 Dayjob，再更改 Claude MCP 连接。', cannotStart: 'Dayjob 无法启动',
-    portInUse: port => `本地端口 ${port} 已被占用。请先关闭已运行的 Dayjob（npm start）或占用该端口的程序，然后重新打开。`, failed: message => `Dayjob 启动失败：${message}`,
+    portInUse: port => `本地端口 ${port} 已被占用。请先关闭已运行的 Dayjob（npm start）或占用该端口的程序，然后重新打开。`, portHeld: port => `Windows 暂时不让 Dayjob 使用本机端口 ${port}，数据没有受影响。请重试；如果一直不行，重启电脑就能恢复。`, retry: '重试', failed: message => `Dayjob 启动失败：${message}`,
     approval: ({ action, name, site, way }) => ({ title: 'Claude 请你确认一下', body: action === 'account' && way === 'google' ? `在 ${site} 用 Google 账号 ${name} 注册新账户，Google 会把姓名、邮箱和头像交给这个网站` : action === 'account' ? `在 ${site} 用 ${name} 注册新账户，密码由 Dayjob 生成并存进密码保管` : action === 'enter' ? `在 ${site} 的“${name}”里按回车` : `在 ${site} 上点击“${name}”` }),
     browser: { openTab: '在新标签页打开链接', openExternal: '用系统浏览器打开链接', copyLink: '复制链接地址', cut: '剪切', copy: '复制', paste: '粘贴', selectAll: '全选', back: '后退', forward: '前进', reload: '重新加载' } },
   en: { title: 'Dayjob · Job tracker', tooltip: 'Dayjob · daily job search and application tracking', open: 'Open Dayjob', run: 'Search for new jobs now', data: 'Open data folder', quit: 'Quit Dayjob',
     portable: 'Install Dayjob before changing the Claude MCP connection.', cannotStart: 'Dayjob cannot start',
-    portInUse: port => `Local port ${port} is in use. Close the Dayjob already running (npm start) or the program using that port, then open Dayjob again.`, failed: message => `Dayjob failed to start: ${message}`,
+    portInUse: port => `Local port ${port} is in use. Close the Dayjob already running (npm start) or the program using that port, then open Dayjob again.`, portHeld: port => `Windows is not letting Dayjob use local port ${port} right now. Your data is not affected. Try again; if it keeps happening, restarting the computer fixes it.`, retry: 'Try again', failed: message => `Dayjob failed to start: ${message}`,
     approval: ({ action, name, site, way }) => ({ title: 'An agent is asking first', body: action === 'account' && way === 'google' ? `Create an account on ${site} with the Google account ${name}; Google gives the site your name, email and picture` : action === 'account' ? `Create an account on ${site} for ${name}, with a password Dayjob makes up and keeps in the vault` : action === 'enter' ? `Press Enter in “${name}” on ${site}` : `Click “${name}” on ${site}` }),
     browser: { openTab: 'Open link in new tab', openExternal: 'Open link in your browser', copyLink: 'Copy link address', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select all', back: 'Back', forward: 'Forward', reload: 'Reload' } },
 };
@@ -7121,7 +7121,7 @@ async function boot() {
     },
   });
   const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
-    cliDiscovery: smoke ? { fetch: null } : undefined,
+    cliDiscovery: smoke ? { fetch: null } : undefined, portPatience: 12000,
     jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
   const desktop = { notify: desktopNotification, letterPdf,
     onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },
@@ -7299,10 +7299,16 @@ if (!app.requestSingleInstanceLock()) {
   });
   boot().catch(async error => {
     const copy = text();
-    const message = error.code === 'EADDRINUSE' ? copy.portInUse(port) : copy.failed(error.message);
+    const message = error.code === 'EADDRINUSE' ? copy.portInUse(port) : error.code === 'EACCES' && error.message.includes('listen') ? copy.portHeld(port) : copy.failed(error.message);
+    const aboutPort = message === copy.portInUse(port) || message === copy.portHeld(port);
     // A failed assertion already wrote the full report; keep it.
     if (smoke) {
       if (!error.reported) fs.writeFileSync(smokeOutput, JSON.stringify({ ok: false, error: message, log: smokeLog }, null, 2));
+    } else if (aboutPort) {
+      logApp(`port ${port}: ${error.code}`);
+      const { response } = await dialog.showMessageBox({ type: 'error', title: 'Dayjob', message: copy.cannotStart, detail: message,
+        buttons: [copy.retry, copy.quit], defaultId: 0, cancelId: 1, noLink: true });
+      if (response === 0) app.relaunch({ args: process.argv.slice(1) });
     } else dialog.showErrorBox(copy.cannotStart, message);
     await supervisor?.close().catch(() => {});
     quitting = true;
