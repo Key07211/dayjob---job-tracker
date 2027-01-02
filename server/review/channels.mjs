@@ -9,7 +9,7 @@ import { reasonFor } from '../jobs/scoring/availability.mjs';
 export function createChannels(repo, options, signal) {
   const agents = Object.fromEntries(PLANNER_IDS.map(id =>
     [id, (!options.reviewAgent && options.agentPrompts?.[id]) ||
-      createAgentPrompt({ dataDir: options.dataDir, ...options.reviewAgent, id, cliUpdates: options.cliUpdates, getSettings: () => repo.getSettings() })]));
+      createAgentPrompt({ dataDir: options.dataDir, log: options.log || console.warn, ...options.reviewAgent, id, cliUpdates: options.cliUpdates, getSettings: () => repo.getSettings() })]));
   function select(policy, organize = false) {
     if (organize) return { service: legacyService(policy.organizer), model: policy.organizer };
     return assistantChannel(repo);

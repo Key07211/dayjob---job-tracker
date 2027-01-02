@@ -76,10 +76,13 @@ export function createToolEngine({ id: provider, status, prepare, handoverLimit,
         const reply = await adapter.request(session, messages, summary ? null : onText, onDiscard);
         if (!reply) return null;
         served = reply.model || served;
-        if (reply.usage) {
+        // discarded: what a reply that could not be used cost before this one. It is no part of the conversation.
+        for (const spent of [reply.discarded, reply.usage]) {
+          if (!spent) continue;
           measured = true;
-          for (const [key, value] of Object.entries(reply.usage)) usage[key] = (usage[key] || 0) + value;
+          for (const [key, value] of Object.entries(spent)) usage[key] = (usage[key] || 0) + value;
         }
+        if (reply.discarded) onStep({ kind: summary ? 'compact' : 'reply', model: served, usage: reply.discarded });
         onStep({ kind: summary ? 'compact' : 'reply', model: served, usage: reply.usage });
         return reply;
       }

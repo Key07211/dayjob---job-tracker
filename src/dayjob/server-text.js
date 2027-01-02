@@ -176,6 +176,7 @@ const EXACT = {
   'Gemini CLI could not remove its temporary session. Check its local history.': 'Gemini CLI 未能移除临时会话，请检查本地历史记录。',
   'The local agent returned an incomplete or invalid response. No action was run.': '本机客户端返回不完整或格式错误。本次操作未执行。',
   'The local agent attempted to use a built-in tool. Dayjob stopped the reply.': '本机客户端试图使用内置工具，Dayjob 已停止本次回复。',
+  'The model tried to use its own tools twice in a row. Send the message again, or choose a larger model.': '这个模型连续两次想用自带的工具，没有给出可用的回答。请再发一次，或换一个大一点的模型。',
   'The local agent could not run safely. Check its installation and sign-in.': '本机客户端未能在受限环境中运行。请检查安装和登录状态。',
   'Codex usage limit reached. Try again after it resets.': 'Codex 用量已达上限，请等额度重置后再试。',
   'The Codex CLI is too old for this model. Update Codex and try again.': 'Codex CLI 版本过旧，无法使用这个模型。请更新 Codex 后再试。',
