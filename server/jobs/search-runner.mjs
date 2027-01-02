@@ -3,6 +3,8 @@ import { fetchCompanyBoard } from './scrapers/company-boards.mjs';
 import { boardQuery, companyJobMatches, passesFilters } from './matching.mjs';
 import { postingId } from './normalize.mjs';
 import { createTracker } from './tracker.mjs';
+import { createSourceState } from './source-state.mjs';
+import { jitter } from './scrapers/http-client.mjs';
 import { sourcePlan } from './source-quota.mjs';
 
 const COMPANY_DELAY_MS = 800;
@@ -38,45 +40,83 @@ function stoppable(http, signal) {
 // Runs every enabled search on its boards, then every followed company board,
 // and stores what it finds. One run at a time; a second request joins it.
 // Stopping a run (its signal) keeps what was already found.
-export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () => new Date(), log = console.warn }) {
-  const tracker = createTracker({ repo, http: sharedHttp, now, log });
+export function createSearchRunner({ repo, http: sharedHttp, bridge, browserSearch, now = () => new Date(),
+  sources = createSourceState({ repo, now }), log = console.warn }) {
+  const tracker = createTracker({ repo, http: sharedHttp, now, log, sources });
+  const guarded = sources.guard(sharedHttp);
   let active = null;
   // Sources searched so far in the running search: each search on each site, then each company board.
   let progress = null;
 
-  // wanted: how many results this search asks of each of its boards in this run (source-quota.mjs). A board with 0 is left out.
-  // LinkedIn and Indeed are told which jobs Dayjob already holds, so they read past those (JobSpy's sites are asked as before).
-  async function searchOne(search, wanted, detail, totals, newIds, { http, signal }) {
-    const base = { keywords: boardQuery(search.keywords), location: search.location, distance: search.distance, hoursOld: search.hoursOld,
-      jobType: search.jobType, isRemote: search.isRemote, country: search.country };
-    for (const site of search.sites) {
-      if (signal?.aborted) return;
-      if (!wanted[site]) continue;
-      const input = { ...base, resultsWanted: wanted[site], known: id => repo.holdsPosting(site, id),
-        rejects: item => !passesFilters(item, search), lookPast: lookPast(wanted[site]) };
-      const source = `${search.name} · ${site}`;
-      try {
-        let result;
-        if (BOARD_SCRAPERS[site]) result = await BOARD_SCRAPERS[site].search(input, { http, log: message => log(`[dayjob] ${message}`) });
-        else if (JOBSPY_SITES.includes(site)) result = await bridge().search(site, input, { log: message => log(`[dayjob] ${message}`), signal });
-        else throw new Error(`Unknown site ${site}.`);
-        let kept = 0;
-        let fresh = 0;
+  const entryFor = (site, { search, company, asked, engine }) => ({
+    source: (search || company).name + ' · ' + site, site, searchId: search?.id ?? null, searchName: search?.name ?? null,
+    companyId: company?.id ?? null, engine, status: 'ok', asked: asked ?? null, found: null, new: null,
+    reason: null, retryAt: null, warnings: [],
+  });
+
+  async function searchOne({ search, site, asked }, detail, totals, newIds, work) {
+    const { http, signal, stopped, trigger } = work;
+    const browser = browserSearch && ['google', 'zip_recruiter'].includes(site);
+    const engine = browser ? 'browser' : BOARD_SCRAPERS[site] ? 'native' : 'jobspy';
+    const entry = entryFor(site, { search, asked, engine });
+    const current = sources.state(site);
+    if (stopped.has(site) || current.status === 'limited') {
+      sources.defer(site, search.id);
+      detail.push({ ...entry, status: 'deferred', reason: current.reason, retryAt: current.retryAt });
+      return;
+    }
+    const input = { keywords: boardQuery(search.keywords), location: search.location, distance: search.distance,
+      hoursOld: site === 'linkedin' ? sources.hoursOld(search) : search.hoursOld, jobType: search.jobType,
+      isRemote: search.isRemote, country: search.country, resultsWanted: asked, known: id => repo.holdsPosting(site, id),
+      rejects: item => !passesFilters(item, search), lookPast: lookPast(asked) };
+    const options = { signal, log: message => log('[dayjob] ' + message) };
+    try {
+      let result;
+      if (browser) {
+        const resume = sources.waitingFor(site) === search.id ? current.tabId : null;
+        result = await browserSearch(site, input, { signal, resume, trigger });
+      } else if (BOARD_SCRAPERS[site]) {
+        if (site === 'linkedin' && work.nextLinkedIn > +now()) await http.sleep(work.nextLinkedIn - +now());
+        result = await BOARD_SCRAPERS[site].search(input, { http, ...options });
+      } else if (JOBSPY_SITES.includes(site)) {
+        work.bridge ??= bridge();
+        result = await work.bridge.search(site, input, options);
+      } else throw new Error('Unknown site ' + site);
+      entry.warnings = result.warnings || [];
+      if (result.postings?.length || (!result.status && !result.limited)) {
+        entry.found = entry.new = 0;
         for (const item of result.postings) {
           if (!passesFilters(item, search)) continue;
           const stored = repo.upsertPosting(item, search.id);
           tally(totals, stored);
           if (stored.recheck && totals.rechecks.size < 8) totals.rechecks.add(stored.id);
-          kept += 1;
-          if (stored.isNew) { fresh += 1; newIds.add(stored.id); }
+          entry.found++;
+          if (stored.isNew) { entry.new++; newIds.add(stored.id); }
         }
-        detail.push({ source, found: kept, new: fresh, asked: wanted[site], warnings: result.warnings || [] });
-      } catch (error) {
-        if (signal?.aborted) return;
-        detail.push({ source, error: error.message, blocked: Boolean(error.blocked) });
       }
-      if (progress) progress.done += 1;
+      if (result.limited) throw result.limited;
+      if (result.status) {
+        entry.status = result.status;
+        entry.reason = result.reason;
+        if (entry.status === 'waiting') stopped.add(site);
+      }
+      sources.complete(site, search, entry.status, entry.reason, result.tabId);
+    } catch (error) {
+      if (signal?.aborted) return;
+      entry.reason = error.message;
+      if ((site === 'linkedin' && (sources.state(site).status === 'limited' || [429, 999, 403].includes(error.status)))
+        || (site === 'glassdoor' && error.status === 403)) {
+        if (site === 'glassdoor') sources.limit(site, error);
+        stopped.add(site);
+        sources.defer(site, search.id);
+        Object.assign(entry, { status: 'limited', retryAt: sources.state(site).retryAt, blocked: true });
+      } else {
+        Object.assign(entry, { status: 'error', error: error.message, blocked: Boolean(error.blocked) });
+        sources.complete(site, search, entry.status, entry.reason);
+      }
     }
+    if (site === 'linkedin') work.nextLinkedIn = +now() + jitter([20, 40]);
+    detail.push(entry);
     repo.touchSearch(search.id);
   }
 
@@ -84,7 +124,7 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
     for (const [index, company] of list.entries()) {
       if (signal?.aborted) return;
       if (index) { try { await http.sleep(COMPANY_DELAY_MS); } catch { return; } }
-      const source = `${company.name} · ${company.ats}`;
+      const entry = entryFor(company.ats, { company, engine: 'native' });
       try {
         const since = now().toISOString();
         const jobs = await fetchCompanyBoard(company, { http, signal, log: message => log(`[dayjob] ${message}`) });
@@ -103,18 +143,20 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
           if (stored.isNew) { fresh += 1; newIds.add(stored.id); }
         }
         const closed = repo.markUnseenCompanyJobsClosed(company.ats, company.slug, seenIds, since);
-        detail.push({ source, found: kept, new: fresh, listed: jobs.length, closed: closed.length });
+        detail.push({ ...entry, found: kept, new: fresh, listed: jobs.length, closed: closed.length });
+        sources.complete(company.ats, null, 'ok');
       } catch (error) {
         if (signal?.aborted) return;
-        detail.push({ source, error: error.message });
+        detail.push({ ...entry, status: 'error', reason: error.message, error: error.message });
+        sources.complete(company.ats, null, 'error', error.message);
       }
       if (progress) progress.done += 1;
     }
   }
 
   // searchIds, companyIds: only these searches and these followed companies; with neither, everything that is switched on.
-  async function execute({ trigger, searchIds, companyIds, signal }) {
-    const http = stoppable(sharedHttp, signal);
+  async function execute({ trigger, searchIds, companyIds, only, signal }) {
+    const http = stoppable(guarded, signal);
     const runId = repo.startRun('search', trigger);
     const detail = [];
     const totals = emptyTotals();
@@ -125,22 +167,41 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
     const plan = sourcePlan(repo.getSettings().sources, enabled, SITE_IDS);
     const some = Boolean(searchIds?.length || companyIds?.length);
     const searches = some ? enabled.filter(search => searchIds?.includes(search.id)) : enabled;
-    const boards = repo.listCompanies().filter(company => company.enabled && (!some || companyIds?.includes(company.id)));
-    const asking = search => search.sites.filter(site => plan.forSearch(search.id)[site]).length;
-    progress = { done: 0, total: searches.reduce((sum, search) => sum + asking(search), 0) + boards.length };
+    const boards = only ? [] : repo.listCompanies().filter(company => company.enabled && (!some || companyIds?.includes(company.id)));
+    const tasks = searches.flatMap(search => search.sites.map(site => ({ site, search, asked: plan.forSearch(search.id)[site] })))
+      .filter(({ site, search, asked }) => asked && (!only || only[site]?.includes(search.id)));
+    // A missed search gets the next chance, even when the first request is refused again.
+    for (const site of new Set(tasks.map(task => task.site))) {
+      sources.begin(site, trigger);
+      const pending = sources.state(site).pendingSearchIds;
+      const waiting = sources.waitingFor(site);
+      for (const task of tasks.filter(item => item.site === site)) {
+        const pos = pending.indexOf(task.search.id);
+        task.priority = task.search.id === waiting ? -1 : pos < 0 ? Infinity : pos;
+      }
+    }
+    tasks.sort((a, b) => a.priority - b.priority);
+    const work = { http, signal, trigger, stopped: new Set() };
+    progress = { done: 0, total: tasks.length + boards.length };
     try {
-      for (const search of searches) await searchOne(search, plan.forSearch(search.id), detail, totals, newIds, { http, signal });
+      for (const task of tasks) {
+        if (signal?.aborted) break;
+        await searchOne(task, detail, totals, newIds, work);
+        progress.done++;
+      }
+      if (!signal?.aborted) work.bridge?.finish?.();
       // A company's jobs are kept when they match any enabled search, whichever searches this run asked the boards for.
       await companies(boards, enabled, detail, totals, newIds, { http, signal });
       for (const id of totals.rechecks) {
         if (signal?.aborted) break;
-        await tracker.recheckSource(id, signal);
+        if (!work.stopped.has(repo.getPosting(id)?.site)) await tracker.recheckSource(id, signal);
       }
     } catch (error) {
       if (!signal?.aborted) detail.push({ source: 'dayjob', error: error.message });
     }
-    const failures = detail.filter(entry => entry.error).length;
+    const failures = detail.filter(entry => entry.error || (entry.status && entry.status !== 'ok')).length;
     let status = !detail.length ? 'succeeded' : failures === detail.length ? 'failed' : failures ? 'partial' : 'succeeded';
+    if (status === 'failed' && detail.some(entry => entry.found || ['waiting', 'limited', 'deferred'].includes(entry.status))) status = 'partial';
     if (!enabled.length) detail.push({ source: 'dayjob', warning: 'No enabled searches yet.' });
     // A stopped run counts as part done, and says so.
     if (signal?.aborted) {
@@ -153,10 +214,11 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
   }
 
   return {
+    due: sources.due,
     get active() { return Boolean(active); },
     get progress() { return active && progress ? { ...progress } : null; },
     run(options = {}) {
-      if (!active) active = execute({ trigger: options.trigger || 'manual', searchIds: options.searchIds, companyIds: options.companyIds, signal: options.signal }).finally(() => { active = null; progress = null; });
+      if (!active) active = execute({ trigger: options.trigger || 'manual', only: options.only, searchIds: options.searchIds, companyIds: options.companyIds, signal: options.signal }).finally(() => { active = null; progress = null; });
       return active;
     },
   };

@@ -53,17 +53,17 @@ export function createHttp({ fetch: fetchImpl = globalThis.fetch, sleep: wait = 
           const retry = (status === 429 || (status >= 500 && status < 600)) && attempt < limit;
           if (retry || (!response.ok && !allowStatus.includes(status))) {
             backoff = 4000 * (attempt + 1);
-            if (status === 429) {
+            if ([403, 429, 999].includes(status)) {
               const value = response.headers?.get('retry-after')?.trim();
               const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now();
               if (Number.isFinite(ms)) backoff = Math.max(backoff, ms);
-              budget.cool(origin, backoff);
+              if (status === 429) budget.cool(origin, backoff);
             }
             await response.body?.cancel?.().catch(() => {});
             signal?.throwIfAborted();
             if (!retry || backoff > 60000) {
               const blocked = [403, 429, 999].includes(status);
-              throw new ScrapeError(`HTTP ${status}${blocked ? ' (the site is limiting requests; try again later)' : ''}`, { status, blocked, retryAfterMs: status === 429 ? backoff : undefined });
+              throw new ScrapeError(`HTTP ${status}${blocked ? ' (the site is limiting requests; try again later)' : ''}`, { status, blocked, retryAfterMs: blocked ? backoff : undefined });
             }
           } else {
             const payload = expect === 'json' ? await response.json().catch(() => {

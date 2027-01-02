@@ -38,7 +38,7 @@ export const DEFAULT_SETTINGS = {
   tracking: { followUpDays: 7, ghostDays: 21, checkClosed: true },
   notifications: { desktop: true, minScore: 75 },
   // runner 'builtin': the JobSpy inside the app when there is one; 'own': always the user's Python (pythonCommand).
-  jobspy: { runner: 'builtin', pythonCommand: process.platform === 'win32' ? 'python' : 'python3' },
+  jobspy: { runner: 'builtin', autoUpdate: true, pythonCommand: process.platform === 'win32' ? 'python' : 'python3' },
   updates: { autoCheck: true },
   // openAtLogin: Dayjob starts with the computer, in the tray (the desktop app registers itself with the system).
   desktop: { closeToTray: true, openAtLogin: false },

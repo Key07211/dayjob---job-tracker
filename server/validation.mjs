@@ -185,6 +185,7 @@ export function settingsPatch(input, current = {}) {
     minScore: item => integer(item, 'High-match score', 0, 100),
   }));
   section('jobspy', value => pick(value, {
+    autoUpdate: item => boolean(item, 'Automatic JobSpy updates'),
     runner: item => oneOf(item, ['builtin', 'own'], 'JobSpy'),
     pythonCommand: item => text(item, 'Python command', { max: 1024, optional: true }),
   }));

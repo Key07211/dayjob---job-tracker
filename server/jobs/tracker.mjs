@@ -1,3 +1,4 @@
+import { createSourceState } from './source-state.mjs';
 import { humanFrame } from '../../desktop/stop-signs.cjs';
 import { parseHtml } from './normalize.mjs';
 import { message } from '../messages.mjs';
@@ -22,7 +23,8 @@ const REOPEN_DAYS = 14;
 // Keeps applied jobs current without the user re-entering anything: checks
 // whether each posting is still open, schedules follow-ups and flags
 // applications that have gone quiet. It never changes a status by itself.
-export function createTracker({ repo, http, now = () => new Date(), notify = () => {}, log = console.warn }) {
+export function createTracker({ repo, http: sharedHttp, now = () => new Date(), sources = createSourceState({ repo, now }), notify = () => {}, log = console.warn }) {
+  const http = sources.guard(sharedHttp);
   const settings = () => repo.getSettings().tracking;
   const text = (key, params) => message(repo.getSettings().language, key, params);
 
@@ -171,7 +173,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       if (posting.status !== 'applied' && ['closed', 'unknown'].includes(repo.postingCache(posting.id))) continue;
       // A job board refuses as one; other sites go by their address.
       const asker = BOARD_SCRAPERS[posting.site] || COMPANY_SITES.includes(posting.site) ? posting.site : hostOf(posting.jobUrl) || posting.site;
-      if (refused.has(asker)) continue;
+      if (refused.has(asker) || (asker === 'linkedin' && sources.state(asker).status === 'limited')) continue;
       if (report.tried) {
         try { await http.sleep(jitter(CHECK_DELAY), signal); } catch (error) { if (signal?.aborted) break; throw error; }
       }

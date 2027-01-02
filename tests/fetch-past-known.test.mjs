@@ -139,7 +139,7 @@ test('a run reads past the jobs it holds, counts each job once and says where th
 
   assert.deepEqual(pagesRead(site.calls), [5, 7, 8, 9], 'pages are read for the job that was never read and the new ones, not for the four it holds');
   assert.deepEqual(run.detail.map(entry => [entry.source, entry.asked, entry.found, entry.new]), [
-    ['Analysts · linkedin', 2, 6, 1], ['Interns · linkedin', 2, 8, 2], ['Acme AI · greenhouse', undefined, 1, 1]]);
+    ['Analysts · linkedin', 2, 6, 1], ['Interns · linkedin', 2, 8, 2], ['Acme AI · greenhouse', null, 1, 1]]);
   assert.equal(run.found, 9, 'nine different jobs, though the two searches found most of them twice');
   assert.equal(run.newCount, 4, 'the company job fits both searches and is new once');
   assert.deepEqual(run.outcome, { new: 4, listed: 2, saved: 1, removed: 1, applied: 1, duplicates: 0 });

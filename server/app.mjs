@@ -11,6 +11,9 @@ import { APPLICATION_STATUSES, createRepository, MAX_API_KEYS, MAX_RESUMES } fro
 import { createHttp } from './jobs/scrapers/http-client.mjs';
 import { SITES } from './jobs/scrapers/index.mjs';
 import { COUNTRIES } from './jobs/scrapers/indeed.mjs';
+import { createJobspyUpdates } from './jobs/jobspy-updates.mjs';
+import { createSourceState } from './jobs/source-state.mjs';
+import { createBrowserSearch, BROWSER_SITES } from './jobs/scrapers/browser-search.mjs';
 import { builtInJobspy, createJobspyBridge, detectJobspy } from './jobs/scrapers/jobspy-bridge.mjs';
 import { fetchCompanyBoard, parseCompanyBoard } from './jobs/scrapers/company-boards.mjs';
 import { findCompanyBoards } from './jobs/company-finder.mjs';
@@ -110,7 +113,7 @@ export async function createApp(options = {}) {
   const distDir = path.resolve(options.distDir || path.join(root, 'dist'));
   const csrfToken = randomBytes(32).toString('hex');
   const log = options.log || console.warn;
-  const httpClient = options.http || createHttp({ fetch: options.fetch, shutdown: shutdown.signal });
+  const httpClient = options.http || createHttp({ fetch: options.fetch, shutdown: shutdown.signal, now: () => +now() });
   const notify = createNotifier({ repo, desktop: options.notify || nativeNotification });
   repo.priceUsage();
   // Every AI call goes through repo.logUsage. When one takes an API key's allowance under the line, or uses the
@@ -130,19 +133,41 @@ export async function createApp(options = {}) {
   const jobspyBuiltIn = builtInJobspy(options.jobspyDir ?? process.env.DAYJOB_JOBSPY_DIR);
   const usesBuiltIn = () => Boolean(jobspyBuiltIn) && repo.getSettings().jobspy.runner !== 'own';
   const jobspyCommand = () => (usesBuiltIn() ? jobspyBuiltIn.command : repo.getSettings().jobspy.pythonCommand || (process.platform === 'win32' ? 'python' : 'python3'));
+  const updates = createJobspyUpdates({ repo, dataDir, bundled: jobspyBuiltIn, now, enabled: usesBuiltIn,
+    signal: shutdown.signal, fetch: options.fetch, prepare: options.prepareWheel });
   async function jobspyStatus(refresh = false) {
     const command = jobspyCommand();
     const builtIn = usesBuiltIn();
-    if (jobspy && !refresh && jobspy.command === command && jobspy.builtIn === builtIn) return jobspy.result;
-    const result = builtIn && !refresh ? { command, builtIn, available: true, version: jobspyBuiltIn.version }
-      : Promise.resolve((options.detectJobspy || detectJobspy)(command)).then(info => ({ ...info, command, builtIn }));
-    const probe = { command, builtIn, result };
+    const dir = builtIn && updates.dir();
+    if (jobspy && !refresh && jobspy.command === command && jobspy.builtIn === builtIn && jobspy.dir === dir) return jobspy.result;
+    const result = builtIn && !refresh ? { command, builtIn, available: true, version: updates.active() }
+      : Promise.resolve((options.detectJobspy || detectJobspy)(command, undefined, dir, shutdown.signal)).then(info => ({ ...info, command, builtIn }));
+    const probe = { command, builtIn, dir, result };
     jobspy = probe;
-    try { return await result; }
-    catch (error) { if (jobspy === probe) jobspy = null; throw error; }
+    try {
+      const checked = await result;
+      if (dir && updates.dir() === dir && (!checked.available || checked.version !== updates.active()) && !shutdown.signal.aborted) {
+        updates.rollback('The new version could not start.');
+        return jobspyStatus(true);
+      }
+      return checked;
+    } catch (error) { if (jobspy === probe) jobspy = null; throw error; }
   }
-  const bridge = () => (options.createBridge || createJobspyBridge)({ command: jobspyCommand(), builtIn: usesBuiltIn() });
-  const runner = createSearchRunner({ repo, http: httpClient, bridge, now, log });
+  async function publicJobspy() {
+    const info = await jobspyStatus();
+    const status = updates.status();
+    return { ...status, using: info.builtIn ? 'builtin' : 'own', version: info.version || null,
+      available: info.available, error: info.reason || status.error };
+  }
+  function bridge() {
+    const builtIn = usesBuiltIn();
+    const dir = builtIn && updates.dir();
+    const adapter = (options.createBridge || createJobspyBridge)({ command: jobspyCommand(), builtIn, ...(dir ? { dir } : {}) });
+    return builtIn ? updates.observe(adapter, updates.active(), bridge) : adapter;
+  }
+  const sources = createSourceState({ repo, now, nextDaily: () => schedules?.builtin('search')?.nextRunAt });
+  const browserSearch = createBrowserSearch(options.browser);
+  const runner = createSearchRunner({ repo, http: httpClient, bridge, browserSearch, sources, now, log });
   // Claude Code 登录过期: one state for the app. Any call through Claude Code that fails signed out sets it (one
   // notification for the spell), any that answers clears it, and so does `claude auth status` once it shows a new
   // sign-in (claude-sign-in.mjs). Postings left unscored are scored then, in the automatic modes.
@@ -166,7 +191,7 @@ export async function createApp(options = {}) {
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
     helper: () => claudeReader(repo.getMeta('assistant')) });
   repo.onScore(postingId => { skillReader.afterScore(postingId); });
-  const tracker = createTracker({ repo, http: httpClient, now, notify, log });
+  const tracker = createTracker({ repo, http: httpClient, sources, now, notify, log });
   const scheduler = createScheduler({ repo, runner, scorer, tracker, notify, now, log });
   // 定时 (jobs/schedules.mjs): made once the assistant is, since the status check is one of its jobs.
   let schedules = null;
@@ -178,7 +203,9 @@ export async function createApp(options = {}) {
   async function sites(refresh = false) {
     const bridgeState = await jobspyStatus(refresh);
     // builtIn: Dayjob carries a JobSpy; using: the one in use is that one.
-    return SITES.map(site => ({ ...site, available: site.engine === 'native' || bridgeState.available,
+    return SITES.map(site => browserSearch && BROWSER_SITES.includes(site.id)
+      ? { ...site, engine: 'browser', available: true, ...sources.state(site.id) }
+      : ({ ...site, ...sources.state(site.id), available: site.engine === 'native' || bridgeState.available,
       ...(site.engine === 'jobspy' ? { builtIn: Boolean(jobspyBuiltIn), using: bridgeState.builtIn ? 'builtin' : 'own',
         detail: bridgeState.available ? `JobSpy ${bridgeState.version || ''}`.trim()
           : bridgeState.builtIn ? 'The JobSpy inside Dayjob did not start.' : 'Needs Python with: pip install python-jobspy',
@@ -190,7 +217,7 @@ export async function createApp(options = {}) {
       lastTracking: repo.getMeta('lastTracking'), scoringBatch: Boolean(scoringBatch), scoringPending: scorer.pending, searchProgress: runner.progress };
   }
   async function status() {
-    return { version: VERSION, serverTime: now().toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    return { sourceStates: sources.all(), jobspyStatus: await publicJobspy(), version: VERSION, serverTime: now().toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       stats: repo.stats(), scheduler: schedulerState(), scoring: await scorer.status(), claude: signIn.view(), runs: repo.listRuns(5) };
   }
   // 技能需求, read by the model, for one group (resume, state, days, minScore): on, the model, the unread count, the
@@ -323,7 +350,7 @@ export async function createApp(options = {}) {
   async function get(pathname, url, signal = shutdown.signal) {
     const params = url.searchParams;
     if (pathname === '/api/bootstrap') {
-      return { csrfToken, profileRevision:protection.facts.revision(), version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
+      return { sourceStates: sources.all(), jobspyStatus: await publicJobspy(), csrfToken, profileRevision:protection.facts.revision(), version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
         stats: repo.stats(), searches: repo.listSearches(), companies: repo.listCompanies(), sites: await sites(), resumes: repo.listResumes(),
         transcripts: transcripts.list().map(item => ({ id: item.id, name: item.name, note: item.note, isDefault: item.isDefault })),
         scoring: await scorer.status(), claude: signIn.view(), scheduler: schedulerState(), runs: repo.listRuns(10), applicationStatuses: APPLICATION_STATUSES,
@@ -333,6 +360,7 @@ export async function createApp(options = {}) {
     if (pathname === '/api/status') return status();
     if (pathname === '/api/cli-updates') return cliUpdates.list(params.get('id'), params.get('refresh') === '1');
     if (pathname === '/api/claude') return signIn.view();
+    if (pathname === '/api/jobspy') return publicJobspy();
     if (pathname === '/api/sites') return sites(flag(params.get('refresh')));
     if (pathname === '/api/scoring/status') {
       const refresh = flag(params.get('refresh'));
@@ -446,6 +474,10 @@ export async function createApp(options = {}) {
     const input = await readJson(request, /^\/api\/(resumes(\/[^/]+\/file)?|cover-letters\/samples)$/.test(pathname) ? Math.ceil(MAX_RESUME_BYTES * 1.4) + 4096
       : pathname === '/api/transcripts' ? Math.ceil(MAX_TRANSCRIPT_BYTES * 1.4) + 4096 : undefined);
     if (shutdown.signal.aborted) throw new HttpError(503, 'Dayjob is closing.');
+    if (pathname === '/api/jobspy/rollback' && method === 'POST') {
+      if (!updates.rollback()) throw new HttpError(409, 'There is no previous built-in version.');
+      return publicJobspy();
+    }
     if (pathname === '/api/settings' && method === 'PATCH') {
       if (source === 'mcp' && input.ai) throw new HttpError(403, 'AI accounts are managed in Dayjob settings only.');
       const current = repo.getSettings().ai;
@@ -842,7 +874,27 @@ export async function createApp(options = {}) {
     usageDir: dataDir === ':memory:' ? null : path.join(dataDir, 'usage'), tokenCounter: options.tokenCounter, countTimeoutMs: options.countTimeoutMs,
     baseUrl: () => `http://127.0.0.1:${server.address().port}` });
 
+  let resuming;
+  async function resumeBoards() {
+    if (!browserSearch) return;
+    for (const site of BROWSER_SITES) {
+      const state = sources.state(site);
+      if (state.status !== 'waiting' || !state.tabId) continue;
+      const search = repo.getSearch(sources.waitingFor(site));
+      if (!search?.enabled || !search.sites.includes(site)) continue;
+      if (await browserSearch.ready(site, search, state.tabId, shutdown.signal)) {
+        if (!shutdown.signal.aborted && sources.state(site).tabId === state.tabId) await scheduler.retry({ [site]: state.pendingSearchIds });
+      }
+    }
+  }
   schedules = createSchedules({ db, repo, now, log,
+    onTick({ idle }) {
+      if (shutdown.signal.aborted) return;
+      updates.check();
+      if (!idle || scheduler.running || resuming) return;
+      const work = scheduler.retry() || resumeBoards();
+      resuming = work.catch(error => log('[dayjob] retry: ' + error.message)).finally(() => { resuming = null; });
+    },
     kinds: {
       search: { run: ({ signal }) => scheduler.daily({ signal }) },
       // No model: the sites are asked, and only their own answer changes a posting.
@@ -1085,7 +1137,7 @@ export async function createApp(options = {}) {
     listening = false;
     // Do not close SQLite underneath a late callback. The desktop owns
     // the overall deadline, including an unresponsive external process.
-    await Promise.allSettled([requests.drain(), conversations, scheduler.wait(), schedules.waitForIdle(), reading, scoring, scoringBatch,
+    await Promise.allSettled([requests.drain(), conversations, updates.wait(), resuming, scheduler.wait(), schedules.waitForIdle(), reading, scoring, scoringBatch,
       recommending, readingProfile, ...rematches]);
     await localModels;
     db.close();

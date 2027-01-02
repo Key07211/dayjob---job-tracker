@@ -52,7 +52,7 @@ and each package's in its own
 | Component | Version | License |
 | --- | --- | --- |
 | Python (CPython), https://www.python.org | 3.12.10 | PSF License Agreement (PSF-2.0); see `LICENSE.txt` for the licenses of the parts it includes |
-| python-jobspy | 1.4.1 | MIT |
+| python-jobspy | 1.5.1 | MIT |
 | annotated-types | 0.8.0 | MIT |
 | beautifulsoup4 | 4.15.0 | MIT |
 | certifi | 2026.10.23 | MPL-2.0 |

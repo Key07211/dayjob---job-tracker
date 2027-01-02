@@ -51,6 +51,50 @@ async function start(options) {
 }
 const jobspySites = sites => sites.filter(site => site.engine === 'jobspy').map(site => [site.id, site.available, site.builtIn, site.using, site.detail]);
 
+test('source states, settings, previous run records and rollback share the public contract', async t => {
+  const dir = runtimeDir();
+  const { app, boot, call } = await start({ jobspyDir: dir, browser: { run: async () => ({ cards: [] }) } });
+  t.after(() => app.close());
+  assert.equal(boot.settings.jobspy.autoUpdate, true);
+  assert.equal(boot.jobspyStatus.version, '1.4.1');
+  assert.equal(boot.jobspyStatus.canRollback, false);
+  assert.equal((await call('/api/jobspy/rollback', { method: 'POST' })).status, 409);
+  assert.deepEqual((await call('/api/jobspy')).body, boot.jobspyStatus);
+  assert.deepEqual(boot.sourceStates.linkedin, { status: 'ok', reason: null, limitedUntil: null, retryAt: null,
+    failureCount: 0, pendingSearchIds: [], lastSuccessAt: null, tabId: null });
+  assert.deepEqual(boot.sites.filter(site => site.engine === 'browser').map(site => site.id), ['zip_recruiter', 'google']);
+  assert.equal((await call('/api/settings', { method: 'PATCH', body: { jobspy: { autoUpdate: false } } })).body.jobspy.autoUpdate, false);
+  assert.equal((await call('/api/settings', { method: 'PATCH', body: { jobspy: { autoUpdate: 1 } } })).status, 400);
+  const id = app.repo.startRun('search', 'manual');
+  const detail = [{ source: 'old · linkedin', error: 'HTTP 429', blocked: true }, { source: 'old · indeed', found: 1, new: 0 }];
+  app.repo.finishRun(id, { status: 'partial', detail });
+  const status = (await call('/api/status')).body;
+  assert.deepEqual(status.sourceStates, boot.sourceStates);
+  assert.deepEqual(status.runs[0].detail, detail);
+  assert.deepEqual((await call('/api/runs')).body[0].detail, detail);
+  assert.deepEqual((await call('/api/bootstrap')).body.runs[0].detail, detail);
+});
+
+test('Glassdoor 403 is structured without proxy advice, even on exit zero or partial output', async () => {
+  for (const partial of [true, false]) {
+    const spawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => {
+        if (partial) child.stdout.emit('data', '{"site":"glassdoor","job_url":"https://example.test/job","title":"Analyst"}');
+        child.stderr.emit('data', 'ERROR: jobspy.glassdoor: HTTP 403, use a proxy');
+        child.emit('close', 0);
+      });
+      return child;
+    };
+    const result = await createJobspyBridge({ spawn }).search('glassdoor', {}).catch(error => ({ limited: error }));
+    assert.equal(result.limited.status, 403);
+    assert.doesNotMatch(result.limited.message, /proxy/);
+    if (partial) assert.equal(result.postings.length, 1);
+  }
+});
+
 test('Dayjob uses the JobSpy it carries, without starting Python to ask, until the user picks their own', async t => {
   const dir = runtimeDir();
   const { app, boot, call, detected, bridges } = await start({ jobspyDir: dir });
@@ -74,7 +118,7 @@ test('Dayjob uses the JobSpy it carries, without starting Python to ask, until t
   // The user's own Python instead.
   assert.equal((await call('/api/settings', { method: 'PATCH', body: { jobspy: { runner: 'mine' } } })).status, 400);
   const own = await call('/api/settings', { method: 'PATCH', body: { jobspy: { runner: 'own', pythonCommand: 'my-python' } } });
-  assert.deepEqual(own.body.jobspy, { runner: 'own', pythonCommand: 'my-python' });
+  assert.deepEqual(own.body.jobspy, { autoUpdate: true, runner: 'own', pythonCommand: 'my-python' });
   assert.deepEqual(jobspySites((await call('/api/sites')).body)[0], ['glassdoor', true, true, 'own', 'JobSpy 1.3.0']);
   assert.equal(detected.at(-1), 'my-python');
   await app.scheduler.runNow();

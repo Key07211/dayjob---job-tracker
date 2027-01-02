@@ -101,7 +101,7 @@ function ruleFits(kind, rule) {
   return rule;
 }
 
-export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () => new Date(), log = console.warn }) {
+export function createSchedules({ db, repo, onTick, kinds = {}, mirror = {}, now = () => new Date(), log = console.warn }) {
   const q = sql => db.prepare(sql);
   const iso = () => now().toISOString();
   const queue = [];
@@ -523,6 +523,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       }
       enqueue(row.id, late > LATE ? 'catch-up' : 'schedule');
     }
+    onTick?.({ idle: !current && !queue.length });
   }
 
   // A kind's word that there is no room for it to start, or null.

@@ -53,10 +53,10 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
 
   // A stopped run keeps what it found and skips what is left: the rest of the
   // search, the scoring and the application check.
-  async function pipeline({ trigger, searchIds, companyIds, track, signal }) {
+  async function pipeline({ trigger, searchIds, companyIds, only, track, signal }) {
     const settings = repo.getSettings();
     phase = 'search';
-    const { run, newIds } = await runner.run({ trigger, searchIds, companyIds, signal });
+    const { run, newIds } = await runner.run({ trigger, searchIds, companyIds, only, signal });
     let scoring = { scored: 0, results: [] };
     const mode = settings.ai.scoreMode;
     if (signal.aborted) return { run, scoring: { scored: 0, failed: 0, reason: null }, tracking: null, cancelled: true };
@@ -125,6 +125,11 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
       return true;
     },
     daily,
+    retry(only) {
+      if (flight || tracking) return;
+      only ??= runner.due?.();
+      if (only) return start({ trigger: 'retry', only, track: false });
+    },
     // Manual runs search and score; the daily run also updates applications.
     // searchIds, companyIds: only those searches and followed companies; such a part run leaves the applications alone.
     runNow: ({ searchIds, companyIds, track = !searchIds?.length && !companyIds?.length } = {}) => start({ trigger: 'manual', searchIds, companyIds, track }),

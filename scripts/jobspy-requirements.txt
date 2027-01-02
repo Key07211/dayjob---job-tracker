@@ -32,8 +32,8 @@ pydantic-core==2.50.4 \
     --hash=sha256:ea2f61b0bc12f3592288503961b764579dea0658852d96a0b3d823614d808821
 python-dateutil==4.0.0 \
     --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
-python-jobspy==1.4.1 \
-    --hash=sha256:8b5ace6c3d19612868d739673d4fcdb8f6f8b428984d44174668dc7ed0599cea
+python-jobspy==1.5.1 \
+    --hash=sha256:fae7c32192a22ecc7d290297a564b4f050ba86c81215a8d5a37e313ef002cfd5
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
 six==1.17.0 \

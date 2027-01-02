@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const PYTHON = { version: '3.12.10', tag: '312',
   url: 'https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg',
   sha256: '0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8' };
-export const JOBSPY = '1.4.1';
+export const JOBSPY = '1.5.1';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const requirements = path.join(root, 'scripts', 'jobspy-requirements.txt');

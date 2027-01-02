@@ -29,6 +29,7 @@ const { createTurns } = require('./turns.cjs');
 // unless the user has turned on auto-submit for this session.
 const PARTITION = 'persist:dayjob-browser';
 const WORLD = 1077;
+const { createBoardSearch, readBoard } = require('./board-search.cjs');
 // 标签页分组 (tab-groups): the most tabs the Dayjob browser holds, the user's, the assistant's and sleeping ones alike.
 const MAX_TABS = 50;
 // A 定时投递 run's group of tabs goes by itself this long after its run ended (the run stays in 助手的状态 with its
@@ -3995,7 +3996,34 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     } finally { sending = null; tab.sendingFrom = ''; }
   }
 
+  // The daily search owns its background tab. It never operates on the foreground page.
+  const boardSearch = createBoardSearch({
+    open(url) {
+      const { tab, loading } = openTab(url, { activate: false });
+      readers.add(tab);
+      layout();
+      navigation.observe(loading);
+      return { tab, loading: within(loading, 20000).then(result => {
+        if (result === 'timeout') throw new Error('Search page timed out.');
+      }) };
+    },
+    close: tab => closeTab(tab.id),
+    free: tab => { readers.delete(tab); layout(); },
+    exists: tab => tabs.includes(tab) && !tab.asleep && !tab.view.webContents.isDestroyed(),
+    pause: ctx => ctx.hold.away(delay(900 + Math.random() * 900)),
+    stopped: ctx => disposed || !connected || !agentControl || ctx.signal?.aborted || ctx.late?.aborted,
+    read(tab, site, max) {
+      const contents = tab.view.webContents;
+      const host = new URL(contents.getURL()).hostname;
+      if (!(site === 'google' ? /(^|\.)google\.com$/i : /(^|\.)ziprecruiter\.com$/i).test(host)) {
+        return { status: 'unavailable', reason: 'The search redirected away from the board.' };
+      }
+      const code = '(' + readBoard.toString() + ')(document, location.href, ' + JSON.stringify(site) + ', ' + Number(max) + ')';
+      return answered(contents, () => contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]));
+    },
+  });
   const actions = {
+    boardSearch,
     async open({ url, newTab }, context) {
       const target = pageUrl(url) || fail(400, 'Only web pages can be opened in the Dayjob browser, and not Dayjob itself.');
       // 定时投递: the model holds the profile and the resume's words, and a page could send it elsewhere with them. An
@@ -5724,6 +5752,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (context.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.');
       // 标签页分组: an application taken up again whose tab sleeps (its try ended) wakes it first, in its group; and
       // a tab of it that was to sleep once left stays awake now that it works again.
+      if (action === 'boardSearch') {
+        const result = await hold.race(() => acting.run(call, () => boardSearch(input, call)));
+        if (result === 'late') failSilent('The search page timed out.');
+        return result;
+      }
       if (context.run?.group && !context.run.own && !context.signal) replies.set(context.run.key, true);
       if (context.run?.own) {
         const key = String(context.run.key);

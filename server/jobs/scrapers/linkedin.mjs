@@ -118,10 +118,17 @@ export const linkedin = {
     let passed = 0;
     let read = 0;
     let done = false;
+    let limited;
     while (!done && added < wanted && start < MAX_RESULTS) {
       if (start > 0) await http.sleep(jitter(PAGE_DELAY));
       params.set('start', String(start));
-      const page = await http.request(`${BASE}/jobs-guest/jobs/api/seeMoreJobPostings/search?${params}`, { headers: HEADERS });
+      let page;
+      try {
+        page = await http.request(`${BASE}/jobs-guest/jobs/api/seeMoreJobPostings/search?${params}`, { headers: HEADERS, autoRetry: false });
+      } catch (error) {
+        if (!results.length || !error.blocked) throw error;
+        return { postings: results, limited: error, warnings };
+      }
       const cards = parseCards(page.body);
       if (!cards.length) {
         if (page.body.trim() !== EMPTY_PAGE.trim() && page.body.trim() && start === 0) {
@@ -141,16 +148,20 @@ export const linkedin = {
           if (turned) continue;
         } else added += 1;
         let detail = {};
-        if (!held && !warnings.length && input.fetchDescription !== false) {
+        if (!held && !limited && !warnings.length && input.fetchDescription !== false) {
           try {
             if (read) await http.sleep(jitter(DETAIL_DELAY));
             read += 1;
-            const response = await http.request(`${BASE}/jobs/view/${card.id}`, { headers: HEADERS });
+            const response = await http.request(`${BASE}/jobs/view/${card.id}`, { headers: HEADERS, autoRetry: false });
             if (new URL(response.url).pathname.startsWith('/jobs/view/')) detail = parseDetail(response.body);
             else log(`linkedin ${card.id}: redirected away from the job page`);
           } catch (error) {
             log(`linkedin ${card.id}: ${error.message}`);
-            if (error.blocked && !warnings.length) warnings.push('LinkedIn limited the job-page requests; some descriptions are missing.');
+            if (error.blocked) {
+              limited = error;
+              done = true;
+              warnings.push('LinkedIn limited the job-page requests; some descriptions are missing.');
+            }
           }
         }
         const location = parseLocation(card.locationText);
@@ -167,11 +178,11 @@ export const linkedin = {
       if (!fresh.length || cards.length < PER_PAGE) break;
       start += PER_PAGE;
     }
-    return { postings: results, warnings };
+    return { postings: results, warnings, limited };
   },
   // true: still open; false: closed; null: could not tell (blocked, login wall).
   async checkOpen(item, { http, signal }) {
-    const response = await http.request(`${BASE}/jobs/view/${item.externalId}`, { headers: HEADERS, signal, allowStatus: [404, 410] });
+    const response = await http.request(`${BASE}/jobs/view/${item.externalId}`, { headers: HEADERS, signal, autoRetry: false, allowStatus: [404, 410] });
     if (response.status === 404 || response.status === 410) return false;
     if (!new URL(response.url).pathname.startsWith('/jobs/view/')) return null;
     const detail = parseDetail(response.body);
