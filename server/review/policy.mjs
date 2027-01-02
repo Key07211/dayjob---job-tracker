@@ -28,7 +28,8 @@ const refuse = code => {
 };
 const digest = source => createHash('sha256').update(JSON.stringify(source)).digest('hex');
 const sameSet = (a, b) => a.length === b.length && new Set(b).size === b.length && a.every(x => b.includes(x));
-const lifetime = 5 * 60_000;
+// A receipt is scoped to one live operation, never to a wall-clock deadline.
+const liveUntil = Number.MAX_SAFE_INTEGER;
 // Effective dates and the terms switch can change without a new profile revision.
 const scopeOf = p => digest([p.scopes ?? p.eligibility, p.acceptTerms !== false]);
 const signature = data => digest(fields.pageIdentity(data));
@@ -51,11 +52,12 @@ export function createReviewPolicy({
   const active = new Map();
   const checks = createPageChecks({ reviewer, channel, remaining, verdict, ledger });
   const q = sql => db.prepare(sql);
-  const clean = () => {
-    for (const [key, r] of active) if ((r.renewUntil || r.until) <= now()) active.delete(key);
-    while (active.size > 200) active.delete(active.keys().next().value);
-    q('DELETE FROM review_receipts WHERE expires<=?').run(now());
-  };
+  // Receipt ids are service-local. A restart cannot restore an active operation.
+  q('DELETE FROM review_receipts').run();
+  function consume(id) {
+    active.delete(id);
+    q('DELETE FROM review_receipts WHERE id = ?').run(id);
+  }
   function current(data, signal) {
     const p = profile();
     if (signal?.aborted) refuse('REVIEW_CANCELLED');
@@ -65,7 +67,7 @@ export function createReviewPolicy({
   }
   function prior(id, phase, data, scope) {
     const r = active.get(id);
-    if (!r || r.phase !== phase || r.until <= now() || !q('SELECT 1 FROM review_receipts WHERE id=?').get(id))
+    if (!r || r.phase !== phase || !q('SELECT 1 FROM review_receipts WHERE id=?').get(id))
       refuse('REVIEW_EXPIRED');
     if (r.shape !== signature(data)) refuse('FRAME_CHANGED');
     if (scope !== r.scope) refuse('PROFILE_STALE');
@@ -79,15 +81,14 @@ export function createReviewPolicy({
   async function run(request, signal) {
     const { op, data, edits = [], receipt, expected } = request;
     const p = current(data, signal);
-    if (!data.basic) clean();
     const scope = scopeOf(p);
     if (op === 'renew') {
       const old = active.get(receipt);
-      if (!old?.renewUntil || old.renewUntil <= now()) refuse('REVIEW_EXPIRED');
+      if (!old?.renewable) refuse('REVIEW_EXPIRED');
       if (old.scope !== scope) refuse('PROFILE_STALE');
       if (old.shape !== signature(data)) refuse('FRAME_CHANGED');
       if (old.actual !== actual(data)) refuse('REVIEW_ANSWERS_CHANGED');
-      active.delete(receipt);
+      consume(receipt);
       return issue({ data, op: 'after', edits: [], scope, ready: old.ready, issues: old.issues,
         warnings: old.warnings, deferred: old.issues.map(x => x.ref) });
     }
@@ -96,7 +97,7 @@ export function createReviewPolicy({
       if (!r.ready) refuse('REVIEW_INCOMPLETE');
       if (r.actual !== actual(data)) refuse('REVIEW_ANSWERS_CHANGED');
       if (data.operation && op !== data.operation) refuse('REVIEW_INVALID');
-      active.delete(receipt);
+      consume(receipt);
       if (op === 'advance') return { advanced: receipt };
       if (request.retry && request.retry !== r.earlier?.id) refuse('SEND_UNKNOWN');
       return { intent: ledger.reserve(data, request.retry) };
@@ -106,7 +107,7 @@ export function createReviewPolicy({
     const pre = after && !data.basic && !request.local && prior(expected, 'before', data, scope);
     // Consume before any asynchronous work. An uncertain readback must
     // start from a fresh check, even when two replies arrive together.
-    if (after) active.delete(expected);
+    if (pre) consume(expected);
     const targets = new Map();
     for (const edit of pre ? pre.edits : edits) {
       // The receipt records the original plan. The desktop omits unfilled
@@ -225,13 +226,12 @@ export function createReviewPolicy({
   function issue({ data, op, edits, scope, ready, warnings, issues = [], deferred = [], main, failure }) {
     const after = op === 'after';
     const id = randomUUID(),
-      until = now() + lifetime;
+      until = liveUntil;
     const attempt = after && data.operation === 'send' && ledger.previous(data);
     const earlier = attempt?.state === 'pending' ? attempt : undefined;
     const record = {
       earlier,
-      // Keep only the comparison record through the longest approval wait.
-      renewUntil: after && data.operation ? now() + 65 * 60_000 : undefined,
+      renewable: Boolean(after && data.operation),
       phase: op,
       ready,
       until,
@@ -244,6 +244,11 @@ export function createReviewPolicy({
         return { ...edit, question: question(field), rowHint: rowHint(field), label: field.label };
       }),
     };
+    // Superseded tickets are not reusable. Bound abandoned operations as before.
+    if (active.size >= 200) {
+      const stale = [...active].find(([, item]) => !item.renewable);
+      if (stale) consume(stale[0]);
+    }
     active.set(id, record);
     q('INSERT INTO review_receipts VALUES(?,?,?,?,?)').run(id, data.revision, op, 'PASS', until);
     const issue = issues[0];
@@ -262,8 +267,8 @@ export function createReviewPolicy({
   return {
     run,
     live,
-    invalidate() {
-      checks.clear();
+    invalidate({ profileOnly = false } = {}) {
+      checks.clear(profileOnly);
       active.clear();
       q('DELETE FROM review_receipts').run();
     },
