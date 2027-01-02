@@ -1728,7 +1728,9 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   }
 
   // Probe an independent blank page. A bad employer renderer alone must
-  // not stop other jobs, and the probe consumes no user tab.
+  // not stop other jobs, and the probe consumes no user tab. A busy computer
+  // can take seconds to start one, and a no ends the whole scheduled run, so
+  // it has nearly as long as the service waits (15 s, backend-utility.cjs).
   async function recover(keys) {
     const failed = new Set(keys);
     for (const tab of [...tabs]) {
@@ -1739,8 +1741,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     try {
       probe = new WebContentsView({ webPreferences: tabPreferences() }).webContents;
       return await within(probe.loadURL('about:blank').then(() =>
-        answered(probe, () => probe.executeJavaScript("document.readyState === 'complete'"), { ms: 3000 })), 3000) === true;
-    } catch { return false; }
+        answered(probe, () => probe.executeJavaScript("document.readyState === 'complete'"), { ms: 12000 })), 12000) === true;
+    } catch (error) { console.warn('[dayjob] browser probe: ' + error.message); return false; }
     finally { if (probe && !probe.isDestroyed()) probe.close(); }
   }
   // 关闭整组: every tab of the group, awake or asleep, and the group.
