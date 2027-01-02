@@ -158,7 +158,8 @@ export function createReviewer({ db, repo, settings, signal, transport, channels
       if (!closed) q("UPDATE review_usage SET status=? WHERE id=? AND status='pending'").run(metered ? 'unknown' : 'failed', id);
       if (error instanceof HttpError && /^REVIEW_[A-Z_]+$/.test(error.message)) throw error;
       if (/rate limit/i.test(error.message)) bad('REVIEW_RATE');
-      if (error.code === 'old-cli' || error.code === 'agent-tool') bad('REVIEW_UPDATE');
+      if (error.code === 'old-cli') bad('REVIEW_UPDATE');
+      if (error.code === 'agent-tool') bad('REVIEW_INVALID');
       if (/sign.?in|signed out|api key/i.test(error.message)) bad('REVIEW_AUTH');
       if (/allowance|credit/i.test(error.message)) bad('REVIEW_BUDGET');
       if (/schema|JSON|incomplete/i.test(error.message)) bad('REVIEW_INVALID');

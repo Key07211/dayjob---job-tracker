@@ -777,13 +777,23 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   };
   // Why the mail could not be read, in words the model can pass on.
   const MAIL_WHY = {
-    'direct-unavailable': 'The connected mailbox is unavailable or the message was ambiguous. Hand over to the user.',
-    'mail-missing': 'Claude Code on this computer has no Gmail connector. The user connects Gmail on claude.ai (Settings → Connectors), with the mailbox the sites write to.',
-    'mail-needs-auth': 'The Gmail connector in Claude Code is signed out. The user signs in to it again on claude.ai (Settings → Connectors).',
-    'mail-failed': 'The Gmail connector in Claude Code did not connect.',
-    'no-mail': 'Claude Code did not let the mail be searched.',
+    'direct-unavailable': () => 'The connected mailbox is unavailable or the message was ambiguous. Hand over to the user.',
+    'mail-unsupported': () => "This assistant has no mailbox connector. The user can connect Gmail or Outlook directly in Dayjob's mailbox setting.",
+    'mail-missing': service => service === 'Codex'
+      ? "Codex has no connected Gmail or Outlook mailbox. The user can connect one in Dayjob's mailbox setting."
+      : "Claude Code has no Gmail connector. The user can connect Gmail in Dayjob's mailbox setting.",
+    'mail-needs-auth': service => `The mailbox connector in ${service} is signed out. The user can reconnect it in Dayjob's mailbox setting.`,
+    'mail-failed': service => `${service} could not read the connected mailbox. Check the connection in Dayjob's mailbox setting.`,
+    'mail-unavailable': service => `${service} is unavailable. Sign in and check Dayjob's mailbox setting.`,
+    'no-mail': service => `${service} could not search the mailbox. Check the connection in Dayjob's mailbox setting.`,
   };
-  const mailReason = result => MAIL_WHY[result.status] || result.detail || 'The mailbox could not be used.';
+  function mailInfo(got) {
+    const { service } = got;
+    const state = got.status.startsWith('mail-') ? got.status.slice(5) : got.status === 'claude-code' ? 'unavailable'
+      : ['no-mail', 'direct-unavailable'].includes(got.status) ? 'failed' : 'connected';
+    const why = MAIL_WHY[got.status === 'claude-code' ? 'mail-unavailable' : got.status]?.(service === 'codex-cli' ? 'Codex' : 'Claude Code');
+    return { mail: { service, state }, ...(why ? { why } : {}) };
+  }
   // A later re-enable is a new grant. Explicit full-access batches retain
   // their own grant. Both routes still observe cancellation of the reply.
   function mailAccess(context) {
@@ -794,7 +804,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       active,
       async read(method, input) {
         if (!active()) return null;
-        try { return await mailCodes[method]({ ...input, signal }); }
+        const service = mailCodes.service?.() ?? null;
+        try {
+          const got = await mailCodes[method]({ ...input, signal });
+          return { ...got, service: got.direct ? null : service };
+        }
         catch (error) { if (grant?.aborted) return null; throw error; }
       },
     };
@@ -1180,12 +1194,13 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         memo.resetMails = (memo.resetMails || 0) + 1;
         const got = await access.read('fetchLink', { site: waiting.site, since: waiting.since });
         if (!got || !access.active()) return say('off');
-        if (got.status === 'not-found') return say('not-found', waiting);
-        if (got.status === 'elsewhere') return say('no-fit', waiting);
-        if (got.status !== 'found') return say('no-mail', waiting, { why: mailReason(got) });
+        const info = mailInfo(got);
+        if (got.status === 'not-found') return say('not-found', waiting, info);
+        if (got.status === 'elsewhere') return say('no-fit', waiting, info);
+        if (got.status !== 'found') return say('no-mail', waiting, info);
         const opened = await inBrowser('resetopen', { url: got.link }, context);
-        if (opened.status === 'opened') return say('opened', opened, { from: got.from || null });
-        return say(opened.status === 'elsewhere' ? 'no-fit' : known(opened, 'not-asked'), opened);
+        if (opened.status === 'opened') return say('opened', opened, { ...info, from: got.from || null });
+        return say(opened.status === 'elsewhere' ? 'no-fit' : known(opened, 'not-asked'), opened, info);
       },
     },
     {
@@ -1210,11 +1225,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const exact = box.boxes > 1;
         const got = await access.read('fetch', { site: box.site, title: box.title, length: box.length, exact });
         if (!got || !access.active()) return say('off');
-        if (got.status === 'not-found') return say('not-found', box.site, { page: box.page });
-        if (got.status !== 'found') return say('no-mail', box.site, { why: mailReason(got), page: box.page });
+        const info = mailInfo(got);
+        if (got.status !== 'found') return say(got.status === 'not-found' ? 'not-found' : 'no-mail', box.site, { ...info, page: box.page });
         const put = await inBrowser('codefill', { code: got.code, requestId: box.requestId }, context);
-        if (put.status === 'filled') return { result: { status: 'filled', site: box.site, what: MAIL_CODE.filled[0], from: got.from || null, boxes: put.boxes, page: put.page } };
-        return say(put.status === 'length' ? 'no-fit' : MAIL_CODE[put.status] ? put.status : 'no-field', box.site, { page: put.page });
+        if (put.status === 'filled') return say('filled', box.site, { ...info, from: got.from || null, boxes: put.boxes, page: put.page });
+        return say(put.status === 'length' ? 'no-fit' : MAIL_CODE[put.status] ? put.status : 'no-field', box.site, { ...info, page: put.page });
       },
     },
     {
@@ -1238,11 +1253,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         memo.resetMails = (memo.resetMails || 0) + 1;
         const got = await access.read('fetchVerify', { site: waiting.site, title: waiting.title, since: waiting.since });
         if (!got || !access.active()) return say('off');
-        if (got.status === 'not-found') return say('not-found', waiting);
-        if (got.status !== 'found') return say('no-mail', waiting, { why: mailReason(got) });
+        const info = mailInfo(got);
+        if (got.status !== 'found') return say(got.status === 'not-found' ? 'not-found' : 'no-mail', waiting, info);
         const opened = await inBrowser('linkopen', { url: got.link }, context);
-        if (opened.status === 'opened') return say('opened', opened, { from: got.from || null, asking: opened.asking ? { id: opened.asking.id, title: opened.asking.title } : null });
-        return say(MAIL_LINK[opened.status] ? opened.status : 'elsewhere', opened);
+        if (opened.status === 'opened') return say('opened', opened, { ...info, from: got.from || null, asking: opened.asking ? { id: opened.asking.id, title: opened.asking.title } : null });
+        return say(MAIL_LINK[opened.status] ? opened.status : 'elsewhere', opened, info);
       },
     },
     {

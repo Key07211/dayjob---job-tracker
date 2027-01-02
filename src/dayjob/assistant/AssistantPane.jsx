@@ -4,7 +4,9 @@ import { useI18n } from '../../i18n.jsx';
 import { relativeDay } from '../format.js';
 import { Markdown } from '../Markdown.jsx';
 import { serverText, reasonText } from '../server-text.js';
-import { serviceProblem } from '../service-problem.js';
+import { LOGIN, serviceProblem } from '../service-problem.js';
+import { ASSISTANT_NAMES } from '../../../server/jobs/scoring/models.mjs';
+import { connectMail, needsConnecting } from './agent-mail.js';
 import { holdToConfirm } from '../groove/fx.js';
 import { cue, reducedMotion } from '../groove/sound.js';
 import { APPLY_STEPS, applyRun, stepStates } from './apply.js';
@@ -52,16 +54,10 @@ const STARTERS = [
 const APPLY_STARTER = ['帮我投今天分数最高的那个岗位', 'Apply to today\'s best-scoring job for me'];
 // What went wrong, in the user's language; anything not listed shows the server's own words.
 const ERRORS = {
-  // Service-specific failures are translated by serverText.
   'needs-workspace': ['这把 Anthropic API key 可在各个工作区使用，需要一个工作区 ID。到“设置 → AI → 账号与花费 → API key”里，点这把 key 旁边的“检查”。', 'This Anthropic API key works in every workspace, so it needs a workspace ID. Press Check beside the key under Settings → AI → Accounts & spending → API key.'],
   'bad-workspace': ['和 Anthropic API key 一起保存的工作区 ID 没有被接受。请到“设置 → AI → 账号与花费 → API key”里检查。', 'The workspace ID saved with the Anthropic API key was not accepted. Check it under Settings → AI → Accounts & spending → API key.'],
   'cut-off': ['回答太长被截断了，换个小一点的问题再问一次。', 'The reply was cut off. Ask again in a smaller piece.'],
   'too-many-steps': ['这件事步骤太多了，拆成几句小的再说。', 'That took too many steps. Ask again in smaller pieces.'],
-  'no-cli': ['没有找到 Claude Code。请先安装并登录，或者在“设置 → AI → 账号与花费”填写路径。', 'Claude Code was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.'],
-  'old-cli': ['这个 Claude Code 版本太旧，助手用不了。更新 Claude Code 后再试。', 'This Claude Code is too old for the assistant. Update Claude Code and try again.'],
-  'signed-out': ['Claude Code 登录已过期，需要重新登录。', 'Claude Code\'s sign-in has expired. Sign in again.'],
-  quiet: ['Claude Code 很久没有回应，这次先停下了。再发一次试试。', 'Claude Code stopped responding, so this reply was ended. Send it again.'],
-  'mcp-failed': ['Claude Code 没能连上 Dayjob 的工具。再发一次试试。', 'Claude Code could not connect to Dayjob\'s tools. Send it again.'],
   'context-full': ['这段对话太长，模型放不下了。再发一次：助手会从摘要接着来。', 'This conversation grew too long for the model. Send the message again: the assistant will go on from a summary.'],
   'no-summary': ['助手这次没有写出摘要，上文没有压缩。再试一次。', 'The assistant did not write a summary, so nothing was compacted. Try again.'],
   internal: ['助手出了点问题，再试一次。', 'The assistant ran into a problem. Try again.'],
@@ -70,6 +66,24 @@ const ERRORS = {
   'say-early': ['助手正在开始，稍等一下再发。消息已经放回输入框。', 'The assistant is just starting. Send it again in a moment; the message is back in the box.'],
   'busy-here': ['助手还在回答这段对话。等它说完，或者先点停止，再去看那个申请。', 'The assistant is still answering here. Wait for it, or stop it, before opening that application.'],
 };
+// The same for what the chosen service itself ran into, with its name in it.
+const SERVICE_ERRORS = {
+  'no-cli': (name, t) => t(`没有找到 ${name}。请先安装并登录，或者在“设置 → AI → 账号与花费”填写路径。`, `${name} was not found. Install it and sign in, or set its path under Settings → AI → Accounts & spending.`),
+  'old-cli': (name, t) => t(`这个 ${name} 版本太旧，助手用不了。到“设置 → AI → 账号与花费 → 命令行更新”更新后再试。`, `This version of ${name} is too old for the assistant. Update it under Settings → AI → Accounts & spending → Command line updates, then try again.`),
+  'signed-out': (name, t) => t(`${name} 登录已过期，需要重新登录。`, `${name}'s sign-in has expired. Sign in again.`),
+  quiet: (name, t) => t(`${name} 很久没有回应，这次先停下了。再发一次试试。`, `${name} stopped responding, so this reply was ended. Send it again.`),
+  'mcp-failed': (name, t) => t(`${name} 没能连上 Dayjob 的工具。再发一次试试。`, `${name} could not connect to Dayjob's tools. Send it again.`),
+  'cli-exit': (name, t) => t(`${name} 中途退出了，已填的内容还在页面上。再发一次就接着做。`, `${name} closed unexpectedly. What was filled in is still on the page. Send a message to go on.`),
+};
+// '' when the pane has no words of its own. A service other than Claude Code says how to sign in to it.
+export function errorWords(code, engine, t) {
+  if (ERRORS[code]) return t(...ERRORS[code]);
+  // Claude Code says with which code it stopped, and why: those words are shown as they are.
+  if (!SERVICE_ERRORS[code] || (code === 'cli-exit' && engine !== 'codex-cli')) return '';
+  if (code === 'signed-out' && engine !== 'claude-cli' && LOGIN[engine]) return serviceProblem(engine, { available: false, reason: 'signed-out' }, t);
+  return SERVICE_ERRORS[code](ASSISTANT_NAMES[engine] || 'Claude Code', t);
+}
+
 // "/compact", alone or followed by what the summary should keep an eye on, compacts the conversation, as in Claude Code.
 const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]*))?$/i;
 // The meter above the box shows once the conversation has reached this share of the size it is compacted at.
@@ -97,6 +111,7 @@ function ToolChip({ tool, busy, openItem }) {
       {tool.undone ? <em>{t('已撤销', 'Undone')}</em> : null}
       {tool.undoable ? <button type="button" disabled={working || busy} onClick={undo}><Undo2 size={12} />{t('撤销', 'Undo')}</button> : null}
       {tool.detail ? <button type="button" aria-expanded={reading} onClick={() => setReading(value => !value)}>{reading ? t('收起', 'Hide') : t('查看', 'Read')}</button> : null}
+      {needsConnecting(tool.mail) ? <button type="button" data-mail-connect="" onClick={async () => { if (!await connectMail().catch(() => false)) openItem?.('settings', 'assistant'); }}>{t('去连接邮箱', 'Connect mailbox')}</button> : null}
       {openItem && (tool.name === 'remember' || tool.name === 'forget') ? <button type="button" onClick={() => openItem('settings', 'assistant-memory')}>{t('全部记忆', 'All notes')}</button> : null}
     </span>
   );
@@ -270,7 +285,7 @@ function Reply({ turn, ended = null, onUndo = null, busy, openItem }) {
   });
   if (turn.text.length > from) parts.push({ text: turn.text.slice(from) });
   const waiting = turn.writing && !turn.text && !tools.length;
-  const known = turn.errorCode && ERRORS[turn.errorCode];
+  const known = turn.errorCode ? errorWords(turn.errorCode, turn.engine, t) : '';
   // An error is told once: in its own words when there are any, otherwise as the reason it ended.
   const failed = ended?.outcome === 'error';
   const ownError = Boolean(turn.error && (known || !failed || !ended.reason));
@@ -282,8 +297,8 @@ function Reply({ turn, ended = null, onUndo = null, busy, openItem }) {
         : <Markdown key={`text-${index}`} text={turn.writing ? settled(part.text) : part.text} />))}
       {waiting ? <i className="asst-dots" role="status" aria-label={t('正在想', 'Thinking')}><b /><b /><b /></i> : null}
       {ended ? (failed && ownError ? null : <EndNote ended={ended} onUndo={onUndo} />) : turn.stopped ? <p className="asst-note">{t('已停止', 'Stopped')}</p> : null}
-      {ownError ? <p className="asst-note error"><TriangleAlert size={14} />{known ? t(...known) : serverText(turn.error)}</p> : null}
-      {turn.errorCode === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
+      {ownError ? <p className="asst-note error"><TriangleAlert size={14} />{known || serverText(turn.error)}</p> : null}
+      {turn.errorCode === 'signed-out' && (turn.engine || 'claude-cli') === 'claude-cli' ? <ClaudeSignInButton className="button small" /> : null}
       <StepUsage turn={turn} />
     </div>
   );
@@ -469,7 +484,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
   const context = conversation?.context;
   const share = context?.limit ? Math.min(1, context.tokens / context.limit) : 0;
   const compactTitle = context ? t(`压缩上文（现在约 ${thousands(context.tokens)} tokens）`, `Compact the conversation (about ${thousands(context.tokens)} tokens now)`) : t('压缩上文', 'Compact the conversation');
-  const failureText = failure?.code ? (ERRORS[failure.code] ? t(...ERRORS[failure.code]) : serverText(failure.message)) : serverText(failure);
+  const failureText = failure?.code ? errorWords(failure.code, engine, t) || serverText(failure.message) : serverText(failure);
   const starters = info?.browser ? [...STARTERS, APPLY_STARTER] : STARTERS;
 
   return (
@@ -561,7 +576,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
           {asks.map(ask => <ScheduleCard key={ask.id} ask={ask} />)}
         </div>
         {failure ? <p className="notice error asst-failure" role="alert">{failureText}<button type="button" className="icon-button" aria-label={t('关闭', 'Dismiss')} onClick={() => assistant.clearFailure()}><X size={14} /></button></p> : null}
-        {failure?.code === 'signed-out' ? <ClaudeSignInButton className="button small" /> : null}
+        {failure?.code === 'signed-out' && engine === 'claude-cli' ? <ClaudeSignInButton className="button small" /> : null}
         {engineState && !engineState.available && !engineState.unchecked ? (
           <p className="asst-engine-off"><TriangleAlert size={14} />
             <span>{serviceProblem(engine, engineState, t)}</span>

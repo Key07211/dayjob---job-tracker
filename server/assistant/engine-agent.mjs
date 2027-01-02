@@ -9,7 +9,7 @@ import { effortsFor, validModelId } from '../jobs/scoring/models.mjs';
 import { createToolEngine, tooLong } from './engine-loop.mjs';
 import { functionTools } from './function-tools.mjs';
 import { AssistantError, estimateTokens } from './prompt.mjs';
-import { environment, invalid, nativeTool, replyText } from './agent-common.mjs';
+import { askedTwice, environment, invalid, nativeTool, replyText, usesTool } from './agent-common.mjs';
 import { findAntigravity, requestAntigravity } from './antigravity.mjs';
 
 // The CLI is a text planner. It gets neither the Dayjob MCP bearer nor a
@@ -74,6 +74,21 @@ export async function restrictedCodex(command, probe = execFile) {
   return !(await restrictionFailure(command, probe));
 }
 
+// The assistant and review use the same installation and subscription.
+// Only review needs the command-line restrictions for a single prompt.
+export async function findCodex(configured, { run, fsImpl, env, platform }, review = false) {
+  const { available, command, version } = await detectCodex(configured, { run, fsImpl, env, platform });
+  if (!available) return { available: false, reason: 'not-installed', detail: 'Codex CLI was not found.' };
+  if (review) {
+    const reason = await restrictionFailure(command, run);
+    if (reason) return { available: false, command, reason, update: true, detail: oldCodex };
+  }
+  const login = await runOnce(command, ['login', 'status'], run);
+  if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
+    return { available: false, command, reason: 'signed-out', signedOut: true, detail: codexLogin };
+  return { available: true, command, ...(review ? {} : { version }), detail: 'Codex', billing: 'subscription' };
+}
+
 function codexRequest(model, outputSchema) {
   const args = [
     'exec',
@@ -98,25 +113,27 @@ function codexRequest(model, outputSchema) {
   return { args, files: { 'schema.json': JSON.stringify(outputSchema) }, env: environment() };
 }
 
+// The last message is the answer. Codex can also write a to-do list, a warning or a passing connection error.
+// tool_call: Codex gives the GPT-6 models a script to run, a clock and a question, and no setting takes them away
+// (seen with Codex 0.180). That script has no files, no network and no commands, so the answer stands. Whatever does reach the computer comes as an item of its own (command_execution, file_change ...).
+const ownScript = type => type === 'tool_call';
 function codexReply(stdout) {
   let text;
   let completed = false;
   let usage;
+  let tool;
   for (const line of stdout.split(/\r?\n/).filter(Boolean)) {
     const event = JSON.parse(line);
-    if (completed) throw invalid();
-    if (['turn.started', 'thread.started'].includes(event.type)) continue;
+    const item = /^item\./.test(event.type);
+    if (completed && (item || /^turn\./.test(event.type))) throw invalid();
+    if (event.type === 'turn.failed') throw notReady();
     if (event.type === 'turn.completed') {
       completed = true;
       usage = openAiUsage({ ...event.usage, input_tokens_details: { cached_tokens: event.usage?.cached_input_tokens } });
-    } else if (['item.started', 'item.updated', 'item.completed'].includes(event.type)) {
-      if (!['agent_message', 'reasoning'].includes(event.item?.type)) throw nativeTool();
-      if (event.type === 'item.completed' && event.item.type === 'agent_message') {
-        if (text !== undefined) throw invalid();
-        text = event.item.text;
-      }
-    } else throw invalid();
+    } else if (item && !ownScript(event.item?.type) && usesTool(event.item?.type)) tool = event.item.type;
+    else if (event.type === 'item.completed' && event.item?.type === 'agent_message') text = event.item.text;
   }
+  if (tool) throw Object.assign(nativeTool(tool), { usage });
   if (!completed || typeof text !== 'string') throw invalid();
   return { text, usage };
 }
@@ -213,7 +230,7 @@ function geminiReply(stdout) {
   const result = JSON.parse(stdout);
   if (result.error && loginRequired.test(result.error.message || result.error)) throw signedOut(true);
   if (result.error || typeof result.response !== 'string') throw invalid();
-  if (result.stats?.tools?.totalCalls !== 0) throw nativeTool();
+  if (result.stats?.tools?.totalCalls !== 0) throw nativeTool('tools');
   const rows = Object.entries(result.stats?.models || {});
   const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   for (const [, row] of rows) {
@@ -243,13 +260,14 @@ function plan(text, functions, summary) {
   if (!reply || Object.keys(reply).length !== 3 || !['text', 'name', 'arguments'].every(k => typeof reply[k] === 'string'))
     throw invalid();
   if (!reply.name) {
-    if (!reply.text.trim() || !/^\{\s*\}$/.test(reply.arguments.trim())) throw invalid();
+    if (!reply.text.trim()) throw invalid();
     return { text: reply.text, calls: [] };
   }
-  if (reply.text.trim() || summary) throw invalid();
+  if (summary) throw invalid();
+  // A word beside the request is shown, like any other model's.
   const call = functions.call(randomUUID(), reply);
   if (call.invalid) throw invalid();
-  return { text: '', calls: [call] };
+  return { text: reply.text.trim() ? reply.text : '', calls: [call] };
 }
 
 function history(messages) {
@@ -283,6 +301,7 @@ export function createAgentPrompt({
   clock,
   stop = stopProcess,
   timeoutMs = 360000,
+  log = console.warn,
 }) {
   const gemini = id === 'gemini-cli';
   const agy = id === 'antigravity-cli' && { env, platform, dataDir, fsImpl, run, spawn, stop, timeoutMs };
@@ -294,14 +313,7 @@ export function createAgentPrompt({
       return run(cmd, args, { ...options, env: environment(), signal }, cb);
     };
     if (gemini) return findGemini(configured, probe, { env, platform, fsImpl });
-    const { available, command } = await detectCodex(configured, { run: probe, fsImpl, env, platform });
-    if (!available) return { available: false, reason: 'not-installed', detail: 'Codex CLI was not found.' };
-    const reason = await restrictionFailure(command, probe);
-    if (reason) return { available: false, command, reason, update: true, detail: oldCodex };
-    const login = await runOnce(command, ['login', 'status'], probe);
-    if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
-      return { available: false, command, reason: 'signed-out', signedOut: true, detail: codexLogin };
-    return { available: true, command, detail: 'Codex', billing: 'subscription' };
+    return findCodex(configured, { run: probe, fsImpl, env, platform }, true);
   }, { exists: fsImpl.existsSync, clock, platform });
   cliUpdates?.onRefresh(id, lookup.reset);
   function find(signal, refresh = false) {
@@ -393,8 +405,10 @@ export function createAgentPrompt({
     return response;
   }
 
+  const twice = attempt => askedTwice(attempt, { name: id, log });
+
   return {
-    prepare, prompt,
+    prepare, prompt, twice,
     async status(signal, refresh = false) {
       const { command, ...state } = await find(signal, refresh);
       return state;
@@ -402,15 +416,19 @@ export function createAgentPrompt({
     async ask({ system, prompt: question, schema, signal, use = {} }) {
       const model = use.model || '';
       const input = system + '\n' + JSON.stringify({ question, schema });
-      const result = await prompt({ input, outputSchema: schema, model, effort: use.effort, signal });
-      let value;
-      try { value = JSON.parse(result.text); } catch { throw invalid(); }
-      return { value, model: result.served || model, usage: result.usage, provider: id, turns: 1 };
+      return twice(async reminder => {
+        const result = await prompt({ input: input + reminder, outputSchema: schema, model, effort: use.effort, signal });
+        let value;
+        try { value = JSON.parse(result.text); } catch { throw Object.assign(invalid(), { usage: result.usage }); }
+        return { value, model: result.served || model, usage: result.usage, provider: id, turns: 1 };
+      }).then(({ discarded, ...reply }) => (discarded && reply.usage
+        ? { ...reply, usage: Object.fromEntries(Object.entries(reply.usage).map(([key, count]) => [key, count + (discarded[key] || 0)])) } : reply));
     },
   };
 }
 
 export function createAgentEngine(options) {
+  if (!['gemini-cli', 'antigravity-cli'].includes(options.id)) throw new Error('Unsupported assistant agent.');
   const agent = options.agent || createAgentPrompt(options);
   return createToolEngine({
     id: options.id,
@@ -429,8 +447,11 @@ export function createAgentEngine(options) {
             instructions +
             '\n' +
             JSON.stringify({ system, tools: summary ? [] : functions.declarations, messages: history(messages) });
-          const response = await agent.prompt({ input, outputSchema: schema, model, effort, signal, ready, planning: true });
-          const { text, calls } = plan(response.text, functions, summary);
+          const { response, text, calls, discarded } = await agent.twice(async reminder => {
+            const response = await agent.prompt({ input: input + reminder, outputSchema: schema, model, effort, signal, ready, planning: true });
+            try { return { response, ...plan(response.text, functions, summary) }; }
+            catch (error) { throw Object.assign(error, { usage: response.usage }); }
+          });
           if (text) onText?.(text);
           return {
             model: response.served || model,
@@ -438,6 +459,7 @@ export function createAgentEngine(options) {
             calls,
             message: { role: 'assistant', content: text, calls },
             usage: response.usage,
+            discarded,
             estimate: estimateTokens(input) + estimateTokens(response.text),
           };
         },

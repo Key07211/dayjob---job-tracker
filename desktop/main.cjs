@@ -5739,6 +5739,9 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const before = postings();
       const switchBefore = browser.state().autoTrack;
       const parallelBefore = service.assistant.settings().parallel;
+      // Dayjob's own daily jobs (08:30) hold the queue for about a minute when the clock passes their time in this part.
+      const builtinOff = service.schedules.list().filter(item => item.builtin && item.enabled).map(item => item.id);
+      for (const id of builtinOff) service.schedules.update(id, { enabled: false });
       const plainAt = at('plain', '/groups/saved');
       try {
         browser.command('closeAll');
@@ -5922,9 +5925,17 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         }
         browser.restRuns([], { endGroup: 'wait-group' });
         const places = await Promise.all(parkedKeys.map(async key => (await browser.parkStatus(key)).tab));
+        // The browser's own check must hold when memory is collected in the middle of it: its page lives with its view.
+        require('node:v8').setFlagsFromString('--expose-gc');
+        const collect = require('node:vm').runInNewContext('gc');
+        const recovered = async () => {
+          const checking = browser.recover(parkedKeys);
+          for (let i = 0; i < 5; i++) { await new Promise(resolve => setTimeout(resolve, 5)); collect(); }
+          return checking;
+        };
         steps.groupParkedTabs = places.join() === 'sleeping,live,live,live,live,live'
           && browser.space().reclaimable === 0 && browser.space().open === 7
-          && await browser.recover(parkedKeys) && browser.space().open === 7
+          && await recovered() && browser.space().open === 7
           || JSON.stringify({ places, room: browser.space() });
         for (const key of parkedKeys) browser.parkRun(key, null);
         // Forty asleep (a group read back as at a start) hold no page: no renderer more than none.
@@ -6009,6 +6020,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         browser.setAutoTrack(switchBefore);
         await api('/api/assistant/settings', 'PATCH', { parallel: parallelBefore }).catch(() => null);
         for (const row of aside) setStatus.run(row.status, row.id);
+        for (const id of builtinOff) service.schedules.update(id, { enabled: true });
         for (const label of [name, roomName]) {
           const made = service.schedules.list().find(item => item.name === label);
           if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }

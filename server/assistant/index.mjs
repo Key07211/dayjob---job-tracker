@@ -9,6 +9,7 @@ import { createHttpEngine } from './engine-http.mjs';
 import { createAgentEngine } from './engine-agent.mjs';
 import { serviceStatus } from '../jobs/scoring/availability.mjs';
 import { createCliEngine } from './engine-cli.mjs';
+import { CODEX_PROBE, createCodexEngine } from './engine-codex.mjs';
 import { handleMcp } from './mcp-http.mjs';
 import { untilStopped } from './stop.mjs';
 import { AssistantError, SUMMARISE_MAX, SYSTEM_PROMPT, compactPrompt, cutFor, handover, isMarker, lastSummary, saidText, summaryOf, withNotes } from './prompt.mjs';
@@ -18,7 +19,7 @@ import { createFeedback, scrub, sumSteps } from './feedback.mjs';
 import { createBills, holder, runIdOf, sizeOf } from './bill.mjs';
 import { APPLY_STEPS, createTools } from './tools.mjs';
 import { ASK_MINUTES, SCHEDULE_CHANGERS } from './schedule-tools.mjs';
-import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, checkMailbox, mailSince, pageEvidence, pagesFor } from './check.mjs';
+import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, checkMailbox, createMailStatus, mailSince, pageEvidence, pagesFor } from './check.mjs';
 import { createMailCodes } from './mail-code.mjs';
 import { HELPER_TOOLS, fillWithHelper } from './helper.mjs';
 import { BROWSER_ANSWERS_MAX } from '../validation.mjs';
@@ -101,6 +102,10 @@ const MAYBE = 'The user stopped the reply while this was running, so it may or m
 const SETTLE_MS = 5000;
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
 const addUsage = (a, b) => (a && b ? Object.fromEntries(USAGE_KEYS.map(key => [key, (a[key] || 0) + (b[key] || 0)])) : a || b || null);
+function stepUsage(steps) {
+  const total = sumSteps(steps);
+  return Object.fromEntries(USAGE_KEYS.map(key => [key, total[key]]));
+}
 const SUMMARY_CAP = 1500;
 
 // 定时任务 (assistant_task, startTask): a line the user gave a schedule, done in a conversation of its own with
@@ -230,15 +235,18 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
-    mailCodes: { permission: () => mailConsent.signal, enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
+    mailCodes: { permission: () => mailConsent.signal, enabled: () => settings().mailCodes, service: () => mailCodes.service(),
+      fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
     planner: { enabled: () => settings().helper !== 'off', fill: (plan, context) => fillPlan(plan, context) }, schedules });
   const store = createConversationStore(db);
   const runStore = createRunStore(db);
   const getSettings = () => repo.getSettings();
+  const mcpUrl = () => `${baseUrl()}/api/assistant/mcp`;
   const channels = engines || {
-    'claude-cli': createCliEngine({ getSettings, signIn, cliUpdates, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
+    'claude-cli': createCliEngine({ getSettings, signIn, cliUpdates, mcpUrl }),
+    'codex-cli': createCodexEngine({ getSettings, cliUpdates, mcpUrl, log }),
     'anthropic-api': createApiEngine({ getSettings }),
-    ...Object.fromEntries(PLANNER_IDS.map(id => [id, createAgentEngine({ id, getSettings, cliUpdates, agent: agentPrompts?.[id] })])),
+    ...Object.fromEntries(['gemini-cli', 'antigravity-cli'].map(id => [id, createAgentEngine({ id, getSettings, cliUpdates, log, agent: agentPrompts?.[id] })])),
     ...Object.fromEntries(['openai-api', 'gemini-api', 'compatible-api'].map(id => [id, createHttpEngine({ id, getSettings })])),
   };
   // Includes helper, mail and compaction turns as well as the main reply.
@@ -290,9 +298,13 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const iso = () => now().toISOString();
   // 邮箱验证码 (mail-code.mjs): the small conversations that read a code from the user's mail, while they run.
   // They are known to the tool endpoint and are offered none of Dayjob's tools (null). 跑腿 (helper.mjs): the
-  // helper model's conversation on Claude Code, offered its few tools ({ tools, callTool }).
-  const helpers = new Map();
-  const mailCodes = createMailCodes({ mailbox, engine: available['claude-cli'], hold: id => helpers.set(id, null), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
+  // helper model's conversation, offered its few tools ({ tools, callTool }). A capability probe can
+  // initialize MCP before a chat exists and never starts a turn.
+  const helpers = new Map([[CODEX_PROBE, null]]);
+  const selected = () => settings().engine;
+  const mailStatus = createMailStatus({ selected, engines: available });
+  const mailCodes = createMailCodes({ mailbox, selected, engine: available['claude-cli'], codex: available['codex-cli'],
+    hold: id => helpers.set(id, null), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
   const need = (value, label = 'Conversation') => {
     if (!value) throw new HttpError(404, `${label} not found.`);
     return value;
@@ -402,6 +414,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // also says which step of the application it was (step), a few plain facts for the card that asks before sending
   // (facts: the job, the resume's name, how many fields), and, for a cover letter, the letter itself (detail).
   const toolView = (conversation, tool) => ({ id: tool.id, name: tool.name, tier: tool.tier, view: tool.view, ok: tool.ok, label: tool.label, error: tool.error, offset: tool.offset,
+    ...(tool.mail ? { mail: tool.mail } : {}),
     undone: Boolean(tool.undone), undoable: Boolean(conversation.actions.get(tool.id) && !tool.undone),
     ...(tool.step ? { step: tool.step } : {}), ...(tool.facts ? { facts: tool.facts } : {}), ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.stepNo ? { stepNo: tool.stepNo } : {}) });
   // 同时申请: an application with a conversation of its own, as the list in the window shows it.
@@ -438,6 +451,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     turns: conversation.turns.map(turn => (isMarker(turn) ? markerView(turn) : turn.role === 'user' ? { role: 'user', text: turn.text, at: turn.at }
       : { role: 'assistant', text: turn.text, at: turn.at, engine: turn.engine, model: turn.model || null, stopped: Boolean(turn.stopped), error: turn.error || null, errorCode: turn.errorCode || null,
         ...(turn.reason ? { reason: turn.reason } : {}),
+        ...(turn.service ? { service: turn.service } : {}),
         ...(turn.endReason ? { endReason: turn.endReason } : {}),
         usage: turn.usage || null, steps: turn.steps || [], tools: turn.tools.map(tool => toolView(conversation, tool)), bill: turn.bill || null, billing: Boolean(turn.billing),
         ...(turn.said?.length ? { said: turn.said } : {}) })) });
@@ -511,6 +525,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     value.replace(/([?&#](?:password|passwd|passcode|otp|one_time_code|verification_?code)=)[^&#\s]*/gi, '$1[hidden]'));
   const resultText = outcome => clip(serialize(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
   const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error, ...(outcome.silent ? { silent: true } : {}),
+    ...(outcome.result?.mail ? { mail: outcome.result.mail } : {}),
     summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
     ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) });
   function groupFor(conversation) {
@@ -600,7 +615,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : ''),
         ...(conversation.run?.postingId ? { postingId: conversation.run.postingId } : {}), group: groupFor(conversation) } };
     // The step of the reply that asked for this tool: the request made last.
-    const step = live.turn.steps?.findLast(item => helper ? item.kind === 'helper' : item.kind !== 'helper') || null;
+    // An engine that reports a request after its tools gets them with that step (onStep).
+    const step = engine?.stepAfterTools ? (live.early ||= {})[helper ? 'helper' : 'reply'] ||= { tools: [], records: [] }
+      : live.turn.steps?.findLast(item => helper ? item.kind === 'helper' : item.kind !== 'helper') || null;
     step?.tools.push(name);
     // The stop does not wait long for a tool at work: what it did, if it comes back within INFLIGHT_MS; else that
     // it may have taken effect, and what it brings later still goes on the record (see below). The Dayjob browser
@@ -654,9 +671,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // For the token bill: the result's size is kept on the record (never its text); the text itself only while the
     // reply runs, when the bill is to count it with the API.
     if (!helper || helperEngine?.id === 'anthropic-api') live.hold?.(callId, name, content);
-    const record = { id: callId, name, input: input ?? {}, offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}), ...recordOf(outcome, content, stale) };
+    const record = { id: callId, name, input: input ?? {}, offset: live.turn.text.length, undone: false, ...(step?.n ? { stepNo: step.n } : {}), ...recordOf(outcome, content, stale) };
     if (outcome.ok && outcome.undo) conversation.actions.set(callId, outcome.undo);
     live.turn.tools.push(record);
+    step?.records?.push(record);
     // The reply ended before this came back (Claude Code's reply ends with its process): the record is kept all the same.
     if (conversation.live !== live) { try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${failureInfo(error)}`); } }
     // What a tool still at work when the reply was stopped did in the end goes on the record when it comes: the next
@@ -800,12 +818,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   }
   async function requireEngine(id, model, user) {
     const state = await sendStatus(id, model, user);
-    if (!state.available) throw Object.assign(new AssistantError(state.reason, state.detail || 'The selected service is unavailable.'), { reason: state.reason });
+    if (!state.available) throw Object.assign(new AssistantError(id === 'codex-cli' && state.update ? 'old-cli' : state.reason,
+      state.detail || 'The selected service is unavailable.'), { reason: state.reason, service: id });
   }
   async function requireSelection(route) {
     const { engine, models } = settings();
     const state = await sendStatus(route?.engineId ?? engine, route?.model ?? models[engine], true);
-    if (!state.available) throw new HttpError(409, state.detail || 'The selected service is unavailable.', { reason: state.reason });
+    if (!state.available) throw new HttpError(409, state.detail || 'The selected service is unavailable.',
+      { reason: state.reason, ...((route?.engineId ?? engine) === 'codex-cli' ? { service: 'codex-cli' } : {}) });
   }
   function engage(conversation) {
     const { engine: chosen, models, apply } = settings();
@@ -890,6 +910,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         if (!known) log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
         failure = { code: known ? error.code : 'internal', message: known ? error.message : 'The assistant ran into a problem. Try again.' };
         if (known && error.reason) failure.reason = error.reason;
+        if (known && error.service) failure.service = error.service;
       }
     } finally {
       conversation.flight = null;
@@ -1509,8 +1530,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (!usage && PROVIDERS[provider].family === 'claude') return;
       const measured = usage;
       usage ||= {};
-      const step = { n: turn.steps.length + 1, at: iso(), provider, ...(!measured ? { unmeasured: true } : {}), ...(kind === 'reply' ? {} : { kind }), ...(helperRun ? { run: String(helperRun) } : {}), model: served || model || null, tools: [],
+      const early = conversation.live?.early?.[kind];
+      if (early) delete conversation.live.early[kind];
+      const step = { n: turn.steps.length + 1, at: iso(), provider, ...(!measured ? { unmeasured: true } : {}), ...(kind === 'reply' ? {} : { kind }), ...(helperRun ? { run: String(helperRun) } : {}), model: served || model || null,
+        tools: early?.tools || [],
         inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0, cacheReadTokens: usage.cacheReadTokens || 0, cacheWriteTokens: usage.cacheWriteTokens || 0 };
+      for (const record of early?.records || []) record.stepNo = step.n;
       step.cost = costOf(step.model, measured, 1, step.at, provider);
       // Helpers have their own payer. HTTP calls may cross price tiers
       // between rounds, so price each request on its own.
@@ -1663,7 +1688,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         for (;;) {
           try { return await sendOnce(words); }
           catch (error) {
-            if (error.code !== 'tool-parse' || controller.signal.aborted) throw error;
+            const lost = engineId === 'codex-cli' && error.code === 'cli-exit';
+            if ((!lost && error.code !== 'tool-parse') || controller.signal.aborted) throw error;
             engine.close(conversation.id);
             if (conversation.live.running?.size) {
               await Promise.all(conversation.live.running);
@@ -1675,12 +1701,15 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
             }
             if (recovered) {
               if (run?.batch) conversation.memo.technical = true;
+              if (lost) throw error;
               throw new AssistantError('tool-parse', t('助手重试后仍无法读懂操作请求，已保留当前进度。',
                 'The assistant could not read the tool request after retrying. Your progress was kept.'));
             }
             recovered = true;
             const live = conversation.live;
-            if (!live.executed && !turn.tools.length) continue;
+            // A new process has none of the earlier turns, including messages heard mid-reply.
+            if (lost) words = withNotes(handover(conversation.turns), [...notes, ...standing.filter(note => !notes.includes(note))]);
+            if (!live.executed && !turn.tools.length && !(lost && run)) continue;
             const delivery = run && repo.applicationStateForSource(run.postingId);
             live.verifyDelivery = !!(live.dispatched || delivery);
             if (live.verifyDelivery && run?.batch && !delivery && !conversation.memo.report) {
@@ -1729,7 +1758,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         await carryOn(taken.map(item => saidText(item.text)).join('\n\n'));
       }
       turn.model = outcome.model || null;
-      turn.usage = outcome.usage || null;
+      // A replacement thread reports only its own requests. The turn also paid for steps before the exit.
+      turn.usage = recovered && engineId === 'codex-cli'
+        ? stepUsage(turn.steps.filter(step => step.kind !== 'helper'))
+        : outcome.usage || null;
       conversation.context = outcome.context || null;
       // Counted with the rest of the AI usage where Dayjob records it.
       counted = true;
@@ -1746,6 +1778,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         turn.error = known ? error.message : 'The assistant ran into a problem. Try again.';
         turn.errorCode = known ? error.code : 'internal';
         if (known && error.reason) turn.reason = error.reason;
+        if (known && error.service) turn.service = error.service;
         // Claude Code 登录过期: the app's state, with the popup again when it was the user's own message.
         // A refused background check must not restart the retry interval.
         if (attempted && engineId === 'claude-cli' && turn.errorCode === 'signed-out')
@@ -1764,8 +1797,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // A reply that was stopped or broke off used what its steps used: that counts as well.
       if (!counted && turn.steps.length) {
         const main = turn.steps.filter(step => step.kind !== 'helper');
-        const total = sumSteps(main);
-        turn.usage = { inputTokens: total.inputTokens, outputTokens: total.outputTokens, cacheReadTokens: total.cacheReadTokens, cacheWriteTokens: total.cacheWriteTokens };
+        turn.usage = stepUsage(main);
         turn.model = turn.model || main.at(-1)?.model || model;
         if (!perRequest && main.length) try { repo.logUsage?.({ kind: 'assistant', provider: engineId, model: turn.model, usage: turn.usage, turns: main.length, durationMs: Date.now() - started }); } catch { /* optional */ }
       }
@@ -2156,12 +2188,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     response.end();
   }
 
-  // Tool calls from a conversation's Claude Code process. The token was handed to that process alone.
+  // A token names a single conversation, even when several share one process.
   async function mcp(request, response) {
     const rpcError = (code, message) => respond(response, code, { jsonrpc: '2.0', error: { code: -32000, message }, id: null });
     if (request.method !== 'POST') return rpcError(405, 'Method not allowed.');
     const token = /^Bearer (.+)$/.exec(request.headers.authorization || '')?.[1] || '';
-    const session = token ? available['claude-cli'].conversationFor?.(token) || '' : '';
+    let session;
+    if (token) for (const engine of Object.values(available)) {
+      session = engine?.conversationFor?.(token);
+      if (session) break;
+    }
     const helper = helpers.has(session);
     const own = helpers.get(session) || null;
     const conversation = conversations.get(session);
@@ -2193,6 +2229,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const runs = () => ({ runs: runList().map(runView), parallel: settings().parallel });
     if (method === 'GET') {
       if (pathname === '/api/assistant') return respond(response, 200, await state());
+      if (pathname === '/api/assistant/mail') return respond(response, 200, await mailStatus(new URL(request.url, baseUrl()).searchParams.get('fresh') === '1'));
       if (pathname === '/api/assistant/check') return respond(response, 200, checkView());
       if (pathname === '/api/assistant/runs') return respond(response, 200, runs());
       if (pathname === '/api/assistant/feedback') return respond(response, 200, feedback.read());

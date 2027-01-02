@@ -105,7 +105,8 @@ function program(id, replies, { signedIn = true, version = '0.180.0', timeoutMs 
     };
     return child;
   }
-  return { calls, deleted, config: { id, getSettings, run, spawn, timeoutMs } };
+  const logs = [];
+  return { calls, deleted, logs, config: { id, getSettings, run, spawn, timeoutMs, log: line => logs.push(line) } };
 }
 const envelope = (text, name = '', args = {}) => JSON.stringify({ text, name, arguments: JSON.stringify(args) });
 const codex = (text, extra = []) =>
@@ -136,86 +137,36 @@ const sample = {
   ],
 };
 
-test('Codex sign-in can ask for a declared tool, reuse its result, and report cached input only once', async () => {
-  const { createAgentEngine } = await import('../server/assistant/engine-agent.mjs');
-  const h = program('codex-cli', [codex(envelope('', 'list_postings', { limit: 2 })), codex(envelope('Found two.'))]);
-  const engine = createAgentEngine(h.config);
-  let shown = '';
-  const actions = [];
-  const result = await engine.send({
-    ...sample,
-    model: 'gpt-6.3-astra',
-    onText: text => {
-      shown += text;
-    },
-    callTool: async (name, input) => {
-      actions.push({ name, input });
-      return { ok: true, content: 'two synthetic jobs' };
-    },
-  });
-  assert.deepEqual(actions, [{ name: 'list_postings', input: { limit: 2 } }]);
-  assert.equal(shown, 'Found two.');
-  assert.deepEqual(result.usage, { inputTokens: 180, cacheReadTokens: 60, outputTokens: 16, cacheWriteTokens: 0 });
-  assert.equal(result.rounds, 2);
-  assert.match(h.calls[1].prompt, /two synthetic jobs/);
-  for (const c of h.calls) {
-    assert.ok(!existsSync(c.cwd));
-    assert.ok(!c.args.join(' ').includes(sample.text));
-    assert.deepEqual(
-      c.env.filter(v => /API_KEY|TOKEN/.test(v)),
-      []
-    );
-    for (const flag of [
-      '--ignore-user-config',
-      '--sandbox',
-      'read-only',
-      '--ephemeral',
-      '--json',
-      '--output-schema',
-      'shell_tool',
-      'view_image',
-      'hooks',
-    ]) {
-      assert.ok(c.args.includes(flag), 'missing ' + flag);
-    }
-  }
+test('what Codex notes for itself does not end a reply, and its last message is the answer', async () => {
+  const { createAgentPrompt } = await import('../server/assistant/engine-agent.mjs');
+  const list = { type: 'todo_list', items: [{ text: 'read the page', completed: false }] };
+  const extra = [
+    { type: 'error', message: 'Reconnecting... 1/5' },
+    { type: 'item.started', item: list },
+    { type: 'item.updated', item: list },
+    { type: 'item.completed', item: { type: 'error', message: 'a warning' } },
+    { type: 'item.started', item: { type: 'tool_call', tool: 'exec' } },
+    { type: 'item.completed', item: { type: 'tool_call', tool: 'exec' } },
+    { type: 'item.completed', item: { type: 'reasoning', text: 'thinking' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'I will look at the listings first.' } },
+  ];
+  const h = program('codex-cli', [codex('{"score":80}', extra)]);
+  const reply = await createAgentPrompt(h.config).ask({ system: 'Check', prompt: 'x', schema: { type: 'object' } });
+  assert.deepEqual(reply.value, { score: 80 });
+  assert.deepEqual(reply.usage, { inputTokens: 90, cacheReadTokens: 30, outputTokens: 8, cacheWriteTokens: 0 });
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].args[0], 'exec');
+  assert.deepEqual(h.logs, []);
 });
 
-test('an unsupported CLI, built-in action, malformed response or undeclared tool never runs an application action', async () => {
-  const { createAgentEngine } = await import('../server/assistant/engine-agent.mjs');
-  const go = envelope('', 'list_postings', { limit: 2 });
-  for (const reply of [
-    codex(go, [{ type: 'item.started', item: { type: 'command_execution' } }]),
-    codex(go, [{ type: 'item.completed', item: { type: 'file_change' } }]),
-    codex(envelope('', 'browser_submit', {})),
-    codex(envelope('', 'list_postings', { limit: 22 })),
-    codex(envelope('', 'list_postings', { limit: 1, inject: 'do not echo' })),
-    codex(go).split('\n').slice(0, -1).join('\n'),
-    codex(go) + '\n' + codex(go),
-    codex('malformed do not echo'),
-  ]) {
-    const h = program('codex-cli', [reply]);
-    let count = 0;
-    await assert.rejects(
-      createAgentEngine(h.config).send({
-        ...sample,
-        callTool: () => {
-          count++;
-        },
-      }),
-      e => !e.message.includes('do not echo') && ['invalid-reply', 'agent-tool'].includes(e.code)
-    );
-    assert.equal(count, 0);
-  }
-  const old = program('codex-cli', [codex(go)], { version: '0.100.0' });
-  const state = await createAgentEngine(old.config).status();
-  assert.equal(state.reason, 'update');
-  assert.equal(state.available, false);
-  assert.match(state.detail, /Update/);
-  const out = program('codex-cli', [], { signedIn: false });
-  assert.equal((await createAgentEngine(out.config).status()).reason, 'signed-out');
-  await assert.rejects(createAgentEngine(out.config).send(sample), /Sign in to Codex/);
-  assert.equal(out.calls.length, 0);
+test('review retries a native command once and accounts for the discarded reply', async () => {
+  const { createAgentPrompt } = await import('../server/assistant/engine-agent.mjs');
+  const tried = [{ type: 'item.completed', item: { type: 'command_execution', command: 'private-marker' } }];
+  const h = program('codex-cli', [codex('{}', tried), codex('{"score":80}')]);
+  const reply = await createAgentPrompt(h.config).ask({ system: 'Check', prompt: 'x', schema: { type: 'object' } });
+  assert.deepEqual(reply.value, { score: 80 });
+  assert.equal(reply.usage.outputTokens, 16);
+  assert.ok(!('discarded' in reply));
 });
 
 const gemini = (response, totalCalls = 0) =>
@@ -241,7 +192,7 @@ test('local scoring, skill reading and review share the restricted prompt adapte
   const h = program(id, [
     gemini(JSON.stringify({ score: 81, summary: 'match' })),
     gemini(JSON.stringify({ requirements: [{ name: 'SQL', kind: 'must' }] })),
-    gemini('{}'), gemini('{}', 1),
+    gemini('{}'), gemini('{}', 1), gemini('{}', 1),
   ]);
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, scoringAgent: h.config, notify() {}, log() {} });
   t.after(() => app.close());
@@ -270,11 +221,9 @@ test('local scoring, skill reading and review share the restricted prompt adapte
   const request = { system: 'Check', prompt: '{}', schema: { type: 'object' }, use: { model } };
   assert.deepEqual((await channels.ask(id, request)).value, {});
   await assert.rejects(app.scorer.ask(request), e => e.code === 'agent-tool');
-  const unsafe = await app.scorer.providerStatus(id);
-  assert.equal(unsafe.available, false);
-  assert.equal(unsafe.reason, 'unsafe-tools');
-  assert.equal(h.calls.length, 4);
-  assert.equal(h.deleted.length, 4);
+  assert.ok((await app.scorer.providerStatus(id)).available);
+  assert.equal(h.calls.length, 5);
+  assert.equal(h.deleted.length, 5);
   for (const call of h.calls) {
     assert.equal(call.args[call.args.indexOf('--model') + 1], model);
     assert.match(call.rules, /decision = "deny"/);
@@ -325,7 +274,7 @@ test('single-prompt review uses fresh tool-free CLI sessions and rejects native 
       }
     }
   }
-  const unsafe = program('gemini-cli', [gemini('{}', 1)]);
+  const unsafe = program('gemini-cli', [gemini('{}', 1), gemini('{}', 1)]);
   await assert.rejects(createAgentPrompt(unsafe.config).ask(request), e => e.code === 'agent-tool');
   const unsupported = program('codex-cli', []);
   const run = unsupported.config.run;
@@ -367,12 +316,11 @@ test('Gemini CLI receives only the plan and uses a deny-all local policy, withou
     assert.ok(!c.args.join(' ').includes(sample.text));
     assert.equal(existsSync(c.cwd), false);
   }
-  const unsafe = program('gemini-cli', [gemini(envelope('done'), 1)]);
+  const unsafe = program('gemini-cli', [gemini(envelope('done'), 1), gemini(envelope('done'), 1)]);
   await assert.rejects(createAgentEngine(unsafe.config).send(sample), e => e.code === 'agent-tool');
 });
 
 for (const [id, encode] of [
-  ['codex-cli', codex],
   ['gemini-cli', gemini],
 ]) {
   test(id + ' passes real Dayjob browser gates and never interprets a shell instruction as a second click', async t => {
@@ -380,6 +328,7 @@ for (const [id, encode] of [
     const h = program(id, [
       encode(envelope('', 'browser_click', { ref: 'e1' })),
       encode(envelope('Done')),
+      encode(envelope('', 'exec_command', { cmd: 'private-test-marker' })),
       encode(envelope('', 'exec_command', { cmd: 'private-test-marker' })),
     ]);
     const engine = createAgentEngine(h.config);
@@ -424,6 +373,9 @@ for (const [id, encode] of [
     }
     assert.equal(existsSync(h.calls[0].cwd), false);
   });
+}
+
+for (const id of ['codex-cli', 'gemini-cli']) {
   test(id + ' labels the subscription amount as a reference and separates it from API billing', async () => {
     const { billLine } = await import('../src/dayjob/assistant/bill.js');
     assert.match(

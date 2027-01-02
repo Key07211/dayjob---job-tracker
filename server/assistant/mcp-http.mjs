@@ -1,8 +1,7 @@
-// The name Claude Code knows the in-app tools by (mcp__dayjob_app__…). Not "dayjob": that is the connection Dayjob
-// adds to the user's own Claude Code, and the two must not be mistaken for each other.
+// The in-app tools have their own name, distinct from the external "dayjob" connection.
 export const MCP_SERVER_NAME = 'dayjob_app';
 
-// One MCP exchange with the Claude Code process that runs a conversation. Nothing is kept between requests: each
+// One MCP exchange with a local assistant. Nothing is kept between requests: each
 // POST gets a fresh server, and callTool runs the tool for the conversation the request's token names.
 export async function handleMcp({ request, response, body, tools, callTool }) {
   const [{ McpServer }, { StreamableHTTPServerTransport }] = await Promise.all([
@@ -24,10 +23,14 @@ export async function handleMcp({ request, response, body, tools, callTool }) {
     });
   }
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  response.on('close', () => {
+  // Losing the client mid-call clears the SDK's pending JSON response without resolving it.
+  // The HTTP exchange ends here. The reply still waits for the tool itself in live.running.
+  const closed = Promise.withResolvers();
+  response.once('close', () => {
+    closed.resolve();
     transport.close().catch(() => {});
     server.close().catch(() => {});
   });
   await server.connect(transport);
-  await transport.handleRequest(request, response, body);
+  await Promise.race([transport.handleRequest(request, response, body), closed.promise]);
 }

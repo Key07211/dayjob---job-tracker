@@ -84,7 +84,7 @@ export async function createApp(options = {}) {
     closeIdle: id => assistant.closeIdle(id), signal: shutdown.signal });
   // All entry points share discovery and sign-in only. Each prompt gets
   // a new process, home and working directory.
-  const agentPrompts = { 'antigravity-cli': createAgentPrompt({ ...options.antigravityAgent, cliUpdates,
+  const agentPrompts = { 'antigravity-cli': createAgentPrompt({ log: options.log || console.warn, ...options.antigravityAgent, cliUpdates,
     id: 'antigravity-cli', getSettings: () => store.getSettings(), dataDir }) };
   const protection = createProtection({ db, repo: store, now, publish: options.onProfile, signal: shutdown.signal,
     options: { ...options, dataDir, agentPrompts, cliUpdates, reviewAsk: (id, input) => scorer.reviewAsk(id, input), reviewAuth: () => claudeAuth.status() } });
