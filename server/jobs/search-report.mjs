@@ -21,9 +21,11 @@ export function renderSearchReport({ day, runs, states, language }) {
   const searches = sum(rows, 'leftSearches'), details = sum(rows, 'leftDetails');
   const next = rows.map(row => row.retryAt).filter(Boolean).sort()[0];
   const sites = new Map(), boards = new Set(), read = new Set(), problems = [];
+  const follows = [];
   const unfinished = new Set();
   for (const run of runs) {
     for (const entry of run.detail) {
+      if (entry.kind === 'follow') { follows.push(entry); continue; }
       // Rows written before per-source details still contribute their totals.
       const site = entry.site || entry.source?.split(' · ').at(-1);
       const label = labels.get(site) || 'Dayjob';
@@ -74,8 +76,13 @@ export function renderSearchReport({ day, runs, states, language }) {
     const counts = ['requests', 'raw', 'filtered', 'known', 'new'].map(field => sum(item.entries, field));
     lines.push(`| ${labels.get(site)} | ${item.done.size}/${item.all.size} | ${counts.join(' | ')} |`);
   }
-  lines.push('', say('公司招聘页已读 ', 'Company boards read ') + read.size + '/' + boards.size,
-    '', '## ' + say('问题', 'Problems'), '', ...(problems.length ? problems : [say('没有问题', 'No problems')]),
+  lines.push('', say('公司招聘页已读 ', 'Company boards read ') + read.size + '/' + boards.size);
+  if (follows.length) {
+    const added = sum(follows, 'added'), looked = sum(follows, 'looked'), requests = sum(follows, 'requests');
+    lines.push('', say(`自动关注公司 ${added} · 按名称查找 ${looked} · 请求 ${requests}`,
+      `Companies followed automatically ${added} · Looked up by name ${looked} · Requests ${requests}`));
+  }
+  lines.push('', '## ' + say('问题', 'Problems'), '', ...(problems.length ? problems : [say('没有问题', 'No problems')]),
     '', '## ' + say('运行记录', 'Runs'), '');
   for (const run of runs) {
     lines.push(`- ${time(run.startedAt)}–${time(run.finishedAt)} · ${kinds[run.trigger] || kinds.schedule} · ${say('新增 ' + run.newCount, run.newCount + ' new')}`);

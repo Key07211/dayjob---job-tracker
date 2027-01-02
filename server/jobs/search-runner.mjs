@@ -1,5 +1,6 @@
 import { BOARD_SCRAPERS, JOBSPY_SITES, SITE_IDS } from './scrapers/index.mjs';
 import { fetchCompanyBoard } from './scrapers/company-boards.mjs';
+import { COMPANY_DELAY_MS, followLinks, followNames, noteBoardRefusal } from './company-follow.mjs';
 import { boardQuery, companyJobMatches, passesFilters } from './matching.mjs';
 import { postingId } from './normalize.mjs';
 import { createTracker } from './tracker.mjs';
@@ -8,8 +9,6 @@ import { createSourceState, refusal } from './source-state.mjs';
 import { createSearchReport } from './search-report.mjs';
 import { readLinkedInPage } from './scrapers/linkedin.mjs';
 import { jitter } from './scrapers/http-client.mjs';
-
-const COMPANY_DELAY_MS = 800;
 
 // A board answers with its best matches first, and those are much the same from one day to the next. So the jobs
 // Dayjob already holds, and those the search's own filters turn away, do not count toward the number a search asks
@@ -84,6 +83,10 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
     const plan = sourcePlan(repo.getSettings().sources, enabled, SITE_IDS);
     const some = Boolean(searchIds?.length || companyIds?.length);
     const searches = some ? enabled.filter(search => searchIds?.includes(search.id)) : enabled;
+    const full = !some && !only && !signal?.aborted && (trigger === 'manual' || trigger === 'schedule');
+    const added = full ? followLinks(repo, log) : new Set();
+    const byName = full && trigger === 'schedule';
+    const follow = { ...entryFor({ site: 'companies' }, now), site: null, kind: 'follow', looked: 0 };
     const boards = only ? [] : repo.listCompanies().filter(company => company.enabled && (!some || companyIds?.includes(company.id)));
     const tasks = searches.flatMap(search => search.sites.flatMap(site => {
       const saved = only?.[site]?.find(item => item.id === search.id);
@@ -181,7 +184,13 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
       const { company, site } = task;
       const entry = task.entry = entryFor(task, now);
       try {
-        const jobs = await fetchCompanyBoard(company, { http: counted(http, entry), ...options });
+        const jobs = await fetchCompanyBoard(company, { http: counted(http, entry), ...options, onName(name) {
+          if (company.addedBy && name && name !== company.name) {
+            repo.renameCompany(company.id, name);
+            entry.source = name + ' · ' + site;
+          }
+        } });
+        if (company.addedBy === 'link') repo.finishLinkCheck(company, 200);
         const seenIds = [];
         entry.listed = entry.raw = jobs.length;
         for (const item of jobs) {
@@ -197,7 +206,11 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
         sources.complete(site, task, entry);
       } catch (error) {
         if (signal?.aborted) delete task.entry;
-        else fail(task, error, []);
+        else {
+          if (company.addedBy === 'link') repo.finishLinkCheck(company, error.status);
+          noteBoardRefusal(repo, now, error);
+          fail(task, error, []);
+        }
       }
     }
     const deferred = new Map();
@@ -223,6 +236,9 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
           await companyBoard(task);
         }
         progress.done++;
+      }
+      if (byName && !signal?.aborted) {
+        await followNames({ repo, now, signal, http: counted(http, follow), afterBoard: companies.length > 0, entry: follow, added });
       }
     }
 
@@ -289,7 +305,7 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
     // network waits, the spacing between searches and the detail pass.
     const lanes = [];
     if (useLinked) lanes.push(linkedIn());
-    if (others.length || companies.length) lanes.push(linked.length ? new Promise(resolve => setImmediate(resolve)).then(otherSites) : otherSites());
+    if (others.length || companies.length || byName) lanes.push(linked.length ? new Promise(resolve => setImmediate(resolve)).then(otherSites) : otherSites());
     for (const result of await Promise.allSettled(lanes)) {
       if (result.status === 'rejected' && !signal?.aborted) {
         ordered.push({ entry: { ...entryFor({ site: 'dayjob' }, now), status: 'error', error: result.reason.message, reason: result.reason.message } });
@@ -317,6 +333,10 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
       }
     }
     const detail = ordered.flatMap(task => task.entry || []);
+    if (added.size || follow.looked) {
+      const kept = repo.listCompanies().filter(company => added.has(company.id));
+      if (kept.length || follow.looked) detail.push({ ...follow, added: kept.length, names: kept.slice(0, 20).map(company => company.name) });
+    }
     const failures = detail.filter(entry => entry.status !== 'ok');
     let status = !failures.length ? 'succeeded' : detail.every(entry => entry.status === 'error' && !entry.found) ? 'failed' : 'partial';
     if (!enabled.length && !detail.length) detail.push({ ...entryFor({ site: 'dayjob' }, now), warning: 'No enabled searches yet.' });
