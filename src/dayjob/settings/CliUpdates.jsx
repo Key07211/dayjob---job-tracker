@@ -6,7 +6,7 @@ import { useI18n } from '../../i18n.jsx';
 import { cue } from '../groove/sound.js';
 import { serverText } from '../server-text.js';
 import { Group, Row, Value } from './controls.jsx';
-import { WATCH, byHand, progress, versionLine } from './cli-updates.js';
+import { WATCH, byHand, isNewest, progress, versionLine } from './cli-updates.js';
 
 // 命令行更新: the command line tools found on this computer, each with its version. 更新 opens a terminal that runs the
 // tool's own update command (built by the desktop app, which gets no more than the tool's id from here).
@@ -42,12 +42,13 @@ export function CliUpdates({ active, onUpdated }) {
   useEffect(() => { if (done) { cue('success'); onUpdated?.(); } }, [done]);
 
   async function update(item) {
+    const at = Date.now();
     setOpening(item.id);
     setError('');
     try {
       const desktop = window.dayjobDesktop;
       const result = desktop?.updateCli ? await desktop.updateCli(item.id) : { launched: false, copy: item.command };
-      setRuns(before => ({ ...before, [item.id]: { ...result, from: item.version, until: Date.now() + WATCH } }));
+      setRuns(before => ({ ...before, [item.id]: { ...result, from: item.version, at, until: Date.now() + WATCH } }));
     } catch (failure) { setError(serverText((failure.message || String(failure)).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, ''))); }
     finally { setOpening(''); }
   }
@@ -65,7 +66,7 @@ export function CliUpdates({ active, onUpdated }) {
         const sub = <>{versionLine(item, step, t)}{step === 'copy' ? <code>{command}</code> : null}</>;
         return (
           <Row key={item.id} className="cli-update" label={item.name} sub={sub} data-cli={item.id}>
-            {item.command ? <span className="cli-update-do">
+            {isNewest(item, step) ? <Value>{t('已是最新', 'Up to date')}</Value> : step === 'running' ? null : item.command ? <span className="cli-update-do">
               <button type="button" className="icon-button" title={t(`复制命令：${command}`, `Copy the command: ${command}`)} aria-label={t(`复制 ${item.name} 的更新命令`, `Copy the update command for ${item.name}`)} onClick={() => copy(item.id, command)}>
                 {copied === item.id ? <CheckCircle2 size={17} /> : <Copy size={17} />}</button>
               <button type="button" className="button small" disabled={item.busy || opening === item.id} title={item.busy ? t('正在使用，用完再更新', 'In use now; update it when it is done') : undefined}

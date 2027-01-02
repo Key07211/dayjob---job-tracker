@@ -286,7 +286,7 @@ export function settingsSteps({ browser = true } = {}) {
         { text: ['侧边栏里的助手用不着它，不连也照常工作。', 'The assistant in the sidebar does not need it and works without it.'] },
       ],
       terms: [
-        { name: ['连接到', 'Connect to'], means: ['把 Dayjob 写进那个程序的配置文件，改之前自动备份。', 'Writes Dayjob into that app\'s config file, with a backup made first.'] },
+        { name: ['插头', 'Plug'], means: ['插进插孔就连上，拔出来就断开；下面的开关也一样。Dayjob 会改那个程序的配置文件，改之前自动备份。', 'Put it into the jack to connect, pull it out to disconnect; the switches below do the same. Dayjob changes that app\'s config file, with a backup made first.'] },
         { name: ['重新检查', 'Check again'], means: ['再看一眼现在连上了没有。', 'Looks again at whether it is connected.'] },
       ],
     },

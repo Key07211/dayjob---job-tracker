@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
-import { Link2, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { useI18n } from '../../i18n.jsx';
 import { ASSISTANT_PROVIDERS } from '../../../server/jobs/scoring/models.mjs';
 import { Tip } from '../Tip.jsx';
@@ -41,7 +41,10 @@ export const connectName = agents => {
 export function Connections({ agents, active }) {
   const { t } = useI18n();
   const [states, setStates] = useState({});
-  const [busy, setBusy] = useState(false);
+  // What the hand asked for, by end, until its agent has answered.
+  const [asked, setAsked] = useState({});
+  const [checking, setChecking] = useState(false);
+  const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const lamps = useRef(null);
   const keep = (id, now) => setStates(all => ({ ...all, [id]: now }));
@@ -66,44 +69,63 @@ export function Connections({ agents, active }) {
       </div>
     );
   }
-  // Connected answers with a lamp that pops; anything else shakes the button that was pressed.
-  async function run(work, ids, button) {
-    setBusy(true);
+  const celebrate = () => { cue('success'); requestAnimationFrame(() => lamps.current?.querySelectorAll('.set-lamp.on').forEach(lamp => pop(lamp, 1.35))); };
+  const words = failure => serverText((failure.message || String(failure)).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, ''));
+  async function check(button) {
+    setChecking(true);
     setError('');
-    const answers = await Promise.allSettled(ids.map(async id => { const now = await work(id); keep(id, now); return now; }));
+    setNote('');
+    const answers = await Promise.allSettled(Object.keys(AGENTS).map(async id => { const now = await desktop.checkAgent(id); keep(id, now); return now; }));
     const failed = answers.find(answer => answer.status === 'rejected');
-    if (failed) setError(failed.reason.message);
-    if (answers.some(answer => answer.value?.state === 'ready')) { cue('success'); requestAnimationFrame(() => lamps.current?.querySelectorAll('.set-lamp.on').forEach(lamp => pop(lamp, 1.35))); } else shake(button);
-    setBusy(false);
+    if (failed) setError(words(failed.reason));
+    if (answers.some(answer => answer.value?.state === 'ready')) celebrate(); else shake(button);
+    setChecking(false);
   }
-  const state = value => (value ? t(...(STATES[value] || [value, value])) : t('检查中…', 'Checking…'));
   const shown = agents.concat(Object.keys(AGENTS).filter(id => !agents.includes(id)));
-  const ends = shown.flatMap(id => endsOf(id, states[id], agents.includes(id)));
+  const ends = shown.flatMap(id => endsOf(id, states[id], agents.includes(id))).map(end => (
+    asked[end.key] === undefined ? end : { ...end, plugged: asked[end.key], busy: true }));
   const names = ends.map(end => end.name);
+  // A plug put in or drawn out, by the hand or with the row's switch.
+  async function plug(key, on) {
+    const end = ends.find(item => item.key === key);
+    if (!end || end.busy || checking) return;
+    setAsked(all => ({ ...all, [key]: on }));
+    setError('');
+    setNote('');
+    cue(on ? 'knock' : 'dismiss');
+    try {
+      const now = await (on ? desktop.connectAgent : desktop.disconnectAgent)(end.agent, end.client);
+      keep(end.agent, now);
+      const after = endsOf(end.agent, now, true).find(item => item.key === key);
+      if (after?.plugged === on) {
+        if (on && after.on) celebrate();
+        setNote(t(`重新打开 ${end.name} 后生效。`, `Takes effect once ${end.name} is reopened.`));
+      } else setError(now.message ? serverText(now.message) : t('没能改动，请重试。', 'Could not change it. Try again.'));
+    } catch (failure) { setError(words(failure)); }
+    finally { setAsked(({ [key]: done, ...rest }) => rest); }
+  }
+  const state = end => (end.busy ? (end.plugged ? t('连接中…', 'Connecting…') : t('断开中…', 'Disconnecting…'))
+    : end.state ? t(...(STATES[end.state] || [end.state, end.state])) : t('检查中…', 'Checking…'));
   return (
     <div className="set-stack" data-guide="mcp">
       <section className="set-sheet plate">
-        <Cables clients={ends} />
-        <Tip>{t(`连接后，在 ${names.join(' 或 ')} 里可以说“看看今天高匹配的岗位”“对照我的简历分析这个岗位”。需要 Dayjob 保持运行。`,
-          `Once connected, ask ${names.join(' or ')} things like “show today's strong matches” or “analyse this job against my resume”. Dayjob needs to be running.`)}</Tip>
+        <Cables clients={ends} onPlug={plug} />
+        <Tip>{t(`把插头插进插孔就连上，拔出来就断开。连接后，在 ${names.join(' 或 ')} 里可以说“看看今天高匹配的岗位”“对照我的简历分析这个岗位”。需要 Dayjob 保持运行。`,
+          `Put a plug into its jack to connect, pull it out to disconnect. Once connected, ask ${names.join(' or ')} things like “show today's strong matches” or “analyse this job against my resume”. Dayjob needs to be running.`)}</Tip>
       </section>
       <div ref={lamps}>
         <Group>
-          {ends.map(end => <Row key={end.key} label={end.name}><Lamp on={end.on} off={Boolean(end.state) && !end.on}>{state(end.state)}</Lamp></Row>)}
-          {agents.map(id => {
-            const { name, files } = AGENTS[id];
-            const now = states[id];
-            if (!now || now.state === 'ready') return null;
-            return (
-              <Fragment key={id}>
-                {now.message ? <p className="set-note">{serverText(now.message)}</p> : null}
-                <ActionRow icon={Link2} onClick={event => run(desktop.connectAgent, [id], event.currentTarget)} disabled={busy}
-                  title={t(`会写入 ${files[0]}（改之前自动备份）。连接后重新打开 ${name}。`, `Writes ${files[1]}, with a backup made first. Reopen ${name} afterwards.`)}>{t(`连接到 ${name}`, `Connect to ${name}`)}</ActionRow>
-              </Fragment>
-            );
-          })}
-          {error ? <p className="notice error">{error}</p> : null}
-          <ActionRow icon={RefreshCw} data-fx="refresh" onClick={event => run(desktop.checkAgent, Object.keys(AGENTS), event.currentTarget)} disabled={busy}>{t('重新检查', 'Check again')}</ActionRow>
+          {ends.map(end => (
+            <Row key={end.key} as={end.loose ? 'label' : 'div'} label={end.name} data-end={end.key}
+              title={end.loose ? t(`会改 ${AGENTS[end.agent].files[0]}，改之前自动备份。`, `Changes ${AGENTS[end.agent].files[1]}, with a backup made first.`) : undefined}>
+              <Lamp on={end.on && !end.busy} off={Boolean(end.state) && !end.on && !end.busy}>{state(end)}</Lamp>
+              {end.loose ? <input type="checkbox" checked={end.plugged} disabled={end.busy || checking} onChange={event => plug(end.key, event.target.checked)} /> : null}
+            </Row>
+          ))}
+          {shown.map(id => (['conflict', 'error'].includes(states[id]?.state) && states[id].message ? <p key={id} className="set-note">{serverText(states[id].message)}</p> : null))}
+          {note ? <p className="set-note" role="status">{note}</p> : null}
+          {error ? <p className="notice error" role="alert">{error}</p> : null}
+          <ActionRow icon={RefreshCw} data-fx="refresh" onClick={event => check(event.currentTarget)} disabled={checking || Object.keys(asked).length > 0}>{t('重新检查', 'Check again')}</ActionRow>
         </Group>
       </div>
     </div>
@@ -111,9 +133,12 @@ export function Connections({ agents, active }) {
 }
 
 // What an agent adds at the right end: each of its apps that was found, or its usual ones while none was. An agent
-// no service uses shows only what is connected.
+// no service uses shows only once one of its apps was found.
+// on: it works. plugged: Dayjob is in its settings. loose: its plug can be put in and drawn out.
 export function endsOf(id, status, inUse) {
   const found = status?.clients?.filter(client => client.state !== 'unavailable') || [];
+  if (!found.length && !inUse) return [];
   const apps = found.length ? found : AGENTS[id].clients.map(label => ({ label, state: status?.state }));
-  return apps.map(app => ({ key: `${id}:${app.label}`, name: app.label, state: app.state, on: app.state === 'ready' })).filter(end => inUse || end.on);
+  return apps.map(app => ({ key: `${id}:${app.label}`, agent: id, client: app.id, name: app.label, state: app.state, on: app.state === 'ready',
+    plugged: app.state === 'ready' || (app.state === 'error' && Boolean(app.registered)), loose: found.length > 0 }));
 }

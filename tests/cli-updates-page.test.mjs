@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WATCH, byHand, progress, versionLine } from '../src/dayjob/settings/cli-updates.js';
+import { WATCH, byHand, isNewest, progress, versionLine } from '../src/dayjob/settings/cli-updates.js';
 
 const zh = a => a;
 const en = (a, b) => b;
@@ -11,10 +11,28 @@ test('a row shows the version until 更新 is pressed, then the new version once
   assert.equal(versionLine(claude, '', zh), '版本 2.1.307');
   const run = { from: '2.1.307', launched: true, until: 1000 + WATCH };
   assert.equal(progress(claude, run, 1000), 'running');
-  assert.equal(versionLine(claude, 'running', zh), '终端已打开');
+  assert.equal(versionLine(claude, 'running', zh), '正在更新…');
   const newer = { ...claude, version: '2.1.358' };
   assert.equal(progress(newer, run, 2000), 'done');
   assert.equal(versionLine(newer, 'done', en), 'Updated to 2.1.358');
+});
+
+test('the button goes once there is nothing newer, and comes back when the update failed', () => {
+  const run = { from: '2.1.307', at: 1000, launched: true, until: 1000 + WATCH };
+  assert.equal(isNewest(claude, ''), false);
+  assert.equal(isNewest({ ...claude, current: true }, ''), true);
+  assert.equal(isNewest({ ...claude, version: '2.1.358' }, 'done'), true);
+  // The terminal said there was nothing to fetch.
+  const same = { ...claude, ended: { at: 5000, code: 0 } };
+  assert.equal(progress(same, run, 6000), 'same');
+  assert.equal(isNewest(same, 'same'), true);
+  assert.equal(progress({ ...claude, current: true }, run, 2000), 'same');
+  // An earlier one's end says nothing of this one.
+  assert.equal(progress({ ...claude, ended: { at: 900, code: 0 } }, run, 2000), 'running');
+  const failed = { ...claude, ended: { at: 5000, code: 1 } };
+  assert.equal(progress(failed, run, 6000), 'failed');
+  assert.equal(isNewest(failed, 'failed'), false);
+  assert.equal(versionLine(failed, 'failed', zh), '版本 2.1.307，更新没有完成');
 });
 
 test('one that was the newest already goes back to its version, and is not looked at for ever', () => {
