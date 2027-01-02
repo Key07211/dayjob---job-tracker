@@ -44,6 +44,9 @@ async function mcp(threadId, method, params) {
   return { status: response.status, ...await response.json() };
 }
 const responses = new Map();
+// The driver's channel and stdout keep no order between them: go on once the driver has the message.
+const heard = new Map();
+const tell = message => new Promise(resolve => { const told = ++serial; heard.set(told, resolve); process.send({ ...message, told }); });
 createInterface({ input: process.stdin }).on('line', async line => {
   const { id, method, params, result, error } = JSON.parse(line);
   const ok = result => send({ id, result });
@@ -81,7 +84,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
       threads.set(key, params);
       if (params.config.mcp_servers.dayjob_app?.url?.startsWith('http:')) {
         const response = await mcp(key, 'tools/list', {});
-        process.send({ list: response, threadId: key });
+        await tell({ list: response, threadId: key });
         if (response.status !== 200) return send({ id, error: { message: 'MCP unavailable' } });
       }
       return ok({ thread: { id: key }, model: params.model || 'default' });
@@ -116,7 +119,8 @@ createInterface({ input: process.stdin }).on('line', async line => {
   }
 });
 
-process.on('message', async ({ threadId, actions }) => {
+process.on('message', async ({ threadId, actions, told }) => {
+  if (told) return heard.get(told)?.();
   const turnId = turns.get(threadId);
   const emit = (method, params) => send({ method, params: { threadId, turnId, ...params } });
   const item = (type, fields = {}, phase = 'completed') => emit('item/' + phase, { item: { type, id: 'item-' + serial, ...fields } });
@@ -129,13 +133,13 @@ process.on('message', async ({ threadId, actions }) => {
       const call = { tool: action.tool, server: 'dayjob_app' };
       item('mcpToolCall', call, 'started');
       const response = await mcp(threadId, 'tools/call', { name: action.tool, arguments: action.input || {} });
-      process.send({ tool: action.tool, threadId, response });
+      await tell({ tool: action.tool, threadId, response });
       item('mcpToolCall', { ...call, status: response.result?.isError ? 'failed' : 'completed', result: response.result });
     } else if (action.request) {
       const id = ++serial;
       const answer = new Promise(resolve => responses.set(id, resolve));
       send({ id, method: action.request, params: { threadId, turnId } });
-      process.send({ answer: await answer });
+      await tell({ answer: await answer });
     } else if (action.usage) {
       emit('thread/tokenUsage/updated', { tokenUsage: { last: action.usage, total: { totalTokens: 99999, inputTokens: 99999 } } });
     } else if (action.fail) {

@@ -25,6 +25,7 @@ export function standIn(t, { flags = [], turns = [], signedIn = true, names = ['
       child.stdin.write = line => { lines.push(JSON.parse(line)); return write(line); };
       child.on('message', message => {
         messages.push(message);
+        if (message.told && child.connected) child.send({ told: message.told });
         if (message.start) child.send({ threadId: message.threadId, actions: turns.shift() || ['wait'] });
       });
       return child;
