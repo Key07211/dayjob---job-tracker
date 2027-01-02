@@ -177,6 +177,8 @@ function deliver(session) {
 function step(session, turn, last) {
   if (!last) return;
   session.tokens = last.totalTokens;
+  // After a compaction Codex only says how long the conversation is now: that was no request.
+  if (!last.inputTokens && !last.outputTokens) return;
   const usage = openAiUsage({ input_tokens: last.inputTokens, output_tokens: last.outputTokens,
     input_tokens_details: { cached_tokens: last.cachedInputTokens, cache_write_tokens: last.cacheWriteInputTokens } });
   if (!usage) return;

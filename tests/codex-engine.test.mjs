@@ -19,7 +19,7 @@ test('one process and one thread per chat, incremental usage, compaction and ref
     { method: 'error', params: { willRetry: true } }, item('reasoning', {}, 'started'),
     { method: 'item/agentMessage/delta', params: { itemId: 'a', delta: 'First.' } },
     item('agentMessage', { id: 'a', text: 'First.' }), { usage: one },
-    item('contextCompaction', {}, 'started'), item('contextCompaction'),
+    item('contextCompaction', {}, 'started'), { usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 30 } }, item('contextCompaction'),
     item('commandExecution', { command: 'private' }), item('fileChange', { changes: ['private'] }), item('other'),
     item('mcpToolCall', { tool: 'browser_click' }), { request: 'item/commandExecution/requestApproval' },
     { request: 'mcpServer/elicitation/request' }, { request: 'item/tool/requestUserInput' }, { request: 'other' },
