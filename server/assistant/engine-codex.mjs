@@ -1,0 +1,378 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { randomBytes } from 'node:crypto';
+import { execFile, spawn as nodeSpawn } from 'node:child_process';
+import { createCliLookup, executable, needsShell, runOnce, stopProcess, usageLimitMessage } from '../jobs/scoring/cli-process.mjs';
+import { openAiUsage } from '../jobs/scoring/usage.mjs';
+import { environment } from './agent-common.mjs';
+import { findCodex } from './engine-agent.mjs';
+import { MCP_SERVER_NAME } from './mcp-http.mjs';
+import { AssistantError } from './prompt.mjs';
+
+const service = 'codex-cli';
+export const CODEX_PROBE = 'codex-probe';
+const version = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+const compactAt = 90000;
+const update = 'Update Codex CLI to use the assistant.';
+const failure = (code, message, reason = code) => Object.assign(new AssistantError(code, message), { service, reason });
+const exited = () => failure('cli-exit', 'Codex stopped unexpectedly. Your progress was kept.');
+const quiet = () => failure('quiet', 'Codex stopped responding.');
+const old = () => failure('old-cli', update, 'update');
+
+// Only the category crosses the protocol boundary. Errors can quote inputs and headers.
+function problem(error) {
+  const info = error?.codexErrorInfo ?? error?.data?.codexErrorInfo;
+  const status = typeof info === 'object' && info && Object.values(info)[0]?.httpStatusCode;
+  const message = error?.message || '';
+  if (info === 'unauthorized' || status === 401 || /not (logged|signed) in|sign in to|401 unauthorized|authentication expired/i.test(message))
+    return failure('signed-out', 'Sign in to Codex with ChatGPT before using the assistant.');
+  if (/LimitExceeded$|^sessionBudgetExceeded$/.test(info) || status === 429 || /usage limit|rate limit/i.test(message))
+    return failure('rate-limit', usageLimitMessage('Codex'));
+  if (info === 'contextWindowExceeded' || /context window|context length|input too long/i.test(message))
+    return failure('context-full', 'This conversation grew too long for Codex. Send the message again to continue from a summary.');
+  if (error?.code === -32601 || /unknown feature|unexpected argument|unknown option|update codex|outdated|too old/i.test(message)) return old();
+  return failure('agent-cli', 'Codex could not complete the request. Check its installation and sign-in.');
+}
+
+function refuse(method) {
+  switch (method) {
+    case 'item/commandExecution/requestApproval':
+    case 'item/fileChange/requestApproval': return { decision: 'decline' };
+    case 'item/permissions/requestApproval': return { permissions: {}, scope: 'turn' };
+    case 'item/tool/requestUserInput': return { answers: {} };
+    case 'mcpServer/elicitation/request': return { action: 'decline', content: null, _meta: null };
+    default: return null;
+  }
+}
+
+// One pipe for all threads. Request ids belong to this process, turn events to one thread.
+function connect(child, notify, disconnect, timeoutMs) {
+  let next = 0;
+  let closed = false;
+  const requests = new Map();
+  const write = value => child.stdin.write(JSON.stringify(value) + '\n');
+  function request(method, params) {
+    if (closed) return Promise.reject(exited());
+    const id = ++next;
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const timer = setTimeout(() => { requests.delete(id); reject(quiet()); }, timeoutMs);
+    requests.set(id, { resolve, reject, timer });
+    write({ id, method, params });
+    return promise;
+  }
+  const done = Promise.withResolvers();
+  function end() {
+    if (closed) return;
+    closed = true;
+    const error = exited();
+    for (const call of requests.values()) { clearTimeout(call.timer); call.reject(error); }
+    requests.clear();
+    disconnect(error);
+  }
+  child.stderr.resume();
+  child.stdin.on('error', end);
+  child.on('error', end);
+  child.on('close', () => { end(); done.resolve(); });
+  createInterface({ input: child.stdout }).on('line', line => {
+    if (closed) return;
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    const { id, method, params, result, error } = event;
+    if (id == null) return notify(method, params);
+    if (method) {
+      const refusal = refuse(method);
+      return write(refusal ? { id, result: refusal } : { id, error: { code: -32601, message: 'Request declined.' } });
+    }
+    const call = requests.get(id);
+    if (!call) return;
+    requests.delete(id);
+    clearTimeout(call.timer);
+    if (error) call.reject(problem(error));
+    else call.resolve(result);
+  });
+  const ready = request('initialize', { clientInfo: { name: 'dayjob', title: 'Dayjob', version },
+    capabilities: { experimentalApi: true, requestAttestation: false } }).then(() => write({ method: 'initialized' }));
+  return { request, ready, end, closed: done.promise };
+}
+
+function threadConfig(names, url, token) {
+  const servers = Object.fromEntries(names.map(name => [name, { enabled: false }]));
+  servers[MCP_SERVER_NAME] = { url, http_headers: { Authorization: `Bearer ${token}` },
+    default_tools_approval_mode: 'approve', required: true, tool_timeout_sec: 4000 };
+  return {
+    model_provider: 'openai', web_search: 'disabled', developer_instructions: '', notify: [], project_doc_max_bytes: 0,
+    model_auto_compact_token_limit: compactAt, agents: { enabled: false }, include_environment_context: false,
+    include_permissions_instructions: false, skills: { include_instructions: false }, mcp_servers: servers,
+    features: { shell_tool: false, view_image: false, hooks: false, plugins: false, apps: false, browser_use: false,
+      computer_use: false, image_generation: false, multi_agent: false, shell_snapshot: false, goals: false,
+      code_mode: { direct_only_tool_namespaces: [`mcp__${MCP_SERVER_NAME}`] } },
+  };
+}
+
+const input = text => [{ type: 'text', text, text_elements: [] }];
+function hear(turn, id) {
+  if (turn.writes.delete(id)) turn.onHeard?.(id);
+}
+function deliver(session) {
+  const turn = session?.turn;
+  if (!turn?.id || !turn.inbox) return;
+  for (const { id, text } of turn.inbox.take()) {
+    turn.writes.set(id, text);
+    session.server.request('turn/steer', { threadId: session.threadId, expectedTurnId: turn.id, clientUserMessageId: id, input: input(text) })
+      .then(reply => { if (session.turn === turn && reply.turnId === turn.id) hear(turn, id); },
+        () => {}); // A turn that ended first leaves the message in the parent's inbox.
+  }
+}
+
+function step(session, turn, last) {
+  if (!last) return;
+  session.tokens = last.totalTokens;
+  const usage = openAiUsage({ input_tokens: last.inputTokens, output_tokens: last.outputTokens,
+    input_tokens_details: { cached_tokens: last.cachedInputTokens, cache_write_tokens: last.cacheWriteInputTokens } });
+  if (!usage) return;
+  turn.rounds++;
+  for (const [key, count] of Object.entries(usage)) turn.usage[key] = (turn.usage[key] || 0) + count;
+  turn.onStep?.({ kind: 'reply', model: session.model, usage });
+}
+
+function handle(session, method, params, log) {
+  const turn = session?.turn;
+  if (!turn || (turn.id && (params.turnId || params.turn?.id) && (params.turnId || params.turn.id) !== turn.id)) return;
+  turn.watch();
+  if (method === 'error' && !params.willRetry) return turn.reject(problem(params.error));
+  if (method === 'turn/completed') {
+    if (params.turn.status !== 'completed') return turn.reject(problem(params.turn.error));
+    return turn.resolve({ model: session.model, rounds: turn.rounds, usage: turn.rounds ? turn.usage : null,
+      context: session.tokens ? { tokens: session.tokens, limit: compactAt } : null });
+  }
+  if (method === 'thread/tokenUsage/updated') return step(session, turn, params.tokenUsage?.last);
+  if (method === 'item/agentMessage/delta') {
+    turn.streamed.add(params.itemId);
+    return turn.onText?.(params.delta);
+  }
+  if (method !== 'item/started' && method !== 'item/completed') return;
+  const item = params.item;
+  const done = method === 'item/completed';
+  switch (item.type) {
+    case 'agentMessage':
+      if (done && !turn.streamed.has(item.id) && item.text) turn.onText?.(item.text);
+      break;
+    case 'reasoning':
+      if (!done) turn.onThinking?.();
+      break;
+    case 'userMessage': {
+      if (!done) break;
+      const text = item.content?.map(part => part.text).join('\n');
+      hear(turn, item.clientId || [...turn.writes].find(([, words]) => words === text)?.[0]);
+      break;
+    }
+    case 'mcpToolCall':
+      // The HTTP handler already ran the tool. Its arguments and result stay there.
+      if (done) turn.onRound?.();
+      break;
+    case 'contextCompaction':
+      if (done) turn.onCompact?.({ trigger: 'auto', summary: '', before: turn.before ?? null, after: null });
+      else { turn.before = session.tokens; turn.onCompacting?.('auto'); }
+      break;
+    default: log(`[dayjob] Codex item: ${item.type}`);
+  }
+}
+
+export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execFile, spawn = nodeSpawn, stop = stopProcess,
+  env = process.env, fsImpl = fs, platform = process.platform, clock = Date.now, tmpdir = os.tmpdir,
+  idleMs = 600000, quietMs = 240000, timeoutMs = 30000, log = console.warn }) {
+  const sessions = new Map();
+  const threads = new Map();
+  let current, checked, idle;
+  let active = 0;
+
+  function start({ command, key }) {
+    const cwd = fs.mkdtempSync(path.join(tmpdir(), 'dayjob-codex-'));
+    const options = { cwd, env: environment(env), windowsHide: true, shell: needsShell(command) };
+    let child;
+    try { child = spawn(executable(command), ['app-server'], options); }
+    catch { fs.rmdirSync(cwd); throw old(); }
+    const server = connect(child, (method, params) => {
+      const session = threads.get(params?.threadId);
+      try { handle(session, method, params, log); }
+      catch (error) { session?.turn?.reject(error); }
+    }, error => {
+      if (current === server) current = null;
+      for (const [id, session] of sessions) if (session.server === server) {
+        sessions.delete(id);
+        threads.delete(session.threadId);
+        session.turn?.reject(error);
+      }
+    }, timeoutMs);
+    server.closed.then(() => { try { fs.rmdirSync(cwd); } catch { /* already gone or still in use */ } });
+    let cached;
+    function names() {
+      if (!cached || clock() - cached.at >= 30000) {
+        const list = runOnce(command, ['mcp', 'list', '--json'], (cmd, args, opts, cb) => run(cmd, args, { ...opts, ...options }, cb));
+        cached = { at: clock(), result: list.then(({ ok, stdout }) => {
+          try { return ok ? JSON.parse(stdout).map(item => item.name).filter(Boolean) : []; }
+          catch { return []; }
+        }) };
+      }
+      return cached.result;
+    }
+    return Object.assign(server, { child, cwd, key, names });
+  }
+
+  function shutdown(server = current) {
+    if (!server) return;
+    clearTimeout(idle);
+    server.end();
+    server.child.stdin.end();
+    stop(server.child);
+    return server.closed;
+  }
+  async function using(found, work) {
+    clearTimeout(idle);
+    if (!active && current && current.key !== found.key) shutdown();
+    active++;
+    try {
+      const server = current ||= start(found);
+      await server.ready;
+      return await work(server);
+    } finally {
+      if (!--active && current) {
+        idle = setTimeout(shutdown, idleMs);
+        idle.unref();
+      }
+    }
+  }
+  function close(id) {
+    const session = sessions.get(id);
+    if (!session) return;
+    sessions.delete(id);
+    threads.delete(session.threadId);
+    session.turn?.interrupt();
+    if (session.threadId) session.server.request('thread/unsubscribe', { threadId: session.threadId }).catch(() => {});
+  }
+  async function open(server, { id, system, model, signal }) {
+    const token = randomBytes(24).toString('hex');
+    const config = threadConfig(await server.names(), mcpUrl(), token);
+    signal?.throwIfAborted();
+    // MCP initializes during thread/start, before the thread id is known.
+    const session = { server, token, holds: 0 };
+    sessions.set(id, session);
+    try {
+      const result = await server.request('thread/start', { ...(model ? { model } : {}), cwd: server.cwd,
+        approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, baseInstructions: system, config });
+      if (!result?.thread?.id) throw old();
+      session.threadId = result.thread.id;
+      session.model = result.model || model || null;
+      threads.set(session.threadId, session);
+      return session;
+    } catch (error) { close(id); throw error; }
+  }
+
+  async function probe(found) {
+    try {
+      await using(found, async server => {
+        await open(server, { id: CODEX_PROBE, system: '' });
+        close(CODEX_PROBE);
+      });
+      return true;
+    } catch {
+      if (!active) shutdown();
+      return false;
+    }
+  }
+  const lookup = createCliLookup(async (configured, signal) => {
+    const found = await findCodex(configured, { env, fsImpl, platform,
+      run: (cmd, args, opts, cb) => run(cmd, args, { ...opts, env: environment(env), signal }, cb) });
+    if (!found.available) return found;
+    const stamp = fsImpl.statSync?.(found.command, { throwIfNoEntry: false })?.mtimeMs;
+    found.key = JSON.stringify([found.command, found.version, stamp]);
+    if (checked?.key !== found.key) checked = { key: found.key, result: probe(found) };
+    if (!await checked.result) return { available: false, command: found.command, reason: 'update', update: true, detail: update };
+    return found;
+  }, { exists: fsImpl.existsSync, platform, clock });
+  cliUpdates?.onRefresh(service, () => { checked = null; lookup.reset(); });
+  const info = (refresh, signal) => lookup.get(getSettings().ai.codexCommand || '', { refresh, signal });
+
+  function ask(session, options) {
+    const { server, threadId } = session;
+    const { signal, text } = options;
+    const pending = Promise.withResolvers();
+    const interrupt = () => server.request('turn/interrupt', { threadId, turnId: turn.id }).catch(() => {});
+    function abort() {
+      if (turn.id) interrupt();
+      turn.reject(signal?.reason || failure('agent-cli', 'Codex was stopped.'));
+    }
+    const finish = settle => value => {
+      if (session.turn !== turn) return;
+      session.turn = null;
+      clearTimeout(turn.timer);
+      signal?.removeEventListener('abort', abort);
+      settle(value);
+    };
+    const turn = session.turn = { ...options, id: null, streamed: new Set(), writes: new Map(), rounds: 0, usage: {},
+      resolve: finish(pending.resolve), reject: finish(pending.reject), interrupt: abort,
+      watch() {
+        clearTimeout(turn.timer);
+        if (!session.holds) turn.timer = setTimeout(() => { if (turn.id) interrupt(); turn.reject(quiet()); }, quietMs);
+      } };
+    signal?.addEventListener('abort', abort, { once: true });
+    turn.watch();
+    turn.onRound?.();
+    turn.onThinking?.();
+    server.request('turn/start', { threadId, input: input(text) }).then(reply => {
+      turn.id = reply.turn.id;
+      if (signal?.aborted) interrupt();
+      else if (session.turn === turn) deliver(session);
+    }).catch(turn.reject);
+    return pending.promise;
+  }
+
+  return {
+    id: service,
+    async status(refresh = false) {
+      const { command, key, version, ...state } = await info(refresh);
+      return state;
+    },
+    live: id => sessions.has(id),
+    conversationFor(token) {
+      for (const [id, session] of sessions) if (session.token === token) return id;
+      return null;
+    },
+    nudge: id => deliver(sessions.get(id)),
+    hold(id, on) {
+      const session = sessions.get(id);
+      if (!session?.turn) return;
+      session.holds += on ? 1 : -1;
+      session.turn.watch();
+    },
+    close,
+    async closeIdle() {
+      if (active || !current) return;
+      let timer;
+      try {
+        await Promise.race([shutdown(), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Codex did not close. Try again.')), 5000);
+        })]);
+      } finally { clearTimeout(timer); }
+    },
+    closeAll() { shutdown(); },
+    async send(options) {
+      const { id, signal } = options;
+      const found = await info(false, signal);
+      if (!found.available) throw found.update ? old() : failure(found.signedOut ? 'signed-out' : 'no-cli', found.detail, found.reason);
+      try {
+        return await using(found, async server => {
+          const session = sessions.get(id) || await open(server, options);
+          signal?.throwIfAborted();
+          return ask(session, options);
+        });
+      } catch (error) {
+        close(id);
+        if (error.code === 'signed-out') lookup.markUnavailable(found, { reason: error.reason, signedOut: true, detail: error.message });
+        throw error;
+      }
+    },
+  };
+}

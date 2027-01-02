@@ -74,6 +74,21 @@ export async function restrictedCodex(command, probe = execFile) {
   return !(await restrictionFailure(command, probe));
 }
 
+// The assistant and review use the same installation and subscription.
+// Only review needs the command-line restrictions for a single prompt.
+export async function findCodex(configured, { run, fsImpl, env, platform }, review = false) {
+  const { available, command, version } = await detectCodex(configured, { run, fsImpl, env, platform });
+  if (!available) return { available: false, reason: 'not-installed', detail: 'Codex CLI was not found.' };
+  if (review) {
+    const reason = await restrictionFailure(command, run);
+    if (reason) return { available: false, command, reason, update: true, detail: oldCodex };
+  }
+  const login = await runOnce(command, ['login', 'status'], run);
+  if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
+    return { available: false, command, reason: 'signed-out', signedOut: true, detail: codexLogin };
+  return { available: true, command, ...(review ? {} : { version }), detail: 'Codex', billing: 'subscription' };
+}
+
 function codexRequest(model, outputSchema) {
   const args = [
     'exec',
@@ -298,14 +313,7 @@ export function createAgentPrompt({
       return run(cmd, args, { ...options, env: environment(), signal }, cb);
     };
     if (gemini) return findGemini(configured, probe, { env, platform, fsImpl });
-    const { available, command } = await detectCodex(configured, { run: probe, fsImpl, env, platform });
-    if (!available) return { available: false, reason: 'not-installed', detail: 'Codex CLI was not found.' };
-    const reason = await restrictionFailure(command, probe);
-    if (reason) return { available: false, command, reason, update: true, detail: oldCodex };
-    const login = await runOnce(command, ['login', 'status'], probe);
-    if (!login.ok || !/ChatGPT/i.test(login.stderr + login.stdout))
-      return { available: false, command, reason: 'signed-out', signedOut: true, detail: codexLogin };
-    return { available: true, command, detail: 'Codex', billing: 'subscription' };
+    return findCodex(configured, { run: probe, fsImpl, env, platform }, true);
   }, { exists: fsImpl.existsSync, clock, platform });
   cliUpdates?.onRefresh(id, lookup.reset);
   function find(signal, refresh = false) {
