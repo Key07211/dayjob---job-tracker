@@ -19,7 +19,7 @@ function watchPage(t, page, track) {
   const electron = require.resolve('electron');
   require.cache[electron] = { loaded: true, exports: {
     app: new EventEmitter(),
-    session: { fromPartition: () => ({ cookies: new EventEmitter(), getUserAgent: () => '', setUserAgent() {},
+    session: { fromPartition: () => ({ cookies: new EventEmitter(), getUserAgent: () => '', setUserAgent() {}, on() {},
       setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }) },
     WebContentsView: class { webContents = contents; setBackgroundColor() {} setBounds() {} setVisible() {} },
   } };
