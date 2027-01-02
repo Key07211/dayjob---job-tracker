@@ -122,7 +122,7 @@ export function Connections({ agents, active }) {
               {end.loose ? <input type="checkbox" checked={end.plugged} disabled={end.busy || checking} onChange={event => plug(end.key, event.target.checked)} /> : null}
             </Row>
           ))}
-          {shown.map(id => (['conflict', 'error'].includes(states[id]?.state) && states[id].message ? <p key={id} className="set-note">{serverText(states[id].message)}</p> : null))}
+          {shown.map(id => (['conflict', 'error'].includes(states[id]?.state) && states[id].message && serverText(states[id].message) !== error ? <p key={id} className="set-note">{serverText(states[id].message)}</p> : null))}
           {note ? <p className="set-note" role="status">{note}</p> : null}
           {error ? <p className="notice error" role="alert">{error}</p> : null}
           <ActionRow icon={RefreshCw} data-fx="refresh" onClick={event => check(event.currentTarget)} disabled={checking || Object.keys(asked).length > 0}>{t('重新检查', 'Check again')}</ActionRow>

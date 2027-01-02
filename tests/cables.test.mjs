@@ -64,3 +64,13 @@ test('the plug glides to where it is put, and no further than the cable goes', (
   const far = within(line, { x: 2000, y: 2000 });
   assert.ok(Math.hypot(far.x - from.x, far.y - from.y) < reach(line));
 });
+
+test('what an agent\'s app answers is said in Chinese for every agent', async () => {
+  // server-text.js reads the language from the window's i18n module; here it is Chinese.
+  const source = fs.readFileSync(new URL('../src/dayjob/server-text.js', import.meta.url), 'utf8').replace(/^import .*$/gm, '').replace(/^/, "const currentLanguage = () => 'zh';");
+  const { serverText } = await import('data:text/javascript,' + encodeURIComponent(source));
+  for (const name of ['Codex', 'Gemini CLI', 'Antigravity']) {
+    for (const line of [`${name} was not found.`, `Dayjob has not been registered in ${name}.`, `A different Dayjob connection already exists in ${name}. It was not changed.`,
+      `Unable to update the ${name} configuration. Existing settings were not changed.`]) assert.match(serverText(line), new RegExp(`[一-龥].*${name}|${name}.*[一-龥]`), line);
+  }
+});
