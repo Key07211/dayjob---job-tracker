@@ -73,12 +73,13 @@ const SERVICE_ERRORS = {
   'signed-out': (name, t) => t(`${name} 登录已过期，需要重新登录。`, `${name}'s sign-in has expired. Sign in again.`),
   quiet: (name, t) => t(`${name} 很久没有回应，这次先停下了。再发一次试试。`, `${name} stopped responding, so this reply was ended. Send it again.`),
   'mcp-failed': (name, t) => t(`${name} 没能连上 Dayjob 的工具。再发一次试试。`, `${name} could not connect to Dayjob's tools. Send it again.`),
-  'service-ended': (name, t) => t(`${name} 中途退出了，已填的内容还在页面上。再发一次就接着做。`, `${name} closed unexpectedly. What was filled in is still on the page. Send a message to go on.`),
+  'cli-exit': (name, t) => t(`${name} 中途退出了，已填的内容还在页面上。再发一次就接着做。`, `${name} closed unexpectedly. What was filled in is still on the page. Send a message to go on.`),
 };
 // '' when the pane has no words of its own. A service other than Claude Code says how to sign in to it.
 export function errorWords(code, engine, t) {
   if (ERRORS[code]) return t(...ERRORS[code]);
-  if (!SERVICE_ERRORS[code]) return '';
+  // Claude Code says with which code it stopped, and why: those words are shown as they are.
+  if (!SERVICE_ERRORS[code] || (code === 'cli-exit' && engine !== 'codex-cli')) return '';
   if (code === 'signed-out' && engine !== 'claude-cli' && LOGIN[engine]) return serviceProblem(engine, { available: false, reason: 'signed-out' }, t);
   return SERVICE_ERRORS[code](ASSISTANT_NAMES[engine] || 'Claude Code', t);
 }

@@ -13,7 +13,7 @@ export function standIn(t, { flags = [], turns = [], signedIn = true, names = ['
       calls.push({ command, args, opts });
       if (args[0] === '--version') return done(null, 'test version');
       if (args[0] === 'login') return done(null, signedIn ? 'ChatGPT' : 'Logged out');
-      if (args[0] === 'mcp') return done(null, JSON.stringify(names.map(name => ({ name, env: { secret: 'private' } }))));
+      if (args[0] === 'mcp') return !names || (flags.includes('list-once') && calls.filter(c => c.args[0] === 'mcp').length === 1) ? done(Error('no list')) : done(null, JSON.stringify(names.map(name => ({ name, env: { secret: 'private' } }))));
       done(Error('unexpected CLI command'));
     },
     spawn(command, args, opts) {

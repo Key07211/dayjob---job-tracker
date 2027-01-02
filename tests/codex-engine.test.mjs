@@ -30,7 +30,7 @@ test('one process and one thread per chat, incremental usage, compaction and ref
     onCompacting: trigger => compact.push(trigger), onCompact: marker => compact.push(marker), callTool: assert.fail });
   assert.deepEqual(text, ['First.', 'Done.']);
   assert.deepEqual(steps.map(s => s.usage.inputTokens), [68, 24]);
-  assert.deepEqual(result, { model: 'default', rounds: 2, usage: { inputTokens: 92, outputTokens: 12, cacheReadTokens: 92, cacheWriteTokens: 0 },
+  assert.deepEqual(result, { model: 'astra', rounds: 2, usage: { inputTokens: 92, outputTokens: 12, cacheReadTokens: 92, cacheWriteTokens: 0 },
     context: { tokens: 108, limit: 90000 } });
   assert.deepEqual(compact, ['auto', { trigger: 'auto', summary: '', before: 88, after: null }]);
   await until(() => h.messages.filter(m => m.answer).length === 4);
@@ -44,7 +44,9 @@ test('one process and one thread per chat, incremental usage, compaction and ref
   assert.equal(h.starts().length, 2); // capability probe and chat
   const thread = h.starts()[1];
   assert.equal(thread.baseInstructions, options.system);
-  assert.equal('model' in thread, false);
+  assert.equal(thread.model, 'astra');
+  assert.equal(thread.serviceTier, null);
+  assert.equal(thread.config.model_reasoning_effort, 'low');
   assert.equal(thread.ephemeral, true);
   assert.equal(thread.sandbox, 'read-only');
   assert.equal(thread.approvalPolicy, 'never');
@@ -158,19 +160,43 @@ test('Codex errors are public categories, with no protocol payload', async t => 
     error.code === code && error.service === 'codex-cli' && !error.message.includes('private-error'));
   assert.equal((await h.engine.status()).reason, 'signed-out');
   assert.equal(h.prompts().length, cases.length);
+  const named = standIn(t, { turns: [[{ fail: 'serverOverloaded' }], [{ fail: 'private error' }]] });
+  await assert.rejects(named.engine.send(options), /request \(serverOverloaded\)/);
+  await assert.rejects(named.engine.send(options), error => !error.message.includes('private'));
 });
 
-test('a changed binary is probed again even at the same version, and an unreadable server list does not block a chat', async t => {
+test('a changed binary is probed again even at the same version', async t => {
   let mtimeMs = 1;
-  const h = standIn(t, { names: null, turns: [['Done']], fsImpl: { existsSync: () => false, statSync: () => ({ mtimeMs }) } });
+  const h = standIn(t, { fsImpl: { existsSync: () => false, statSync: () => ({ mtimeMs }) } });
   assert.ok((await h.engine.status()).available);
   assert.ok((await h.engine.status(true)).available);
   assert.equal(h.starts().length, 1);
   mtimeMs++;
   assert.ok((await h.engine.status(true)).available);
   assert.equal(h.starts().length, 2);
-  await h.engine.send(options);
-  assert.deepEqual(Object.keys(h.starts().at(-1).config.mcp_servers), ['dayjob_app']);
+});
+
+test('the other servers of the user are switched off or the conversation does not start', async t => {
+  const once = standIn(t, { flags: ['list-once'], turns: [['Done']] });
+  await once.engine.send(options);
+  assert.deepEqual(once.starts().at(-1).config.mcp_servers['other server'], { enabled: false });
+  const never = standIn(t, { names: null });
+  const status = await never.engine.status();
+  assert.equal(status.reason, 'unavailable');
+  assert.match(status.detail, /codex mcp list/);
+  assert.equal(never.starts().length, 0);
+});
+
+test('a thread runs at its model own effort and on the normal tier, whatever the user set for their own work', async t => {
+  const h = standIn(t, { turns: [['Done'], ['Done']] });
+  await h.engine.send({ ...options, model: 'luna' });
+  await h.engine.send({ ...options, id: 'new', model: 'not-listed' });
+  const [luna, other] = h.starts().slice(1);
+  assert.deepEqual([luna.model, luna.config.model_reasoning_effort, luna.serviceTier], ['luna', 'medium', null]);
+  assert.deepEqual([other.model, 'model_reasoning_effort' in other.config, other.serviceTier], ['not-listed', false, null]);
+  const bare = standIn(t, { flags: ['no-models'], turns: [['Done']] });
+  await bare.engine.send(options);
+  assert.equal('model' in bare.starts().at(-1), false);
 });
 
 test('a tool hold pauses the quiet watch and unused threads expire together', async t => {
@@ -183,4 +209,19 @@ test('a tool hold pauses the quiet watch and unused threads expire together', as
   h.engine.hold('chat', false);
   await assert.rejects(sent, { code: 'quiet' });
   await until(() => h.children[0].killed);
+});
+
+test('a silent process is replaced for the next message, and a stopped one is kept', async t => {
+  const h = standIn(t, { quietMs: 120, turns: [['wait'], ['wait', 'never'], ['Back.']] });
+  await assert.rejects(h.engine.send(options), { code: 'quiet' });
+  assert.equal(h.children[0].killed, true);
+  const stop = new AbortController();
+  const sent = h.engine.send({ ...options, signal: stop.signal });
+  await until(() => h.messages.filter(m => m.start).length === 2);
+  stop.abort(Error('Stopped'));
+  await assert.rejects(sent, /Stopped/);
+  let text = '';
+  await h.engine.send({ ...options, onText: piece => { text += piece; } });
+  assert.equal(text, 'Back.');
+  assert.equal(h.children.length, 2);
 });

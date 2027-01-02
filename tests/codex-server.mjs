@@ -52,6 +52,8 @@ createInterface({ input: process.stdin }).on('line', async line => {
   switch (method) {
     case 'initialize': return ok({ userAgent: 'fixture' });
     case 'initialized': break;
+    case 'model/list': return flag('no-models') ? send({ id, error: { code: -32000 } })
+      : ok({ data: [{ model: 'astra', isDefault: true, defaultReasoningEffort: 'low' }, { model: 'luna', isDefault: false, defaultReasoningEffort: 'medium' }] });
     case 'account/read': return ok({ userId: flag('no-user-id') ? null : owner, account: { type: 'chatgpt' } });
     case 'app/installed': {
       if (flag('switch-owner') && params.forceRefresh) owner = 'second';

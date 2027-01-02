@@ -37,7 +37,10 @@ function problem(error, method) {
     return failure('context-full', 'This conversation grew too long for Codex. Send the message again to continue from a summary.');
   if (error?.code === -32601 || unsupported.test(message)) return old();
   if (method !== 'initialize' && method !== 'thread/start' && /update codex|outdated|too old/i.test(message)) return old();
-  return failure('agent-cli', 'Codex could not complete the request. Check its installation and sign-in.');
+  // The kind of error is one of a fixed set of names: it says what happened without repeating a word of it.
+  const kind = typeof info === 'string' ? info : info && Object.keys(info)[0];
+  const named = /^[a-z]{1,40}$/i.test(kind || '') ? ` (${kind}${Number.isInteger(status) ? ` ${status}` : ''})` : '';
+  return failure('agent-cli', `Codex could not complete the request${named}. Check its installation and sign-in.`);
 }
 
 function refuse(method) {
@@ -263,15 +266,27 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
     let cached;
     function names() {
       if (!cached || clock() - cached.at >= 30000) {
-        const list = runOnce(command, ['mcp', 'list', '--json'], (cmd, args, opts, cb) => run(cmd, args, { ...opts, ...options }, cb));
-        cached = { at: clock(), result: list.then(({ ok, stdout }) => {
-          try { return ok ? JSON.parse(stdout).map(item => item.name).filter(Boolean) : []; }
-          catch { return []; }
-        }) };
+        const list = () => runOnce(command, ['mcp', 'list', '--json'], (cmd, args, opts, cb) => run(cmd, args, { ...opts, ...options }, cb));
+        // Without the list they could not be switched off, and the user's other tools would reach the conversation.
+        const result = list().then(first => (first.ok ? first : list())).then(({ ok, stdout, stderr }) => {
+          try { if (ok) return JSON.parse(stdout).map(item => item.name).filter(Boolean); } catch { /* said below */ }
+          throw unsupported.test(stderr || '') ? old()
+            : failure('agent-cli', 'Codex could not read its own settings. Run "codex mcp list" in a terminal to see why.');
+        });
+        cached = { at: clock(), result };
+        result.catch(() => { if (cached?.result === result) cached = null; });
       }
       return cached.result;
     }
-    return Object.assign(server, { child, cwd, key, names });
+    let catalogue;
+    // The user's Codex may be set to a high effort or the fast tier for their own work. Here the model's own default
+    // counts, and without a chosen model Codex's default one. No list: Codex decides.
+    async function pick(wanted) {
+      const list = await (catalogue ||= server.request('model/list', { includeHidden: true }).then(reply => reply.data, () => { catalogue = null; return []; }));
+      const found = list?.find(item => (wanted ? item.model === wanted : item.isDefault));
+      return { model: wanted || found?.model, effort: found?.defaultReasoningEffort };
+    }
+    return Object.assign(server, { child, cwd, key, names, pick });
   }
 
   function shutdown(server = current) {
@@ -290,6 +305,10 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
       const server = current ||= start(found);
       await server.ready;
       return await work(server);
+    } catch (error) {
+      // A process that no longer answers is not kept for the next message, unless another conversation still uses it.
+      if (error.code === 'quiet' && active === 1) shutdown();
+      throw error;
     } finally {
       if (!--active && current) {
         idle = setTimeout(shutdown, idleMs);
@@ -307,17 +326,18 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
   }
   async function open(server, { id, system, model, signal, mail }) {
     const token = mail ? null : randomBytes(24).toString('hex');
-    const config = threadConfig(await server.names(), mail ? null : mcpUrl(), token, mail);
+    const [names, use] = await Promise.all([server.names(), server.pick(model)]);
+    const config = { ...threadConfig(names, mail ? null : mcpUrl(), token, mail), ...(use.effort ? { model_reasoning_effort: use.effort } : {}) };
     signal?.throwIfAborted();
     // MCP initializes during thread/start, before the thread id is known.
     const session = { server, token, holds: 0, mail };
     sessions.set(id, session);
     try {
-      const result = await server.request('thread/start', { ...(model ? { model } : {}), cwd: server.cwd,
+      const result = await server.request('thread/start', { ...(use.model ? { model: use.model } : {}), serviceTier: null, cwd: server.cwd,
         approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, baseInstructions: system, config });
       if (!result?.thread?.id) throw old();
       session.threadId = result.thread.id;
-      session.model = result.model || model || null;
+      session.model = result.model || use.model || null;
       threads.set(session.threadId, session);
       return session;
     } catch (error) { close(id); throw error; }
@@ -414,6 +434,8 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
 
   return {
     id: service,
+    // Codex reports what a request used once the tools it asked for have run.
+    stepAfterTools: true,
     async status(refresh = false) {
       const { command, key, version, ...state } = await info(refresh);
       return state;
@@ -443,9 +465,10 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
     nudge: id => deliver(sessions.get(id)),
     hold(id, on) {
       const session = sessions.get(id);
-      if (!session?.turn) return;
-      session.holds += on ? 1 : -1;
-      session.turn.watch();
+      if (!session) return;
+      // Counted even when the turn has ended meanwhile, so that the next one is watched again.
+      session.holds = Math.max(0, session.holds + (on ? 1 : -1));
+      session.turn?.watch();
     },
     close,
     async closeIdle() {

@@ -48,7 +48,7 @@ test('one click opens the page of the agent in use, and nothing when it has none
 });
 
 test('an error of the service names that service', () => {
-  for (const code of ['no-cli', 'old-cli', 'signed-out', 'quiet', 'mcp-failed', 'service-ended']) {
+  for (const code of ['no-cli', 'old-cli', 'signed-out', 'quiet', 'mcp-failed']) {
     assert.match(errorWords(code, 'codex-cli', en), /Codex/, code);
     assert.doesNotMatch(errorWords(code, 'codex-cli', en), /Claude/, code);
     assert.match(errorWords(code, 'claude-cli', zh), /Claude Code/, code);
@@ -57,4 +57,6 @@ test('an error of the service names that service', () => {
   assert.match(errorWords('quiet', null, en), /Claude Code/, 'a reply kept from before the service was recorded');
   assert.match(errorWords('cut-off', 'codex-cli', en), /cut off/);
   assert.equal(errorWords('unheard-of', 'codex-cli', en), '');
+  assert.match(errorWords('cli-exit', 'codex-cli', en), /Codex closed unexpectedly/);
+  assert.equal(errorWords('cli-exit', 'claude-cli', en), '', 'Claude Code says itself why it stopped');
 });
