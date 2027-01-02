@@ -78,7 +78,8 @@ export function noteBoardRefusal(repo, now, error) {
 async function lookup({ name, page }, { http, repo, now, signal, known }) {
   const available = board => !known.has(boardKey(board)) && !repo.companyCheck(boardKey(board));
   if (page) {
-    const links = await pageBoards(page, http);
+    // Many company websites refuse programs for good: the name is tried then, so that they do not use up every day's lookups.
+    const links = await pageBoards(page, http).catch(() => { signal?.throwIfAborted(); return []; });
     if (links.length) return links.find(available);
   }
   const slugs = slugCandidates(name);

@@ -225,7 +225,8 @@ test('a board refusal stops name lookups through a restart and the next day retr
 test('a failed website or network request affects only that name and leaves it for a later day', async t => {
   let offline = true;
   const { repo, run, now, calls, add } = setup(t, [
-    ['https://nimbus.example/', () => offline ? { status: 403 } : { body: '<p>No links</p>' }],
+    ['https://nimbus.example/', { status: 403 }],
+    ['boards-api.greenhouse.io/v1/boards/nimbus/', listing('nimbus', 'Nimbus')],
     ['boards-api.greenhouse.io/v1/boards/example/', () => offline ? new Error('offline') : listing('example', 'Example Co')],
     ['api.ashbyhq.com/posting-api/job-board/other?', { body: { jobs: [] } }],
     ['jobs.ashbyhq.com/other', () => offline ? { status: 500 } : { body: '<title>Jobs at Other</title>' }],
@@ -236,15 +237,14 @@ test('a failed website or network request affects only that name and leaves it f
   add('Example', {}, 'saved');
   add('Nimbus', { companyUrl: 'nimbus.example' }, 'saved');
   const result = follow(await run());
-  assert.deepEqual([result.looked, result.names], [4, ['Later']]);
+  assert.deepEqual([result.looked, result.names], [4, ['Later', 'Nimbus']], 'a website that refuses leaves the name to go by');
   assert.equal(calls.filter(c => c.url.includes('nimbus.example')).length, 1);
-  for (const key of ['other', 'example', 'nimbus']) assert.equal(repo.companyCheck('name:' + key), undefined);
+  for (const key of ['other', 'example']) assert.equal(repo.companyCheck('name:' + key), undefined);
   offline = false;
   assert.equal(follow(await run()), undefined);
   now.advance(day);
   const next = follow(await run());
-  assert.deepEqual([next.looked, next.names], [3, ['Example', 'Other']]);
-  assert.equal(repo.companyCheck('name:nimbus'), 'none');
+  assert.deepEqual([next.looked, next.names], [2, ['Example', 'Other']]);
 });
 
 test('a later 404 does not undo an established follow, and a refused board leaves other hosts running', async t => {
@@ -344,4 +344,14 @@ test('a company website and verified names add boards for the next run and produ
   add('Nimbus, LLC', { applyUrl: 'https://jobs.lever.co/new-slug' });
   assert.equal(follow(await run()), undefined);
   assert.deepEqual(calls, []);
+});
+
+test('a company the user follows by hand is no longer one of the automatic ones', async t => {
+  const { repo } = setup(t);
+  const auto = repo.addCompany({ name: 'Example', ats: 'lever', slug: 'example', addedBy: 'link' });
+  repo.addCompany({ name: 'Nimbus', ats: 'lever', slug: 'nimbus', addedBy: 'name' });
+  assert.equal(repo.addCompany({ name: 'Example', ats: 'lever', slug: 'example', addedBy: 'link' }).addedBy, 'link');
+  assert.equal(repo.addCompany({ name: 'Example', ats: 'lever', slug: 'Example' }).addedBy, null);
+  const left = repo.undoAutoCompanies();
+  assert.deepEqual([left.removed, left.companies.map(company => company.id)], [1, [auto.id]]);
 });

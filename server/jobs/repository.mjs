@@ -247,7 +247,11 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
   function addCompany({ name, ats, slug, addedBy = null }) {
     const existing = q('SELECT * FROM companies WHERE ats = ? AND slug = ? COLLATE NOCASE').get(ats, slug);
-    if (existing) return companyRow(existing);
+    if (existing) {
+      // Followed by the user now: the undo of the automatic ones leaves it alone.
+      if (!addedBy && existing.added_by) q('UPDATE companies SET added_by = NULL WHERE id = ?').run(existing.id);
+      return companyRow({ ...existing, added_by: addedBy ? existing.added_by : null });
+    }
     const board = boardKey({ ats, slug }), owner = nameKey(name || slug);
     return transaction(db, () => {
       const id = randomUUID();
