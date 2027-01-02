@@ -75,8 +75,20 @@ export function parseSalary(text) {
     currency: CURRENCIES[currency] || currency, source: 'board' };
 }
 
+function employerLink(root) {
+  const raw = root.querySelector('code#applyUrl')?.innerHTML;
+  if (!raw) return null;
+  try {
+    const text = raw.replace(/<!--|-->/g, '').trim().replaceAll('&amp;', '&').replaceAll('&quot;', '"');
+    const redirect = new URL(text.startsWith('"') ? JSON.parse(text) : text, BASE);
+    const target = new URL(redirect.searchParams.get('url') || redirect.href);
+    if (!/^https?:$/.test(target.protocol) || /(^|\.)linkedin\.com$/i.test(target.hostname)) return null;
+    return target.href;
+  } catch { return null; }
+}
+
 export function parseDetail(html) {
-  const root = parse(html);
+  const root = parse(html, { comment: true });
   const markup = root.querySelector('.show-more-less-html__markup');
   const descriptionHtml = markup ? markup.innerHTML : null;
   const description = htmlToText(descriptionHtml);
@@ -84,7 +96,7 @@ export function parseDetail(html) {
   const salary = parseSalary(root.querySelector('.compensation__salary')?.text) || guessSalary(description);
   const closed = /No longer accepting applications/i.test(root.text);
   return {
-    description,
+    description, applyUrl: employerLink(root),
     emails: extractEmails(descriptionHtml),
     salary,
     jobType: employment ? employment.toLowerCase().replace(/-/g, '') : null,
@@ -94,6 +106,12 @@ export function parseDetail(html) {
     companyLogo: root.querySelector('img.artdeco-entity-image')?.getAttribute('data-delayed-url') || null,
     closed,
   };
+}
+
+export async function readLinkedInPage(externalId, http) {
+  const url = `${BASE}/jobs/view/${externalId}`;
+  const response = await http.request(url, { headers: HEADERS, autoRetry: false });
+  return new URL(response.url || url).pathname.startsWith('/jobs/view/') ? parseDetail(response.body) : {};
 }
 
 export const linkedin = {
@@ -112,19 +130,24 @@ export const linkedin = {
     const params = searchParams(input);
     const results = [];
     const warnings = [];
-    const seen = new Set();
-    let start = 0;
-    let added = 0;
-    let passed = 0;
+    const seen = new Set(input.cursor?.seen);
+    let { start = 0, added = 0, passed = 0 } = input.cursor || {};
     let read = 0;
     let done = false;
+    let limited;
     while (!done && added < wanted && start < MAX_RESULTS) {
       if (start > 0) await http.sleep(jitter(PAGE_DELAY));
       params.set('start', String(start));
-      const page = await http.request(`${BASE}/jobs-guest/jobs/api/seeMoreJobPostings/search?${params}`, { headers: HEADERS });
+      let page;
+      try {
+        page = await http.request(`${BASE}/jobs-guest/jobs/api/seeMoreJobPostings/search?${params}`, { headers: HEADERS, autoRetry: false });
+      } catch (error) {
+        if (!results.length || !error.blocked) throw error;
+        return { postings: results, limited: error, warnings };
+      }
       const cards = parseCards(page.body);
       if (!cards.length) {
-        if (page.body.trim() !== EMPTY_PAGE.trim() && page.body.trim() && start === 0) {
+        if (page.body.trim() !== EMPTY_PAGE.trim() && page.body.trim() && start === 0 && !page.body.includes('base-search-card')) {
           throw new ScrapeError('LinkedIn returned a page without jobs (it may be limiting requests).', { blocked: true });
         }
         break;
@@ -133,45 +156,51 @@ export const linkedin = {
       fresh.forEach(card => seen.add(card.id));
       for (const card of fresh) {
         if (added >= wanted) break;
+        input.onRaw?.();
         const turned = rejects({ title: card.title, company: card.company });
         const held = !turned && known(card.id);
         if (turned || held) {
           if (passed >= past) { done = true; break; }
           passed += 1;
-          if (turned) continue;
+          if (turned) { input.onFiltered?.(); continue; }
         } else added += 1;
         let detail = {};
-        if (!held && !warnings.length && input.fetchDescription !== false) {
+        if (!held && !limited && !warnings.length && input.fetchDescription !== false) {
           try {
             if (read) await http.sleep(jitter(DETAIL_DELAY));
             read += 1;
-            const response = await http.request(`${BASE}/jobs/view/${card.id}`, { headers: HEADERS });
-            if (new URL(response.url).pathname.startsWith('/jobs/view/')) detail = parseDetail(response.body);
-            else log(`linkedin ${card.id}: redirected away from the job page`);
+            detail = await readLinkedInPage(card.id, http);
           } catch (error) {
             log(`linkedin ${card.id}: ${error.message}`);
-            if (error.blocked && !warnings.length) warnings.push('LinkedIn limited the job-page requests; some descriptions are missing.');
+            if (error.blocked) {
+              limited = error;
+              done = true;
+              warnings.push('LinkedIn limited the job-page requests; some descriptions are missing.');
+            }
           }
         }
         const location = parseLocation(card.locationText);
         const display = [card.title, card.locationText].join(' ').toLowerCase();
-        results.push(posting({
+        const item = posting({
           site: 'linkedin', externalId: card.id, title: card.title, company: card.company, companyUrl: card.companyUrl,
           companyLogo: detail.companyLogo || card.logo, location: card.locationText, ...location,
           isRemote: REMOTE_WORDS.some(word => display.includes(word)),
           jobType: detail.jobType, jobLevel: detail.jobLevel, jobFunction: detail.jobFunction, department: detail.industry,
-          salary: detail.salary, description: detail.description, emails: detail.emails,
+          applyUrl: detail.applyUrl, salary: detail.salary, description: detail.description, emails: detail.emails,
           jobUrl: `${BASE}/jobs/view/${card.id}`, datePosted: card.datePosted,
-        }));
+        });
+        results.push(item);
+        input.onPosting?.(item);
       }
       if (!fresh.length || cards.length < PER_PAGE) break;
       start += PER_PAGE;
+      if (!done && added < wanted) input.onPage?.({ start, added, passed, seen: [...seen] });
     }
-    return { postings: results, warnings };
+    return { postings: results, warnings, limited };
   },
   // true: still open; false: closed; null: could not tell (blocked, login wall).
   async checkOpen(item, { http, signal }) {
-    const response = await http.request(`${BASE}/jobs/view/${item.externalId}`, { headers: HEADERS, signal, allowStatus: [404, 410] });
+    const response = await http.request(`${BASE}/jobs/view/${item.externalId}`, { headers: HEADERS, signal, autoRetry: false, allowStatus: [404, 410] });
     if (response.status === 404 || response.status === 410) return false;
     if (!new URL(response.url).pathname.startsWith('/jobs/view/')) return null;
     const detail = parseDetail(response.body);
