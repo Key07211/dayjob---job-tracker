@@ -264,7 +264,7 @@ export function matcherFor(entries) { return buildMatcher(entries); }
 
 // ---------- the report (K5 to K7) ----------
 export const MIN_DESCRIPTION = 200;
-export const SKILL_STATES = ['all', 'new', 'saved', 'dismissed', 'applied', 'closed'];
+export const SKILL_STATES = ['all', 'new', 'saved', 'dismissed', 'applied', 'unconfirmed', 'closed'];
 export const SKILL_DAYS = [0, 30, 90];
 export const SKILL_SCORES = [0, 65, 85];
 export const SKILL_LINES = [3, 5, 10];
@@ -360,11 +360,14 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
 
   // The postings of a group: resume (an id, or 'all'), state, days, minScore. Each posting once (duplicates
   // folded), each description once.
+  const waiting = 'EXISTS (SELECT 1 FROM applications a WHERE a.posting_id = p.id AND a.to_check_at IS NOT NULL)';
   function selection({ resume = 'all', state = 'all', days = 0, minScore = 0 }) {
     const where = ['p.duplicate_of IS NULL'];
     const params = [];
     if (resume !== 'all') { where.push('p.resume_id = ?'); params.push(resume); }
     if (state === 'closed') where.push('p.closed_at IS NOT NULL');
+    else if (state === 'unconfirmed') where.push(waiting);
+    else if (state === 'applied') where.push(`p.status = 'applied' AND NOT ${waiting}`);
     else if (state !== 'all') { where.push('p.status = ?'); params.push(state); }
     if (days) { where.push('p.first_seen_at >= ?'); params.push(new Date(now().getTime() - days * DAY).toISOString()); }
     if (minScore) { where.push('s.score >= ?'); params.push(minScore); }
@@ -378,7 +381,7 @@ export function createSkills({ db, settings = () => ({}), now = () => new Date()
     // consumed synchronously so no statement is left open across an await.
     const { sql, params } = selection(filters);
     const rows = q(`WITH ordered AS MATERIALIZED (${sql})
-      SELECT p.id, p.title, p.company, p.status, p.closed_at, p.description, ordered.score
+      SELECT p.id, p.title, p.company, CASE WHEN p.status='applied' AND ${waiting} THEN 'unconfirmed' ELSE p.status END AS status, p.closed_at, p.description, ordered.score
       FROM ordered CROSS JOIN postings p ON p.rowid = ordered.rid`).iterate(...params);
     const seen = new Set();
     let short = 0;

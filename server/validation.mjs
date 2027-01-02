@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { HttpError } from './http.mjs';
 import { SITE_IDS } from './jobs/scrapers/index.mjs';
 import { COUNTRIES } from './jobs/scrapers/indeed.mjs';
-import { API_SERVICES, APPLICATION_STATUSES, POSTING_STATUSES, SCORE_MODES } from './jobs/repository.mjs';
+import { API_SERVICES, APPLICATION_STAGES, POSTING_STATUSES, SCORE_MODES } from './jobs/repository.mjs';
 import { WORKSPACE_ID } from './jobs/scoring/anthropic-key.mjs';
 import { posting } from './jobs/normalize.mjs';
 import { GOAL_METRICS, MAX_GOALS } from './jobs/goals.mjs';
@@ -335,7 +335,7 @@ export function postingStatus(input) {
 
 export function applicationPatch(input) {
   const patch = {};
-  if (has(input, 'status')) patch.status = oneOf(input.status, APPLICATION_STATUSES, 'Status');
+  if (has(input, 'status')) patch.status = oneOf(input.status, APPLICATION_STAGES, 'Status');
   if (has(input, 'note')) patch.note = text(input.note, 'Note', { max: 2000, optional: true });
   if (has(input, 'notes')) patch.notes = text(input.notes, 'Notes', { max: 20000, optional: true });
   if (has(input, 'contact')) patch.contact = text(input.contact, 'Contact', { max: 500, optional: true });

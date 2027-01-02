@@ -15,7 +15,10 @@ import { DEFAULT_SOURCES } from './source-quota.mjs';
 import { webJob } from './web-jobs.mjs';
 
 export const POSTING_STATUSES = ['new', 'saved', 'dismissed', 'applied'];
-export const APPLICATION_STATUSES = ['applied', 'oa', 'interview', 'offer', 'accepted', 'rejected', 'withdrawn', 'ghosted'];
+// A missing receipt creates 'unconfirmed'. It is filterable but
+// cannot be assigned manually to a confirmed application.
+export const APPLICATION_STAGES = ['applied', 'oa', 'interview', 'offer', 'accepted', 'rejected', 'withdrawn', 'ghosted'];
+export const APPLICATION_STATUSES = ['unconfirmed', ...APPLICATION_STAGES];
 export const OPEN_APPLICATION_STATUSES = ['applied', 'oa', 'interview', 'offer'];
 // Set by the tracker; a status change by the user clears them.
 export const AUTO_FLAGS = ['ghost-suspected', 'follow-up-due'];
@@ -237,6 +240,15 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   function deleteCompany(id) { return q('DELETE FROM companies WHERE id = ?').run(id).changes > 0; }
 
   // ---------- postings ----------
+  // A raw posting can also come from a search, scoring or an alternate
+  // source without the application join used by listPostings/getPosting.
+  const stageFor = q('SELECT status FROM applications WHERE posting_id = ?');
+  const postingState = row => {
+    if (row.application_status === 'unconfirmed') return 'unconfirmed';
+    if (row.status !== 'applied' || row.application_id !== undefined) return row.status;
+    const tracked = stageFor.get(row.id) || (row.duplicate_of && stageFor.get(row.duplicate_of));
+    return tracked?.status === 'unconfirmed' ? 'unconfirmed' : row.status;
+  };
   const postingRow = row => row && ({
     id: row.id, site: row.site, externalId: row.external_id, title: row.title, company: row.company, companyUrl: row.company_url,
     companyLogo: row.company_logo, location: row.location, city: row.city, state: row.state, country: row.country,
@@ -244,13 +256,13 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     salary: row.salary_min !== null || row.salary_max !== null ? { min: row.salary_min, max: row.salary_max, interval: row.salary_interval,
       currency: row.salary_currency, source: row.salary_source } : null,
     jobUrl: row.job_url, applyUrl: row.apply_url, datePosted: row.date_posted, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at,
-    closedAt: row.closed_at, lastCheckedAt: row.last_checked_at, openConfirmedAt: row.open_confirmed_at ?? null, status: row.status, duplicateOf: row.duplicate_of,
+    closedAt: row.closed_at, lastCheckedAt: row.last_checked_at, openConfirmedAt: row.open_confirmed_at ?? null, status: postingState(row), duplicateOf: row.duplicate_of,
     resumeId: row.resume_id ?? null, resumeOverlap: row.resume_overlap ?? null,
     ...(row.resume_manual ? { resumeManual: true } : {}),
     ...(row.source_reason ? (row.closed_at ? { closedReason: row.source_reason } : { checkReason: row.source_reason }) : {}),
     ...(row.description !== undefined ? { description: row.description, emails: json(row.emails, []) } : {}),
     ...(row.score !== undefined ? { score: row.score === null ? null : { score: row.score, verdict: row.verdict, summary: row.score_summary } } : {}),
-    ...(row.application_id !== undefined ? { application: row.application_id ? { id: row.application_id, status: row.application_status } : null } : {}),
+    ...(row.application_id !== undefined ? { application: row.application_id ? { id: row.application_id, status: row.application_status, toCheckAt: row.application_to_check_at ?? null } : null } : {}),
   });
 
   const sourceChecks = postingSourcesStore(db, now, postingRow);
@@ -313,9 +325,9 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       for (const searchId of new Set(searchIds)) associate.run(id, searchId, at);
     }
     if (!existing || existing.title !== item.title || (item.description ?? existing.description) !== existing.description) matchPosting(id);
-    // was: where a job Dayjob already had stood before this sighting (new, saved, dismissed, applied); null for one just added.
+    // was: the visible posting state before this sighting, or null for a new job.
     // duplicate: the same job as one from another site, so it is kept out of the lists.
-    return { id, isNew, reopened, was: existing?.status ?? null, duplicate,
+    return { id, isNew, reopened, was: existing ? postingState(existing) : null, duplicate,
       ...(verify && !sourceChecks.postingCache(id) ? { recheck: true } : {}) };
   }
   // Whether Dayjob already holds this job with its description: a search then need not read its page again, nor count it
@@ -327,10 +339,16 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   const LIST_COLUMNS = `p.id, p.site, p.external_id, p.title, p.company, p.company_url, p.company_logo, p.location, p.city, p.state, p.country,
     p.is_remote, p.job_type, p.job_level, p.job_function, p.department, p.salary_min, p.salary_max, p.salary_interval, p.salary_currency,
     p.salary_source, p.job_url, p.apply_url, p.date_posted, p.first_seen_at, p.last_seen_at, p.closed_at, p.last_checked_at, p.open_confirmed_at, p.status,
-    pc.reason AS source_reason, p.duplicate_of, p.resume_id, p.resume_overlap, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status`;
+    pc.reason AS source_reason, p.duplicate_of, p.resume_id, p.resume_overlap, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status, a.to_check_at AS application_to_check_at`;
   // A posting shows the score from the resume it was matched to.
   const SCORE_JOIN = 'LEFT JOIN scores s ON s.posting_id = p.id AND s.resume_id = p.resume_id';
-  const LIST_JOINS = `${SCORE_JOIN} LEFT JOIN applications a ON a.posting_id = p.id
+  // The constrained posting status only says the posting left the active feed.
+  // The application owns the stage. A duplicate marked with its original
+  // inherits that record unless it also has an application of its own.
+  const APPLICATION_JOIN = `LEFT JOIN applications a ON a.posting_id = CASE
+    WHEN p.status='applied' AND p.duplicate_of IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM applications own WHERE own.posting_id=p.id) THEN p.duplicate_of ELSE p.id END`;
+  const LIST_JOINS = `${SCORE_JOIN} ${APPLICATION_JOIN}
     LEFT JOIN posting_checks pc ON pc.posting_id=p.id AND pc.closed_at IS p.closed_at`;
 
   // Keep the narrow selection for the first page only. No title, search
@@ -350,6 +368,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     const where = [];
     const params = [];
     if (status === 'active') where.push("p.status IN ('new', 'saved')");
+    else if (status === 'unconfirmed') where.push("a.status = 'unconfirmed'");
+    else if (status === 'applied') where.push("p.status = 'applied' AND a.to_check_at IS NULL");
     else if (status !== 'all') { where.push('p.status = ?'); params.push(status); }
     if (site) { where.push('p.site = ?'); params.push(site); }
     if (text) { where.push('(p.title LIKE ? OR p.company LIKE ? OR p.location LIKE ?)'); params.push(`%${text}%`, `%${text}%`, `%${text}%`); }
@@ -386,7 +406,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       }
     }
     const rows = q(`SELECT p.rowid AS rid, ${LIST_COLUMNS} FROM postings p ${LIST_JOINS} ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...params, limit, offset);
-    const filterJoin = Number.isFinite(minScore) || unscored ? SCORE_JOIN : '';
+    const filterJoin = (Number.isFinite(minScore) || unscored ? SCORE_JOIN : '') +
+      (status === 'unconfirmed' || status === 'applied' ? ' ' + APPLICATION_JOIN : '');
     const total = q(`SELECT COUNT(*) AS n FROM postings p ${filterJoin} ${clause}`).get(...params).n;
     if (key && stamp() === atRevision) {
       if (windows.size >= 8) windows.delete(windows.keys().next().value);
@@ -396,7 +417,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
 
   function getPosting(id) {
-    const row = q(`SELECT p.*, pc.reason AS source_reason, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status
+    const row = q(`SELECT p.*, pc.reason AS source_reason, s.score, s.verdict, s.summary AS score_summary, a.id AS application_id, a.status AS application_status, a.to_check_at AS application_to_check_at
       FROM postings p ${LIST_JOINS} WHERE p.id = ?`).get(id);
     if (!row) return null;
     const item = postingRow(row);
@@ -447,7 +468,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   // job read from a web page is held against before it is added. One that has closed is not held against it.
   function findSameJob(item) {
     const row = q('SELECT id, site, status FROM postings WHERE dedupe_key = ? AND duplicate_of IS NULL AND closed_at IS NULL ORDER BY first_seen_at LIMIT 1').get(dedupeKey(item));
-    return row ? { id: row.id, site: row.site, status: row.status } : null;
+    return row ? { id: row.id, site: row.site, status: postingState(row) } : null;
   }
   // Takes a posting out again (the undo of one just added). A job another site also lists steps into its place.
   function removePosting(id) {
@@ -865,7 +886,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
 
   // ---------- applications ----------
   const applicationRow = row => row && ({ id: row.id, postingId: row.posting_id, company: row.company, title: row.title, jobUrl: row.job_url,
-    status: row.status, appliedAt: row.applied_at, statusChangedAt: row.status_changed_at, nextFollowUpAt: row.next_follow_up_at,
+    status: row.status, appliedAt: row.to_check_at ? null : row.applied_at, statusChangedAt: row.status_changed_at, nextFollowUpAt: row.next_follow_up_at,
     resumeId: row.resume_id, contact: row.contact, notes: row.notes, flags: json(row.flags, []), createdAt: row.created_at, updatedAt: row.updated_at,
     toCheckAt: row.to_check_at || null,
     ...(row.closed_at !== undefined ? { postingClosedAt: row.closed_at, site: row.site, location: row.location, datePosted: row.date_posted } : {}),
@@ -883,11 +904,12 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       const id = randomUUID();
       const at = iso();
       const applied = appliedAt || at;
+      const status = toCheck ? 'unconfirmed' : 'applied';
       const followUp = followUpDays && !toCheck ? new Date(Date.parse(applied) + followUpDays * 864e5).toISOString() : null;
       q(`INSERT INTO applications (id, posting_id, company, title, job_url, status, applied_at, status_changed_at, next_follow_up_at, resume_id,
-        notes, created_at, updated_at, to_check_at) VALUES (?, ?, ?, ?, ?, 'applied', ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, posting || null, company, title, jobUrl || null, applied, applied, followUp, resumeId, note, at, at, toCheck ? at : null);
-      addEvent(id, { type: 'status', toStatus: 'applied', note, source, at: applied });
+        notes, created_at, updated_at, to_check_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, posting || null, company, title, jobUrl || null, status, applied, applied, followUp, resumeId, note, at, at, toCheck ? at : null);
+      addEvent(id, { type: 'status', toStatus: status, note, source, at: applied });
       if (posting) q("UPDATE postings SET status = 'applied' WHERE id = ? OR duplicate_of = ?").run(posting, posting);
       return getApplication(id);
     });
@@ -906,9 +928,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       if (!row) return null;
       if (row.to_check_at) {
         const days = getSettings().tracking.followUpDays;
-        q('UPDATE applications SET to_check_at = NULL, next_follow_up_at = ?, updated_at = ? WHERE id = ?')
-          .run(days ? new Date(Date.now() + days * 864e5).toISOString() : null, iso(), id);
-        addEvent(id, { type: 'note', note, source });
+        const at = iso();
+        q("UPDATE applications SET status = 'applied', status_changed_at = ?, to_check_at = NULL, next_follow_up_at = ?, updated_at = ? WHERE id = ?")
+          .run(at, days ? new Date(Date.parse(at) + days * 864e5).toISOString() : null, at, id);
+        addEvent(id, { type: 'status', fromStatus: 'unconfirmed', toStatus: 'applied', note, source, at });
       }
       return getApplication(id);
     });
@@ -963,7 +986,11 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       const row = q('SELECT posting_id FROM applications WHERE id = ?').get(id);
       if (!row) return false;
       q('DELETE FROM applications WHERE id = ?').run(id);
-      if (row.posting_id) q("UPDATE postings SET status = 'saved' WHERE id = ? OR duplicate_of = ?").run(row.posting_id, row.posting_id);
+      // A different source may have been confirmed on its own. Removing
+      // this record must not make that posting an active candidate again.
+      if (row.posting_id) q(`UPDATE postings SET status = 'saved' WHERE (id = ? OR duplicate_of = ?)
+        AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.posting_id = postings.id OR a.posting_id = postings.duplicate_of)`)
+        .run(row.posting_id, row.posting_id);
       return true;
     });
   }
@@ -984,13 +1011,13 @@ export function createRepository(db, { now = () => new Date() } = {}) {
 
   function stats() {
     const count = sql => q(sql).get().n;
-    const byStatus = Object.fromEntries(q('SELECT status, COUNT(*) AS n FROM applications GROUP BY status').all().map(row => [row.status, row.n]));
+    const byStatus = { applied: 0, unconfirmed: 0, ...Object.fromEntries(q('SELECT status, COUNT(*) AS n FROM applications GROUP BY status').all().map(row => [row.status, row.n])) };
     // Local days: this week runs Monday to Sunday, and today starts at midnight here.
     const current = now();
     const today = new Date(current.getFullYear(), current.getMonth(), current.getDate());
     const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7));
     const week = [0, 0, 0, 0, 0, 0, 0];
-    for (const row of q('SELECT applied_at FROM applications WHERE applied_at >= ?').all(monday.toISOString())) {
+    for (const row of q('SELECT applied_at FROM applications WHERE to_check_at IS NULL AND applied_at >= ?').all(monday.toISOString())) {
       const at = new Date(row.applied_at);
       const index = Math.round((new Date(at.getFullYear(), at.getMonth(), at.getDate()) - monday) / 864e5);
       if (index >= 0 && index < 7) week[index] += 1;

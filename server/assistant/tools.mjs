@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HttpError } from '../http.mjs';
 import { ambiguousResume } from '../jobs/keywords.mjs';
 import { transaction } from '../jobs/db.mjs';
-import { APPLICATION_STATUSES } from '../jobs/repository.mjs';
+import { APPLICATION_STATUSES, APPLICATION_STAGES } from '../jobs/repository.mjs';
 import { SITE_IDS } from '../jobs/scrapers/index.mjs';
 import { CHANGED, saveProfile, undoProfile } from '../profile/edits.mjs';
 import { numberedProfile, profileDetail, profileLabel, profileShape } from './profile.mjs';
@@ -83,7 +83,7 @@ function card(item) {
     status: item.status, score: item.score?.score ?? (typeof item.score === 'number' ? item.score : null), verdict: item.score?.verdict ?? null,
     application: item.application ?? null };
 }
-const applicationCard = item => ({ id: item.id, company: item.company, title: item.title, status: item.status, appliedAt: item.appliedAt,
+const applicationCard = item => ({ id: item.id, company: item.company, title: item.title, status: item.status, appliedAt: item.appliedAt, toCheckAt: item.toCheckAt,
   statusChangedAt: item.statusChangedAt, nextFollowUpAt: item.nextFollowUpAt, flags: item.flags, postingId: item.postingId, score: item.score ?? null,
   postingClosedAt: item.postingClosedAt ?? null });
 
@@ -234,8 +234,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     if (!current || current.updated_at !== after.row.updated_at) throw new HttpError(409, CHANGED);
     transaction(db, () => {
       q('DELETE FROM application_events WHERE application_id = ? AND rowid > ? AND rowid <= ?').run(before.row.id, before.lastEvent, after.lastEvent);
-      q(`UPDATE applications SET status = ?, applied_at = ?, status_changed_at = ?, next_follow_up_at = ?, contact = ?, notes = ?, flags = ?, updated_at = ? WHERE id = ?`)
-        .run(before.row.status, before.row.applied_at, before.row.status_changed_at, before.row.next_follow_up_at, before.row.contact, before.row.notes,
+      q(`UPDATE applications SET status = ?, applied_at = ?, status_changed_at = ?, next_follow_up_at = ?, to_check_at = ?, contact = ?, notes = ?, flags = ?, updated_at = ? WHERE id = ?`)
+        .run(before.row.status, before.row.applied_at, before.row.status_changed_at, before.row.next_follow_up_at, before.row.to_check_at, before.row.contact, before.row.notes,
           before.row.flags, before.row.updated_at, before.row.id);
     });
   }
@@ -271,7 +271,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       name: 'list_postings', tier: 'read', view: input => (input.status === 'saved' ? 'saved' : 'feed'),
       description: 'List fetched job postings with their AI fit score, newest first unless sorted otherwise. Returns short cards; use get_posting for the description and the full analysis.',
       shape: {
-        status: z.enum(['active', 'new', 'saved', 'dismissed', 'applied', 'all']).optional().describe('active (default) means new + saved.'),
+        status: z.enum(['active', 'new', 'saved', 'dismissed', 'applied', 'unconfirmed', 'all']).optional().describe('active (default) means new + saved.'),
         query: z.string().max(200).optional().describe('Text matched against title, company and location.'),
         minScore: z.number().int().min(0).max(100).optional(),
         sinceDays: z.number().int().min(1).max(365).optional().describe('Only postings first seen in the last N days.'),
@@ -300,7 +300,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
     {
       name: 'list_applications', tier: 'read', view: 'applications',
-      description: 'List tracked applications: status, applied date, last status change, next follow-up date and flags (follow-up-due, ghost-suspected).',
+      description: 'List tracked applications. Unconfirmed means delivery has not been verified. Returns status, applied date, last status change, next follow-up date and flags (follow-up-due, ghost-suspected).',
       shape: { status: z.enum(APPLICATION_STATUSES).optional(), open: z.boolean().optional().describe('Only applied, oa, interview and offer.') },
       label: (input, result) => [`查了投递记录（${result.applications.length} 条）`, `Looked up applications (${result.applications.length})`],
       run: input => ({ result: { applications: repo.listApplications({ status: input.status, open: input.open === true }).map(applicationCard) } }),
@@ -380,7 +380,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         new: [`移回新岗位：${named(result)}`, `Moved back to new: ${named(result)}`] })[input.status],
       run(input) {
         const posting = need(repo.getPosting(input.id), 'Posting');
-        if (posting.status === 'applied') throw new HttpError(409, 'This job is already tracked as an application.');
+        if (posting.status === 'applied' || posting.status === 'unconfirmed') throw new HttpError(409, 'This job is already tracked as an application.');
         const before = posting.status;
         if (before === input.status) return { result: { ...card(posting), unchanged: true } };
         const updated = repo.setPostingStatus(posting.id, input.status);
@@ -434,7 +434,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'or set the next follow-up date. Fields left out stay as they are.',
       shape: {
         id,
-        status: z.enum(APPLICATION_STATUSES).optional(),
+        status: z.enum(APPLICATION_STAGES).optional(),
         statusAt: when.optional().describe('When the change happened, for example the date of the email; now when omitted.'),
         note: z.string().max(2000).optional().describe('A timeline note, for example "Recruiter call booked for Friday".'),
         notes: z.string().max(20000).optional().describe('Replaces the free-form notes.'),
@@ -1307,7 +1307,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'list_application_runs', tier: 'read', view: null,
       description: 'The applications that have a conversation of their own (started from the Today list, or with start_applications): each one\'s job, whether it waits, is being worked on or is over, '
-        + 'how it ended and why, and what it has used. status: working, parked (waiting for the user), unfinished (it can be taken up again), gone (the job is), failed or sent.',
+        + 'how it ended and why, and what it has used. status: working, parked (waiting for the user), unconfirmed (delivery not verified), unfinished (it can be taken up again), gone (the job is), failed or sent.',
       shape: {},
       label: () => ['看了各个申请的进度', 'Looked at the applications under way'],
       run: () => ({ result: { applications: applications.list().map(run => ({ postingId: run.postingId, job: run.job, status: run.status, state: run.state, outcome: run.outcome, reason: run.reason || undefined, steps: run.steps, tokens: run.tokens })) } }),

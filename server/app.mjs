@@ -355,7 +355,7 @@ export async function createApp(options = {}) {
       if (!found) return { posting: null };
       const application = repo.applicationForPosting(found.id);
       return { posting: { id: found.id, title: found.title, company: found.company, site: found.site, status: found.status, score: found.score?.score ?? null,
-        application: application && { id: application.id, status: application.status, appliedAt: application.appliedAt } } };
+        application: application ? { id: application.id, status: application.status, toCheckAt: application.toCheckAt, appliedAt: application.appliedAt } : found.application } };
     }
     // Contact details read from the resumes, to start the application profile.
     if (pathname === '/api/applicant/from-resume') {
@@ -652,7 +652,7 @@ export async function createApp(options = {}) {
         return need(repo.setPostingResume(posting.id, input.resumeId) || null, 'Resume');
       }
       if (!match[2] && method === 'PATCH') {
-        if (posting.status === 'applied') throw new HttpError(409, 'This job is already tracked as an application.');
+        if (posting.status === 'applied' || posting.status === 'unconfirmed') throw new HttpError(409, 'This job is already tracked as an application.');
         const updated = repo.setPostingStatus(posting.id, postingStatus(input));
         const savedScore = scoreIfSaved(posting.id, updated);
         return savedScore ? { ...updated, savedScore } : updated;

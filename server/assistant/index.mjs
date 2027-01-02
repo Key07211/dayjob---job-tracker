@@ -402,13 +402,19 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // 同时申请: an application with a conversation of its own, as the list in the window shows it.
   // state: queued (waiting its turn) | working | parked (waiting for the user) | done. outcome: how its last reply ended (the names in feedback.mjs),
   // reason: a line on why it was not sent. steps, tokens, cost: what it has used so far, every reply together.
-  // status (run-status.mjs): working | parked | unfinished | gone | failed | sent, the one the window and the tools show.
+  // status (run-status.mjs): working | parked | unconfirmed | unfinished | gone | failed | sent, the one the window and the tools show.
   // dropped: 工作已不在, Dayjob closed the posting (撤销 opens it again). resumed: how often the user took it up again.
   const manualStops = new WeakSet();
+  // Keep the historical outcome. Only the display follows a later receipt or
+  // a user's explicit Not sent decision about this attempt.
+  const resolution = db.prepare(`SELECT a.status AS applicationStatus, t.again_at AS again
+    FROM (SELECT ? AS posting) r LEFT JOIN applications a ON a.posting_id = r.posting
+    LEFT JOIN batch_tries t ON t.conversation_id = ? AND t.outcome='unconfirmed' LIMIT 1`);
   const runView = conversation => {
     const run = conversation.run;
     if (!run) return null;
-    return { id: conversation.id, postingId: run.postingId, job: run.job, status: runStatus(run), state: run.state, outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt || null,
+    const latest = run.outcome === 'unconfirmed' ? resolution.get(run.postingId, conversation.id) : undefined;
+    return { id: conversation.id, postingId: run.postingId, job: run.job, status: runStatus(run, latest), state: run.state, outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt || null,
       at: run.at, startedAt: run.startedAt, endedAt: run.endedAt, parent: run.parent, steps: run.used.steps, tokens: tokensOf(run.used), cost: run.used.cost,
       turn: conversation.turns.findLastIndex(item => item.applicationResult),
       parked: run.parked && run.batch?.ready === 2 ? { ...run.parked, ready: true } : run.parked || null,
@@ -1214,13 +1220,13 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const run = conversation.run;
     if (!run) throw new HttpError(404, 'Application not found.');
     const status = runStatus(run);
-    if (!['unfinished', 'failed'].includes(status)) throw new HttpError(409, RESUME_REFUSED[status] || 'This application cannot be resumed.');
+    if (!['unfinished', 'failed', 'unconfirmed'].includes(status)) throw new HttpError(409, RESUME_REFUSED[status] || 'This application cannot be resumed.');
     if (conversation.flight) throw new HttpError(409, 'The assistant is still answering in this application.');
     const posting = repo.getPosting(run.postingId);
     if (!posting) throw new HttpError(404, 'This job is no longer in Dayjob.');
     const state = repo.applicationStateForSource(posting.id);
     if (state === 'confirmed') {
-      Object.assign(run, { outcome: 'submitted', reason: '' });
+      if (run.outcome !== 'unconfirmed') Object.assign(run, { outcome: 'submitted', reason: '' });
       saveRun(conversation);
       throw new HttpError(409, 'This job is tracked as applied already, so the application counts as sent.');
     }
@@ -1240,7 +1246,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   function resumeAll() {
     let count = 0;
     for (const conversation of runList()) {
-      if (runStatus(conversation.run) !== 'unfinished') continue;
+      if (!['unfinished','unconfirmed'].includes(runView(conversation).status)) continue;
       try { resume(conversation); count += 1; } catch (error) { if (!(error instanceof HttpError)) throw error; }
     }
     return count;

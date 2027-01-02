@@ -6124,8 +6124,15 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const dropApp = own('drop');
         await ui("document.querySelector('.pkey[data-view=applications]').click(); true");
         const row = `[...document.querySelectorAll('.application-row')].find(item => item.textContent.includes('Records check Co'))`;
+        // Unconfirmed jobs are separate from the active pipeline. Verify
+        // both their absence in Active and the original banner in All.
+        const allRows = await until(() => ui("Boolean(document.querySelector('.applications .tabs [data-tab=all]'))"), 8000);
+        const pendingExcluded = allRows && await ui(`!Boolean(${row})`);
+        if (allRows) await ui("document.querySelector('.applications .tabs [data-tab=all]').click(); true");
         const listed = await until(() => ui(`Boolean(${row}?.querySelector('.tag-flag.to-check'))`), 8000);
-        steps.batchToCheckListed = listed && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)
+        steps.batchToCheckListed = pendingExcluded && listed && checkApp?.status === 'unconfirmed' && checkApp.appliedAt === null
+          && of('check').status === 'unconfirmed' && of('check').application?.status === 'unconfirmed'
+          && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)
           && checkApp.nextFollowUpAt === null && of('check').application?.toCheck === true
           || JSON.stringify({ listed, check: of('check'), drop: of('drop'), checkApp: checkApp || null });
         // 已核实, on the application's page.
@@ -6135,7 +6142,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const confirmed = await until(() => !service.repo.applicationForPosting(ids.check)?.toCheckAt, 8000);
         const after = service.repo.applicationForPosting(ids.check);
         const bannerGone = await until(() => ui("!document.querySelector('.application-detail .banner.to-check')"), 5000);
-        steps.batchToCheckConfirmed = banner && confirmed && Boolean(after?.nextFollowUpAt) && Date.parse(after.nextFollowUpAt) > Date.now() && bannerGone
+        steps.batchToCheckConfirmed = banner && confirmed && after?.status === 'applied' && Boolean(after.appliedAt) && Boolean(after?.nextFollowUpAt) && Date.parse(after.nextFollowUpAt) > Date.now() && bannerGone
           || JSON.stringify({ banner, confirmed, after: after || null, bannerGone });
         // 没投出, on the run's list in the 定时 page.
         await ui("document.querySelector('.pkey[data-view=searches]').click(); true");
