@@ -1756,15 +1756,17 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (!tab.stuck || !failed.has(tab.conversation) || parked.has(tab.conversation) || waitingOn(tab)) continue;
       closeTab(tab.id);
     }
-    let probe;
+    // The view is kept to the end: once it is collected, its page goes with it and the probe would say no.
+    let view;
     try {
-      probe = new WebContentsView({ webPreferences: tabPreferences() }).webContents;
+      view = new WebContentsView({ webPreferences: tabPreferences() });
+      const probe = view.webContents;
       const answer = await within(probe.loadURL('about:blank').then(() =>
         answered(probe, () => probe.executeJavaScript("document.readyState === 'complete'"), { ms: 12000 })), 12000);
       if (answer !== true) console.warn('[dayjob] browser probe: ' + answer);
       return answer === true;
     } catch (error) { console.warn('[dayjob] browser probe: ' + error.message); return false; }
-    finally { if (probe && !probe.isDestroyed()) probe.close(); }
+    finally { const probe = view?.webContents; if (probe && !probe.isDestroyed()) probe.close(); }
   }
   // 关闭整组: every tab of the group, awake or asleep, and the group.
   function closeGroup(id) {

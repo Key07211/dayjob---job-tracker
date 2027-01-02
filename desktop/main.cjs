@@ -5925,9 +5925,17 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         }
         browser.restRuns([], { endGroup: 'wait-group' });
         const places = await Promise.all(parkedKeys.map(async key => (await browser.parkStatus(key)).tab));
+        // The browser's own check must hold when memory is collected in the middle of it: its page lives with its view.
+        require('node:v8').setFlagsFromString('--expose-gc');
+        const collect = require('node:vm').runInNewContext('gc');
+        const recovered = async () => {
+          const checking = browser.recover(parkedKeys);
+          for (let i = 0; i < 5; i++) { await new Promise(resolve => setTimeout(resolve, 5)); collect(); }
+          return checking;
+        };
         steps.groupParkedTabs = places.join() === 'sleeping,live,live,live,live,live'
           && browser.space().reclaimable === 0 && browser.space().open === 7
-          && await browser.recover(parkedKeys) && browser.space().open === 7
+          && await recovered() && browser.space().open === 7
           || JSON.stringify({ places, room: browser.space() });
         for (const key of parkedKeys) browser.parkRun(key, null);
         // Forty asleep (a group read back as at a start) hold no page: no renderer more than none.
