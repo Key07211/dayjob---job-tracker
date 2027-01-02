@@ -7,6 +7,7 @@ import { transaction } from './db.mjs';
 import { planMatches, revision } from './match-plan.mjs';
 import { ambiguousResume, pickResume, rankResumes, resumeTerms } from './keywords.mjs';
 import { splitCompanyId } from './scrapers/company-boards.mjs';
+import { boardKey, nameKey } from './company-finder.mjs';
 import { DEFAULT_APPLICANT, migrateApplicant } from './applicant.mjs';
 import { costOf, KEY_SERVICE, METERED, PRICES_AS_OF } from './scoring/prices.mjs';
 import { COMPATIBLE_CONTEXT } from './scoring/models.mjs';
@@ -224,20 +225,51 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   function touchSearch(id) { q('UPDATE searches SET last_run_at = ? WHERE id = ?').run(iso(), id); }
 
   // ---------- companies ----------
-  const companyRow = row => row && ({ id: row.id, name: row.name, ats: row.ats, slug: row.slug, enabled: Boolean(row.enabled), createdAt: row.created_at });
+  const companyRow = row => row && ({ id: row.id, name: row.name, ats: row.ats, slug: row.slug, enabled: Boolean(row.enabled),
+    createdAt: row.created_at, addedBy: row.added_by });
   function listCompanies() { return q('SELECT * FROM companies ORDER BY name COLLATE NOCASE').all().map(companyRow); }
-  function addCompany({ name, ats, slug }) {
-    const existing = q('SELECT * FROM companies WHERE ats = ? AND slug = ?').get(ats, slug);
+  function companyCheck(key) { return q('SELECT result FROM company_checks WHERE key = ?').get(key)?.result; }
+  function recordCompanyCheck(key, result) {
+    q('INSERT OR REPLACE INTO company_checks (key, result, checked_at) VALUES (?, ?, ?)').run(key, result, iso());
+  }
+  function addCompany({ name, ats, slug, addedBy = null }) {
+    const existing = q('SELECT * FROM companies WHERE ats = ? AND slug = ? COLLATE NOCASE').get(ats, slug);
     if (existing) return companyRow(existing);
-    const id = randomUUID();
-    q('INSERT INTO companies (id, name, ats, slug, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(id, name || slug, ats, slug, iso());
-    return companyRow(q('SELECT * FROM companies WHERE id = ?').get(id));
+    const board = boardKey({ ats, slug }), owner = nameKey(name || slug);
+    return transaction(db, () => {
+      const id = randomUUID();
+      q('INSERT INTO companies (id, name, ats, slug, enabled, created_at, added_by) VALUES (?, ?, ?, ?, 1, ?, ?)')
+        .run(id, name || slug, ats, slug, iso(), addedBy);
+      if (!addedBy) q('DELETE FROM company_checks WHERE key IN (?, ?)').run(board, owner);
+      else if (addedBy === 'name') {
+        recordCompanyCheck(board, 'followed');
+        recordCompanyCheck(owner, 'followed');
+      }
+      return companyRow(q('SELECT * FROM companies WHERE id = ?').get(id));
+    });
   }
   function setCompanyEnabled(id, enabled) {
     q('UPDATE companies SET enabled = ? WHERE id = ?').run(int(enabled), id);
     return companyRow(q('SELECT * FROM companies WHERE id = ?').get(id));
   }
-  function deleteCompany(id) { return q('DELETE FROM companies WHERE id = ?').run(id).changes > 0; }
+  function declineCompany(company) {
+    recordCompanyCheck(boardKey(company), 'declined');
+    recordCompanyCheck(nameKey(company.name), 'declined');
+    q('DELETE FROM companies WHERE id = ?').run(company.id);
+  }
+  function deleteCompany(id) {
+    const company = q('SELECT * FROM companies WHERE id = ?').get(id);
+    if (!company) return false;
+    transaction(db, () => declineCompany(company));
+    return true;
+  }
+  function undoAutoCompanies() {
+    return transaction(db, () => {
+      const automatic = q('SELECT * FROM companies WHERE added_by IS NOT NULL').all();
+      for (const company of automatic) declineCompany(company);
+      return { removed: automatic.length, companies: listCompanies() };
+    });
+  }
 
   // ---------- postings ----------
   // A raw posting can also come from a search, scoring or an alternate
@@ -1089,7 +1121,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       return { key: active?.id || null, remaining: allowanceState(active)?.left ?? Infinity };
     },
     listSearches, getSearch, saveSearch, deleteSearch, touchSearch,
-    listCompanies, addCompany, setCompanyEnabled, deleteCompany,
+    listCompanies, addCompany, setCompanyEnabled, deleteCompany, undoAutoCompanies, companyCheck, recordCompanyCheck,
     upsertPosting, upsertPostingWithSearches, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, ...postingBatches(db), duePostingPage, stillCurrent, markChecked, ...sourceChecks, markUnseenCompanyJobsClosed, purgeOldPostings,
     storeCard, storeDetail, pendingDetails, detailCount, finishDetail,
     startRun, finishRun, updateRunScoring, listRuns, runsOn, abandonRunningRuns,

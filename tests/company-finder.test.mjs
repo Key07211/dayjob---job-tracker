@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/app.mjs';
 import { boardLinks, findCompanyBoards, publicPage, slugCandidates } from '../server/jobs/company-finder.mjs';
-import { fakeHttp, fixture } from './helpers.mjs';
+import { clock, fakeHttp, fixture } from './helpers.mjs';
 
 const GREENHOUSE = JSON.parse(fixture('greenhouse.json'));
 const LEVER = JSON.parse(fixture('lever.json'));
@@ -115,7 +115,7 @@ test('a board is found from a link: the board itself, one of its jobs, or the co
 });
 
 // The app with a stand-in assistant engine: "call:<tool> <json>" runs that tool.
-async function start(http) {
+async function start(http, now) {
   const engine = id => ({ id, status: async () => ({ available: true, detail: 'test' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
     async send({ text, callTool, onRound, onText }) {
       const wanted = /^call:(\w+)\s*(\{.*\})?$/s.exec(text.split(/<\/earlier_conversation>|<\/dayjob_note>/).at(-1).trim());
@@ -124,7 +124,7 @@ async function start(http) {
       onText(outcome.ok ? 'Done.' : 'Failed.');
       return { usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, model: 'test-model', rounds: 1 };
     } });
-  const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, http,
+  const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, http, now,
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
     assistantEngines: { 'claude-cli': engine('claude-cli'), 'anthropic-api': engine('anthropic-api') } });
@@ -143,6 +143,36 @@ async function start(http) {
   };
   return { app, call, chat };
 }
+
+test('undo-auto removes only automatic follows and a manual follow clears both declines', async t => {
+  const now = clock('2026-12-15T18:00:00Z');
+  const { http } = fakeHttp([['api.lever.co', { body: [] }]]);
+  const { app, call } = await start(http, now);
+  t.after(() => app.close());
+  const { repo } = app;
+  const manual = repo.addCompany({ ats: 'lever', slug: 'example', name: 'Example Co' });
+  const byLink = repo.addCompany({ ats: 'lever', slug: 'Nimbus', name: 'Nimbus Analytics, Inc.', addedBy: 'link' });
+  repo.addCompany({ ats: 'ashby', slug: 'example-labs', name: 'Example Labs', addedBy: 'name' });
+  repo.setCompanyEnabled(byLink.id, false);
+  assert.deepEqual(manual, { id: manual.id, ats: 'lever', slug: 'example', name: 'Example Co', enabled: true, createdAt: now().toISOString(), addedBy: null });
+  const undo = () => call('/api/companies/undo-auto', { method: 'POST' });
+  assert.deepEqual(await undo(), { status: 200, body: { removed: 2, companies: [manual] } });
+  assert.deepEqual((await undo()).body, { removed: 0, companies: [manual] });
+  for (const key of ['board:lever/nimbus', 'name:nimbusanalytics', 'board:ashby/example-labs', 'name:examplelabs']) {
+    assert.equal(repo.companyCheck(key), 'declined', key);
+  }
+  const follow = slug => call('/api/companies', { method: 'POST', body: { ats: 'lever', slug, name: 'Nimbus Analytics LLC' } });
+  const again = await follow('NIMBUS');
+  assert.equal(again.status, 201);
+  assert.equal(again.body.addedBy, null);
+  assert.equal((await follow('nimbus')).body.already, true);
+  assert.equal(repo.companyCheck('board:lever/nimbus'), undefined);
+  assert.equal(repo.companyCheck('name:nimbusanalytics'), undefined);
+  assert.equal((await undo()).body.removed, 0);
+  assert.equal((await call('/api/companies/' + manual.id, { method: 'DELETE' })).body.ok, true);
+  assert.equal(repo.companyCheck('board:lever/example'), 'declined');
+  assert.equal(repo.companyCheck('name:example'), 'declined');
+});
 
 test('the assistant finds a company\'s board, follows it and fetches it, and each step can be taken back', async t => {
   const { http, calls } = fakeHttp([
