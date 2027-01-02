@@ -5739,6 +5739,9 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
       const before = postings();
       const switchBefore = browser.state().autoTrack;
       const parallelBefore = service.assistant.settings().parallel;
+      // Dayjob's own daily jobs (08:30) hold the queue for about a minute when the clock passes their time in this part.
+      const builtinOff = service.schedules.list().filter(item => item.builtin && item.enabled).map(item => item.id);
+      for (const id of builtinOff) service.schedules.update(id, { enabled: false });
       const plainAt = at('plain', '/groups/saved');
       try {
         browser.command('closeAll');
@@ -6009,6 +6012,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         browser.setAutoTrack(switchBefore);
         await api('/api/assistant/settings', 'PATCH', { parallel: parallelBefore }).catch(() => null);
         for (const row of aside) setStatus.run(row.status, row.id);
+        for (const id of builtinOff) service.schedules.update(id, { enabled: true });
         for (const label of [name, roomName]) {
           const made = service.schedules.list().find(item => item.name === label);
           if (made) { service.schedules.stop(made.id); service.schedules.remove(made.id); }

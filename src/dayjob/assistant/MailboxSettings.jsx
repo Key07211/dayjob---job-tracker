@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Link2, Unplug, X } from 'lucide-react';
+import { AgentMail } from './AgentMail.jsx';
 import { useI18n } from '../../i18n.jsx';
 import { Select } from '../groove/Picker.jsx';
 import { ActionRow, Field, Lamp, Row } from '../settings/controls.jsx';
 
 const names = {
-  claude: ['Claude Code 的 Gmail 连接器', 'Gmail through Claude Code'],
+  // The stored name from when only Claude Code could read mail; it means the assistant in use (AgentMail.jsx).
+  claude: ['由当前助手读取', 'Through the assistant'],
   gmail: ['Gmail 直连', 'Gmail direct'],
   outlook: ['Outlook / Microsoft 365', 'Outlook / Microsoft 365'],
   off: ['停止读信', 'Mail off'],
@@ -27,7 +29,8 @@ const errors = {
   service: ['连接失败，请检查网络或重新授权。', 'Connection failed. Check the network or reconnect.'],
 };
 
-export function MailboxSettings() {
+// engine: the assistant's service; active: whether the screen is on show.
+export function MailboxSettings({ engine, active = true }) {
   const { t } = useI18n();
   const control = globalThis.window?.dayjobDesktop?.mailboxSettings;
   const [info, setInfo] = useState(null);
@@ -107,8 +110,8 @@ export function MailboxSettings() {
         tip={
           selected === 'claude'
             ? t(
-                '此方式由 Claude Code 的 Gmail 连接器读信，可能使用 Claude 额度。',
-                'Claude Code reads Gmail through its connector and may use your allowance.'
+                '当前助手另开一个只能搜索和阅读邮件的小对话，找验证码和验证链接，会用到它的额度。正在投递的对话看不到邮件和验证码。',
+                'The assistant in use looks for codes and links in a small separate conversation that can only search and read mail. This uses its allowance. The conversation that applies never sees the mail or the code.'
               )
             : t(
                 '授权后 Dayjob 可只读访问此邮箱。验证码和链接在本机处理，助手只收到结果。状态检查只分享匹配的申请编号、进展和日期。切换连接会替换本机的旧授权。断开后停止读信，不会自动切换到其他邮箱。',
@@ -129,18 +132,22 @@ export function MailboxSettings() {
           ))}
         </Select>
       </Row>
-      <Row label={t('当前使用', 'In use')} role="status">
-        <Lamp
-          on={Boolean(info) && (info.source === 'claude' || Boolean(info.connected))}
-          off={(info?.source === 'gmail' || info?.source === 'outlook') && !info.connected}
-        >
-          {!info
-            ? t('检查中…', 'Checking…')
-            : (info.source === 'gmail' || info.source === 'outlook') && !info.connected
-              ? t(...names[info.source]) + t(' · 需重新授权', ' · Reconnect')
-              : t(...names[info.source])}
-        </Lamp>
-      </Row>
+      {info?.source === 'claude' && current ? (
+        <AgentMail engine={engine} active={active} />
+      ) : (
+        <Row label={t('当前使用', 'In use')} role="status">
+          <Lamp
+            on={Boolean(info) && Boolean(info.connected)}
+            off={(info?.source === 'gmail' || info?.source === 'outlook') && !info.connected}
+          >
+            {!info
+              ? t('检查中…', 'Checking…')
+              : (info.source === 'gmail' || info.source === 'outlook') && !info.connected
+                ? t(...names[info.source]) + t(' · 需重新授权', ' · Reconnect')
+                : t(...names[info.source])}
+          </Lamp>
+        </Row>
+      )}
       {configure ? (
         <>
           <Field label={t('应用客户端 ID', 'Application client ID')}>
@@ -206,7 +213,7 @@ export function MailboxSettings() {
         <ActionRow icon={selected === 'off' ? Unplug : Link2} onClick={() => change(selected === 'off' ? 'disconnect' : 'legacy')}>
           {selected === 'off'
             ? t('断开并停止读信', 'Disconnect and stop reading')
-            : t('切换到 Claude Code', 'Switch to Claude Code')}
+            : t('改由当前助手读取', 'Let the assistant read it')}
         </ActionRow>
       ) : direct && current && info.connected && !choice ? (
         <ActionRow icon={Link2} onClick={() => reset(selected)}>

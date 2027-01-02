@@ -99,11 +99,11 @@ export function AssistantSettings({ focus, focusAt = 0, active, reload }) {
             <ApplyingSettings />
           </Group>
           <Group data-guide="assistant" title={t('邮箱', 'Mail')}>
-            <MailboxSettings />
+            <MailboxSettings engine={info.settings.engine} active={active} />
             <SwitchRow className="mail-codes" checked={Boolean(info.settings.mailCodes)} label={t('邮箱验证码', 'Codes by mail')}
               onChange={event => void Promise.resolve(assistant.saveSettings({ mailCodes: event.target.checked })).then(ok => { if (ok !== false) flashSaved(); })}
-              tip={t('开启后，Dayjob 可读取最近 15 分钟内的邮箱验证码，或打开本站的验证和重置密码链接。手动确认模式每次先询问。遇到不确定的邮件、短信或验证器验证码时请自行处理。',
-            'Dayjob can retrieve codes received in the last 15 minutes and open verification or reset links for this site. Ask me first mode requests approval each time. Enter ambiguous, SMS and authenticator codes yourself.')} />
+              tip={t('开启后，按上面选的方式读取最近 15 分钟内的验证码填进网页，或打开本站的验证和重置密码链接。手动确认模式每次先询问。遇到不确定的邮件、短信或验证器验证码时请自行处理。',
+            'Codes received in the last 15 minutes are read the way chosen above and typed into the page, and verification or reset links for this site are opened. Ask me first mode requests approval each time. Enter ambiguous, SMS and authenticator codes yourself.')} />
           </Group>
         </Columns>
       ) : null}

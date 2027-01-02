@@ -21,7 +21,7 @@ test('each reason names the service and says what to do', () => {
   const say = (id, reason, t = zh) => serviceProblem(id, { available: false, reason, detail: 'raw detail' }, t);
   assert.match(say('codex-cli', 'not-installed'), /没有找到 Codex。.*ChatGPT/);
   assert.match(say('gemini-cli', 'signed-out'), /Gemini CLI 还没有登录/);
-  assert.match(say('gemini-cli', 'update', en), /Gemini CLI cannot turn off its own tools\. Update it/);
+  assert.match(say('gemini-cli', 'update', en), /This version of Gemini CLI is too old\. Update it under Settings/);
   assert.match(say('compatible-api', 'no-tool-calls'), /其他模型 的这个模型不能调用 Dayjob 的功能/);
   for (const reason of ['not-installed', 'signed-out', 'update', 'unsafe-tools', 'managed', 'no-tool-calls']) {
     for (const t of [zh, en]) assert.doesNotMatch(say('gemini-cli', reason, t), /raw detail|undefined/);
