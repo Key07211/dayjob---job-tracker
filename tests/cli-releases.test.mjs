@@ -8,22 +8,26 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function registry(reply) {
   let now = 0;
   const calls = [];
-  const newer = createCliReleases({
+  const release = createCliReleases({
     clock: () => now,
     fetch(url, options) {
       calls.push({ url, ...options });
       return reply(calls.length);
     },
   });
-  return { calls, advance(ms) { now += ms; }, read: (version = '1.0.0') => newer('@openai/codex', version, 'npm') };
+  const status = (version = '1.0.0') => release('@openai/codex', version, 'npm');
+  return { calls, advance(ms) { now += ms; }, status, read: version => status(version).newer };
 }
 
 test('only a strictly newer stable x.y.z is shown, comparing each part numerically', async () => {
-  const { read, calls } = registry(() => Response.json({ latest: '2.10.3' }));
+  const { read, status, calls } = registry(() => Response.json({ latest: '2.10.3' }));
   assert.equal(read(), '');
+  assert.deepEqual(status(), { newer: '', current: false });
   await settle();
   for (const installed of ['1.99.99', '2.9.90', '2.10.2']) assert.equal(read(installed), '2.10.3');
   for (const installed of ['2.10.3', '2.10.4', '2.11.0', '3.0.0', '', '2.10', '2.10.3.1']) assert.equal(read(installed), '');
+  for (const installed of ['2.10.3', '2.10.4', '2.11.0', '3.0.0']) assert.equal(status(installed).current, true);
+  for (const installed of ['2.9.90', '', '2.10', '2.10.3.1']) assert.equal(status(installed).current, false);
   assert.equal(calls.length, 1);
 });
 
@@ -36,12 +40,13 @@ test('ignore prereleases, malformed tags, untrusted commands, malformed JSON and
     () => Response.json({ latest: '2.0.0' }, { status: 302, headers: { location: 'http://other.invalid/' } }),
     () => Object.defineProperty(Response.json({ latest: '2.0.0' }), 'redirected', { value: true }),
   ]) {
-    const { read, calls } = registry(reply);
+    const { read, status, calls } = registry(reply);
     assert.equal(read(), '');
     await settle();
     assert.equal(read(), '');
     assert.equal(calls.length, 1);
     assert.equal(calls[0].redirect, 'error');
+    assert.equal(status().current, false);
   }
 });
 
