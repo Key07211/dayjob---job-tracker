@@ -276,7 +276,7 @@ test('a confirmed closure only reopens after a live page is verified, respecting
   repo.closePosting(job.id, { status:404, expected:job });
   let body = '<h1>Sign in to continue</h1>';
   const { http, calls } = fakeHttp([['/jobs/old', () => ({ body })]]);
-  const runner = createSearchRunner({repo,http,now,bridge:()=>({search:async()=>({postings:[item]})})});
+  const runner = createSearchRunner({repo,http,now,browserSearch:async()=>({postings:[item]})});
   await runner.run();
   assert.equal(calls.length,0);
   assert.ok(repo.getPosting(job.id).closedAt);

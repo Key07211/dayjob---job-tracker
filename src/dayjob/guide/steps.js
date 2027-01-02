@@ -315,18 +315,6 @@ export function settingsSteps({ browser = true } = {}) {
       ],
     },
     {
-      id: 'jobspy', target: group('jobspy'),
-      title: ['JobSpy 抓取工具', 'JobSpy'],
-      say: [
-        { text: ['JobSpy 是替 Dayjob 去 Glassdoor、ZipRecruiter 和 Google Jobs 抓岗位的小工具。安装版自带，一般不用动。', 'JobSpy is a small tool that fetches jobs from Glassdoor, ZipRecruiter and Google Jobs for Dayjob. The installed app carries its own, so there is usually nothing to change.'] },
-      ],
-      terms: [
-        { name: ['Dayjob 自带的', 'The one inside Dayjob'], means: ['推荐。装好 Dayjob 就能用，不需要另外安装 Python。', 'Recommended. It works as soon as Dayjob is installed, with no Python to set up.'] },
-        { name: ['我自己的 Python', 'My own Python'], means: ['只有你自己装了 Python 和 JobSpy、想用自己那一份时才选。', 'Only if you installed Python and JobSpy yourself and want to use that copy.'] },
-        { name: ['Python 命令', 'Python command'], means: ['用自己的 Python 时，填启动它的命令，比如 python 或 py。', 'With your own Python, the command that starts it, such as python or py.'] },
-      ],
-    },
-    {
       id: 'tracking', target: group('tracking'),
       title: ['投递追踪', 'Application tracking'],
       say: [

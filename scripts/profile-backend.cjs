@@ -1,6 +1,6 @@
 // Run with Electron from a checkout with dist/ built. A new profile, renderer,
 // backend and SQLite file for each invocation. Only aggregate measurements
-// leave the fixture. No model, JobSpy, credentials, autostart or real web sites.
+// leave the fixture. No model, credentials, autostart or real web sites.
 const { app, BrowserWindow, session, utilityProcess } = require('electron');
 require('../desktop/smoke/quiet.cjs')(app);
 const assert = require('node:assert/strict');
@@ -24,7 +24,7 @@ app.commandLine.appendSwitch('disable-background-networking');
 const env = { TMP: dir, TEMP: dir, USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir,
   CLAUDE_CONFIG_DIR: dir, CODEX_HOME: dir, PATH: process.platform === 'win32' ? process.env.SystemRoot + '\\System32' : dir };
 Object.assign(process.env, env);
-for (const key of ['ANTHROPIC_API_KEY','OPENAI_API_KEY','CLAUDE_BIN','DAYJOB_JOBSPY_DIR','DAYJOB_MATCH_WORKER','DAYJOB_SKILLS_WORKER']) delete process.env[key];
+for (const key of ['ANTHROPIC_API_KEY','OPENAI_API_KEY','CLAUDE_BIN','DAYJOB_MATCH_WORKER','DAYJOB_SKILLS_WORKER']) delete process.env[key];
 const config = { dataDir: path.join(dir, 'synthetic'), distDir: path.join(__dirname, '..', 'dist'), startScheduler: false };
 const desktop = { notify() {}, onSettings() {}, browser: { space: () => null, view: () => null } };
 const ms = t => Math.round(t * 100) / 100;

@@ -17,7 +17,7 @@ const CLOSED = 'dayjob-source-note';
 const recall = () => { try { return localStorage.getItem(CLOSED) || ''; } catch { return ''; } };
 const keep = value => { try { if (value) localStorage.setItem(CLOSED, value); else localStorage.removeItem(CLOSED); } catch { /* optional */ } };
 
-export function SourceNotes({ states, searches, report }) {
+export function SourceNotes({ states, searches, report, setView }) {
   const { t } = useI18n();
   const [closed, setClosed] = useState(recall);
   const list = troubled(states, searches, t);
@@ -26,9 +26,11 @@ export function SourceNotes({ states, searches, report }) {
   const over = Boolean(states) && !list.length;
   useEffect(() => { if (over && closed) { keep(''); setClosed(''); } }, [over, closed]);
   if (!list.length || stamp === closed) return null;
+  const look = tabId => { desktop.browser.command('switch', tabId).catch(() => {}); setView('browser'); };
   return (
     <div className="notice source-notes" role="status">
-      <ul>{list.map(item => <li key={item.id} data-source={item.id}><strong>{item.name}</strong><span>{item.text}</span></li>)}</ul>
+      <ul>{list.map(item => <li key={item.id} data-source={item.id}><strong>{item.name}</strong><span>{item.text}</span>
+        {item.tabId !== null && desktop?.browser ? <button type="button" className="link" onClick={() => look(item.tabId)}>{t('去处理', 'Open')}</button> : null}</li>)}</ul>
       <ReportLink report={report} />
       <button type="button" className="link" onClick={() => { keep(stamp); setClosed(stamp); }}>{t('知道了', 'OK')}</button>
     </div>

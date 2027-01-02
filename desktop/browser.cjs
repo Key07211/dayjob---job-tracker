@@ -29,6 +29,7 @@ const { createTurns } = require('./turns.cjs');
 // through MCP. Anything that submits or sends waits for the user to allow it,
 // unless the user has turned on auto-submit for this session.
 const PARTITION = 'persist:dayjob-browser';
+const { BOARD_PARTITION, createBoardSearch, readBoard } = require('./board-search.cjs');
 const WORLD = 1077;
 // 标签页分组 (tab-groups): the most tabs the Dayjob browser holds, the user's, the assistant's and sleeping ones alike.
 const MAX_TABS = 50;
@@ -280,6 +281,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
   browserSession.setPermissionRequestHandler((_contents, permission, callback) => callback(PERMISSIONS.has(permission)));
   browserSession.setPermissionCheckHandler((_contents, permission) => PERMISSIONS.has(permission));
+  // The job searches' own session: the same browser by name, with nothing to allow and nothing to download.
+  const boardSession = session.fromPartition(BOARD_PARTITION);
+  boardSession.setUserAgent(browserSession.getUserAgent());
+  boardSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  boardSession.setPermissionCheckHandler(() => false);
+  boardSession.on('will-download', event => event.preventDefault());
   const appPort = new URL(appOrigin).port;
   // Every tab's page, also a window a page opened that is taken in as a tab (see takeIn): no preload, no Node. A new
   // object each time: Electron writes into what it is given for a window a page opens (the window's own contents
@@ -379,7 +386,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const all = members();
     const occupied = new Set(all.map(item => item.group));
     for (const id of groups.keys()) if (!occupied.has(id)) groups.delete(id);
-    const open = all.filter(item => !item.tab?.closeLater).map(item => ({ item, url: pageUrl(item.url) })).filter(each => each.url && each.url !== 'about:blank');
+    const open = all.filter(item => !item.tab?.board && !item.tab?.closeLater).map(item => ({ item, url: pageUrl(item.url) })).filter(each => each.url && each.url !== 'about:blank');
     const next = { tabs: open.map(({ item, url }) => ({ url, title: String(item.title || '').slice(0, 200), ...(item.group ? { group: item.group } : {}),
       // An explicit empty owner distinguishes a borrowed page from v0.77's missing field.
       conversation: item.conversation || '',
@@ -459,7 +466,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   const sleeperInfo = item => ({ id: item.id, url: item.url, title: item.title, loading: false, canGoBack: false, canGoForward: false, favicon: null, asleep: true, ...(item.group ? { group: item.group } : {}) });
   // Every tab, awake or asleep, in the strip's order: { id, order, url, title, group, applying, tab (awake only) }.
   function members() {
-    const awake = tabs.map(tab => ({ id: tab.id, order: tab.order, url: addressOf(tab), title: tab.asleep ? tab.asleep.title : tab.view.webContents.getTitle(), conversation: tab.conversation, group: tab.group || null, applying: tab.applying, tab }));
+    const awake = tabs.filter(tab => !tab.board || tab.waiting).map(tab => ({ id: tab.id, order: tab.order, url: addressOf(tab), title: tab.asleep ? tab.asleep.title : tab.view.webContents.getTitle(), conversation: tab.conversation, group: tab.group || null, applying: tab.applying, tab }));
     return [...awake, ...sleepers].sort((a, b) => a.order - b.order);
   }
   // Conversation links are for the local window alone, never the model's page or tab results.
@@ -471,8 +478,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // How many tabs there are, asleep ones too, and how many more there is room for (T7: a 定时投递 run starts only
   // when there is room for it).
   const count = () => tabs.length + sleepers.length;
-  const reclaimable = () => reclaimableTabs(sleepers, groups, key =>
-    parked.has(key) || replies.has(key) || runs.get(key)?.busy);
+  // A working search tab gives up its slot before any saved application.
+  // A check already handed to the user is theirs until it is resolved.
+  const reclaimable = () => [
+    ...tabs.filter(tab => tab.board && !tab.waiting),
+    ...reclaimableTabs(sleepers, groups, key => parked.has(key) || replies.has(key) || runs.get(key)?.busy),
+  ];
   const space = () => ({ max: limits.tabs, open: count(), free: Math.max(0, limits.tabs - count()), reclaimable: reclaimable().length });
   // The groups with a tab in them, for the strip: how many tabs, how many asleep, whether the run still works.
   function groupList() {
@@ -1094,7 +1105,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // What a sign-in's sending is remembered under: the site, and the employer's part of it on a shared portal.
   const sentKey = (site, scope) => (scope ? `${site} ${scope}` : site);
   function loginState() {
-    if (!vault) return null;
+    if (!vault || active?.board) return null;
     // A locked vault still fills; only passwords saved before 0.20.0 wait for the vault password to be typed once.
     const locked = !vault.fillable();
     // scope: on a shared portal, the sign-in saved for this employer's part (beside one with no employer on record).
@@ -1391,7 +1402,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   async function checkLogin(...args) { return looking.run(true, () => checkLoginNow(...args)); }
   async function checkLoginNow() {
     if (!connected || disposed) return;
-    if (!vault || checking || !active || window.isDestroyed()) return;
+    if (!vault || checking || !active || active.board || window.isDestroyed()) return;
     checking = true;
     try {
       const tab = active;
@@ -1578,11 +1589,15 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     loading.catch(() => { /* the tab shows the failure */ });
     return { tab, loading };
   }
-  function forget(tab) {
+  function forget(tab, needsRoom = false) {
     const index = tabs.indexOf(tab);
     if (index < 0) return;
     clearTimeout(tab.rest);
     tabs.splice(index, 1);
+    if (tab.board) {
+      readers.delete(tab);
+      boardSearch.closed(tab, needsRoom);
+    }
     // 页面不应答: a call waiting on this tab's page is told at once (its page may be too busy to close soon).
     for (const gone of tab.waiters || []) gone();
     unhand(tab);
@@ -1590,7 +1605,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     // A question about a page that is gone has its answer.
     for (const item of approvals.values()) if (item.tab === tab) item.resolve(false);
     if (!window.isDestroyed()) window.contentView.removeChildView(tab.view);
-    if (active === tab) active = tabs[index] || tabs[index - 1] || null;
+    if (active === tab) {
+      const visible = tabs.filter(item => !item.board || item.waiting);
+      active = tabs.includes(tab.previous) ? tab.previous : visible[index] || visible.at(-1) || null;
+    }
     if (window.isDestroyed()) return;
     layout();
     broadcast();
@@ -1599,11 +1617,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const sleeping = sleepers.findIndex(item => item.id === id);
     if (sleeping >= 0) { sleepers.splice(sleeping, 1); layout(); broadcast(); return; }
     const tab = tabs.find(item => item.id === id) || fail(404, `No tab ${id}. List them with dayjob_browser_tabs.`);
-    forget(tab);
+    forget(tab, true);
     tab.view.webContents.close();
   }
   function switchTab(id) {
     const tab = tabs.find(item => item.id === id) || wakeSleeper(id) || fail(404, `No tab ${id}. List them with dayjob_browser_tabs.`);
+    if (tab.board && active !== tab) tab.previous = active;
     active = wake(tab);
     layout();
     broadcast();
@@ -1773,7 +1792,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // Opens a page for the user: an existing tab with that page, or a new one.
   function show(url, { newTab = true } = {}) {
     const target = pageUrl(url) || fail(400, 'Only web pages (http or https) can be opened.');
-    const free = tab => !tab.failedOpen && !tab.conversation && !tab.group && !tab.applying && !tab.engaged && !tab.sentAt && !tab.advancedAt
+    const free = tab => !tab.board && !tab.failedOpen && !tab.conversation && !tab.group && !tab.applying && !tab.engaged && !tab.sentAt && !tab.advancedAt
       && !tab.linkSettling && !waitingOn(tab) && !pendingSend(tab) && !readers.has(tab)
       && ![...runs.values()].some(run => run.tabs.includes(tab));
     const existing = ordinary(target) && (tabs.find(tab => free(tab) && (tab.pendingOpen
@@ -1784,7 +1803,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       || sleepers.find(item => item.url === target && item.applying && groups.get(item.group)?.endedAt
         && !replies.has(item.conversation) && !runs.get(item.conversation)?.busy));
     if (existing) return info(switchTab(existing.id));
-    if (!newTab && active) {
+    if (!newTab && active && !active.board) {
       takeOver(active);
       active.asleep = null;
       openOrdinary(active, target).catch(() => {});
@@ -2115,7 +2134,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return seen && tabs.includes(tab) ? handshakeJob(seen) : null;
   }
   function current() {
-    return wake(active) || fail(409, 'No page is open in the Dayjob browser. Open one with dayjob_browser_open.');
+    return (!active?.board && wake(active)) || fail(409, 'No page is open in the Dayjob browser. Open one with dayjob_browser_open.');
   }
   // 同时申请. Whoever asks for an action says who they are in context.run: { key, own, job }. An application with
   // a tab of its own (own) works there, wherever the user is looking, and a link that opens a new tab takes it
@@ -2127,7 +2146,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     return run.tabs.at(-1) || null;
   };
   // Where the caller stands: the tab its next action is for, or null.
-  const standing = context => { const run = runOf(context); return run ? tabOf(run) : context?.run?.own ? null : active; };
+  const standing = context => { const run = runOf(context); return run ? tabOf(run) : context?.run?.own || active?.board ? null : active; };
   const busyIn = (tab, context) => [...runs.values()].find(run => run.busy && run.key !== context?.run?.key && tabOf(run) === tab) || null;
   function mine(context) {
     const run = runOf(context);
@@ -3366,7 +3385,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // resume: 'auto' (the resume that fits the job), a resume's id, or 'none' to leave the resume field alone.
   // ---------- 申请页面记录 (form-records.cjs) ----------
   const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
-  const recordable = tab => Boolean(connected && !disposed && recorder && formRecords && tabs.includes(tab) && !tab.asleep) && /^https?:/i.test(tab.view.webContents.getURL())
+  const recordable = tab => Boolean(connected && !disposed && recorder && formRecords && tabs.includes(tab) && !tab.board && !tab.asleep) && /^https?:/i.test(tab.view.webContents.getURL())
     && !googleHosts.includes(hostOf(tab.view.webContents.getURL()));
   // The page as it stands: its elements (items: what a reading just gave, else read here without giving refs), and
   // their facts. by: whose reading it is.
@@ -3470,7 +3489,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // The listeners for the user's hand go quiet, and what they held is dropped.
       for (const tab of tabs) {
         tab.hands = [];
-        if (!tab.asleep) for (const root of formRoots(tab)) void inFrame(tab, root, watchName, 'watch', { handsOff: true });
+        if (!tab.asleep && !tab.board) for (const root of formRoots(tab)) void inFrame(tab, root, watchName, 'watch', { handsOff: true });
       }
     }
     saveSettings();
@@ -3897,7 +3916,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // it (own: the look that follows that send).
   async function watchApplied(...args) { return looking.run(true, () => watchAppliedNow(...args)); }
   async function watchAppliedNow(tab = active, own = false) {
-    if (!tracks(tab) || !connected || disposed || watching || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
+    if (!tracks(tab) || tab.board || !connected || disposed || watching || !tabs.includes(tab) || window.isDestroyed() || (!own && sendingNow())) return null;
     const contents = tab.view.webContents;
     const url = contents.getURL();
     if (!/^https?:/i.test(url) || contents.isLoading()) return null;
@@ -4090,6 +4109,50 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     } finally { sending = null; tab.sendingFrom = ''; }
   }
 
+  // Search pages share the strip and layout, but never sign-ins, forms, tracking,
+  // session restore, popups or an assistant turn. Only a human check joins the strip.
+  const boardSearch = createBoardSearch({
+    open() {
+      if (disposed || !connected || count() >= limits.tabs) return null;
+      const view = new WebContentsView({ webPreferences: { ...tabPreferences(), partition: BOARD_PARTITION, disableDialogs: true } });
+      const tab = { id: ++counter, order: ++order, board: true, view, trail: [], conversation: '' };
+      const contents = view.webContents;
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      for (const name of ['will-navigate', 'will-redirect']) contents.on(name, event => {
+        if (event.isMainFrame && !pageUrl(event.url)) event.preventDefault();
+      });
+      contents.once('destroyed', () => forget(tab));
+      contents.on('dom-ready', () => fit(tab));
+      contents.on('did-stop-loading', broadcast);
+      tabs.push(tab);
+      readers.add(tab);
+      window.contentView.addChildView(view);
+      layout();
+      broadcast();
+      return tab;
+    },
+    async load(tab, url) {
+      const target = pageUrl(url) || fail(400, 'Could not open this job link.');
+      const loading = tab.view.webContents.loadURL(target);
+      if (await within(loading, limits.load) === 'timeout') throw new Error('Search page timed out.');
+    },
+    pause: signal => require('node:timers/promises').setTimeout(1000 + Math.random() * 1000, null, { signal }),
+    read(tab, { site, resultsWanted, detail }) {
+      const contents = tab.view.webContents;
+      const args = [site, resultsWanted, detail].map(value => JSON.stringify(value ?? null)).join(',');
+      const code = '(' + readBoard.toString() + ')(document, location.href,' + args + ')';
+      return answered(contents, () => contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]), { stop: false });
+    },
+    park(tab) { tab.waiting = true; layout(); broadcast(); },
+    reclaim(tab) {
+      if (active === tab) return false;
+      tab.waiting = false;
+      broadcast();
+      return true;
+    },
+    close: tab => closeTab(tab.id),
+  });
+
   const actions = {
     async open({ url, newTab }, context) {
       const target = pageUrl(url) || fail(400, 'Only web pages can be opened in the Dayjob browser, and not Dayjob itself.');
@@ -4271,7 +4334,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const base = sends ? await page(tab, 'sending', { ref }).catch(() => null) : null;
       const net = sends ? await requests(tab, { writes: true }) : null;
       const address = tab.view.webContents.getURL();
-      const others = tabs.length;
+      const tabCount = () => tabs.filter(item => !item.board).length;
+      const previousCount = tabCount();
       const had = new Set(tabs);
       let twice = false;
       let empty = false;
@@ -4288,10 +4352,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
           } : choiceCheck ? ()=>applicationGuard.unchanged(tab,context,choiceCheck.data,choiceCheck.edits) : null});
           await settle(tab);
           ticket ||= context.dispatchTicket;
-          const fresh = tabs.filter(item => !had.has(item)).at(-1);
+          const fresh = tabs.filter(item => !item.board && !had.has(item)).at(-1);
           if (fresh) empty = await arrived(fresh);
           // A link the page moved from under the press is pressed once more (see pressedOff).
-          if (!sends && !ticket && !choiceCheck && tabs.length === others) twice = await pressedOff(tab, target, went, { documents, address });
+          if (!sends && !ticket && !choiceCheck && tabCount() === previousCount) twice = await pressedOff(tab, target, went, { documents, address });
         } finally { asked = await dialog(); }
         if (asked) fail(409, `${ref} (“${target.name}”) asked for the computer's file dialog, which nobody but the user can answer; it was not opened. ${FILE_BY_HAND}`);
       }
@@ -4355,7 +4419,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         park('human', 'After sending, the site waits on a check that the visitor is a person.');
       }
       // A link whose click changed nothing Dayjob can see: said, so that it is not taken for done.
-      const idle = target.role === 'link' && !sends && !target.coveredBy && tabs.includes(tab) && tabs.length === others && tab.documents === documents
+      const idle = target.role === 'link' && !sends && !target.coveredBy && tabs.includes(tab) && tabCount() === previousCount && tab.documents === documents
         && tab.view.webContents.getURL() === address && !after.appeared && state?.expanded === target.expanded;
       return result(tab, before, { clicked: { ref, role: target.role, name: target.name, ...state, ...(set === undefined ? {} : { checked: set }), ...(twice ? { pressedTwice: true } : {}) }, ...after, ...clearedOf(cleared),
         ...(idle ? { unchanged: 'Nothing on the page changed after this click, as far as Dayjob can see. If it should have opened something, click it once more, then read the page.' } : {}),
@@ -5727,7 +5791,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       const sleeping = sleepers.find(item => item.id === tabId);
       const target = sleeping || tabs.find(item => item.id === tabId);
       if (target && context?.batch && target.conversation !== context.run?.key) fail(409, 'That tab belongs to another application. An application a schedule sends works only in its own tabs.');
-      const named = () => tabs.find(item => item.id === tabId) || (action === 'switch' ? wakeSleeper(tabId) : null) || fail(404, `No tab ${tabId}. List them with dayjob_browser_tabs.`);
+      const named = () => tabs.find(item => !item.board && item.id === tabId) || (action === 'switch' ? wakeSleeper(tabId) : null) || fail(404, `No tab ${tabId}. List them with dayjob_browser_tabs.`);
       const taken = tab => { const other = busyIn(tab, context); if (other) fail(409, `That tab belongs to another application the assistant is working on${other.job ? ` (${other.job})` : ''}.`); };
       if (action === 'switch') {
         const tab = named();
@@ -5800,6 +5864,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   // request finishes. Only that overlapping action needs to know about it.
   const queued = new Set();
   async function agent(action, input, context = {}) {
+    if (action === 'boardSearch') return boardSearch(input, context);
     // hold: this action's turn (turns.cjs). away(wait) gives it back while the action waits for the user, and takes
     // it again. 页面不应答: the turn has a limit of the action's own time; past it the action is late: the caller is
     // told, the turn goes on to the next one, and what the late action still tries to do to a page is refused (halt).

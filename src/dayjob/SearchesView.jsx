@@ -47,7 +47,7 @@ const EMPTY = { name: '', keywords: '', location: '', sites: ['linkedin', 'indee
 function SearchForm({ initial, sites, states, countries, quota, onSaved, onCancel }) {
   const { t, lang } = useI18n();
   const trouble = site => site.available && states?.[site.id]?.status !== 'spread' && stateWord(states?.[site.id]?.status, t);
-  const siteNote = site => trouble(site) || (site.engine !== 'jobspy' ? '' : site.available ? t('通过 JobSpy', 'via JobSpy') : t('需要 JobSpy', 'needs JobSpy'));
+  const siteNote = site => trouble(site) || (site.available ? '' : t('需要桌面版', 'desktop app only'));
   const existing = Boolean(initial?.id);
   const [form, setForm] = useState(() => initial ? { ...initial, jobType: initial.jobType || '', hoursOld: initial.hoursOld ?? '',
     titleInclude: initial.titleInclude.join(', '), excludeKeywords: initial.excludeKeywords.join(', ') } : EMPTY);

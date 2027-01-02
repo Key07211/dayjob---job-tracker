@@ -184,10 +184,6 @@ export function settingsPatch(input, current = {}) {
     desktop: item => boolean(item, 'Desktop notifications'),
     minScore: item => integer(item, 'High-match score', 0, 100),
   }));
-  section('jobspy', value => pick(value, {
-    runner: item => oneOf(item, ['builtin', 'own'], 'JobSpy'),
-    pythonCommand: item => text(item, 'Python command', { max: 1024, optional: true }),
-  }));
   section('applicant', value => pick(value, {
     ...Object.fromEntries(Object.entries(APPLICANT_FIELDS).map(([key, rule]) => [key, item => {
       if (!Array.isArray(rule)) return LINK_FIELDS.includes(key) ? profileLink(item, LINK_LABELS[key]) : text(item, key, { max: rule, optional: true });
@@ -240,7 +236,7 @@ export function settingsPatch(input, current = {}) {
   }));
   if (has(input, 'language')) patch.language = oneOf(input.language, LANGUAGES, 'Language');
   if (has(input, 'retentionDays')) patch.retentionDays = integer(input.retentionDays, 'Keep postings (days)', 7, 365);
-  if (!Object.keys(patch).length) fail('Provide at least one setting.');
+  if (!Object.keys(patch).length && !has(input, 'jobspy')) fail('Provide at least one setting.');
   return patch;
 }
 

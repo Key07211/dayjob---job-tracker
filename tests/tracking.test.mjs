@@ -150,7 +150,7 @@ test('a daily run searches, scores new postings, tracks and summarizes', async (
       { id: 2, title: 'Recruiter', location: { name: 'Remote' }, absolute_url: 'https://job-boards.greenhouse.io/acmeai/jobs/2', first_published: '2026-10-20T00:00:00Z', content: '' },
     ] } }],
   ]);
-  const runner = createSearchRunner({ repo, http, bridge: () => { throw new Error('unused'); }, now, log: () => {} });
+  const runner = createSearchRunner({ repo, http, browserSearch: () => { throw new Error('unused'); }, now, log: () => {} });
   const scored = [];
   const scorer = { pending: 0, scoreBatch: async ids => {
     for (const id of ids) { scored.push(id); repo.saveScore(id, repo.getPosting(id).resumeId, { score: 90, verdict: 'strong', summary: 's', strengths: [], gaps: [], missingKeywords: [], provider: 'test' }); }
@@ -209,7 +209,7 @@ test('one failing board makes a run partial, not failed', async () => {
     ['/jobs/view/', { body: fixture('linkedin-job.html') }],
     ['apis.indeed.com', { status: 403, body: '' }],
   ]);
-  const runner = createSearchRunner({ repo, http, bridge: () => ({}), log: () => {} });
+  const runner = createSearchRunner({ repo, http, browserSearch: () => ({}), log: () => {} });
   assert.equal(runner.progress, null);
   const running = runner.run({ trigger: 'manual' });
   assert.deepEqual(runner.progress, { done: 0, total: 2 }, 'each search on each site is one step');

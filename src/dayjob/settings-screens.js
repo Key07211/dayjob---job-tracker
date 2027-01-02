@@ -11,7 +11,7 @@ const targets = new Map([
   ...groups.map(([group, , ids]) => [group, ids[0]]),
   ...screens.map(id => [id, id]),
   ['api-keys', 'accounts'], ['ai-status', 'accounts'], ['api-spend', 'accounts'],
-  ['assistant-memory', 'assistant'], ['source-quota', 'daily'], ['jobspy', 'daily'],
+  ['assistant-memory', 'assistant'], ['source-quota', 'daily'],
   ['form-records', 'browser'], ['close', 'background'], ['updates', 'background'],
 ]);
 export const screenFor = target => targets.get(target);

@@ -51,6 +51,8 @@ export function renderSearchReport({ day, runs, states, language }) {
       const code = /\b(403|429|999)\b/.exec(entry.reason || '')?.[1];
       let problem;
       if (entry.status === 'limited') problem = say('拒绝了请求', 'refused the request') + (code ? ' (HTTP ' + code + ')' : '');
+      else if (entry.status === 'waiting') problem = say('等待你在浏览器中完成验证', 'waiting for you to complete a browser check');
+      else if (entry.status === 'unavailable') problem = say('暂时无法读取岗位', 'job listings unavailable');
       else if (entry.cancelled) problem = say('已停止', 'stopped');
       else if (board && !ok) problem = say('未能打开公司招聘页', 'company board did not open');
       else if (entry.error || entry.status === 'error' || entry.warning || entry.warnings?.length) problem = say('读取时出错', 'error while reading results');
@@ -63,7 +65,7 @@ export function renderSearchReport({ day, runs, states, language }) {
   }
   const partly = searches || details || unfinished.size || runs.at(-1)?.cancelled;
   const status = partly ? say('部分完成', 'Partly finished') : say('已完成', 'Finished');
-  const resume = next ? say('继续时间 ', 'Continues at ') + when(next) : partly ? say('下次定时搜索继续', 'Continues at the next daily search') : '';
+  const resume = next ? say('继续时间 ', 'Continues at ') + when(next) : rows.some(row => row.status === 'waiting') ? say('验证完成后继续', 'Continues after the check') : partly ? say('下次定时搜索继续', 'Continues at the next daily search') : '';
   const fresh = sum(runs, 'newCount'), scored = sum(runs, 'scored');
   const lines = [
     '# ' + say('搜索日报', 'Search report') + ' · ' + day, '',
