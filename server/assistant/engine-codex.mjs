@@ -8,6 +8,7 @@ import { location as cliLocation } from '../cli-updates.mjs';
 import { createCliLookup, executable, needsShell, runOnce, stopProcess, usageLimitMessage } from '../jobs/scoring/cli-process.mjs';
 import { openAiUsage } from '../jobs/scoring/usage.mjs';
 import { environment } from './agent-common.mjs';
+import { CODEX_MAILBOXES } from './check.mjs';
 import { findCodex } from './engine-agent.mjs';
 import { MCP_SERVER_NAME } from './mcp-http.mjs';
 import { AssistantError } from './prompt.mjs';
@@ -110,8 +111,11 @@ function threadConfig(names, url, token, mail) {
     default_tools_approval_mode: 'approve', required: true, tool_timeout_sec: 4000 };
   const apps = mail && { _default: { enabled: false }, [mail.id]: {
     enabled: true, default_tools_enabled: false, destructive_enabled: false, default_tools_approval_mode: 'approve',
-    tools: Object.fromEntries(mail.reads.map(name => [name, { enabled: true }])),
+    tools: Object.fromEntries(mail.tools.map(name => [name, { enabled: true }])),
   } };
+  const namespaces = mail
+    ? [...new Set(mail.tools.map(name => `mcp__codex_apps__${name.split('.')[0]}`))]
+    : [`mcp__${MCP_SERVER_NAME}`];
   return {
     model_provider: 'openai', web_search: 'disabled', developer_instructions: '', notify: [], project_doc_max_bytes: 0,
     model_auto_compact_token_limit: compactAt, agents: { enabled: false }, include_environment_context: false,
@@ -119,26 +123,30 @@ function threadConfig(names, url, token, mail) {
     ...(mail ? { apps } : {}),
     features: { shell_tool: false, view_image: false, hooks: false, plugins: false, apps: Boolean(mail), browser_use: false,
       computer_use: false, image_generation: false, multi_agent: false, shell_snapshot: false, goals: false,
-      ...(mail ? {} : { code_mode: { direct_only_tool_namespaces: [`mcp__${MCP_SERVER_NAME}`] } }) },
+      code_mode: { direct_only_tool_namespaces: namespaces } },
   };
 }
 
-// Runtime names may be qualified by the connector or its namespace.
-const mailTool = (mail, name) => mail.reads.find(read => name === read || name.endsWith('_' + read) || name.endsWith('.' + read));
-async function checkMailTools({ server, threadId, mail }) {
-  let cursor, search = false;
-  const failed = () => failure('mail-failed', 'Codex could not offer just the mailbox reading tools.');
+// The catalogue contains every app's tools, even for a restricted thread.
+// An explicit tool entry overrides destructive_enabled, so qualify each raw name before enabling it.
+async function mailCatalogue(server, mailbox) {
+  const searches = [], reads = [];
+  let cursor;
   do {
-    const page = await server.request('mcpServerStatus/list', { threadId, cursor });
-    for (const entry of page.data) for (const [name, tool] of Object.entries(entry.tools)) {
-      const connector = tool._meta?.connector_id ?? tool._meta?.connectorId;
-      const read = mailTool(mail, tool.name || name);
-      if (!read || (connector && connector !== mail.id)) throw failed();
-      if (read === mail.reads[0]) search = true;
+    const page = await server.request('mcpServerStatus/list', { serverName: 'codex_apps', detail: 'toolsAndAuthOnly', cursor });
+    for (const entry of page.data) {
+      if (entry.name !== 'codex_apps') continue;
+      for (const tool of Object.values(entry.tools)) {
+        if (tool._meta?.connector_id !== mailbox.id || tool.annotations?.readOnlyHint !== true) continue;
+        const part = tool.name.split('.').at(-1);
+        if (part === mailbox.search) searches.push(tool.name);
+        else if (mailbox.reads.includes(part)) reads.push(tool.name);
+      }
     }
     cursor = page.nextCursor;
   } while (cursor);
-  if (!search) throw failed();
+  const tools = [...searches, ...reads];
+  return tools.length ? { id: mailbox.id, account: mailbox.account, tools, searches, reads } : null;
 }
 
 const input = text => [{ type: 'text', text, text_elements: [] }];
@@ -200,11 +208,13 @@ function handle(session, method, params, log) {
       break;
     }
     case 'mcpToolCall':
-      // The HTTP handler already ran the tool. Its arguments and result stay there.
-      if (done && session.mail) {
-        const read = mailTool(session.mail, item.tool);
-        if (read) turn.onOutside?.(read, item.status === 'completed' && !item.error);
+      if (session.mail) {
+        if (item.server !== 'codex_apps' || !session.mail.tools.includes(item.tool)) {
+          return turn.interrupt(failure('mail-failed', 'The mailbox reader requested an unexpected tool.'), turnId);
+        }
+        if (done) turn.onOutside?.(item.tool, item.status === 'completed' && !item.error);
       }
+      // Dayjob tools already ran in the HTTP handler.
       if (done) turn.onRound?.();
       break;
     case 'contextCompaction':
@@ -220,6 +230,7 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
   idleMs = 600000, quietMs = 240000, timeoutMs = 30000, log = console.warn }) {
   const sessions = new Map();
   const threads = new Map();
+  const catalogues = new Map();
   let current, checked, idle;
   let active = 0;
 
@@ -301,7 +312,6 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
       session.threadId = result.thread.id;
       session.model = result.model || model || null;
       threads.set(session.threadId, session);
-      if (mail) await checkMailTools(session);
       return session;
     } catch (error) { close(id); throw error; }
   }
@@ -330,20 +340,35 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
     if (!await checked.result) return { available: false, command: found.command, reason: 'update', update: true, detail: update };
     return found;
   }, { exists: fsImpl.existsSync, platform, clock });
-  cliUpdates?.onRefresh(service, () => { checked = null; lookup.reset(); });
+  cliUpdates?.onRefresh(service, () => { checked = null; catalogues.clear(); lookup.reset(); });
   // The updater already tracks send(). A capability or mailbox check also uses the executable.
   const during = work => cliUpdates?.during ? cliUpdates.during(service, work) : work();
   const info = (refresh, signal) => lookup.get(getSettings().ai.codexCommand || '', { refresh, signal });
+
+  async function readerTools(server, mailbox) {
+    const owner = await server.request('account/read', { refreshToken: false }).catch(() => null);
+    // If the CLI omitted the user id, read the tools without sharing them across accounts.
+    if (!owner?.userId) return mailCatalogue(server, mailbox).catch(() => null);
+    const key = JSON.stringify([server.key, owner.userId, owner.account?.workspaceName, mailbox.id]);
+    if (!catalogues.has(key)) {
+      // Share the lookup across simultaneous applications. A failed lookup can be retried.
+      const pending = mailCatalogue(server, mailbox).catch(() => null);
+      catalogues.set(key, pending);
+      pending.then(mail => { if (!mail && catalogues.get(key) === pending) catalogues.delete(key); });
+    }
+    return catalogues.get(key);
+  }
 
   function ask(session, options) {
     const { server, threadId } = session;
     const { signal, text } = options;
     const pending = Promise.withResolvers();
-    const interrupt = () => server.request('turn/interrupt', { threadId, turnId: turn.id }).catch(() => {});
-    function abort() {
-      if (turn.id) interrupt();
-      turn.reject(signal?.reason || failure('agent-cli', 'Codex was stopped.'));
+    const interrupt = turnId => server.request('turn/interrupt', { threadId, turnId }).catch(() => {});
+    function interruptTurn(error, turnId = turn.id) {
+      if (turnId) interrupt(turnId);
+      turn.reject(error || failure('agent-cli', 'Codex was stopped.'));
     }
+    const abort = () => interruptTurn(signal.reason);
     const finish = settle => value => {
       if (session.turn !== turn) return;
       session.turn = null;
@@ -352,10 +377,10 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
       settle(value);
     };
     const turn = session.turn = { ...options, id: null, streamed: new Set(), writes: new Map(), rounds: 0, usage: {},
-      resolve: finish(pending.resolve), reject: finish(pending.reject), interrupt: abort,
+      resolve: finish(pending.resolve), reject: finish(pending.reject), interrupt: interruptTurn,
       watch() {
         clearTimeout(turn.timer);
-        if (!session.holds) turn.timer = setTimeout(() => { if (turn.id) interrupt(); turn.reject(quiet()); }, quietMs);
+        if (!session.holds) turn.timer = setTimeout(() => interruptTurn(quiet()), quietMs);
       } };
     signal?.addEventListener('abort', abort, { once: true });
     turn.watch();
@@ -363,7 +388,7 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
     turn.onThinking?.();
     server.request('turn/start', { threadId, input: input(text) }).then(reply => {
       turn.id = reply.turn.id;
-      if (signal?.aborted) interrupt();
+      if (signal?.aborted) interrupt(turn.id);
       else if (session.turn === turn) deliver(session);
     }).catch(turn.reject);
     return pending.promise;
@@ -375,13 +400,21 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
       const { command, key, version, ...state } = await info(refresh);
       return state;
     },
-    async apps({ appIds, fresh = false, signal } = {}) {
+    async apps({ includeLinks = false, fresh = false, signal } = {}) {
       const found = await info(fresh, signal);
       if (!found.available) return null;
       return during(() => using(found, async server => {
         const { apps } = await server.request('app/installed', { forceRefresh: fresh });
-        const metadata = appIds && await server.request('app/read', { appIds }).catch(() => null);
-        return { callable: apps.filter(app => app.callable).map(app => app.id), links: metadata?.apps };
+        const installed = new Map(apps.map(app => [app.id, app]));
+        const mailbox = CODEX_MAILBOXES.find(box => installed.get(box.id)?.callable);
+        const metadata = includeLinks && await server.request('app/read', { appIds: CODEX_MAILBOXES.map(box => box.id) }).catch(() => null);
+        const links = metadata?.apps;
+        if (!mailbox) {
+          const present = CODEX_MAILBOXES.some(box => installed.has(box.id));
+          return { state: present ? 'needs-auth' : 'missing', links };
+        }
+        const mail = await readerTools(server, mailbox);
+        return { state: mail ? 'connected' : 'failed', mail, links };
       }));
     },
     live: id => sessions.has(id),

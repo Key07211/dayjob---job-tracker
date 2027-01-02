@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { CODEX_MODELS } from '../jobs/scoring/models.mjs';
-import { codexMailbox, mailRules, mailService } from './check.mjs';
+import { mailRules, mailService } from './check.mjs';
 import { AssistantError } from './prompt.mjs';
 
 // 邮箱验证码: a site sent the user a code by mail and waits for it (a new account often does). When the user has
@@ -37,11 +37,11 @@ const TOTAL_MS = 150000;
 
 const accountName = mail => mail?.account === 'outlook' ? 'Outlook' : 'Gmail';
 const readingTools = mail => mail
-  ? `You have only these tools from the user's ${accountName(mail)} connector: ${mail.reads.join(', ')}.`
+  ? `You have only these tools from the user's ${accountName(mail)} connector: ${mail.tools.join(', ')}.`
   : "You have two tools, both of the user's Gmail connector: search_threads and get_thread.";
-const readWith = mail => mail ? mail.reads.slice(1).join(' or ') : 'get_thread';
+const readWith = mail => mail ? mail.reads.join(' or ') || 'use the search result only' : 'get_thread';
 function searchWith(mail, word, query) {
-  const tool = mail ? `Use ${mail.reads[0]}. ` : '';
+  const tool = mail?.searches.length ? `Use ${mail.searches.join(' or ')}. ` : '';
   if (mail?.account === 'outlook') return `${tool}Search Outlook for ${word || 'the site'} and terms such as ${query}. `;
   return `${tool}Search with Gmail's query language, for example: newer_than:1d (${query})${word ? `, or: newer_than:1d ${word}` : ''}. `;
 }
@@ -225,8 +225,8 @@ export function createMailCodes({ engine: claude, codex, selected = () => 'claud
       if (useApps) {
         const apps = await engine.apps({ signal: controller.signal });
         if (!apps) return { status: 'mail-unavailable' };
-        mail = codexMailbox(apps);
-        if (!mail) return { status: 'mail-missing' };
+        if (!apps.mail) return { status: `mail-${apps.state}` };
+        mail = apps.mail;
       } else {
         const rules = mailRules(await engine.servers?.({ signal: controller.signal }));
         if (rules.mail !== 'ready' && rules.mail !== 'unknown') return { status: `mail-${rules.mail}` };
@@ -241,7 +241,7 @@ export function createMailCodes({ engine: claude, codex, selected = () => 'claud
         const outcome = await engine.send({ id, system: system(mail), model: requested, open, mail, signal: controller.signal,
           text: look ? again : first(mail),
           onText(delta) { said += delta; }, onThinking() {}, onRound() {},
-          onOutside(name, ok) { if (ok && (mail ? name === mail.reads[0] : /__search_threads$/.test(name))) searched = true; } });
+          onOutside(name, ok) { if (ok && (mail ? mail.searches.includes(name) : /__search_threads$/.test(name))) searched = true; } });
         for (const key of Object.keys(used)) used[key] += Number(outcome?.usage?.[key]) || 0;
         rounds += Number(outcome?.rounds) || 1;
         if (outcome?.model) model = outcome.model;

@@ -79,18 +79,15 @@ export function mailService(engine) {
   return null;
 }
 
-// The first read in each list is the search that must complete in the reader's own thread.
-const connectors = [
-  { account: 'gmail', slug: 'gmail', id: 'connector_2128aebfecb84f64a069897515042a44', reads: ['search_emails', 'read_email', 'read_email_thread'] },
-  { account: 'outlook', slug: 'microsoft-outlook-email', id: 'connector_4aaab2856305417b993eca9a216aaf6e', reads: ['search_messages', 'fetch_message'] },
+// In order of preference. These are the final components of the raw catalogue names.
+export const CODEX_MAILBOXES = [
+  { account: 'gmail', slug: 'gmail', id: 'connector_2128aebfecb84f64a069897515042a44', search: 'search_emails', reads: ['read_email', 'read_email_thread'] },
+  { account: 'outlook', slug: 'microsoft-outlook-email', id: 'connector_4aaab2856305417b993eca9a216aaf6e', search: 'search_messages', reads: ['fetch_message'] },
 ];
-export function codexMailbox(apps) {
-  return connectors.find(item => apps?.callable.includes(item.id));
-}
 function connectLinks(service, links) {
   if (!service) return [];
   if (service === 'claude-cli') return [{ id: 'gmail', url: 'https://claude.ai/customize/connectors' }];
-  return connectors.map(({ id, slug, account }) => {
+  return CODEX_MAILBOXES.map(({ id, slug, account }) => {
     const address = links?.find(app => app.id === id)?.installUrl;
     if (URL.canParse(address)) {
       const url = new URL(address);
@@ -110,10 +107,9 @@ export function createMailStatus({ selected, engines }) {
     if (!reader) return result('unavailable');
     try {
       if (service === 'codex-cli') {
-        const apps = await reader.apps({ appIds: connectors.map(item => item.id), fresh });
+        const apps = await reader.apps({ includeLinks: true, fresh });
         if (!apps) return result('unavailable');
-        const connected = codexMailbox(apps);
-        return result(connected ? 'connected' : 'missing', connected?.account, apps.links);
+        return result(apps.state, apps.mail?.account, apps.links);
       }
       if (!(await reader.status(fresh)).available) return result('unavailable');
       const { mail } = mailRules(await reader.servers());

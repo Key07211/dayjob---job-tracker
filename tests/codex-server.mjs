@@ -5,6 +5,32 @@ const threads = new Map();
 const turns = new Map();
 const gmail = 'connector_2128aebfecb84f64a069897515042a44';
 const outlook = 'connector_4aaab2856305417b993eca9a216aaf6e';
+const flag = name => process.argv.includes(name);
+let owner = 'first';
+function catalogue(cursor) {
+  const tool = (name, connector_id, readOnlyHint = true) => ({ name, _meta: { connector_id }, annotations: { readOnlyHint } });
+  const tools = [
+    tool('other.search_emails', 'another-connector'),
+    tool('other.read_email', gmail, false),
+    tool('other.read_email_thread', gmail, 'true'),
+    tool('gmail.custom_search_emails', gmail),
+    { ...tool('gmail.send_message', gmail), title: 'search_emails' },
+    tool('gmail.search_messages', gmail),
+    tool('mail_graph.search_messages', outlook),
+    tool('mail_graph.messages.fetch_message', outlook),
+    { name: 'missing.search_emails', _meta: { connector_id: gmail } },
+    { name: 'alias.search_emails', _meta: { connectorId: gmail }, annotations: { readOnlyHint: true } },
+  ];
+  if (!flag('empty')) {
+    if (!flag('read-only')) tools.push(tool('gmail.search_emails', gmail));
+    tools.push(tool('gmail.read_email', gmail), tool('gmail.read_email_thread', gmail));
+  }
+  const more = flag('extra') && !cursor;
+  const page = cursor ? [tool('gmail.delete_message', gmail), tool('gmail.read_email_thread', gmail)]
+    : more ? tools.filter(item => item.name !== 'gmail.read_email_thread') : tools;
+  return { data: [{ name: 'codex_apps', tools: Object.fromEntries(page.map((item, i) => ['key-' + i, item])) }],
+    nextCursor: more ? 'other' : null };
+}
 const send = event => process.stdout.write(JSON.stringify(event) + '\n');
 let serial = 0;
 async function mcp(threadId, method, params) {
@@ -23,20 +49,20 @@ createInterface({ input: process.stdin }).on('line', async line => {
   switch (method) {
     case 'initialize': return ok({ userAgent: 'fixture' });
     case 'initialized': break;
-    case 'app/installed':
-      return ok({ apps: [{ id: gmail, callable: process.argv.includes('gmail') }, { id: outlook, callable: process.argv.includes('outlook') }] });
+    case 'account/read': return ok({ userId: flag('no-user-id') ? null : owner, account: { type: 'chatgpt' } });
+    case 'app/installed': {
+      if (flag('switch-owner') && params.forceRefresh) owner = 'second';
+      const apps = [];
+      if (flag('gmail') || flag('needs-auth')) apps.push({ id: gmail, runtimeName: 'Inbox', enabled: true, callable: flag('gmail') });
+      if (flag('outlook')) apps.push({ id: outlook, runtimeName: 'Microsoft Outlook', enabled: true, callable: true });
+      return ok({ apps });
+    }
     case 'app/read':
       return ok({ apps: [{ id: gmail, installUrl: 'https://chatgpt.com/apps/fixture' },
         { id: outlook, installUrl: 'https://chatgpt.com.invalid/apps/redirect' }] });
-    case 'mcpServerStatus/list': {
-      const apps = threads.get(threadId).config.apps;
-      const id = apps[gmail] ? gmail : outlook;
-      const reads = id === gmail ? ['search_emails', 'read_email', 'read_email_thread'] : ['search_messages', 'fetch_message'];
-      const extra = process.argv.includes('extra');
-      const names = params.cursor ? ['send_message'] : reads;
-      const tools = Object.fromEntries(names.map(name => ['app__' + name, { name: 'app__' + name, _meta: { connector_id: id } }]));
-      return ok({ data: [{ name: 'apps', tools }], nextCursor: extra && !params.cursor ? 'other' : null });
-    }
+    case 'mcpServerStatus/list':
+      if (flag('no-catalogue') || (params.cursor && flag('second-page-error'))) return send({ id, error: { code: -32000 } });
+      return ok(catalogue(params.cursor));
     case 'thread/start': {
       if (process.argv.includes('old')) return send({ id, error: { code: -32601 } });
       const key = 'thread-' + ++serial;
