@@ -44,6 +44,8 @@ jobs:
       - name: Check offline forms and submission receipts against the reference browser
         timeout-minutes: 20
         run: npm run test:forms
+      - name: Check the three browser sources against offline fixtures
+        run: ./node_modules/.bin/electron.cmd scripts/check-job-sources.cjs
 
   build:
     runs-on: windows-latest

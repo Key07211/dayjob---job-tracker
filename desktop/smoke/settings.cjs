@@ -231,7 +231,7 @@ async function checkScreens(narrow) {
     })) missed.push('api-spend');
   }
   if (!narrow) {
-    const parts = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'jobspy', 'tracking', 'notify',
+    const parts = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'tracking', 'notify',
       'assistant', 'memory', 'vault', 'browser', 'look', 'performance', 'sound', 'close', 'updates'];
     // The guide starts from the screen that is open.
     await choose('models');
@@ -249,13 +249,15 @@ async function checkScreens(narrow) {
     }
     if (!await wait(() => !one('.guide'))) missed.push('guide-finish');
   } else {
-    await choose('daily');
-    one('[data-guide=jobspy] .guide-help').click();
-    const explained = id => visible(one('.guide-card.placed')) && visible(one('.settings-screen:not([hidden]) [data-guide=' + id + ']')) &&
-      one('.guide-title small')?.textContent.includes(id === 'jobspy' ? '9 of 20' : '10 of 20');
-    if (!await wait(() => explained('jobspy'))) missed.push('help');
-    one('.guide-foot .primary')?.click();
-    if (!await wait(() => explained('tracking'))) missed.push('guide-next');
+    await choose('accounts');
+    one('[data-guide=spend] .guide-help').click();
+    const explained = (id, number) => visible(one('.guide-card.placed')) && visible(one('.settings-screen:not([hidden]) [data-guide=' + id + ']')) &&
+      one('.guide-title small')?.textContent.includes(number + ' of 19');
+    if (!await wait(() => explained('spend', 5))) missed.push('help');
+    for (const [id, number] of [['mcp', 6], ['daily', 7], ['sources', 8], ['tracking', 9]]) {
+      one('.guide-foot .primary')?.click();
+      if (!await wait(() => explained(id, number))) missed.push('guide-next-' + id);
+    }
     one('.guide-head .icon-button')?.click();
     await wait(() => !one('.guide'));
   }

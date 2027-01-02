@@ -1,6 +1,6 @@
 {
   "name": "dayjob",
-  "version": "0.95.0",
+  "version": "0.96.0",
   "private": true,
   "type": "module",
   "description": "Dayjob · 本地岗位抓取、AI 简历匹配与投递追踪",
@@ -18,8 +18,7 @@
     "desktop": "electron .",
     "desktop:preview": "npm run build && electron .",
     "live-check": "node scripts/live-check.mjs",
-    "jobspy:build": "node scripts/build-jobspy.mjs",
-    "package:win": "npm run build && npm run jobspy:build && node scripts/package-win.cjs --win nsis portable --x64"
+    "package:win": "npm run build && node scripts/package-win.cjs --win nsis portable --x64"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.0.0",
@@ -66,12 +65,6 @@
       "!node_modules/onnxruntime-web/dist/!(ort.wasm.bundle.min.mjs|ort-wasm-simd-threaded.wasm|ort-wasm-simd-threaded.mjs)",
       "THIRD_PARTY_NOTICES.md",
       "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "build/jobspy",
-        "to": "jobspy"
-      }
     ],
     "win": {
       "executableName": "Dayjob",
