@@ -228,9 +228,22 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   const companyRow = row => row && ({ id: row.id, name: row.name, ats: row.ats, slug: row.slug, enabled: Boolean(row.enabled),
     createdAt: row.created_at, addedBy: row.added_by });
   function listCompanies() { return q('SELECT * FROM companies ORDER BY name COLLATE NOCASE').all().map(companyRow); }
-  function companyCheck(key) { return q('SELECT result FROM company_checks WHERE key = ?').get(key)?.result; }
+  const checkForCompany = q('SELECT result FROM company_checks WHERE key = ?');
+  function companyCheck(key) { return checkForCompany.get(key)?.result; }
   function recordCompanyCheck(key, result) {
     q('INSERT OR REPLACE INTO company_checks (key, result, checked_at) VALUES (?, ?, ?)').run(key, result, iso());
+  }
+  function companyLinks() {
+    return q(`SELECT company, apply_url, job_url FROM postings
+      WHERE first_seen_at >= ? AND status != 'dismissed' AND site NOT IN ('greenhouse','lever','ashby')
+      ORDER BY first_seen_at DESC, rowid DESC`).iterate(new Date(+now() - 60 * 864e5).toISOString());
+  }
+  function companyNames() {
+    return q(`SELECT company, company_url, apply_url, job_url, first_seen_at AS at, rowid AS seq FROM postings WHERE status = 'saved'
+      UNION ALL
+      SELECT a.company, p.company_url, p.apply_url, p.job_url, a.applied_at, a.rowid FROM applications a
+      LEFT JOIN postings p ON p.id = a.posting_id
+      ORDER BY at DESC, seq DESC`).iterate();
   }
   function addCompany({ name, ats, slug, addedBy = null }) {
     const existing = q('SELECT * FROM companies WHERE ats = ? AND slug = ? COLLATE NOCASE').get(ats, slug);
@@ -240,8 +253,12 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       const id = randomUUID();
       q('INSERT INTO companies (id, name, ats, slug, enabled, created_at, added_by) VALUES (?, ?, ?, ?, 1, ?, ?)')
         .run(id, name || slug, ats, slug, iso(), addedBy);
-      if (!addedBy) q('DELETE FROM company_checks WHERE key IN (?, ?)').run(board, owner);
-      else if (addedBy === 'name') {
+      if (!addedBy) {
+        // A manual add can supply just a URL, with no hint of the name that was declined.
+        const previous = getMeta('declinedName:' + board);
+        q('DELETE FROM company_checks WHERE key IN (?, ?, ?)').run(board, owner, previous);
+        if (previous) q('DELETE FROM settings WHERE key = ?').run('meta:declinedName:' + board);
+      } else if (addedBy === 'name') {
         recordCompanyCheck(board, 'followed');
         recordCompanyCheck(owner, 'followed');
       }
@@ -252,9 +269,22 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     q('UPDATE companies SET enabled = ? WHERE id = ?').run(int(enabled), id);
     return companyRow(q('SELECT * FROM companies WHERE id = ?').get(id));
   }
+  function renameCompany(id, name) { q('UPDATE companies SET name = ? WHERE id = ?').run(name, id); }
+  // A link has no check until its first actual request, even if the run was stopped or a host deferred it.
+  function finishLinkCheck(company, status) {
+    const key = boardKey(company);
+    if (companyCheck(key) || !q('SELECT 1 FROM companies WHERE id = ?').get(company.id)) return;
+    const missing = status === 404 || status === 410;
+    transaction(db, () => {
+      if (missing) q('DELETE FROM companies WHERE id = ?').run(company.id);
+      recordCompanyCheck(key, missing ? 'none' : 'followed');
+    });
+  }
   function declineCompany(company) {
-    recordCompanyCheck(boardKey(company), 'declined');
-    recordCompanyCheck(nameKey(company.name), 'declined');
+    const board = boardKey(company), owner = nameKey(company.name);
+    recordCompanyCheck(board, 'declined');
+    recordCompanyCheck(owner, 'declined');
+    setMeta('declinedName:' + board, owner);
     q('DELETE FROM companies WHERE id = ?').run(company.id);
   }
   function deleteCompany(id) {
@@ -1122,6 +1152,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     },
     listSearches, getSearch, saveSearch, deleteSearch, touchSearch,
     listCompanies, addCompany, setCompanyEnabled, deleteCompany, undoAutoCompanies, companyCheck, recordCompanyCheck,
+    companyLinks, companyNames, renameCompany, finishLinkCheck,
     upsertPosting, upsertPostingWithSearches, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, ...postingBatches(db), duePostingPage, stillCurrent, markChecked, ...sourceChecks, markUnseenCompanyJobsClosed, purgeOldPostings,
     storeCard, storeDetail, pendingDetails, detailCount, finishDetail,
     startRun, finishRun, updateRunScoring, listRuns, runsOn, abandonRunningRuns,

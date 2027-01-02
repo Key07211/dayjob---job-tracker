@@ -14,6 +14,7 @@ import { COUNTRIES } from './jobs/scrapers/indeed.mjs';
 import { builtInJobspy, createJobspyBridge, detectJobspy } from './jobs/scrapers/jobspy-bridge.mjs';
 import { fetchCompanyBoard, parseCompanyBoard } from './jobs/scrapers/company-boards.mjs';
 import { findCompanyBoards } from './jobs/company-finder.mjs';
+import { canStartSearch } from './jobs/company-follow.mjs';
 import { companyJobMatches } from './jobs/matching.mjs';
 import { createSearchRunner } from './jobs/search-runner.mjs';
 import { createScorer } from './jobs/scoring/index.mjs';
@@ -580,7 +581,7 @@ export async function createApp(options = {}) {
       const ids = value => (Array.isArray(value) ? value.filter(id => typeof id === 'string').slice(0, 50) : undefined);
       const searchIds = ids(input.searchIds);
       const companyIds = ids(input.companyIds);
-      if (!repo.listSearches().some(search => search.enabled) && !repo.listCompanies().some(company => company.enabled)) {
+      if (!canStartSearch(repo, { searchIds, companyIds })) {
         throw new HttpError(409, 'Add a search or follow a company first.');
       }
       const already = scheduler.running;

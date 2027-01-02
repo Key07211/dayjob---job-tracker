@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/app.mjs';
+import { posting } from '../server/jobs/normalize.mjs';
 import { boardLinks, findCompanyBoards, publicPage, slugCandidates } from '../server/jobs/company-finder.mjs';
 import { clock, fakeHttp, fixture } from './helpers.mjs';
 
@@ -172,6 +173,27 @@ test('undo-auto removes only automatic follows and a manual follow clears both d
   assert.equal((await call('/api/companies/' + manual.id, { method: 'DELETE' })).body.ok, true);
   assert.equal(repo.companyCheck('board:lever/example'), 'declined');
   assert.equal(repo.companyCheck('name:example'), 'declined');
+  await call('/api/companies/' + again.body.id, { method: 'DELETE' });
+  assert.equal(repo.companyCheck('name:nimbusanalytics'), 'declined');
+  const byUrl = await call('/api/companies', { method: 'POST', body: { url: 'https://jobs.lever.co/Nimbus' } });
+  assert.equal(byUrl.status, 201);
+  assert.equal(repo.companyCheck('board:lever/nimbus'), undefined);
+  assert.equal(repo.companyCheck('name:nimbusanalytics'), undefined);
+  assert.equal(repo.companyCheck('name:example'), 'declined');
+});
+
+test('a posting link can start a full manual run before the first search or follow', async t => {
+  const { http, calls } = fakeHttp([['api.lever.co', { body: [] }]]);
+  const { app, call } = await start(http, clock('2026-12-15T18:00:00Z'));
+  t.after(() => app.close());
+  app.repo.upsertPosting(posting({ site: 'manual', externalId: 'example', company: 'Example Co', title: 'Analyst',
+    jobUrl: 'https://jobs.lever.co/example/1' }));
+  assert.equal((await call('/api/runs', { method: 'POST' })).status, 202);
+  await app.scheduler.waitSearch();
+  assert.equal(calls.length, 1);
+  assert.equal((await call('/api/companies')).body[0].addedBy, 'link');
+  assert.deepEqual((await call('/api/companies/undo-auto', { method: 'POST' })).body, { removed: 1, companies: [] });
+  assert.equal((await call('/api/runs', { method: 'POST' })).status, 409);
 });
 
 test('the assistant finds a company\'s board, follows it and fetches it, and each step can be taken back', async t => {

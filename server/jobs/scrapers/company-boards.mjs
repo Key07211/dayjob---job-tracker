@@ -60,7 +60,7 @@ export const BOARDS = {
 
 // Only complete public listings can establish absence. Never turn an
 // upstream error, partial page or malformed id into an empty board.
-export function parseBoardSnapshot(company, body) {
+export function parseBoardSnapshot(company, body, onName) {
   const { ats } = company;
   const rows = ats === 'lever' ? body : body?.jobs;
   const invalid = () => { throw Object.assign(new Error('Invalid or incomplete company job board.'), { code: 'INCOMPLETE_BOARD' }); };
@@ -71,6 +71,7 @@ export function parseBoardSnapshot(company, body) {
   }
   const ids = new Set();
   const postings = [];
+  let owner;
   let skipped = 0;
   for (const job of rows) {
     const id = job?.id;
@@ -80,16 +81,15 @@ export function parseBoardSnapshot(company, body) {
       || splitCompanyId(ats, 'board-' + id)?.slug !== 'board' || ids.has(String(id))
       || typeof title !== 'string' || !title.trim() || !/^https?:\/\//i.test(link) || !URL.canParse(link)) { skipped++; continue; }
     ids.add(String(id));
-    try { postings.push(...BOARDS[ats].parse(company, ats === 'lever' ? [job] : { jobs: [job] })); }
-    catch { skipped++; }
+    try {
+      postings.push(...BOARDS[ats].parse(company, ats === 'lever' ? [job] : { jobs: [job] }));
+      if (ats === 'greenhouse' && typeof job.company_name === 'string') owner ||= job.company_name.trim();
+    } catch { skipped++; }
   }
   if (skipped === rows.length && skipped) invalid();
   if (skipped) postings.incomplete = true;
+  if (owner) onName?.(owner);
   return postings;
-}
-
-export function greenhouseName(body) {
-  return body.jobs?.find(job => typeof job?.company_name === 'string' && job.company_name.trim())?.company_name.trim();
 }
 
 export async function fetchCompanyBoard(company, { http, log = () => {}, signal, onName }) {
@@ -98,8 +98,7 @@ export async function fetchCompanyBoard(company, { http, log = () => {}, signal,
   const response = await http.request(board.url(company.slug), { headers: HEADERS, expect: 'json', signal, autoRetry: company.addedBy !== 'link' });
   signal?.throwIfAborted();
   if (response.status != null && response.status !== 200) throw Object.assign(new Error('Incomplete company job board response.'), { status: response.status });
-  const postings = parseBoardSnapshot(company, response.body);
-  if (company.ats === 'greenhouse') onName?.(greenhouseName(response.body));
+  const postings = parseBoardSnapshot(company, response.body, onName);
   if (!postings.length) log(company.ats + '/' + company.slug + ': no open jobs');
   return postings;
 }

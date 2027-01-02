@@ -3,7 +3,7 @@ import { checkInOrder } from './scrapers/request-budget.mjs';
 // Finds the job board a company keeps on Greenhouse, Lever or Ashby, which Dayjob can then follow every day:
 // from a link to the board or to one of its jobs, from the careers page on the company's own website (the page
 // names the board it uses), or from the company's name.
-import { BOARDS, greenhouseName, parseBoardSnapshot, parseCompanyBoard } from './scrapers/company-boards.mjs';
+import { BOARDS, parseBoardSnapshot, parseCompanyBoard } from './scrapers/company-boards.mjs';
 import { companyJobMatches, titleMatches } from './matching.mjs';
 
 const ATS = Object.keys(BOARDS);
@@ -75,7 +75,8 @@ const jobCard = item => ({ title: item.title, location: item.location || [item.c
   ...(item.isRemote ? { remote: true } : {}), url: item.jobUrl, posted: item.datePosted ? String(item.datePosted).slice(0, 10) : null });
 
 export async function pageBoards(page, http) {
-  const response = await http.request(page.href, { headers: PAGE_HEADERS, expect: 'text' });
+  const response = await http.request(page.href, { headers: PAGE_HEADERS, expect: 'text', allowStatus: [404, 410] });
+  if (response.status === 404 || response.status === 410) return [];
   return boardLinks(response.body);
 }
 
@@ -92,13 +93,12 @@ export async function readBoard({ ats, slug }, name, { http, linked = false }) {
   const response = await http.request(BOARDS[ats].url(slug), { headers: HEADERS, expect: 'text', allowStatus: [400, 404, 410] });
   if ([400, 404, 410].includes(response.status)) return null;
   const body = typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
-  const jobs = parseBoardSnapshot({ ats, slug, name: name || slug }, body);
   let own, titleError;
-  if (ats === 'greenhouse') own = greenhouseName(body);
-  else if (!linked) {
+  const jobs = parseBoardSnapshot({ ats, slug, name: name || slug }, body, owner => { own = owner; });
+  if (ats !== 'greenhouse' && !linked) {
     try {
       const page = await http.request(BOARD_LINKS[ats](slug), { headers: PAGE_HEADERS, expect: 'text', allowStatus: [404, 410] });
-      if (page.status === 200) own = titleName(page.body);
+      if (page.status == null || page.status === 200) own = titleName(page.body);
     } catch (error) {
       // The finder can still show the jobs. A scheduled lookup can try the title again another day.
       titleError = error;

@@ -15,6 +15,7 @@ import { createPreflight } from './preflight.mjs';
 import { checkResult, closest, compare, exactOption, planProblem, planShape } from './fill-plan.mjs';
 import { posting as toPosting, postingId } from '../jobs/normalize.mjs';
 import { companyJobMatches } from '../jobs/matching.mjs';
+import { canStartSearch } from '../jobs/company-follow.mjs';
 import { fuller, jobTypeOf, pageIsAbout, siteName, webJob } from '../jobs/web-jobs.mjs';
 import { SAMPLE_GIVEN } from '../jobs/cover-letters.mjs';
 import { ADJUST_LIMIT, BANDS, DEFAULT_ADJUST_MAX, DEFAULT_BLOCKER_CAP, DEFAULT_WEIGHTS, SCORE_PARTS, WEIGHT_MAX, formulaOf, shareShown, shares } from '../jobs/scoring/formula.mjs';
@@ -518,7 +519,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       shape: { searchIds: z.array(id).max(50).optional(), companyIds: z.array(id).max(50).optional().describe('Ids of followed companies, from list_searches or follow_company.') },
       label: (input, result) => (result.started ? ['开始抓取岗位', 'Started a search'] : ['抓取已经在进行', 'A search was already running']),
       run(input) {
-        if (!repo.listSearches().some(search => search.enabled) && !repo.listCompanies().some(company => company.enabled)) {
+        if (!canStartSearch(repo, input)) {
           throw new HttpError(409, 'Add a search or follow a company first.');
         }
         if (scheduler.running) return { result: { started: false, alreadyRunning: true } };
