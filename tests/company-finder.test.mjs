@@ -38,6 +38,7 @@ test('a board is found by the company\'s name, with what is open and what the se
   const { http, calls } = fakeHttp([
     ['boards-api.greenhouse.io/v1/boards/acmeai/jobs', { body: GREENHOUSE }],
     ['api.lever.co/v0/postings/acme-ai?', { body: LEVER }],
+    ['jobs.lever.co/acme-ai', { body: `<title>${GREENHOUSE.jobs[0].company_name} - Jobs</title>` }],
     ['api.ashbyhq.com', { status: 404, body: 'Not Found' }],
   ]);
   const searches = [{ keywords: 'machine learning engineer, data scientist', location: '', isRemote: false, titleInclude: [], excludeKeywords: [] }];
@@ -51,6 +52,7 @@ test('a board is found by the company\'s name, with what is open and what the se
   assert.match(found.boards[0].jobs[0].url, /^https:\/\//);
   assert.equal(found.boards[0].link, 'https://job-boards.greenhouse.io/acmeai');
   assert.deepEqual([found.boards[1].companyId, found.boards[1].enabled], ['c1', false]);
+  assert.deepEqual(found.boards.map(board => board.confirmed), [true, true]);
   assert.equal(found.note, undefined);
   // Lever had no "acmeai", so the next id was tried; Ashby has neither and answers with something that is not JSON.
   assert.ok(found.looked.includes('lever/acmeai: no such board') && found.looked.includes('lever/acme-ai: 1 open'), found.looked.join(' | '));
@@ -60,6 +62,29 @@ test('a board is found by the company\'s name, with what is open and what the se
   const none = await findCompanyBoards({ company: 'Nobody Corp' }, { http });
   assert.deepEqual(none.boards, []);
   assert.match(none.note, /No Greenhouse, Lever or Ashby board was found for Nobody Corp/);
+});
+
+test('the finder reports each board’s own name and distinguishes title evidence from a slug', async () => {
+  const { http } = fakeHttp([
+    ['boards-api.greenhouse.io', { body: { jobs: [null, { ...GREENHOUSE.jobs[0], company_name: 'Example Co' }] } }],
+    ['api.lever.co', { body: [] }],
+    ['jobs.lever.co/nimbusanalytics', { body: '<title>Example &amp; Partners Careers</title>' }],
+    ['api.ashbyhq.com', { body: { jobs: [] } }],
+    ['jobs.ashbyhq.com/nimbusanalytics', { body: '<title>Jobs at Nimbus-Analytics, LLC | Ashby</title>' }],
+  ]);
+  const found = await findCompanyBoards({ company: 'NIMBUS Analytics Inc.' }, { http });
+  assert.deepEqual(found.boards.map(({ ats, name, confirmed }) => [ats, name, confirmed]), [
+    ['greenhouse', 'Example Co', false], ['lever', 'Example & Partners', false], ['ashby', 'Nimbus-Analytics, LLC', true],
+  ]);
+});
+
+test('an unreadable public title leaves the open jobs visible under the slug, unconfirmed', async () => {
+  const { http } = fakeHttp([
+    ['api.lever.co', { body: LEVER }], ['jobs.lever.co', new Error('offline')],
+    ['api.ashbyhq.com', { body: { jobs: [] } }], ['jobs.ashbyhq.com', { body: '<body>No title</body>' }],
+  ]);
+  const found = await findCompanyBoards({ company: 'Example Co' }, { http });
+  assert.deepEqual(found.boards.map(({ name, confirmed, open }) => [name, confirmed, open]), [['example', false, 1], ['example', false, 0]]);
 });
 
 test('a board is found from a link: the board itself, one of its jobs, or the company\'s own careers page', async () => {

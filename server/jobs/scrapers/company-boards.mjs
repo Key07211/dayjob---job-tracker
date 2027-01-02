@@ -88,13 +88,18 @@ export function parseBoardSnapshot(company, body) {
   return postings;
 }
 
-export async function fetchCompanyBoard(company, { http, log = () => {}, signal }) {
+export function greenhouseName(body) {
+  return body.jobs?.find(job => typeof job?.company_name === 'string' && job.company_name.trim())?.company_name.trim();
+}
+
+export async function fetchCompanyBoard(company, { http, log = () => {}, signal, onName }) {
   const board = BOARDS[company.ats];
   if (!board) throw new Error('Unknown board type ' + company.ats + '.');
-  const response = await http.request(board.url(company.slug), { headers: HEADERS, expect: 'json', signal });
+  const response = await http.request(board.url(company.slug), { headers: HEADERS, expect: 'json', signal, autoRetry: company.addedBy !== 'link' });
   signal?.throwIfAborted();
-  if (response.status != null && response.status !== 200) throw new Error('Incomplete company job board response.');
+  if (response.status != null && response.status !== 200) throw Object.assign(new Error('Incomplete company job board response.'), { status: response.status });
   const postings = parseBoardSnapshot(company, response.body);
+  if (company.ats === 'greenhouse') onName?.(greenhouseName(response.body));
   if (!postings.length) log(company.ats + '/' + company.slug + ': no open jobs');
   return postings;
 }

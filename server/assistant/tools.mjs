@@ -1629,8 +1629,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'Find the job board a company keeps on Greenhouse, Lever or Ashby (the kinds Dayjob can follow every day) and see what is open on it now. Give the company\'s name, '
         + 'or a link: to the board, to one of its job postings, or to the careers page on the company\'s own website, which Dayjob reads for the board it uses. Each board comes with '
         + 'its ats and slug (for follow_company), how many jobs are open, how many of them the user\'s enabled searches would keep (matchingSearches), and some of the jobs: with '
-        + 'keywords (job titles, comma-separated for any of them), the ones whose title matches. A name can lead to another company\'s board of the same name: check the jobs and '
-        + 'the link before following. It changes nothing.',
+        + 'keywords (job titles, comma-separated for any of them), the ones whose title matches. For a name search, confirmed means the board gives the same company name. '
+        + 'An unconfirmed board may belong to another company. It changes nothing.',
       shape: {
         company: z.string().min(1).max(120).optional().describe('The company\'s name, for example "Scale AI".'),
         url: z.string().min(3).max(2048).optional().describe('A board, job or careers-page link, for example https://jobs.lever.co/acme or https://acme.com/careers.'),

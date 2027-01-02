@@ -1,9 +1,9 @@
-import { parseBoardSnapshot } from './scrapers/company-boards.mjs';
+import { parseHtml } from './normalize.mjs';
 import { checkInOrder } from './scrapers/request-budget.mjs';
 // Finds the job board a company keeps on Greenhouse, Lever or Ashby, which Dayjob can then follow every day:
 // from a link to the board or to one of its jobs, from the careers page on the company's own website (the page
 // names the board it uses), or from the company's name.
-import { BOARDS, parseCompanyBoard } from './scrapers/company-boards.mjs';
+import { BOARDS, greenhouseName, parseBoardSnapshot, parseCompanyBoard } from './scrapers/company-boards.mjs';
 import { companyJobMatches, titleMatches } from './matching.mjs';
 
 const ATS = Object.keys(BOARDS);
@@ -17,7 +17,23 @@ const SUFFIXES = new Set(['inc', 'incorporated', 'llc', 'ltd', 'limited', 'corp'
 const BOARD_HOSTS = /^(?:(?:job-)?boards(?:-api)?(?:\.eu)?\.greenhouse\.io|(?:jobs|api)(?:\.eu)?\.lever\.co|(?:jobs|api)\.ashbyhq\.com)$/i;
 export const BOARD_LINKS = { greenhouse: slug => `https://job-boards.greenhouse.io/${slug}`, lever: slug => `https://jobs.lever.co/${slug}`, ashby: slug => `https://jobs.ashbyhq.com/${slug}` };
 
-// "Scale AI, Inc." -> scaleai, scale-ai, scale: the ids a board for that company usually has.
+// Keep all letters for ownership checks, even when there is no Latin slug to guess.
+export function companyName(name) {
+  const words = String(name || '').normalize('NFKC').toLowerCase().replace(/['’`.]/g, '')
+    .split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
+  while (words.length > 1 && SUFFIXES.has(words.at(-1))) words.pop();
+  return words.join('');
+}
+
+export const boardKey = ({ ats, slug }) => 'board:' + ats + '/' + slug.toLowerCase();
+export const nameKey = name => 'name:' + companyName(name);
+
+export function linkedBoard(link) {
+  const board = parseCompanyBoard(link);
+  return board?.slug && SLUG.test(board.slug) && !NOT_A_SLUG.has(board.slug.toLowerCase()) ? board : null;
+}
+
+// The ids a board for that company usually has.
 export function slugCandidates(name) {
   const words = String(name || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/['’`.]/g, '').replace(/&/g, ' and ')
     .split(/[^a-z0-9]+/).filter(Boolean);
@@ -46,9 +62,9 @@ export function boardLinks(html) {
   for (const match of text.matchAll(/(?:https?:)?\/\/([a-z0-9.-]*(?:greenhouse\.io|lever\.co|ashbyhq\.com))(\/[^\s"'<>\\)]*)?/gi)) {
     // The hosts that carry boards; the vendors' own sites (www.greenhouse.io, lever.co) are not one.
     if (!BOARD_HOSTS.test(match[1])) continue;
-    const board = parseCompanyBoard(`https://${match[1]}${match[2] || ''}`);
-    if (!board?.slug || !SLUG.test(board.slug) || NOT_A_SLUG.has(board.slug.toLowerCase())) continue;
-    const key = `${board.ats}:${board.slug.toLowerCase()}`;
+    const board = linkedBoard('https://' + match[1] + (match[2] || ''));
+    if (!board) continue;
+    const key = boardKey(board);
     found.set(key, { ...board, count: (found.get(key)?.count || 0) + 1 });
   }
   // The board the page names most often first.
@@ -58,21 +74,43 @@ export function boardLinks(html) {
 const jobCard = item => ({ title: item.title, location: item.location || [item.city, item.state].filter(Boolean).join(', ') || null,
   ...(item.isRemote ? { remote: true } : {}), url: item.jobUrl, posted: item.datePosted ? String(item.datePosted).slice(0, 10) : null });
 
-// One board, read: null when there is no such board.
-async function readBoard({ ats, slug }, name, { http }) {
+export async function pageBoards(page, http) {
+  const response = await http.request(page.href, { headers: PAGE_HEADERS, expect: 'text' });
+  return boardLinks(response.body);
+}
+
+function titleName(html) {
+  const title = parseHtml(String(html).slice(0, PAGE_CAP)).querySelector('title')?.text || '';
+  return title.replace(/\s+/g, ' ').trim()
+    .replace(/\s*[-–—|]\s*(?:Lever|Ashby)$/i, '')
+    .replace(/^(?:jobs|careers|open positions|job openings) (?:at|with) /i, '')
+    .replace(/\s+(?:[-–—|]\s*)?(?:jobs|careers|open positions|job openings)$/i, '').trim();
+}
+
+// A page linking to a board identifies it. A guessed slug needs a name supplied by the board itself.
+export async function readBoard({ ats, slug }, name, { http, linked = false }) {
   const response = await http.request(BOARDS[ats].url(slug), { headers: HEADERS, expect: 'text', allowStatus: [400, 404, 410] });
-  if (response.status !== 200) return null;
-  let body;
-  try { body = JSON.parse(response.body); } catch { return null; }
-  if (!body || typeof body !== 'object') return null;
+  if ([400, 404, 410].includes(response.status)) return null;
+  const body = typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
   const jobs = parseBoardSnapshot({ ats, slug, name: name || slug }, body);
-  // Greenhouse says whose board it is; the others are known by their address only.
-  const own = ats === 'greenhouse' ? body.jobs?.find(job => job.company_name)?.company_name : null;
-  return { ats, slug, name: own || name || slug, jobs };
+  let own, titleError;
+  if (ats === 'greenhouse') own = greenhouseName(body);
+  else if (!linked) {
+    try {
+      const page = await http.request(BOARD_LINKS[ats](slug), { headers: PAGE_HEADERS, expect: 'text', allowStatus: [404, 410] });
+      if (page.status === 200) own = titleName(page.body);
+    } catch (error) {
+      // The finder can still show the jobs. A scheduled lookup can try the title again another day.
+      titleError = error;
+    }
+  }
+  const owner = companyName(own);
+  const confirmed = linked || Boolean(owner && owner === companyName(name));
+  return { ats, slug, name: own || (linked && name) || slug, confirmed, jobs, titleError };
 }
 
 // input: { company?, url?, keywords?, limit? }; at least one of company and url.
-// -> { boards: [{ ats, slug, name, link, open, matchingSearches, matchingKeywords?, jobs, followed }], looked: [...], note? }
+// -> { boards: [{ ats, slug, name, confirmed, link, open, matchingSearches, matchingKeywords?, jobs, followed }], looked: [...], note? }
 // searches: the enabled saved searches (a followed board's jobs are kept when they match one of them).
 export async function findCompanyBoards(input, { http, searches = [], companies = [], log = () => {} }) {
   const limit = input.limit || 8;
@@ -81,15 +119,14 @@ export async function findCompanyBoards(input, { http, searches = [], companies 
   let targets = [];
   let name = String(input.company || '').trim();
   if (input.url) {
-    const direct = parseCompanyBoard(input.url);
-    if (direct?.slug && SLUG.test(direct.slug) && !NOT_A_SLUG.has(direct.slug.toLowerCase())) targets = [[direct]];
+    const direct = linkedBoard(input.url);
+    if (direct) targets = [[direct]];
     else {
       const page = publicPage(input.url);
       if (!page) notes.push('That link is not a web page Dayjob can read.');
       else {
         try {
-          const response = await http.request(page.href, { headers: PAGE_HEADERS, expect: 'text' });
-          const links = boardLinks(response.body);
+          const links = await pageBoards(page, http);
           looked.push(`${page.host}: ${links.length ? links.map(link => `${link.ats}/${link.slug}`).join(', ') : 'no board link in the page'}`);
           targets = links.map(link => [link]);
         } catch (error) {
@@ -101,11 +138,12 @@ export async function findCompanyBoards(input, { http, searches = [], companies 
     }
   }
   // By name: each kind of board, trying the usual ids in turn until one exists.
+  const linked = targets.length > 0;
   if (!targets.length && name) targets = ATS.map(ats => slugCandidates(name).map(slug => ({ ats, slug })));
   const boards = (await checkInOrder(targets, list => list[0]?.ats, async candidates => {
     for (const candidate of candidates) {
       try {
-        const board = await readBoard(candidate, name, { http });
+        const board = await readBoard(candidate, name, { http, linked });
         looked.push(`${candidate.ats}/${candidate.slug}: ${board ? `${board.jobs.length} open` : 'no such board'}`);
         if (board) return board;
       } catch (error) {
@@ -119,13 +157,13 @@ export async function findCompanyBoards(input, { http, searches = [], companies 
   const seen = new Set();
   const out = [];
   for (const board of boards) {
-    const key = `${board.ats}:${board.slug.toLowerCase()}`;
+    const key = boardKey(board);
     if (seen.has(key)) continue;
     seen.add(key);
     const matching = board.jobs.filter(job => searches.some(search => companyJobMatches(job, search)));
     const wanted = input.keywords ? board.jobs.filter(job => titleMatches(job.title, input.keywords)) : null;
     const followed = companies.find(company => company.ats === board.ats && company.slug.toLowerCase() === board.slug.toLowerCase());
-    out.push({ ats: board.ats, slug: board.slug, name: board.name, link: BOARD_LINKS[board.ats](board.slug), open: board.jobs.length,
+    out.push({ ats: board.ats, slug: board.slug, name: board.name, confirmed: board.confirmed, link: BOARD_LINKS[board.ats](board.slug), open: board.jobs.length,
       matchingSearches: matching.length, ...(wanted ? { matchingKeywords: wanted.length } : {}),
       jobs: (wanted || (matching.length ? matching : board.jobs)).slice(0, limit).map(jobCard),
       followed: Boolean(followed), ...(followed ? { companyId: followed.id, enabled: followed.enabled } : {}) });
