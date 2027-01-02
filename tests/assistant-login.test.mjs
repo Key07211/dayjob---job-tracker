@@ -125,7 +125,7 @@ for (const id of PLANNER_IDS) {
       checks.push(Boolean(refresh));
       return refresh && ready ? { available: true } : { available: false, signedOut: true, reason: 'signed-out' };
     } };
-    const engine = createAgentEngine({ id, agent });
+    const engine = id === 'codex-cli' ? { ...cliLike(), id, status: refresh => agent.status(undefined, refresh) } : createAgentEngine({ id, agent });
     const fake = cliLike();
     engine.send = fake.send;
     const { app, open, call } = await start({ engine: id, extraEngines: { [id]: engine } });

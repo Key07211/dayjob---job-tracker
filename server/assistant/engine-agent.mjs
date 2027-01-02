@@ -428,6 +428,7 @@ export function createAgentPrompt({
 }
 
 export function createAgentEngine(options) {
+  if (!['gemini-cli', 'antigravity-cli'].includes(options.id)) throw new Error('Unsupported assistant agent.');
   const agent = options.agent || createAgentPrompt(options);
   return createToolEngine({
     id: options.id,

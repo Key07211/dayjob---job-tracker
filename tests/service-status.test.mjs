@@ -6,6 +6,7 @@ import path from 'node:path';
 import { memoryRepo } from './helpers.mjs';
 import { start } from './assistant-stand-ins.mjs';
 import { createAgentEngine } from '../server/assistant/engine-agent.mjs';
+import { createCodexEngine } from '../server/assistant/engine-codex.mjs';
 import { createCliEngine } from '../server/assistant/engine-cli.mjs';
 import { createHttpEngine } from '../server/assistant/engine-http.mjs';
 import { createScorer } from '../server/jobs/scoring/index.mjs';
@@ -80,9 +81,8 @@ test('scoring keeps the requested provider even when its adapter is absent or un
 test('local services distinguish missing, managed, old and signed-out installations', async t => {
   const env = folder(t);
   const options = { env, platform: 'win32', getSettings, run: missing };
-  for (const id of ['gemini-cli', 'codex-cli']) {
-    assert.equal((await createAgentEngine({ ...options, id }).status()).reason, 'not-installed');
-  }
+  assert.equal((await createAgentEngine({ ...options, id: 'gemini-cli' }).status()).reason, 'not-installed');
+  assert.equal((await createCodexEngine(options).status()).reason, 'not-installed');
   const detect = async () => ({ available: true, command: 'stand-in' });
   const signedOut = createCliEngine({ getSettings, detect, signIn: { signedOut: true, check: async () => false } });
   assert.equal((await signedOut.status()).reason, 'signed-out');
