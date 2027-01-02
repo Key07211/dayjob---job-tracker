@@ -265,8 +265,8 @@ function SaveForm({ draft, apply, onCancel, onSaved }) {
   );
 }
 
-const STATUS = { new: ['新岗位', 'New'], saved: ['已收藏', 'Saved'], dismissed: ['已忽略', 'Dismissed'], applied: ['已投递', 'Applied'] };
-const APPLICATION = { applied: ['已投递', 'Applied'], oa: ['测评', 'Assessment'], interview: ['面试', 'Interview'], offer: ['Offer', 'Offer'], accepted: ['已接受', 'Accepted'],
+const STATUS = { new: ['新岗位', 'New'], saved: ['已收藏', 'Saved'], dismissed: ['已忽略', 'Dismissed'], unconfirmed: ['待核实', 'To check'], applied: ['已投递', 'Applied'] };
+const APPLICATION = { unconfirmed: ['待核实', 'To check'], applied: ['已投递', 'Applied'], oa: ['测评', 'Assessment'], interview: ['面试', 'Interview'], offer: ['Offer', 'Offer'], accepted: ['已接受', 'Accepted'],
   rejected: ['被拒', 'Rejected'], withdrawn: ['已撤回', 'Withdrawn'], ghosted: ['无回音', 'Ghosted'] };
 
 // A password the user just typed on a site, offered for the vault in a strip over the page, so it is seen even
@@ -638,7 +638,7 @@ function Assistant({ state, active, boot, dataVersion, openItem, collapsed, onCo
                 <strong>{posting.title}</strong>
                 <span>{posting.company}{posting.score !== null ? ` · ${t(`${posting.score} 分`, `score ${posting.score}`)}` : ''}</span>
                 <span className="chip">{posting.application
-                  ? `${t(...APPLICATION[posting.application.status])} · ${formatDay(posting.application.appliedAt)}`
+                  ? `${t(...APPLICATION[posting.application.status])} · ${formatDay(posting.application.appliedAt || posting.application.toCheckAt)}`
                   : t(...(STATUS[posting.status] || STATUS.new))}</span>
                 <button className="link" onClick={viewPosting}>{posting.application ? t('查看投递', 'View the application') : t('在 Dayjob 里查看', 'View in Dayjob')}</button>
               </div>

@@ -11,8 +11,8 @@ const LABELS = {
       greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', manual: 'Added by hand', ...WEB_SITES },
   },
   status: {
-    zh: { applied: '已投递', oa: '在线测评', interview: '面试中', offer: 'Offer', accepted: '已接受', rejected: '未通过', withdrawn: '已撤回', ghosted: '无回音' },
-    en: { applied: 'Applied', oa: 'Assessment', interview: 'Interviewing', offer: 'Offer', accepted: 'Accepted', rejected: 'Rejected', withdrawn: 'Withdrawn', ghosted: 'Ghosted' },
+    zh: { unconfirmed: '待核实', applied: '已投递', oa: '在线测评', interview: '面试中', offer: 'Offer', accepted: '已接受', rejected: '未通过', withdrawn: '已撤回', ghosted: '无回音' },
+    en: { unconfirmed: 'To check', applied: 'Applied', oa: 'Assessment', interview: 'Interviewing', offer: 'Offer', accepted: 'Accepted', rejected: 'Rejected', withdrawn: 'Withdrawn', ghosted: 'Ghosted' },
   },
   verdict: {
     zh: { strong: '高度匹配', good: '匹配', stretch: '有差距', weak: '不太匹配' },
@@ -40,6 +40,8 @@ const LABELS = {
 export function labels(group) { return LABELS[group][currentLanguage()] || LABELS[group].zh; }
 export function label(group, key) { return labels(group)[key] ?? key; }
 export const OPEN_STATUSES = ['applied', 'oa', 'interview', 'offer'];
+// Sent as far as the assistant can tell, but the site was not seen to confirm it. Neither under way nor over.
+export const isUnconfirmed = item => item?.status === 'unconfirmed';
 
 const DAY = 864e5;
 

@@ -6124,7 +6124,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const dropApp = own('drop');
         await ui("document.querySelector('.pkey[data-view=applications]').click(); true");
         const row = `[...document.querySelectorAll('.application-row')].find(item => item.textContent.includes('Records check Co'))`;
-        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.tag-flag.to-check'))`), 8000);
+        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.status-pill.unconfirmed'))`), 8000);
         steps.batchToCheckListed = listed && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)
           && checkApp.nextFollowUpAt === null && of('check').application?.toCheck === true
           || JSON.stringify({ listed, check: of('check'), drop: of('drop'), checkApp: checkApp || null });

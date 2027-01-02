@@ -285,6 +285,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .banner.attention { background: var(--amber-soft); }
 .banner.ghost { background: var(--soft); border: 1px solid var(--line); }
 .banner.to-check { background: var(--amber-soft); }
+.status-to-check { display: inline-flex; align-items: center; gap: 6px; margin: 12px 0 0; }
 .batch-try-check { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .apply-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .apply-form label, .form-grid label, .panel-form > label, .follow-up label, .notes { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
@@ -362,7 +363,7 @@ code, pre { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px
 .tabs button.active { color: var(--green); border-bottom-color: var(--green); font-weight: 600; }
 .status-pill { font-size: 12px; border-radius: 999px; padding: 2px 9px; background: var(--soft); white-space: nowrap; flex-shrink: 0; }
 .status-pill.applied { background: var(--blue-soft); color: var(--blue); }
-.status-pill.oa, .status-pill.interview { background: var(--amber-soft); color: var(--orange); }
+.status-pill.oa, .status-pill.interview, .status-pill.unconfirmed { background: var(--amber-soft); color: var(--orange); }
 .status-pill.offer, .status-pill.accepted { background: var(--good); color: var(--on-good); }
 .status-pill.rejected { background: var(--red-soft); color: var(--red); }
 .status-pill.withdrawn, .status-pill.ghosted { color: var(--muted); }
