@@ -2485,7 +2485,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.resumeUploaded = kept.hasFile === true && uploaded.uploaded.resume === 'Smoke Resume.txt' && uploaded.uploaded.field.includes('Resume/CV')
       && await until(async () => (await embedded.executeJavaScript("document.getElementById('got').textContent")) === expected, 5000)
       && (await uploadPage.executeJavaScript("document.getElementById('cover').files.length")) === 0;
-    steps.resumeOnce = (await post('upload')).status === 409;
+    steps.resumeOnce = (await call('upload')).attachmentStatus === 'confirmed'
+      && (await embedded.executeJavaScript("document.getElementById('got').textContent")) === expected;
     // 助手投递: a cover letter the assistant wrote goes into the form's cover letter field as a PDF that Dayjob
     // makes. Neither that nor signing in is offered to Claude over MCP.
     const letter = await browser.agent('letter', { text: 'Dear Smoke Co team,\n\nI build dashboards that people use every week.\n\nSmoke Tester' }, { by: 'assistant' });
@@ -2546,7 +2547,8 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.transcriptUploaded = transcribed.uploaded.transcripts.length === 1 && transcribed.uploaded.transcripts[0].name === 'Smoke Transcript.pdf'
       && transcribed.uploaded.field === 'College Transcript' && transcribed.uploaded.chosenBy === 'default' && transcribed.others.length === 1
       && await until(async () => (await fabricGot()).transcript === `Smoke Transcript.pdf|${pdf('one').length}`, 5000)
-      && (await fabricGot()).cover === undefined && (await post('transcript')).status === 409;
+      && (await fabricGot()).cover === undefined && (await call('transcript')).attachmentStatus === 'confirmed'
+      && (await fabricGot()).transcript === `Smoke Transcript.pdf|${pdf('one').length}`;
     const fabric = await call('read');
     const trapBox = fabric.elements.find(item => item.name === '请将此栏留空');
     steps.trapLeftEmpty = trapBox?.trap === true && (await post('type', { ref: trapBox.ref, text: 'Smoke' })).status === 409
@@ -2658,7 +2660,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const byChooser = await call('upload');
     steps.uploadByChooser = byChooser.uploaded.resume === 'Smoke Resume.txt' && byChooser.uploaded.field === 'Browse for résumé' && /own upload button/.test(byChooser.uploaded.through || '')
       && !byChooser.check && (await wrote(buttonPage, 'got')) === resumeGot && (await wrote(buttonPage, 'asked')) === '1'
-      && (await post('upload')).status === 409 && (await wrote(buttonPage, 'asked')) === '1';
+      && (await call('upload')).attachmentStatus === 'confirmed' && (await wrote(buttonPage, 'asked')) === '1';
     const transcriptByChooser = await call('transcript');
     steps.transcriptByChooser = transcriptByChooser.uploaded.transcripts[0]?.name === 'Smoke Transcript.pdf' && /own upload button/.test(transcriptByChooser.uploaded.through || '')
       && (await wrote(buttonPage, 'got2')) === `Smoke Transcript.pdf|${pdf('one').length}|%PDF-1.4` && (await wrote(buttonPage, 'got')) === resumeGot;
@@ -2670,7 +2672,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     steps.letterByChooser = letterByChooser.letter.as === 'file' && letterByChooser.letter.file === 'Cover Letter - Smoke Tester.pdf' && letterByChooser.letter.field === 'Upload cover letter'
       && /own upload button/.test(letterByChooser.letter.through || '') && !letterByChooser.check && /^Cover Letter - Smoke Tester\.pdf\|\d+\|%PDF-/.test(await wrote(buttonPage, 'got3'))
       && (await wrote(buttonPage, 'got')) === resumeGot && (await wrote(buttonPage, 'got2')) === `Smoke Transcript.pdf|${pdf('one').length}|%PDF-1.4`
-      && (await browser.agent('letter', { text: letterWords }, { by: 'assistant' }).then(() => 200, error => error.status)) === 409 && (await wrote(buttonPage, 'asked')) === askedAfterLetter;
+      && (await browser.agent('letter', { text: letterWords }, { by: 'assistant' })).attachmentStatus === 'confirmed' && (await wrote(buttonPage, 'asked')) === askedAfterLetter;
     const handedNow = handedFolders().filter(name => !handedBefore.includes(name));
     // A page that only takes a file dropped on it: the file is dropped there, and counts once its name shows.
     await call('open', { url: `${base}/upload-zone` });
@@ -4644,7 +4646,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     await haltBusy;
     await new Promise(resolve => setTimeout(resolve, 800));
     steps.stoppedPageStill = /stopped the reply/.test(haltSaid) && (await haltPage()) === haltBefore || JSON.stringify({ haltSaid, before: haltBefore, after: await haltPage() });
-    // A card that waits for the user: the stop closes it as not allowed; so does a message from the user, as "not yet";
+    // A card that waits for the user: stop dismisses it, while an edit leaves the same card pending;
     // and with a message unread nothing is sent, full takeover too.
     const cardStop = new AbortController();
     const cardStopped = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', signal: cardStop.signal }).then(() => 'sent', error => error.message);
@@ -4654,14 +4656,17 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const cardGone = await until(() => !browser.state().approval, 2000);
     let cardWrite = null;
     const cardHeard = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', heed: listener => { cardWrite = listener; return () => { cardWrite = null; }; }, unread: () => false })
-      .then(() => 'sent', error => error.message);
+      .then(result => result.pendingApproval, error => error.message);
     const cardAskedAgain = await until(() => Boolean(browser.state().approval) && Boolean(cardWrite), 5000);
-    cardWrite?.();
+    const beforeSay = browser.state().approval?.id;
+    cardWrite?.('message');
     const cardHeardSaid = await cardHeard;
+    const keptCard = browser.state().approval?.id === beforeSay;
+    browser.answer(beforeSay, false);
     const cardUnread = await browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', takeover: true, unread: () => true }).then(() => 'sent', error => error.message);
     const cardStill = (await haltPage()).endsWith('/jobs/7');
     steps.cardClosesOnStop = cardAsked && /declined/.test(cardStopSaid) && cardGone || JSON.stringify({ cardAsked, cardStopSaid, cardGone });
-    steps.cardClosesOnSay = cardAskedAgain && /^Not done yet: the user wrote to you/.test(cardHeardSaid) && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
+    steps.cardStaysOnSay = cardAskedAgain && keptCard && cardHeardSaid === true && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
     steps.unreadNotSent = /have not read it yet/.test(cardUnread) && cardStill || JSON.stringify({ cardUnread, cardStill });
 
     // 助手的状态, 一键恢复 and 工作已不在, with the stand-in engine ("State <Kind> Analyst" in smokeAssistantEngines) and
@@ -6124,8 +6129,15 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const dropApp = own('drop');
         await ui("document.querySelector('.pkey[data-view=applications]').click(); true");
         const row = `[...document.querySelectorAll('.application-row')].find(item => item.textContent.includes('Records check Co'))`;
-        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.tag-flag.to-check'))`), 8000);
-        steps.batchToCheckListed = listed && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)
+        // Unconfirmed jobs are separate from the active pipeline. Verify
+        // both their absence in Active and the original banner in All.
+        const allRows = await until(() => ui("Boolean(document.querySelector('.applications .tabs [data-tab=all]'))"), 8000);
+        const pendingExcluded = allRows && await ui(`!Boolean(${row})`);
+        if (allRows) await ui("document.querySelector('.applications .tabs [data-tab=all]').click(); true");
+        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.status-pill.unconfirmed'))`), 8000);
+        steps.batchToCheckListed = pendingExcluded && listed && checkApp?.status === 'unconfirmed' && checkApp.appliedAt === null
+          && of('check').status === 'unconfirmed' && of('check').application?.status === 'unconfirmed'
+          && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)
           && checkApp.nextFollowUpAt === null && of('check').application?.toCheck === true
           || JSON.stringify({ listed, check: of('check'), drop: of('drop'), checkApp: checkApp || null });
         // 已核实, on the application's page.
@@ -6135,7 +6147,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const confirmed = await until(() => !service.repo.applicationForPosting(ids.check)?.toCheckAt, 8000);
         const after = service.repo.applicationForPosting(ids.check);
         const bannerGone = await until(() => ui("!document.querySelector('.application-detail .banner.to-check')"), 5000);
-        steps.batchToCheckConfirmed = banner && confirmed && Boolean(after?.nextFollowUpAt) && Date.parse(after.nextFollowUpAt) > Date.now() && bannerGone
+        steps.batchToCheckConfirmed = banner && confirmed && after?.status === 'applied' && Boolean(after.appliedAt) && Boolean(after?.nextFollowUpAt) && Date.parse(after.nextFollowUpAt) > Date.now() && bannerGone
           || JSON.stringify({ banner, confirmed, after: after || null, bannerGone });
         // 没投出, on the run's list in the 定时 page.
         await ui("document.querySelector('.pkey[data-view=searches]').click(); true");

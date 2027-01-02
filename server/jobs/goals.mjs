@@ -42,7 +42,7 @@ export function createGoals({ db, repo, now = () => new Date() }) {
 
   function progress(goal, start, end) {
     const range = [start.toISOString(), end.toISOString()];
-    if (goal.metric === 'applications') return q('SELECT COUNT(*) AS n FROM applications WHERE applied_at >= ? AND applied_at < ?').get(...range).n;
+    if (goal.metric === 'applications') return q('SELECT COUNT(*) AS n FROM applications WHERE to_check_at IS NULL AND applied_at >= ? AND applied_at < ?').get(...range).n;
     return q('SELECT COALESCE(SUM(amount), 0) AS n FROM goal_logs WHERE goal_id = ? AND at >= ? AND at < ?').get(goal.id, ...range).n;
   }
 

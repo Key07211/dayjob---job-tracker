@@ -44,16 +44,22 @@ async function startBackend({ fork, desktop, config, onExit, env, signal: lifeti
     end: ({ key, token }) => browser.endReply(key, token),
     finish: ({ key, value }) => browser.endRun(key, value),
     rest: ({ keys, value }) => browser.restRuns(keys, value),
-    wrote: key => actions.get(key)?.(),
+    wrote: input => actions.get(input?.key || input)?.(input?.reply, input?.cardId),
     async run({ key, action, input, context, version }, signal) {
-      if (stopping || version !== snapshot?.version) throw Object.assign(new Error('The desktop state changed. Read the page again.'), { status: 409 });
+      if (stopping) throw new Error('Dayjob is closing.');
       let wrote = false;
       const listeners = new Set();
-      actions.set(key, () => { wrote = true; for (const listener of listeners) listener(); });
+      actions.set(key, (reply, cardId) => {
+        wrote = reply !== 'approve';
+        for (const listener of listeners) {
+          const matches = !listener.cardId || listener.cardId === cardId;
+          listener(matches ? reply : 'message');
+        }
+      });
       const current = async () => {
         signal.throwIfAborted();
         const valid = await link.call('current', key, { signal, timeout: 5000 });
-        if (wrote || stopping || version !== snapshot.version || !valid) {
+        if (wrote || stopping || !valid) {
           throw Object.assign(new Error('The reply or application data changed. Read it again before sending.'), { status: 409 });
         }
         signal.throwIfAborted();
@@ -61,7 +67,14 @@ async function startBackend({ fork, desktop, config, onExit, env, signal: lifeti
       try {
         return await browser.run(action, input, {
           ...context, signal, current, unread: () => wrote,
-          heed(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+          heed(fn) {
+            listeners.add(fn);
+            if (fn.cardId) void link.call('card', { key, id: fn.cardId }).catch(() => {});
+            return () => {
+              listeners.delete(fn);
+              if (fn.cardId) void link.call('card', { key, id: null }).catch(() => {});
+            };
+          },
           unanswered: () => { void link.call('unanswered', key).catch(() => {}); },
         });
       } finally {

@@ -70,18 +70,20 @@ async function start() {
         '<script>document.querySelector("input[type=file]").onchange=e=>setTimeout(()=>e.target.value="",60)</script>'
     );
     const page = await visit(discard);
-    await assert.rejects(
-      agent('upload', { resumeId: 'current' }),
-      e => e.status === 409 && /could not confirm/i.test(e.message),
-      'assigning files is not enough when a page clears the picker'
-    );
+    const uncertain = await agent('upload', { resumeId: 'current' });
+    assert.equal(uncertain.attachmentStatus, 'uncertain', 'a previously shown filename is not a new receipt');
+    assert.match(uncertain.check, /could not confirm/i);
+    assert.equal(await page.executeJavaScript('!!window.sent'), false);
     browser.setAutoSubmit(true);
     try {
       const result = await browser.autofill({ resume: 'current', submit: true });
       assert.equal(result.resume.reason, 'unverified');
       assert.equal(result.resume.attached, false);
-      assert.equal(result.submitted, false);
-      assert.equal(await page.executeJavaScript('!!window.sent'), false);
+      assert.equal(result.resume.reused, true);
+      assert.equal(result.resume.note, undefined, 'only one warning');
+      assert.equal(await page.executeJavaScript('document.querySelector("input").value'), 'Pat');
+      assert.equal(result.submitted, true);
+      assert.equal(await page.executeJavaScript('!!window.sent'), true);
     } finally {
       browser.setAutoSubmit(false);
     }
@@ -93,7 +95,7 @@ async function start() {
     );
     await visit(widget);
     assert.equal((await agent('upload', { resumeId: 'current' })).uploaded.resume, 'current.txt');
-    console.log('a cleared picker needs a new filename receipt before sending');
+    console.log('a cleared picker with no receipt is reported once and does not stop authorized work');
   }
   for (const discard of [false, true]) {
     const path = discard ? '/lost-receipt' : '/slow-receipt';
@@ -114,14 +116,16 @@ async function start() {
     assert.notEqual(child.processId, main.processId, 'upload runs in a separate renderer');
     const upload = agent('upload', { resumeId: 'current' });
     if (discard) {
-      await assert.rejects(upload, e => e.status === 409 && /could not confirm/i.test(e.message));
+      const result = await upload;
+      assert.equal(result.attachmentStatus, 'confirmed', 'the exact file returned 200 before the filename disappeared');
+      assert.equal(result.uploaded.resume, 'current.txt');
       assert.equal(await child.executeJavaScript('window.discarded'), true);
     } else {
       assert.equal((await upload).uploaded.resume, 'current.txt');
       assert.equal(await child.executeJavaScript('document.querySelector("output").textContent'), 'current.txt');
     }
     assert.equal(await child.executeJavaScript('document.querySelector("input") === null'), true);
-    console.log(discard ? 'a disappearing embedded receipt is refused' : 'slow embedded upload keeps its receipt');
+    console.log(discard ? 'a disappearing embedded receipt keeps the successful file response' : 'slow embedded upload keeps its receipt');
   }
   {
     const trigger = site + '/choose';
@@ -132,11 +136,9 @@ async function start() {
         'e.onchange=()=>{const o=document.querySelector("output");o.textContent=e.files[0].name;setTimeout(()=>o.textContent="",150)};e.click()};</script>'
     );
     await visit(trigger);
-    await assert.rejects(
-      agent('upload', { resumeId: 'current' }),
-      e => e.status === 409 && /could not confirm/i.test(e.message),
-      'a transient filename must not confirm the attachment'
-    );
+    const uncertain = await agent('upload', { resumeId: 'current' });
+    assert.equal(uncertain.attachmentStatus, 'uncertain', 'a transient filename alone cannot confirm an attachment');
+    assert.match(uncertain.check, /could not confirm/i);
     console.log('file chooser receipts are checked again once the page settles');
   }
   {
@@ -344,8 +346,11 @@ async function start() {
     await page.executeJavaScript('document.querySelector("input").remove();true');
     const stale = await browser.agent('answers', batch, injected);
     assert.equal(stale.failed, 1);
-    assert.deepEqual(stale.left, [firstTwo[1].ref]);
-    console.log('guarded batches stop at the first stale or redirected field');
+    assert.equal(stale.answered, 1);
+    assert.equal(stale.left, undefined);
+    assert.equal(stale.reading.elements.find(e=>e.name==='Last name').ref,firstTwo[1].ref);
+    assert.deepEqual(await page.executeJavaScript('Array.from(document.querySelectorAll("input"),i=>i.value)'), ['Pat','']);
+    console.log('guarded batches preserve changed focus and continue when the missing field is independent');
   }
   {
     const child = site + '/upload-child';
@@ -373,7 +378,9 @@ async function start() {
       `new Promise(done=>{const child=document.querySelector('iframe');child.onload=()=>done(true);child.src=${JSON.stringify(b)};})`
     );
     const letter = 'Synthetic letter text for a different role. '.repeat(6);
-    await assert.rejects(agent('letter', { text: letter, expectedPage: read.page }), e => e.status === 409);
+    const replacedLetter = await agent('letter', { text: letter, expectedPage: read.page });
+    assert.equal(replacedLetter.skipped, true);
+    assert.ok(replacedLetter.reading.elements.some(item => /cover letter/i.test(item.name)));
     assert.equal(await portal.frames[0].executeJavaScript('document.querySelector("textarea").value'), '');
     pages.set(site + '/decline', cvPrompt + '<script>document.querySelector("textarea").oninput=e=>e.target.value=""</script>');
     await visit(site + '/decline');
@@ -515,6 +522,10 @@ async function start() {
     // Nothing is sent, and the application goes on: the model reads the page again.
     const unreadable = e => !e.ends && !e.parked && /could not (?:be )?read/i.test(e.message);
     await assert.rejects(browser.agent('click', { ref: submit.ref }, scheduled), unreadable);
+    const manual = await browser.agent('type', { ref: input.ref, text: 'Do not overwrite', pressEnter: true }, scheduled);
+    assert.equal(manual.skipped, true);
+    assert.equal(await main.executeJavaScript('document.querySelector("input").value'), 'Example');
+    await browser.agent('read', {}, scheduled);
     await assert.rejects(browser.agent('type', { ref: input.ref, text: 'Example', pressEnter: true }, scheduled), unreadable);
     await assert.rejects(browser.agent('key', { key: 'Enter' }, scheduled), unreadable);
     assert.equal(await main.executeJavaScript('window.sent'), false);
@@ -644,11 +655,16 @@ async function start() {
     ['current.txt', null]
   );
   await wrap.executeJavaScript('document.querySelector("iframe").hidden=true;true');
-  await assert.rejects(agent('type', { ref: text.ref, text: 'hidden' }));
+  await assert.rejects(agent('type', { ref: text.ref, text: 'hidden' }), e => /hidden from view/.test(e.message));
+  assert.equal(await nested.executeJavaScript('document.querySelector("[name=first_name]").value'), 'Pat');
   await wrap.executeJavaScript('document.querySelector("iframe").hidden=false;true');
   await wrap.frames[0].executeJavaScript('document.querySelector("iframe").src="about:blank";true');
   await wait(180);
-  await assert.rejects(agent('type', { ref: text.ref, text: 'stale' }));
+  const detached = await agent('type', { ref: text.ref, text: 'stale' });
+  assert.equal(detached.skipped,true);
+  assert.ok(detached.reading);
+  assert.equal(detached.reading.elements.some(item=>item.name==='First name'),false);
+  assert.equal(await wrap.frames[0].frames[0].executeJavaScript('document.querySelector("input")'),null);
   console.log('wrapper coordinates, correct attachment, hidden/detached refs');
   const popup = ats + '/embed/job_app?for=dialog';
   pages.set(site + '/uploads', `<iframe width="850" height="540" src="${popup}"></iframe>`);

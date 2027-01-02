@@ -27,7 +27,7 @@ const GROUPS = {
 };
 const STATES = {
   all: ['全部状态', 'Every state'], new: ['新岗位', 'New'], saved: ['已收藏', 'Saved'], dismissed: ['不感兴趣', 'Not interested'],
-  applied: ['已投递', 'Applied'], closed: ['已关闭', 'Closed'],
+  applied: ['已投递', 'Applied'], unconfirmed: ['待核实', 'To check'], closed: ['已关闭', 'Closed'],
 };
 const DAYS = { 0: ['全部时间', 'Any time'], 30: ['近 30 天找到的', 'Found in 30 days'], 90: ['近 90 天找到的', 'Found in 90 days'] };
 const SCORES = { 0: ['全部分数', 'Any score'], 65: ['65 分以上', 'Score 65 and up'], 85: ['85 分以上', 'Score 85 and up'] };

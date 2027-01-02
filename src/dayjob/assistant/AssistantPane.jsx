@@ -413,7 +413,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
   const runEnd = result?.state === 'done' && result.outcome && result.outcome !== 'submitted' ? result : null;
   const resultAt = runEnd ? resultTurn(turns, runEnd) : -1;
   const undoRun = runEnd && runStatus(current) === 'gone' && current.dropped ? () => assistant.reopenRun(conversation.id) : null;
-  const resumable = Boolean(listed && listed.state === 'done' && runStatus(listed) === 'unfinished');
+  const resumable = Boolean(listed && listed.state === 'done' && ['unfinished', 'unconfirmed'].includes(runStatus(listed)));
   const endOf = (turn, index) => turn.endReason || (index === resultAt && !(turn.stopped && runEnd.outcome === 'stopped') ? runEnd : null);
   const undoOf = (turn, index) => {
     if (result) return index === resultAt ? undoRun : null;

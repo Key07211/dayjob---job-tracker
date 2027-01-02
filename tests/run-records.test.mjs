@@ -159,7 +159,27 @@ test('a schedule\'s unconfirmed application is listed as to be checked, its remi
   assert.ok(listed.toCheckAt);
   assert.equal(listed.nextFollowUpAt, null, 'the follow-up reminder waits');
   assert.match(app.repo.getApplication(listed.id).events[0].note, /no confirmation|没看到/);
-  assert.deepEqual(tried.application, { id: listed.id, toCheck: true });
+  assert.deepEqual(tried.application, { id: listed.id, status: 'unconfirmed', toCheck: true });
+  assert.equal(tried.status,'unconfirmed');
+  assert.equal((await call('/api/assistant/runs')).body.runs.find(r=>r.id===tried.conversationId).status,'unconfirmed');
+  assert.equal((await call('/api/applications?status=unconfirmed')).body[0].status,'unconfirmed');
+  assert.equal((await call('/api/applications?status=applied')).body.length,0);
+  assert.ok((await call('/api/bootstrap')).body.applicationStatuses.includes('unconfirmed'));
+  const pendingCard = (await app.assistant.tools.run('list_applications',{status:'unconfirmed'})).result.applications[0];
+  assert.equal(pendingCard.status,'unconfirmed');
+  assert.equal(pendingCard.appliedAt,null);
+  assert.equal(pendingCard.toCheckAt,listed.toCheckAt);
+  const jobCard = (await app.assistant.tools.run('list_postings',{status:'unconfirmed'})).result;
+  assert.equal(jobCard.postings[0].status,'unconfirmed');
+  const lookup = (await call('/api/postings/lookup?url=' + encodeURIComponent(job.jobUrl))).body.posting;
+  assert.deepEqual(lookup.application, {id:listed.id, status:'unconfirmed', appliedAt:null, toCheckAt:listed.toCheckAt});
+  const edit = await app.assistant.tools.run('update_application',{id:listed.id,status:'oa'});
+  assert.equal(edit.result.status,'oa');
+  assert.equal(edit.result.toCheckAt,null);
+  await edit.undo();
+  assert.equal(app.repo.getApplication(listed.id).toCheckAt, listed.toCheckAt);
+  assert.equal(app.repo.getApplication(listed.id).status, 'unconfirmed');
+  assert.equal(app.assistant.batches.sentToday(),1);
   // The run's counts stay as they were: one to check, none sent.
   assert.deepEqual([app.schedules.get(made.id).lastResult.sent, app.schedules.get(made.id).lastResult.unconfirmed], [0, 1]);
   // Not sent: only by the user, only for one to check.
@@ -182,6 +202,11 @@ test('a schedule\'s unconfirmed application is listed as to be checked, its remi
   assert.equal(confirmed.body.toCheckAt, null);
   assert.ok(Date.parse(confirmed.body.nextFollowUpAt) > Date.now(), 'the reminder starts now');
   assert.equal(app.assistant.batches.tries(made.id)[0].application.toCheck, false);
+  const [newer, older] = app.assistant.batches.tries(made.id);
+  assert.deepEqual([newer.status,newer.outcome,newer.application.status], ['sent','unconfirmed','applied']);
+  assert.deepEqual([older.status,older.outcome,older.application],['unfinished','unconfirmed',null]);
+  const current = (await call('/api/assistant/runs')).body.runs.find(r=>r.id===newer.conversationId);
+  assert.deepEqual([current.status,current.outcome],['sent','unconfirmed']);
   assert.equal((await call(`/api/applications/${second.id}/not-sent`, { method: 'POST' })).status, 409, 'a confirmed application is not "not sent"');
   // A later stage says it was sent: the mark goes with it.
   const third = add('third');
@@ -207,11 +232,11 @@ test('a schedule\'s unconfirmed application is listed as to be checked, its remi
 
 test('the list, the application\'s page and the run\'s tries show 待核实 with 已核实 and 没投出, in both languages', () => {
   const view = source('src/dayjob/ApplicationsView.jsx');
-  assert.match(view, /item\.toCheckAt \? \(\s*<div className="banner to-check">/);
+  assert.match(view, /isUnconfirmed\(item\) \? \(\s*<div className="banner to-check">/);
   assert.match(view, /data-check="confirm" onClick=\{\(\) => checked\('confirm'\)\}[^]*?\{t\('已核实', 'Confirmed'\)\}/);
   assert.match(view, /data-check="not-sent" onClick=\{\(\) => checked\('not-sent'\)\}[^]*?\{t\('没投出', 'Not sent'\)\}/);
-  assert.match(view, /<span className="tag-flag to-check">\{t\('待核实', 'To check'\)\}<\/span>/);
-  assert.match(view, /item\.flags\.length > 0 \|\| Boolean\(item\.toCheckAt\)/);
+  assert.match(source('src/dayjob/format.js'), /zh: \{ unconfirmed: '待核实', applied:/);
+  assert.match(source('src/dayjob/format.js'), /en: \{ unconfirmed: 'To check', applied:/);
   const schedules = source('src/dayjob/SchedulesView.jsx');
   assert.match(schedules, /item\.outcome === 'unconfirmed' && item\.application\?\.toCheck \? \(/);
   // After either button the try says how it was settled (R3), and a try that ended without sending but whose job

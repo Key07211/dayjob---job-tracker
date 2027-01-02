@@ -1,5 +1,5 @@
 // What a search found that Dayjob already had, in words: where each of those jobs stands. outcome comes with a run
-// ({ new, listed, saved, removed, applied, duplicates }); runs from before 0.36 have none. t is a (中文, English) picker.
+// ({ new, listed, saved, removed, applied, unconfirmed, duplicates }); runs from before 0.36 have none. t is a (中文, English) picker.
 export function knownParts(outcome, t) {
   if (!outcome) return [];
   const part = (count, zh, en) => (count ? [t(zh, en)] : []);
@@ -8,6 +8,7 @@ export function knownParts(outcome, t) {
     ...part(outcome.saved, `${outcome.saved} 个已收藏`, `${outcome.saved} saved`),
     ...part(outcome.removed, `${outcome.removed} 个在“不感兴趣”里`, `${outcome.removed} in Not interested`),
     ...part(outcome.applied, `${outcome.applied} 个已投递`, `${outcome.applied} applied to`),
+    ...part(outcome.unconfirmed, `${outcome.unconfirmed} 个待核实`, `${outcome.unconfirmed} to check`),
     ...part(outcome.duplicates, `${outcome.duplicates} 个与别的来源重复`, `${outcome.duplicates} listed on another site too`),
   ];
 }

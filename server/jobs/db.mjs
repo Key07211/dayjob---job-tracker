@@ -449,6 +449,15 @@ const migrations = [
   ALTER TABLE batch_tries ADD COLUMN ready INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX batch_tries_conversation ON batch_tries(conversation_id);
   `,
+  // Only the explicit waiting marker identifies a pre-v24 pending application.
+  // Do not infer delivery from a note, the job's status or a model's prose.
+  `
+  UPDATE application_events SET to_status = 'unconfirmed'
+    WHERE type = 'status' AND from_status IS NULL AND to_status = 'applied'
+      AND application_id IN (SELECT id FROM applications WHERE to_check_at IS NOT NULL AND status = 'applied');
+  UPDATE applications SET status = 'unconfirmed', next_follow_up_at = NULL
+    WHERE to_check_at IS NOT NULL AND status = 'applied';
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

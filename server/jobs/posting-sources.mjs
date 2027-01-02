@@ -9,7 +9,7 @@ const signature = row => createHash('sha256').update(JSON.stringify([row.job_url
 const unchanged = (row, expected) => !expected || (
   expected.id === row.id && expected.jobUrl === row.job_url && (expected.applyUrl ?? null) === row.apply_url &&
   expected.title === row.title && expected.company === row.company && expected.location === row.location &&
-  expected.department === row.department && expected.status === row.status && expected.closedAt === row.closed_at &&
+  expected.department === row.department && (expected.status === 'unconfirmed' ? 'applied' : expected.status) === row.status && expected.closedAt === row.closed_at &&
   expected.lastSeenAt === row.last_seen_at && expected.lastCheckedAt === row.last_checked_at
 );
 

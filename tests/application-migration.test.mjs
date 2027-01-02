@@ -17,12 +17,13 @@ function sample(t) {
     INSERT INTO settings VALUES ('fixture','retained');
     CREATE TABLE postings(id TEXT PRIMARY KEY, title TEXT, company TEXT);
     INSERT INTO postings VALUES('role-41','Sample role','Sample company');
-    CREATE TABLE applications(id TEXT PRIMARY KEY);
+    CREATE TABLE applications(id TEXT PRIMARY KEY, status TEXT, to_check_at TEXT, next_follow_up_at TEXT);
+    CREATE TABLE application_events(application_id TEXT, type TEXT, from_status TEXT, to_status TEXT);
     CREATE TABLE assistant_runs(id TEXT PRIMARY KEY, state TEXT);
     CREATE TABLE batch_tries(id INTEGER PRIMARY KEY, conversation_id TEXT);
     INSERT INTO assistant_runs VALUES('past','done');
     INSERT INTO batch_tries VALUES(1,'past');
-    INSERT INTO applications VALUES('previous-record');`);
+    INSERT INTO applications(id,status) VALUES('previous-record','applied');`);
   db.close();
   return { dir, filename, backup: filename + '.before-22-v21' };
 }

@@ -121,12 +121,12 @@ async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', site = 
 
 // ---------- K1: one status for every application ----------
 test('every way an application can end has one status, with its words in both languages', () => {
-  assert.deepEqual(RUN_STATUSES, ['working', 'parked', 'unfinished', 'gone', 'failed', 'sent']);
-  assert.deepEqual(STATUS_WORDS, { parked: ['等待处理', 'Waiting for you'], working: ['工作中', 'Working'], unfinished: ['未完成', 'Unfinished'], gone: ['工作已不在', 'Job gone'], failed: ['申请失败', 'Failed'], sent: ['已投递', 'Sent'] });
+  assert.deepEqual(RUN_STATUSES, ['working', 'parked', 'unconfirmed', 'unfinished', 'gone', 'failed', 'sent']);
+  assert.deepEqual(STATUS_WORDS, { unconfirmed: ['待核实', 'To check'], parked: ['等待处理', 'Waiting for you'], working: ['工作中', 'Working'], unfinished: ['未完成', 'Unfinished'], gone: ['工作已不在', 'Job gone'], failed: ['申请失败', 'Failed'], sent: ['已投递', 'Sent'] });
   assert.equal(runStatus({ state: 'parked', outcome: null }), 'parked');
   assert.equal(runStatus({ state: 'queued', outcome: null }), 'working');
   assert.equal(runStatus({ state: 'working', outcome: 'stopped' }), 'working');
-  const expected = { submitted: 'sent', stopped: 'unfinished', 'needs-user': 'unfinished', unconfirmed: 'unfinished', error: 'unfinished', unclear: 'unfinished', limit: 'unfinished',
+  const expected = { submitted: 'sent', stopped: 'unfinished', 'needs-user': 'unfinished', unconfirmed: 'unconfirmed', error: 'unfinished', unclear: 'unfinished', limit: 'unfinished',
     window: 'unfinished', interrupted: 'unfinished', gone: 'gone', failed: 'failed', skipped: 'failed' };
   assert.deepEqual(OUTCOME_STATUS, expected);
   for (const outcome of OUTCOMES) assert.equal(runStatus({ state: 'done', outcome }), expected[outcome], outcome);
@@ -1212,4 +1212,29 @@ test('one local answer capture precedes simultaneous Continue and chat requests'
   assert.match(engine.seen[1].text, /Please use my answer/);
   engine.open('accepted');
   await over(job);
+});
+
+test('a repeated tool parse error ends a single scheduled attempt as technical', async t => {
+  const { AssistantError } = await import('../server/assistant/prompt.mjs');
+  const {app,add,engine} = await start(t,{site:200});
+  const job=add('parse-error');
+  app.repo.setPostingStatus(job.id,'saved');
+  let requests=0;
+  engine.send=async ({onStep,onRound})=>{
+    requests++;
+    onRound();
+    onStep({model:'fixture',usage:step(12,2)});
+    throw new AssistantError('tool-parse','RAW_TOOL_FIXTURE');
+  };
+  const rule = batchRule(app);
+  app.schedules.runNow(rule.id);
+  await app.schedules.wait();
+  const result=app.schedules.get(rule.id).lastResult;
+  assert.equal(requests,2);
+  assert.equal(result.tried,0);
+  assert.equal(result.failed,1);
+  const rows=app.db.prepare('SELECT * FROM batch_tries').all();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].did,'technical');
+  assert.doesNotMatch(rows[0].reason,/RAW_TOOL_FIXTURE/);
 });

@@ -142,7 +142,7 @@ test('a run reads past the jobs it holds, counts each job once and says where th
     ['Analysts · linkedin', 2, 6, 1], ['Interns · linkedin', 2, 8, 2], ['Acme AI · greenhouse', undefined, 1, 1]]);
   assert.equal(run.found, 9, 'nine different jobs, though the two searches found most of them twice');
   assert.equal(run.newCount, 4, 'the company job fits both searches and is new once');
-  assert.deepEqual(run.outcome, { new: 4, listed: 2, saved: 1, removed: 1, applied: 1, duplicates: 0 });
+  assert.deepEqual(run.outcome, { new: 4, listed: 2, saved: 1, removed: 1, applied: 1, unconfirmed: 0, duplicates: 0 });
   assert.equal(Object.values(run.outcome).reduce((sum, count) => sum + count, 0), run.found);
   assert.ok(run.scored >= 4, 'the new jobs were scored, so the run was written down a second time');
   assert.deepEqual(repo.listRuns(1)[0].outcome, run.outcome, 'kept with the run, also after its scoring is written down');
@@ -154,7 +154,7 @@ test('a run reads past the jobs it holds, counts each job once and says where th
   const again = await scheduler.runNow();
   assert.deepEqual(pagesRead(site.calls), [10, 11, 12], 'the next run goes on to the jobs after those');
   assert.equal(again.run.newCount, 3);
-  assert.deepEqual(again.run.outcome, { new: 3, listed: 6, saved: 1, removed: 1, applied: 1, duplicates: 0 });
+  assert.deepEqual(again.run.outcome, { new: 3, listed: 6, saved: 1, removed: 1, applied: 1, unconfirmed: 0, duplicates: 0 });
   assert.equal(repo.listPostings({ status: 'new', limit: 50 }).total, 9, 'and they are in the list');
 });
 
@@ -168,6 +168,7 @@ test('what a run found is said in a short line under the record and, when not al
 
   assert.deepEqual(knownParts(none, zh), ['20 个已在今日岗位', '1 个已收藏', '9 个在“不感兴趣”里', '2 个已投递']);
   assert.deepEqual(knownParts(some, en), ['12 already in Today', '2 in Not interested', '1 listed on another site too']);
+  assert.deepEqual(knownParts({ listed: 3, applied: 1, unconfirmed: 2 }, zh), ['3 个已在今日岗位', '1 个已投递', '2 个待核实']);
   assert.deepEqual(knownParts(null, zh), []);
 
   // The sidebar line stays short whatever the run found.

@@ -433,8 +433,8 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
   }
   // The tries of a schedule's runs, newest first, with the posting each was for (the 定时 page's list).
   function tries(scheduleId, { runId = null, limit = 200 } = {}) {
-    const rows = q(`SELECT t.*, p.title, p.company, a.id AS application_id, a.to_check_at FROM batch_tries t LEFT JOIN postings p ON p.id = t.posting_id
-      LEFT JOIN applications a ON a.posting_id = t.posting_id
+    const rows = q(`SELECT t.*, p.title, p.company, a.id AS application_id, a.status AS application_status, a.to_check_at FROM batch_tries t LEFT JOIN postings p ON p.id = t.posting_id
+      LEFT JOIN applications a ON a.posting_id = t.posting_id AND (t.outcome IS NOT 'unconfirmed' OR t.again_at IS NULL)
       WHERE t.schedule_id = ? ${runId !== null ? 'AND t.run_id = ?' : ''} ORDER BY t.id DESC LIMIT ?`).all(...[scheduleId, ...(runId !== null ? [runId] : []), limit]);
     return rows.map(row => {
       const current = !row.outcome && row.conversation_id ? applications.info(row.conversation_id) : null;
@@ -442,11 +442,11 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
       const state = parked ? 'parked' : row.outcome ? 'done' : current?.state || 'working';
       return { id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
         state, parked: parked && row.ready === 2 ? { ...parked, ready: true } : parked,
-        status: row.outcome === 'closed' ? 'gone' : parked ? 'parked' : runStatus({ state, outcome: row.outcome }),
+        status: row.outcome === 'closed' ? 'gone' : parked ? 'parked' : runStatus({ state, outcome: row.outcome }, { applicationStatus: row.application_status, again: !!row.again_at }),
         site: row.site, outcome: row.outcome, reason: parked && current ? current.reason : row.reason, steps: current?.steps ?? row.steps, cost: current ? current.cost : row.cost,
         startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at),
         did: String(row.did || '').split(',').filter(word => DID.includes(word)),
-        application: row.application_id ? { id: row.application_id, toCheck: Boolean(row.to_check_at) } : null };
+        application: row.application_id ? { id: row.application_id, status: row.application_status, toCheck: Boolean(row.to_check_at) } : null };
     });
   }
   // The user lets a batch try that posting again (the button on a run's list).

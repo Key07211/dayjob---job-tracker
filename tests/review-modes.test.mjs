@@ -522,7 +522,9 @@ for (const mode of modes) test(mode + ' limits calls to important questions and 
   }
   await h.manage('save-profile', { applicant: { city: 'test' } });
   await h.write(h.page());
-  assert.equal(h.calls.length, 2 * count);
+  assert.equal(h.calls.length, count, 'a change of city does not change a permit verdict');
+  await h.write(h.page([{...field, label:'Are you legally authorized to work in the US?'}]));
+  assert.equal(h.calls.length, 2 * count, 'a changed permit question gets its own verdict');
 });
 
 test('smart falls back on timeout, rate limits, allowance, login and incomplete answers without retrying', async t => {
@@ -701,4 +703,26 @@ test('only important questions are sent, leaving contact values, codes, attachme
   assert.equal(h.calls.length, 1);
   assert.ok(!h.calls[0].prompt.includes('private'));
   assert.deepEqual(h.calls[0].packet.questions.map(q => q.label), important);
+});
+
+test('a new field during approval asks about that question only, and a changed answer asks nothing', async t => {
+  const h = setup(t);
+  await h.permit();
+  await h.manage('policy', { mode:'smart' });
+  const permit = { ...field, value:'Yes' };
+  const page = h.page([permit]);
+  const tab = { id: page.tab };
+  const guard = createGuard({profile:h.service.profile,review:h.service.review,current:()=>true,
+    inventory:async()=>structuredClone(page)});
+  const initial = await guard.ready(tab,{});
+  assert.equal(h.calls.length,1);
+  page.fields.push({ref:'salary',kind:'text',label:'Expected salary',value:'100000'});
+  const changed = await guard.refresh(tab,{},initial);
+  assert.deepEqual(changed.changed,['Expected salary']);
+  assert.deepEqual(h.calls.map(c=>c.packet.questions.map(q=>q.label)), [[field.label],['Expected salary']]);
+  page.fields[1].value='110000';
+  const revised = await guard.refresh(tab,{},changed.ticket);
+  assert.equal(h.calls.length,2,'the reviewer never sees the value');
+  await guard.commit(tab,{},revised.ticket,'send');
+  assert.equal(h.calls.length,2,'the last check is local');
 });

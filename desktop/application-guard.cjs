@@ -270,7 +270,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
     if (ctx.helper || (ctx.noSend && op !== 'advance')) block('REVIEW_NO_SEND');
     let entry = saved.get(tab);
     if (!entry || entry.consumed || data.validation !== entry.data.validation || !same(pageIdentity(data), pageIdentity(entry.data)) || recheck ||
-        changedAnswers(data, entry.data).length || Date.now() >= entry.until) {
+        changedAnswers(data, entry.data).length) {
       try {
         const start = await begin(tab, ctx, [], data);
         if (start.before.local) return;
@@ -293,7 +293,16 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
   }
   async function refresh(tab, ctx, ticket) {
     const before = ticket.data;
-    const now = await reread(tab, ctx, before);
+    let now;
+    try { now = await reread(tab, ctx, before); }
+    catch (error) {
+      if (!['PROFILE_STALE', 'FRAME_CHANGED'].includes(error.code)) throw error;
+      // Bind a new local ticket to the current controls. The backend reuses
+      // unchanged question verdicts even when the document was replaced.
+      const next = await ready(tab, ctx, before.operation, before.actions[0], randomUUID());
+      const changed = next?.data ? changedAnswers(before, next.data) : [];
+      return { ticket: next, ...(changed.length ? { changed } : {}) };
+    }
     if (now.unreadable) { noteFallback(ctx); return { ticket }; }
     const changed = changedAnswers(before, now);
     if (changed.length) {
@@ -301,8 +310,7 @@ function createGuard({ review, profile, current, inventory, confirm = () => fals
       return { ticket: next, changed };
     }
     if (now.validation) block('REVIEW_INCOMPLETE', now.fields.find(f => f.invalid));
-    // Renew even near the expiry boundary. The old receipt is consumed
-    // and the reservation is looked up again without a reviewer call.
+    // Renew the one-use dispatch ticket locally after waiting for consent.
     const renewed = await ask(tab, ctx, { op: 'renew', receipt: ticket.receipt, data: now });
     const again = !!renewed.earlier && ticket.earlier?.id !== renewed.earlier.id;
     Object.assign(ticket, renewed, { data: now });

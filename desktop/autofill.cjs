@@ -562,13 +562,17 @@ function installAutofill(name, makeHidden, makeShadow, WAY_OUT, dateSegment, kee
   }
   // Puts a file into a file field, as choosing it in the file dialog would. data is the file in base64. A field
   // that takes several files can be given several at once (more: [{ name, mime, data }]).
-  function attach({ index, name: fileName, mime, data, more = [], replace }) {
+  function attach({ index, name: fileName, mime, data, more = [], replace, retry }) {
     const element = uploads[index];
     if (!element?.isConnected || element.disabled || element.closest('[inert]')) return { error: 'missing' };
     if (replace) {
       const current = Array.from(element.files || [], file => [file.name, file.size, file.lastModified]);
       if (JSON.stringify(current) !== JSON.stringify(replace)) return { error: 'changed' };
-    } else if (element.files?.length) return { error: 'missing' };
+    } else if (element.files?.length) {
+      const expected = [{name:fileName, data}, ...more];
+      if (!retry || element.files.length !== expected.length || expected.some(({name,data},i) =>
+        element.files[i].name !== name || element.files[i].size !== atob(data).length)) return { error: 'missing' };
+    }
     try {
       const transfer = new DataTransfer();
       let size = 0;

@@ -27,7 +27,7 @@ const median = values => {
 export function createDashboard({ db, now = () => new Date() }) {
   const q = sql => db.prepare(sql);
   const count = (sql, ...params) => q(sql).get(...params).n;
-  const appliedBetween = (start, end) => count('SELECT COUNT(*) AS n FROM applications WHERE applied_at >= ? AND applied_at < ?', start.toISOString(), end.toISOString());
+  const appliedBetween = (start, end) => count('SELECT COUNT(*) AS n FROM applications WHERE to_check_at IS NULL AND applied_at >= ? AND applied_at < ?', start.toISOString(), end.toISOString());
 
   // Each calendar week's share of the monthly applications goals; a week that
   // spans two months adds up its part of each. Null when neither month has one.
@@ -57,7 +57,9 @@ export function createDashboard({ db, now = () => new Date() }) {
     const weeks = Array.from({ length: weekCount }, (_, index) => ({ start: addDays(first, index * 7), end: addDays(first, index * 7 + 7) }));
 
     // Every application with the furthest stage it reached and when it first heard back.
-    const applications = q(`SELECT a.id, a.status, a.applied_at, p.site FROM applications a LEFT JOIN postings p ON p.id = a.posting_id`).all();
+    const unconfirmed = count('SELECT COUNT(*) AS n FROM applications WHERE to_check_at IS NOT NULL');
+    const applications = q(`SELECT a.id, a.status, a.applied_at, p.site FROM applications a LEFT JOIN postings p ON p.id = a.posting_id
+      WHERE a.to_check_at IS NULL`).all();
     const events = q("SELECT application_id, to_status, at FROM application_events WHERE type = 'status' ORDER BY at").all();
     const history = new Map(applications.map(item => [item.id, { reached: STAGE_RANK[item.status] ?? 0, replied: null }]));
     // The trend uses the same first stage per local month as the goals.
@@ -85,6 +87,7 @@ export function createDashboard({ db, now = () => new Date() }) {
       .filter(days => days !== null && days >= 0);
 
     const statuses = Object.fromEntries(['applied', 'oa', 'interview', 'offer', 'accepted', 'rejected', 'withdrawn', 'ghosted'].map(status => [status, 0]));
+    statuses.unconfirmed = unconfirmed;
     for (const item of applications) statuses[item.status] = (statuses[item.status] || 0) + 1;
 
     const bySite = new Map();
@@ -135,7 +138,7 @@ export function createDashboard({ db, now = () => new Date() }) {
         appliedLastWeek: appliedBetween(addDays(thisMonday, -7), thisMonday),
         appliedThisMonth: appliedBetween(monthStart, new Date(today.getFullYear(), today.getMonth() + 1, 1)),
         appliedLastMonthSoFar: appliedBetween(lastMonthStart, sameTimeLastMonth),
-        total: applications.length,
+        total: applications.length, unconfirmed,
         open: applications.filter(item => OPEN_APPLICATION_STATUSES.includes(item.status)).length,
         replied: replyDays.length,
         interviewsReached: reachedAtLeast(STAGE_RANK.oa),

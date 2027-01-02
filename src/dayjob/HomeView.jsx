@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BellRing, ChartColumn, Flame, Ghost, History, RefreshCw, Sparkles, Table2 } from 'lucide-react';
+import { BellRing, ChartColumn, CircleHelp, Flame, Ghost, History, RefreshCw, Sparkles, Table2 } from 'lucide-react';
 import { api } from '../api.js';
 import { formatDay, label, relativeDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
@@ -248,7 +248,7 @@ function Heatmap({ days }) {
   );
 }
 
-function StatusCard({ statuses }) {
+export function StatusCard({ statuses, openItem }) {
   const { t } = useI18n();
   const open = OPEN.reduce((sum, status) => sum + statuses[status], 0);
   const closed = CLOSED.reduce((sum, status) => sum + statuses[status], 0);
@@ -272,6 +272,7 @@ function StatusCard({ statuses }) {
           </div>
         </>
       )}
+      {statuses.unconfirmed ? <button type="button" className="link status-to-check" onClick={() => openItem('applications', 'attention')}><CircleHelp size={15} />{t(`${statuses.unconfirmed} 份待核实`, `${statuses.unconfirmed} to check`)}</button> : null}
     </section>
   );
 }
@@ -337,7 +338,7 @@ function RecentCard({ events, openItem }) {
           {events.map(event => (
             <li key={`${event.applicationId}-${event.at}-${event.toStatus}`}><button onClick={click => pressThen(click.currentTarget, () => openItem('applications', event.applicationId))}>
               <span className="item-main"><strong>{event.company}</strong>
-                <small>{event.fromStatus ? `${label('status', event.fromStatus)} → ${label('status', event.toStatus)}` : t('已投递', 'Applied')}{event.source !== 'user' ? ` · ${label('source', event.source)}` : ''}</small></span>
+                <small>{event.fromStatus ? `${label('status', event.fromStatus)} → ${label('status', event.toStatus)}` : label('status', event.toStatus || 'applied')}{event.source !== 'user' ? ` · ${label('source', event.source)}` : ''}</small></span>
               <span className="item-side"><small>{relativeDay(event.at)}</small></span>
             </button></li>
           ))}
@@ -401,7 +402,7 @@ export function HomeView({ dataVersion, setView, openItem, goalsVersion = dataVe
             <TrendChart weeks={report.weeks} />
             <FunnelCard funnel={report.funnel} statuses={report.statuses} />
             <Heatmap days={report.days} />
-            <StatusCard statuses={report.statuses} />
+            <StatusCard statuses={report.statuses} openItem={openItem} />
             <SourcesCard sources={report.sources} />
             <AttentionCard items={report.attention} due={report.kpis.followUpsDue} openItem={openItem} />
             <RecentCard events={report.recent} openItem={openItem} />

@@ -41,7 +41,7 @@ const REQUIRED_BEFORE = [
   'coverListClosed', 'coverListCleared', 'coverScroll', 'pageAtLaunch', 'pageDocks', 'wideLaidOut', 'wideOtherSite',
   'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows', 'roomShifts', 'roomInside', 'roomPageSteady',
   'roomStillSteady', 'roomSideSteady', 'roomInsideSteady', 'roomArriveSteady', 'roomPageFrames', 'stopHits',
-  'stopMidTool', 'sayWhileBusy', 'stoppedPageStill', 'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent',,
+  'stopMidTool', 'sayWhileBusy', 'stoppedPageStill', 'cardClosesOnStop', 'cardStaysOnSay', 'unreadNotSent',,
 ];
 
 // Steps that only inform: written to the report, never required. Only what is not a yes or no (the keys Autofill

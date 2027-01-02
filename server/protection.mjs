@@ -47,7 +47,7 @@ export function createProtection({ db, repo, now, publish, signal, options }) {
     timeZone: options.timeZone,
     reviewEnabled,
     publish: revision => {
-      policy?.invalidate();
+      policy?.invalidate({ profileOnly: true });
       reviewer.cancel();
       return publish?.(revision);
     },

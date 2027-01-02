@@ -343,6 +343,21 @@ function applicationFrames(contents, beforeAction = () => {}) {
       }
     }
     const main = await base();
+    if (method === 'bindings') {
+      // Existing refs can only belong to frames we have already read. A
+      // covered owner is retriable without entering that embedded document.
+      for (const doc of documents.values()) {
+        const refs = args.refs.filter(ref => route(ref) === doc.prefix);
+        if (!refs.length || doc.peer.detached) continue;
+        if (!await owner(doc).catch(() => null)) {
+          for (const ref of refs) main.push({ ref, hiddenFrame: true });
+        } else {
+          try { main.push(...await read(doc, method, { refs })); }
+          catch { /* a fresh reading will find the replacement document */ }
+        }
+      }
+      return main;
+    }
     if (method === 'seek') {
       const found = [main];
       for (const doc of documents.values()) if (await owner(doc)) found.push(await read(doc, method, args));
@@ -363,7 +378,8 @@ function applicationFrames(contents, beforeAction = () => {}) {
       }
       if (method === 'unhide') continue;
       if (method === 'cardHere' || method === 'fileShown') {
-        if (embedded?.card || embedded?.shown) return embedded;
+        if (embedded?.card || embedded?.error) return embedded;
+        if (embedded?.shown) main.shown = true;
         continue;
       }
       if (method === 'inventory') {

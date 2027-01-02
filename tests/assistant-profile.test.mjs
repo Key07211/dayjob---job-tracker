@@ -99,7 +99,10 @@ test('strict review still searches at low tier and preserves empty results and e
     facts.saveSettings({ applicant: { city: 'East' } });
     return { sources: ['work-0'] };
   };
-  assert.match((await read()).error, /PROFILE_STALE/);
+  const refreshed = await read();
+  assert.equal(refreshed.ok, true);
+  assert.deepEqual(refreshed.result.experience, [{company:'First', title:'Editor', n:1}]);
+  assert.equal(refreshed.result.profileRevision, facts.current().revision);
   search.suggest = undefined;
   assert.match((await read()).error, /FACT_MISSING/);
 });
@@ -338,4 +341,24 @@ test('basic review blocks the automatic opening edit and keeps schedules, batche
     }
   }
   assert.deepEqual(writes, []);
+});
+
+test('the assistant receives the fresh reading with a skip and names a blocked field once at the end', async t => {
+  const { repo } = setup(t);
+  const context = { memo: {} };
+  const reading = { page: { id:'a', title:'New form', url:'https://job.test/apply', favicon:'not needed' },
+    elements:[{ref:'e2', name:'City', role:'textbox'}], text:'New form', elementCount:1 };
+  const tools = createTools({ repo, applications:{}, browser: {
+    run: async action => action === 'type' ? { field:'Old city', skipped:true, reading:structuredClone(reading) } :
+      { field:'Add detail', skipped:true, obstructed:{label:'Add detail'} },
+  }});
+  const typed = await tools.run('browser_type', {ref:'e1',text:'Irvine'}, context);
+  assert.ok(typed.ok && typed.result.skipped);
+  assert.equal(typed.result.reading.page.title,'New form');
+  assert.equal(typed.result.reading.page.favicon,undefined);
+  assert.equal(context.memo.planPage.fields.get('e2').name,'City');
+  for (let i=0;i<2;i++) assert.ok((await tools.run('browser_click',{ref:'e3'},context)).result.skipped);
+  const outcome = await tools.run('report_application',{outcome:'failed'},context);
+  assert.deepEqual(outcome.result.skippedFields,['Add detail']);
+  assert.equal(context.memo.report.problems.filter(item=>item.what==='Add detail').length,1);
 });

@@ -9,6 +9,30 @@ import { MCP_SERVER_NAME } from './mcp-http.mjs';
 import { AssistantError } from './prompt.mjs';
 import { isSignedOut, SIGNED_OUT_SENTENCE } from '../claude-sign-in.mjs';
 
+// The CLI sometimes reports this diagnostic as a synthetic assistant
+// message, sometimes as an error result. Its trailing payload is not chat.
+const diagnostics = ['tool call could not be parsed', 'tool call failed to parse', 'failed to parse tool call',
+  'failed to parse the tool call', 'failed to parse a tool call'];
+const diagnosticText = text => String(text || '').toLowerCase().replace(/[-_]/g, ' ');
+const parseFailure = text => diagnostics.some(phrase => diagnosticText(text).includes(phrase));
+// The diagnostic and the dumped arguments may arrive in separate stream
+// chunks. Hold the shortest possible suffix until its meaning is clear.
+function deliverText(turn, piece) {
+  if (turn.malformed) return;
+  const chunk = (turn.prefix || '') + piece;
+  turn.prefix = '';
+  if (parseFailure(chunk)) { turn.malformed = true; return; }
+  const lower = diagnosticText(chunk);
+  for (let size = Math.min(32, lower.length); size; size--) {
+    if (size < lower.length && /[a-z]/.test(lower[lower.length - size - 1])) continue;
+    if (!diagnostics.some(phrase => phrase.startsWith(lower.slice(-size)))) continue;
+    turn.prefix = chunk.slice(-size);
+    break;
+  }
+  const output = chunk.slice(0, chunk.length - turn.prefix.length);
+  if (output) turn.onText(output);
+}
+const malformedCall = () => new AssistantError('tool-parse', 'The assistant could not read a tool request.');
 const IDLE_MS = 10 * 60 * 1000;
 const QUIET_MS = 4 * 60 * 1000;
 const TOOL_MS = 15 * 60 * 1000;
@@ -171,7 +195,7 @@ export function createCliEngine({ getSettings, mcpUrl, signIn, cliUpdates, spawn
     child.on('close', code => {
       session.closed = true;
       const said = session.stderr.trim().split('\n').pop() || '';
-      fail(session.strictMcp && /strict-mcp-config/i.test(session.stderr) ? Object.assign(new AssistantError('strict-mcp', said), { retryLoose: true })
+      fail(parseFailure(session.stderr) ? malformedCall() : session.strictMcp && /strict-mcp-config/i.test(session.stderr) ? Object.assign(new AssistantError('strict-mcp', said), { retryLoose: true })
         : /unknown option|unexpected argument/i.test(session.stderr) ? new AssistantError('old-cli', 'This Claude Code is too old for the assistant. Update Claude Code and try again.')
           : SIGNED_OUT.test(said) || /not logged in|invalid api key/i.test(session.stderr) ? new AssistantError('signed-out', SIGNED_OUT_SENTENCE)
             : new AssistantError('cli-exit', `Claude Code stopped (${code ?? 'no code'})${said ? `: ${said}` : ''}`.slice(0, 400)));
@@ -275,6 +299,7 @@ export function createCliEngine({ getSettings, mcpUrl, signIn, cliUpdates, spawn
     if (event.type === 'stream_event') {
       const inner = event.event || {};
       if (inner.type === 'message_start') {
+        if (turn.prefix && !turn.malformed) { turn.onText(turn.prefix); turn.prefix = ''; }
         turn.message = inner.message?.id || null;
         passSteps(session, turn, { but: turn.message });
         if (inner.message?.model !== '<synthetic>') noteUsage(turn, turn.message, inner.message?.usage, inner.message?.model);
@@ -284,7 +309,7 @@ export function createCliEngine({ getSettings, mcpUrl, signIn, cliUpdates, spawn
       else if (inner.type === 'content_block_delta') {
         if (inner.delta?.type === 'text_delta' && inner.delta.text) {
           if (turn.message) turn.streamed.add(turn.message);
-          turn.onText(inner.delta.text);
+          deliverText(turn, inner.delta.text);
         } else if (inner.delta?.type === 'thinking_delta') turn.onThinking();
       }
       return;
@@ -305,10 +330,17 @@ export function createCliEngine({ getSettings, mcpUrl, signIn, cliUpdates, spawn
         if (block.type === 'tool_use' && block.id && typeof block.name === 'string' && !block.name.startsWith(`mcp__${MCP_SERVER_NAME}__`)) turn.outside.set(block.id, block.name);
       }
       if (turn.streamed.has(message.id)) return;
-      for (const block of message.content || []) if (block.type === 'text' && block.text) turn.onText(block.text);
+      for (const block of message.content || []) if (block.type === 'text' && block.text) {
+        deliverText(turn, block.text);
+      }
       return;
     }
     if (event.type === 'result') {
+      if (turn.malformed || parseFailure(turn.prefix) || parseFailure(event.result) || event.errors?.some?.(parseFailure)) {
+        passSteps(session, turn);
+        throw malformedCall();
+      }
+      if (turn.prefix) { turn.onText(turn.prefix); turn.prefix = ''; }
       // 追加消息: a message written just as the reply ended is answered next, by the same process: its result is
       // waited for too, and the reply counts as one.
       if (!event.is_error && turn.writes.length) {

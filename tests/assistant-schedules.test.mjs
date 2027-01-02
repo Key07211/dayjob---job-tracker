@@ -165,7 +165,7 @@ gate('a schedule the assistant makes shows on a card first and is saved only by 
   assert.equal((await call(`/api/assistant/conversations/${takeover.id}/answer`, { method: 'POST', body: { askId: takeover.card.id, save: true } })).status, 409);
 });
 
-gate('a message written while the card waits closes it unanswered, and a stopped reply closes it too', async t => {
+gate('an edit never approves the old proposal, and a stopped reply closes the card', async t => {
   const { call, chat, until, mine, engine } = await start(t);
   const reply = chat(propose({ kind: 'digest', rule: { kind: 'daily', time: '07:30' } }));
   await until(() => reply.events.some(event => event.type === 'ask'), 'the card');
@@ -550,5 +550,46 @@ gate('the four kinds of rule, as a model gives them for what the user said', asy
   assert.deepEqual(mine().map(item => [item.kind, item.rule]), cases.map(([, input]) => [input.kind, input.rule]));
   assert.deepEqual(mine()[1].options, { scope: ['applied'], limit: 60 });
   assert.equal(mine()[3].nextRunAt, new Date(2026, 9, 26, 15, 0).toISOString());
+});
+
+gate('an edit keeps the same schedule card until its revised proposal is explicitly accepted', async t => {
+  const { call, chat, until, mine, engine } = await start(t);
+  const draft = time => ({ kind:'digest', rule:{kind:'daily',time} });
+  const update = Promise.withResolvers();
+  engine.scripts.revise = async ({use}) => {
+    await use('propose_schedule',draft('07:30'));
+    await update.promise;
+    await use('propose_schedule',draft('08:00'));
+  };
+  const reply=chat('revise');
+  const asks=()=>reply.events.filter(event=>event.type==='ask').map(event=>event.ask);
+  await until(()=>asks().length===1);
+  const id=reply.events.find(e=>e.type==='start').conversation.id;
+  const tell=text=>call('/api/assistant/conversations/'+id+'/say',{method:'POST',body:{text}});
+  const saved=()=>call('/api/assistant/conversations/'+id);
+  try {
+    await tell('Yes, but change it to 8.');
+    assert.equal(mine().length,0);
+    assert.equal((await saved()).body.asks[0].id,asks()[0].id);
+  } finally { update.resolve(); }
+  await until(()=>asks().length===2);
+  assert.equal(asks()[1].id,asks()[0].id);
+  assert.equal(asks()[1].after.rule.time,'08:00');
+  // A message delivered before an earlier one was read is not approval.
+  assert.equal(mine().length,0);
+  await call('/api/assistant/conversations/'+id+'/answer',{method:'POST',body:{askId:asks()[1].id,save:true}});
+  await reply.ended;
+  assert.equal(mine().length,1);
+  assert.equal(mine()[0].rule.time,'08:00');
+});
+
+gate('a direct answer approves only the pending schedule in that conversation', async t => {
+  const {call,chat,until,mine} = await start(t);
+  const reply = chat(propose({ kind:'digest', rule:{kind:'daily',time:'07:30'} }));
+  await until(()=>reply.events.some(e=>e.type==='ask'),'the card');
+  const id = reply.events.find(e=>e.type==='start').conversation.id;
+  await call('/api/assistant/conversations/'+id+'/say',{method:'POST',body:{text:'是'}});
+  await reply.ended;
+  assert.equal(mine().length,1);
 });
 }

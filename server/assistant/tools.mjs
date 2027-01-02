@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HttpError } from '../http.mjs';
 import { ambiguousResume } from '../jobs/keywords.mjs';
 import { transaction } from '../jobs/db.mjs';
-import { APPLICATION_STATUSES } from '../jobs/repository.mjs';
+import { APPLICATION_STATUSES, APPLICATION_STAGES } from '../jobs/repository.mjs';
 import { SITE_IDS } from '../jobs/scrapers/index.mjs';
 import { CHANGED, saveProfile, undoProfile } from '../profile/edits.mjs';
 import { numberedProfile, profileDetail, profileLabel, profileShape } from './profile.mjs';
@@ -83,7 +83,7 @@ function card(item) {
     status: item.status, score: item.score?.score ?? (typeof item.score === 'number' ? item.score : null), verdict: item.score?.verdict ?? null,
     application: item.application ?? null };
 }
-const applicationCard = item => ({ id: item.id, company: item.company, title: item.title, status: item.status, appliedAt: item.appliedAt,
+const applicationCard = item => ({ id: item.id, company: item.company, title: item.title, status: item.status, appliedAt: item.appliedAt, toCheckAt: item.toCheckAt,
   statusChangedAt: item.statusChangedAt, nextFollowUpAt: item.nextFollowUpAt, flags: item.flags, postingId: item.postingId, score: item.score ?? null,
   postingClosedAt: item.postingClosedAt ?? null });
 
@@ -114,25 +114,43 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // says ends it (ends) ends the application.
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
         ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, access: context.batch.access === 'full' ? 'full' : 'limited', home: String(context.batch.home || '') } } : {}),
+        ...(context?.returnToCard ? {returnToCard:context.returnToCard} : {}),
         ...(context?.replacing ? { replacing: context.replacing } : {}),
         ...(context?.inspectPosting ? { inspectPosting: true } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
-        // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
+        // 追加消息: a card receives a scoped answer or yields for edits (heed); nothing is sent while they wait to be read (unread).
         ...(context?.heed ? { heed: context.heed, unread: context.unread } : {}) });
+      if (outcome?.pendingApproval && outcome.approvalId) {
+        context?.onWaitingCard?.(outcome.approvalId);
+        delete outcome.approvalId;
+      }
+      if (outcome?.reading?.page) {
+        delete outcome.reading.page.favicon;
+        if (context?.memo) context.memo.planPage = planPage(outcome.reading);
+        outcome.reading = leanReading(outcome.reading, { full: false });
+      }
       if (outcome?.page) delete outcome.page.favicon;
       if (context?.batch && outcome?.status === 'needs-user' && ['signin','signup','reset','sign-in','sign-up'].includes(action)) {
         context.park?.({ kind: outcome.why === 'captcha' ? 'human' : outcome.why === 'sso' ? 'sso' : 'signin' });
       }
       if (context?.memo) {
         const memo = context.memo;
+        if (outcome?.obstructed) {
+          (memo.obstructions ||= new Set()).add(outcome.obstructed.label);
+          delete outcome.obstructed;
+        }
+        if (outcome.reading?.page) {
+          const {id, url} = outcome.reading.page;
+          memo.page = {id, url};
+        }
         if (action === 'open' || action === 'read') {
           const page = outcome.page;
           if (action === 'open' || page?.url !== memo.page?.url) memo.failedUrl = [408,502,503,504].includes(outcome.status) ? page?.url : null;
           memo.technical = !!(page?.loading || page?.stuck || outcome.note || (memo.failedUrl && memo.failedUrl === page?.url));
         }
         if (action === 'read' && !context.helper) memo.planPage = planPage(outcome);
-        else if (!['options', 'values', 'look'].includes(action)) delete memo.planPage;
+        else if (!outcome.reading && !['options', 'values', 'look'].includes(action)) delete memo.planPage;
         if (action === 'open' || (action === 'tabs' && input.action && input.action !== 'list')) {
           delete memo.letterTarget;
           delete memo.uploaded;
@@ -187,6 +205,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
   }
 
   // 跑腿的核对: the names of the files that went into the form in this conversation, for the check to look for.
+  function attachmentLabel(result) {
+    if (result.attachmentStatus === 'failed') return ['网站未接受附件', 'The site rejected the attachment'];
+    if (result.attachmentStatus === 'uncertain') return ['附件待核实', 'Attachment unconfirmed'];
+  }
   function noteUploaded(context, what, names) {
     if (!context?.memo || !names?.length) return;
     context.memo.uploaded = { ...(context.memo.uploaded || {}), [what]: names.filter(Boolean).map(String) };
@@ -234,8 +256,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     if (!current || current.updated_at !== after.row.updated_at) throw new HttpError(409, CHANGED);
     transaction(db, () => {
       q('DELETE FROM application_events WHERE application_id = ? AND rowid > ? AND rowid <= ?').run(before.row.id, before.lastEvent, after.lastEvent);
-      q(`UPDATE applications SET status = ?, applied_at = ?, status_changed_at = ?, next_follow_up_at = ?, contact = ?, notes = ?, flags = ?, updated_at = ? WHERE id = ?`)
-        .run(before.row.status, before.row.applied_at, before.row.status_changed_at, before.row.next_follow_up_at, before.row.contact, before.row.notes,
+      q(`UPDATE applications SET status = ?, applied_at = ?, status_changed_at = ?, next_follow_up_at = ?, to_check_at = ?, contact = ?, notes = ?, flags = ?, updated_at = ? WHERE id = ?`)
+        .run(before.row.status, before.row.applied_at, before.row.status_changed_at, before.row.next_follow_up_at, before.row.to_check_at, before.row.contact, before.row.notes,
           before.row.flags, before.row.updated_at, before.row.id);
     });
   }
@@ -254,7 +276,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'Read Dayjob\'s state: the computer\'s local time and time zone, how many postings are new or saved, applications by status, '
         + 'whether a search or scoring is running, when the next daily search is, the scoring mode, and the latest search runs. A run\'s outcome '
         + 'says where the jobs it found went: new (added to Today), listed (already in Today), saved, removed (the user had moved them to Not interested, '
-        + 'where they stay), applied, duplicates (the same job from another site).',
+        + 'where they stay), applied, unconfirmed (may have been sent, not verified), duplicates (the same job from another site).',
       shape: {},
       label: () => ['看了一下现在的状态', 'Checked how things stand'],
       async run() {
@@ -271,7 +293,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       name: 'list_postings', tier: 'read', view: input => (input.status === 'saved' ? 'saved' : 'feed'),
       description: 'List fetched job postings with their AI fit score, newest first unless sorted otherwise. Returns short cards; use get_posting for the description and the full analysis.',
       shape: {
-        status: z.enum(['active', 'new', 'saved', 'dismissed', 'applied', 'all']).optional().describe('active (default) means new + saved.'),
+        status: z.enum(['active', 'new', 'saved', 'dismissed', 'applied', 'unconfirmed', 'all']).optional().describe('active (default) means new + saved.'),
         query: z.string().max(200).optional().describe('Text matched against title, company and location.'),
         minScore: z.number().int().min(0).max(100).optional(),
         sinceDays: z.number().int().min(1).max(365).optional().describe('Only postings first seen in the last N days.'),
@@ -300,7 +322,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     },
     {
       name: 'list_applications', tier: 'read', view: 'applications',
-      description: 'List tracked applications: status, applied date, last status change, next follow-up date and flags (follow-up-due, ghost-suspected).',
+      description: 'List tracked applications. Unconfirmed means delivery has not been verified. Returns status, applied date, last status change, next follow-up date and flags (follow-up-due, ghost-suspected).',
       shape: { status: z.enum(APPLICATION_STATUSES).optional(), open: z.boolean().optional().describe('Only applied, oa, interview and offer.') },
       label: (input, result) => [`查了投递记录（${result.applications.length} 条）`, `Looked up applications (${result.applications.length})`],
       run: input => ({ result: { applications: repo.listApplications({ status: input.status, open: input.open === true }).map(applicationCard) } }),
@@ -380,7 +402,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         new: [`移回新岗位：${named(result)}`, `Moved back to new: ${named(result)}`] })[input.status],
       run(input) {
         const posting = need(repo.getPosting(input.id), 'Posting');
-        if (posting.status === 'applied') throw new HttpError(409, 'This job is already tracked as an application.');
+        if (posting.status === 'applied' || posting.status === 'unconfirmed') throw new HttpError(409, 'This job is already tracked as an application.');
         const before = posting.status;
         if (before === input.status) return { result: { ...card(posting), unchanged: true } };
         const updated = repo.setPostingStatus(posting.id, input.status);
@@ -434,7 +456,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'or set the next follow-up date. Fields left out stay as they are.',
       shape: {
         id,
-        status: z.enum(APPLICATION_STATUSES).optional(),
+        status: z.enum(APPLICATION_STAGES).optional(),
         statusAt: when.optional().describe('When the change happened, for example the date of the email; now when omitted.'),
         note: z.string().max(2000).optional().describe('A timeline note, for example "Recruiter call booked for Friday".'),
         notes: z.string().max(20000).optional().describe('Replaces the free-form notes.'),
@@ -579,7 +601,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'Use unconfirmed fields only for profile edits, never to answer a form. Never invent missing answers.',
       shape: { focus:z.string().min(3).max(800).optional().describe('Work topic for up to three relevant jobs. Omit for the full profile, also the fallback in basic review.') },
       label: () => ['看了申请资料', 'Read the application profile'],
-      async run({ focus }, context) {
+      run: async function focused({ focus }, context, retried = false) {
         const { full, pending } = readProfile(context);
         const { facts } = repo;
         if (!focus || !facts) return { result: full };
@@ -597,8 +619,11 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
             if (!facts.suggest || !profile.experience) throw new HttpError(409, 'The profile has no searchable work history for this question. Ask the user to update it. [FACT_MISSING]');
           }
           selection = await facts.suggest(focus, { signal: context.signal });
-          if (profileRevision !== facts.current().revision) throw new HttpError(409, 'The profile changed. Read the latest profile before answering. [PROFILE_STALE]');
+          if (profileRevision !== facts.current().revision)
+            return basic || retried ? { result: readProfile(context).full } : focused({ focus }, context, true);
         } catch (error) {
+          if ((error.code || error.message) === 'PROFILE_STALE')
+            return retried ? { result: readProfile(context).full } : focused({ focus }, context, true);
           if (!basic) throw error;
           return { result: readProfile(context).full };
         }
@@ -940,7 +965,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       async run(input, context) {
         if (input.wanted && !input.refs?.length) throw new HttpError(400, 'Give the refs of the lists wanted is for.');
         const outcome = await inBrowser('options', { ...(input.refs?.length ? { refs: input.refs } : {}), ...(input.wanted ? { all: true } : {}) }, context);
-        if (!input.wanted) return { result: outcome };
+        if (!input.wanted || outcome.skipped) return { result: outcome };
         // 长列表: only the options closest to the wanted value, and how many there are in all.
         const narrowed = ({ options, more, ...entry }) => {
           if (!options) return entry;
@@ -1043,9 +1068,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'file in; you get its name and the field\'s label, never the file. When it answers that the user has to choose the file themselves, stop and ask them; do not send the form without it. Without resumeId it is the resume matched to the posting from open_application, else the one that fits the page. '
         + 'Only resumes whose file Dayjob keeps can be attached (hasFile in list_resumes). It never submits.',
       shape: { resumeId: id.optional() },
-      label: (input, result) => result.check ? ['请核对已选的简历', 'Check the selected resume'] : [`附上简历：${short(result.uploaded.resume, 40)}`, `Attached the resume: ${short(result.uploaded.resume, 40)}`],
+      label: (input, result) => attachmentLabel(result) || (result.check ? ['请核对已选的简历', 'Check the selected resume'] : [`附上简历：${short(result.uploaded.resume, 40)}`, `Attached the resume: ${short(result.uploaded.resume, 40)}`]),
       async run(input, context) {
         const outcome = await inBrowser('upload', browserInput('upload', { resumeId: resumeOf(context, input.resumeId) }), context);
+        if (attachmentLabel(outcome)) return { result: outcome, step: 'resume', facts: { attachmentStatus: outcome.attachmentStatus } };
         noteUploaded(context, 'resume', [outcome.uploaded.resume]);
         return { result: outcome, step: 'resume', facts: { resume: outcome.uploaded.resume } };
       },
@@ -1066,9 +1092,10 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'transcriptIds (from list_transcripts) when the form says which one it wants and Dayjob could not know; several only for a field that takes several files. A form that takes the file through its own upload button is handled as in '
         + 'browser_upload_resume. It never submits.',
       shape: { transcriptIds: z.array(id).min(1).max(4).optional() },
-      label: (input, result) => result.check ? ['请核对已选的成绩单', 'Check the selected transcript'] : [`附上成绩单：${short(result.uploaded.transcripts.map(item => item.name).join('、'), 40)}`, `Attached the transcript: ${short(result.uploaded.transcripts.map(item => item.name).join(', '), 40)}`],
+      label: (input, result) => attachmentLabel(result) || (result.check ? ['请核对已选的成绩单', 'Check the selected transcript'] : [`附上成绩单：${short(result.uploaded.transcripts.map(item => item.name).join('、'), 40)}`, `Attached the transcript: ${short(result.uploaded.transcripts.map(item => item.name).join(', '), 40)}`]),
       async run(input, context) {
         const outcome = await inBrowser('transcript', browserInput('transcript', { transcriptIds: input.transcriptIds ?? null }), context);
+        if (attachmentLabel(outcome)) return { result: outcome, step: 'resume', facts: { attachmentStatus: outcome.attachmentStatus } };
         noteUploaded(context, 'transcript', outcome.uploaded.transcripts.map(item => item.name));
         return { result: outcome, step: 'resume', facts: { transcript: outcome.uploaded.transcripts.map(item => item.name).join(', ') } };
       },
@@ -1224,8 +1251,8 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         + 'invented. The user can read it in the chat.',
       shape: { postingId: id.optional().describe('For a manually opened form, the job whose saved letter to use.'),
         text: z.string().min(40).max(LETTER_CAP).optional().describe('Leave out to use the letter saved for this posting with save_cover_letter.') },
-      label: (input, result) => result.check ? ['请核对已选的求职信', 'Check the selected cover letter'] : (result.letter.as === 'file' ? [`附上了求职信（${short(result.letter.file, 40)}）`, `Attached the cover letter (${short(result.letter.file, 40)})`]
-        : ['把求职信填进了表单', 'Put the cover letter into the form']),
+      label: (input, result) => attachmentLabel(result) || (result.check ? ['请核对已选的求职信', 'Check the selected cover letter'] : (result.letter.as === 'file' ? [`附上了求职信（${short(result.letter.file, 40)}）`, `Attached the cover letter (${short(result.letter.file, 40)})`]
+        : ['把求职信填进了表单', 'Put the cover letter into the form'])),
       async run(input, context) {
         // The job being applied to (open_application noted it): its saved letter is used when none is passed, and
         // a letter that is passed is kept in the cover letter folder as well.
@@ -1242,6 +1269,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
         const binding = context?.memo?.letterTarget;
         const bound = !input.postingId && !input.text && binding && binding.postingId === target;
         const outcome = await inBrowser('letter', { text, ...(bound ? { expectedPage: binding.page } : {}) }, context);
+        if (outcome.skipped) return { result:outcome };
         let kept = null;
         if (input.text && posting) {
           try { kept = (await letters.save({ posting, text })).letter; } catch { /* the form has the letter; the folder is a convenience */ }
@@ -1307,7 +1335,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
     {
       name: 'list_application_runs', tier: 'read', view: null,
       description: 'The applications that have a conversation of their own (started from the Today list, or with start_applications): each one\'s job, whether it waits, is being worked on or is over, '
-        + 'how it ended and why, and what it has used. status: working, parked (waiting for the user), unfinished (it can be taken up again), gone (the job is), failed or sent.',
+        + 'how it ended and why, and what it has used. status: working, parked (waiting for the user), unconfirmed (delivery not verified), unfinished (it can be taken up again), gone (the job is), failed or sent.',
       shape: {},
       label: () => ['看了各个申请的进度', 'Looked at the applications under way'],
       run: () => ({ result: { applications: applications.list().map(run => ({ postingId: run.postingId, job: run.job, status: run.status, state: run.state, outcome: run.outcome, reason: run.reason || undefined, steps: run.steps, tokens: run.tokens })) } }),
@@ -1331,9 +1359,15 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
           context.park?.({ kind: input.kind || 'missing', missing: input.missing });
           return { result: { noted: true } };
         }
+        const skipped = [...(context?.memo?.obstructions || [])];
         if (context?.memo) {
+          delete context.memo.obstructions;
           context.memo.report = { outcome: input.outcome, stoppedAt: input.stoppedAt || null, reason: (input.reason || '').trim(),
             problems: (input.problems || []).map(problem => ({ at: problem.at || null, what: problem.what.trim(), why: (problem.why || '').trim() })) };
+        }
+        if (skipped.length) {
+          for (const label of skipped) context.memo.report.problems.push({at:'questions', what:label, why:'Covered or hidden after two attempts.'});
+          return { result:{ noted:true, skippedFields:skipped } };
         }
         return { result: { noted: true } };
       },
@@ -1780,9 +1814,19 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       }
       try {
         const outcome = await tool.run(parsed.data, context);
+        if (outcome.result?.pendingApproval) return { ok: true, tier: tool.tier, view, result: outcome.result,
+          label: ['等待确认，先处理新消息', 'Approval pending while reading your message'] };
+        if (tool.tier === 'browser' && outcome.result?.skipped === true) {
+          const label = short(outcome.result.field || '', 60);
+          return { ok: true, tier: tool.tier, view, result: outcome.result,
+            label: [`已跳过${label ? '：' + label : ''}`, `Skipped${label ? ' ' + label : ''}`] };
+        }
         return { ok: true, tier: tool.tier, view, result: outcome.result, label: tool.label(parsed.data, outcome.result), undo: outcome.undo || null,
           changed: Boolean(outcome.changed), applied: Boolean(outcome.applied), ui: outcome.ui || null,
-          step: outcome.step || null, facts: outcome.facts || null, detail: outcome.detail || null, stale: outcome.stale || null, image: outcome.image || null };
+          step: outcome.step || null,
+          facts: tool.tier === 'browser' && outcome.result?.attachmentStatus
+            ? { ...outcome.facts, attachmentStatus: outcome.result.attachmentStatus } : outcome.facts || null,
+          detail: outcome.detail || null, stale: outcome.stale || null, image: outcome.image || null };
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
         return { ok: false, error: error.message, tier: tool.tier, view, ...(error.silent ? { silent: true } : {}) };

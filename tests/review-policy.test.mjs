@@ -351,3 +351,20 @@ test('the same smart pre-check cannot authorize a second write or call the revie
   assert.equal(calls.length, 1);
   assert.throws(() => policy.live(receipt, first()), /REVIEW_EXPIRED/);
 });
+
+test('an unchanged approval survives a day of waiting but is still consumed exactly once', async t => {
+  const { policy, who, calls } = setup(t);
+  who.reviewMode = 'smart';
+  let at = Date.now();
+  t.mock.method(Date,'now',()=>at);
+  const data = { ...first(), operation: 'send' };
+  const before = await pre(policy, data);
+  data.fields[0].value = 'Yes';
+  const ticket = await policy.run({op:'after',data,expected:before.receipt});
+  at += 86400000;
+  const renewed = await policy.run({op:'renew',data,receipt:ticket.receipt});
+  const send = {op:'send',receipt:renewed.receipt,data};
+  assert.ok((await policy.run(send)).intent);
+  await assert.rejects(policy.run(send),/REVIEW_EXPIRED/);
+  assert.equal(calls.length,1);
+});

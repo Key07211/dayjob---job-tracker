@@ -39,8 +39,9 @@ const browser = {
     if (closing) throw new Error('Dayjob is closing.');
     const key = randomUUID();
     const revision = version;
-    pending.set(key, { signal, unread, unanswered, revision });
-    const off = heed?.(() => push('wrote', key));
+    const listener = reply => push('wrote', { key, reply, cardId: listener.cardId });
+    pending.set(key, { signal, unread, unanswered, listener });
+    const off = heed?.(listener);
     try {
       return await link.call('run', { key, action, input, context, version: revision }, { signal, settleOnStop: true, timeout: 65 * 60 * 1000 });
     } finally { off?.(); pending.delete(key); }
@@ -115,9 +116,13 @@ const link = channel(epoch, message => parent.postMessage(message), {
   signInPlan: () => client.signInPlan(),
   watchSignIn: () => { client.watchSignIn(); },
   async runNow() { await client.runNow(); },
+  card({ key, id }) {
+    const action = pending.get(key);
+    if (action) action.listener.cardId = id;
+  },
   current(key) {
     const action = pending.get(key);
-    return Boolean(action && !closing && version === action.revision && !action.signal?.aborted && !action.unread?.());
+    return Boolean(action && !closing && !action.signal?.aborted && !action.unread?.());
   },
   unanswered: key => pending.get(key)?.unanswered?.(),
   view(update) {

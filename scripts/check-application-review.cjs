@@ -201,7 +201,8 @@ async function main() {
   assert.ok(!JSON.stringify(requests).includes('candidate.txt'));
   assert.ok(!JSON.stringify(requests).includes('Test file'));
   await files.executeJavaScript('document.querySelector("input").value="";true');
-  await assert.rejects(agent('upload', { resumeId: 'r1' }), /ATTACHMENT_UNCONFIRMED/);
+  assert.equal((await agent('upload', { resumeId: 'r1' })).attachmentStatus, 'confirmed');
+  assert.equal(await files.executeJavaScript('document.querySelector("input").files.length'), 0, 'no repeated upload');
   console.log('A missing or lost attachment cannot silently upload twice');
   const previousChecks = phases.length;
   const callsBeforeReplacement = requests.length;

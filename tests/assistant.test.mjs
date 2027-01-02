@@ -1058,3 +1058,30 @@ test('a tool input that arrives broken is asked for again, twice at most, and a 
   assert.equal(stopped.requests.length, 1);
   assert.equal(stopped.requests[0].extra.signal, stopper.signal);
 });
+
+test('unparseable CLI output is classified without emitting the raw call', async t => {
+  const text = "The model's tool call could not be parsed (retry also failed): RAW_FIXTURE";
+  const fake = cliEngine(({say}) => {
+    say({type:'assistant',message:{id:'fail',model:'<synthetic>',content:[{type:'text',text}]}});
+    say({type:'result',is_error:true,result:text});
+  });
+  t.after(()=>fake.engine.closeAll());
+  const sent = fake.sent('c1','start');
+  await assert.rejects(sent.reply, error => error.code === 'tool-parse' && !error.message.includes('RAW_FIXTURE'));
+  assert.equal(sent.heard.text,'');
+});
+
+test('a split tool error with a prefix is never streamed into the chat', async t => {
+  for (const parts of [['Error: The model’s tool call could', ' not be parsed (retry also failed) RAW_FIXTURE'],
+    ['Tool call failed',' to parse RAW_FIXTURE']]) {
+    const fake = cliEngine(({say}) => {
+      say({type:'stream_event',event:{type:'message_start',message:{id:'err'}}});
+      for (const piece of parts) say(delta(piece));
+      say({type:'result',is_error:true,result:parts.join('')});
+    });
+    t.after(()=>fake.engine.closeAll());
+    const sent=fake.sent('c1','start');
+    await assert.rejects(sent.reply,error=>error.code==='tool-parse');
+    assert.doesNotMatch(sent.heard.text,/tool call|RAW_FIXTURE/i);
+  }
+});

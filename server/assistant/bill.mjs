@@ -35,7 +35,7 @@ export const COUNT = { requests: 6, timeoutMs: 8000, holdChars: 200000 };
 
 // How an application ended, in the words of the language the app was in (from the outcome feedback.mjs gets).
 export const OUTCOME_WORDS = {
-  submitted: ['已投递', 'Sent'], unconfirmed: ['待核实', 'Unconfirmed'], 'needs-user': ['需要你处理', 'Needs you'], stopped: ['被停止', 'Stopped'],
+  submitted: ['已投递', 'Sent'], unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你处理', 'Needs you'], stopped: ['被停止', 'Stopped'],
   error: ['出错', 'Error'], failed: ['出错', 'Error'], skipped: ['已跳过', 'Skipped'], unclear: ['未说明', 'Unclear'],
   limit: ['到了上限', 'Limit'], window: ['窗口没显示', 'Window not shown'], interrupted: ['被关闭打断', 'Interrupted'], gone: ['工作已不在', 'Job gone'],
 };
@@ -333,7 +333,7 @@ export function createBills({ dir = null, english = () => false, now = () => new
 
   // 以前的申请: once, the applications already in the step log get rows and their steps.csv, as far as the log tells:
   // grouped by conversation and reply, only replies with a job; company, title and site from the posting if it is still
-  // there; sent when an application is recorded for the posting, else no outcome; tools with their calls only.
+  // there; use the confirmed or unconfirmed state when a record exists, else no outcome; tools with their calls only.
   // Run ids already in the list are left alone. Returns how many rows were added, or null when it ran before.
   function backfill({ db, repo }) {
     if (!dir || repo.getMeta('usageBackfill')) return null;
@@ -355,10 +355,11 @@ export function createBills({ dir = null, english = () => false, now = () => new
       const posting = repo.getPosting(group.postingId);
       let site = '';
       try { site = new URL(posting?.applyUrl || posting?.jobUrl || '').host; } catch { /* no link */ }
-      const sent = Boolean(repo.applicationForPosting(group.postingId));
+      const tracked = repo.applicationForPosting(group.postingId);
+      const outcome = !tracked ? null : tracked.toCheckAt ? 'unconfirmed' : 'submitted';
       const calls = group.steps.flatMap(step => step.tools.map(name => ({ name, stepNo: step.n, tokens: null, basis: '' })));
       const bill = buildBill({ runId, startedAt: group.replyAt, finishedAt: group.steps.at(-1).at, company: posting?.company || '', title: posting?.title || '', site,
-        outcome: sent ? 'submitted' : null, engine: group.provider, steps: group.steps, calls, english: english() });
+        outcome, engine: group.provider, steps: group.steps, calls, english: english() });
       write(bill);
       known.add(runId);
       added += 1;

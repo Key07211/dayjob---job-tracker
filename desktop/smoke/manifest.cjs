@@ -51,7 +51,7 @@ const SMOKE_REQUIRED = {
     'wideLaidOut', 'wideOtherSite', 'wideClicks', 'widePicture', 'wideUnseen', 'wideNarrow', 'roomGrows',
     'roomShifts', 'roomInside', 'roomPageSteady', 'roomStillSteady', 'roomSideSteady', 'roomInsideSteady',
     'roomArriveSteady', 'roomPageFrames', 'stopHits', 'stopMidTool', 'sayWhileBusy', 'stoppedPageStill',
-    'cardClosesOnStop', 'cardClosesOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runLive404NotGone', 'runResume', 'runResumeAll',
+    'cardClosesOnStop', 'cardStaysOnSay', 'unreadNotSent', 'runGoneDrops', 'runGoneTwoKeys', 'runBlankNotGone', 'runLive404NotGone', 'runResume', 'runResumeAll',
     'runStatesShown', 'runStatesStill',
   ],
   schedules: ['jobPaneScroll', 'settingsScreens', 'signInBatchStops', 'signInShows', 'signInOneNotice', 'signInStatusLine', 'signInLaterKept', 'signInLaunched', 'signInBackScores', 'schedulesPage', 'schedulesPicked', 'schedulesRanNow', 'schedulesClosed', 'schedulesShown', 'schedulesByAssistant',

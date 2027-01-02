@@ -58,11 +58,11 @@ test('the home page counts weeks, stages, replies and boards', () => {
   const report = dashboard.report();
   assert.deepEqual(report.kpis, {
     appliedThisWeek: 2, appliedLastWeek: 1, appliedThisMonth: 5, appliedLastMonthSoFar: 1,
-    total: 8, open: 4, replied: 4, interviewsReached: 3, offers: 1, medianReplyDays: 6, followUpsDue: 1,
+    total: 8, unconfirmed: 0, open: 4, replied: 4, interviewsReached: 3, offers: 1, medianReplyDays: 6, followUpsDue: 1,
     foundThisWeek: 5, newPostings: 1, savedPostings: 1,
   });
   assert.deepEqual(report.funnel, { applied: 8, oa: 3, interview: 2, offer: 1 }, 'a direct offer counts as every stage before it');
-  assert.deepEqual(report.statuses, { applied: 2, oa: 1, interview: 0, offer: 1, accepted: 0, rejected: 2, withdrawn: 1, ghosted: 1 });
+  assert.deepEqual(report.statuses, { unconfirmed: 0, applied: 2, oa: 1, interview: 0, offer: 1, accepted: 0, rejected: 2, withdrawn: 1, ghosted: 1 });
 
   const week = start => report.weeks.find(item => item.start === start);
   assert.deepEqual(week('2026-10-19'), { start: '2026-10-19', end: '2026-10-25', applied: 2, interviews: 1, target: 9, current: true });

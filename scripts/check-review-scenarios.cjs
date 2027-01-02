@@ -355,7 +355,7 @@ async function run(mode, modules) {
       await assert.rejects(choose('n'), e => e.code === 'REVIEW_MISMATCH' && e.message.includes(sponsorship));
       assert.ok(await page.executeJavaScript("document.querySelector('select').selectedIndex===0"));
     });
-    await scenario('change', [1, reviewed ? 2 : 1, reviewed ? 2 * n : n], async () => {
+    await scenario('change', [1, reviewed ? 2 : 1, n], async () => {
       await visit(form(select() + '<label>City<input></label>'));
       onCard = async card => {
         if (cards === 1) await page.executeJavaScript("document.querySelector('input').value='updated';true");

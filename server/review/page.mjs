@@ -29,22 +29,24 @@ function hiddenVerdicts(data, profile) {
 export function createPageChecks({ reviewer, channel, remaining, verdict, ledger }) {
   const cache = new Map(), failures = new Map();
   const pageKey = (data, profile) => hash([data.tab, data.document, data.url, data.postingId, profile.epoch, profile.revision]);
+  // Keep verdicts per question. Dynamic lists may open, filter and close;
+  // the question and the relevant profile evidence are what matter.
   async function consult(data, profile, important, signal) {
-    // Menus can open, close or filter between the edit and the send.
-    // Keep rows in the first packet, but reuse its verdict for the same question.
-    const key = hash([data.recheck, channel(), data.tab, data.document, data.url, data.postingId, data.country,
-      profile.epoch, profile.revision, profile.scopes, important.map(f =>
-        [scope.questionKey(f), f.required, f.section, f.instruction])]);
-    const prior = cache.get(key);
-    if (prior) return prior;
-    async function ask() {
-      const { all, facts } = questions({ ...data, fields: important }, profile);
+    const { all, facts } = questions({ ...data, fields: important }, profile);
+    const evidence = new Map(facts.map(({ id, ...fact }) => [id, fact]));
+    const who = [channel(), data.task, data.postingId || data.url, data.country, profile.epoch];
+    // The reviewer never sees what the form holds, so filling a field in
+    // does not ask about it again. The local checks compare the value.
+    const keys = all.map(({ f, proof, meaning, rule }) => hash([who, scope.questionKey(f), f.required, f.section, f.instruction,
+      rule, meaning, proof.map(id => evidence.get(id))]));
+    const uncached = all.filter((_, i) => !cache.has(keys[i]) && keys.indexOf(keys[i]) === i);
+    async function ask(items) {
       // An unconfirmed fact cannot be supplied by a reviewer. Questions
       // with ambiguous wording and real choices still need interpretation.
       const missing = item => item.rule === 'sponsorship' && !item.known &&
         (item.meaning !== 'uncertain' || !item.q.options.length);
-      const pending = all.filter(item => !missing(item));
-      if (!pending.length) return all.map(() => 'FACT_MISSING');
+      const pending = items.filter(item => !missing(item));
+      if (!pending.length) return items.map(() => 'FACT_MISSING');
       const evidence = new Set(pending.flatMap(item => item.proof));
       const packet = { country: data.country || '', facts: facts.filter(f => evidence.has(f.id)),
         questions: pending.map(item => item.q) };
@@ -53,7 +55,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       if (!result.success || result.data.fields.length !== pending.length ||
           !pending.every(item => result.data.fields.some(row => row.id === item.q.id))) refuse('REVIEW_INVALID');
       // Cache only the verdict in question order. Option IDs are packet-local.
-      return all.map(item => {
+      return items.map(item => {
         if (missing(item)) return 'FACT_MISSING';
         const row = result.data.fields.find(r => r.id === item.q.id);
         if (row.status === 'CONFLICT') return 'REVIEW_MISMATCH';
@@ -66,13 +68,25 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
         return item.answer ? '' : 'FACT_MISSING';
       });
     }
-    const work = ask().then(codes => ({ codes })).catch(error => {
+    if (uncached.length) {
+      const work = ask(uncached);
+      let next = 0;
+      for (const key of keys) {
+        if (cache.has(key)) continue;
+        const index = next++;
+        // Share in-flight calls without keeping the packet in the cache.
+        cache.set(key, work.then(codes => ({code:codes[index]}), error => ({error})));
+      }
+    }
+    const results = await Promise.all(keys.map(key => cache.get(key)));
+    const failure = results.find(item => item.error);
+    if (failure) {
+      results.forEach((item, i) => { if (item.error) cache.delete(keys[i]); });
       if (signal?.aborted) refuse('REVIEW_CANCELLED');
-      return { failure: /^REVIEW_[A-Z_]+$/.test(error.message) ? error.message : 'REVIEW_UNAVAILABLE' };
-    });
-    cache.set(key, work);
-    if (cache.size > 200) cache.delete(cache.keys().next().value);
-    try { return await work; } catch (error) { cache.delete(key); throw error; }
+      return { failure: /^REVIEW_[A-Z_]+$/.test(failure.error.message) ? failure.error.message : 'REVIEW_UNAVAILABLE' };
+    }
+    while (cache.size > 1000) cache.delete(cache.keys().next().value);
+    return { codes: results.map(item => item.code) };
   }
   async function check({ data, profile, targets, after, pre, signal, local }) {
     const smart = profile.reviewMode === 'smart';
@@ -143,11 +157,9 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     // A failed consultation contributes no verdict, including at readback.
     if (!smart || local || failure) return { local: true, failure, ready: true, issues: [], deferred: [], warnings: [] };
     if (notKept) refuse('REVIEW_NOT_KEPT', notKept);
-    for (const field of data.fields) {
-      if (after && targets.size && !targets.has(field.ref)) continue;
-      if (field.kind === 'file' && present(field.value) && !(field.verified || field.planned))
-        refuse('ATTACHMENT_UNCONFIRMED', field);
-    }
+    // The desktop already reports whether each file was accepted by the
+    // picker, the page or its upload endpoint. Do not turn an uncertain
+    // handoff into a refusal or ask the reviewer to authorize a re-upload.
     // Readback is local. Carry the blind verdict through to the receipt.
     const issues = codes ? [] : pre?.issues || [];
     for (const [index, code] of (codes || []).entries()) {
@@ -158,5 +170,5 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
     }
     return { issues, ready: !data.validation, warnings: issues.map(i => i.label), deferred: issues.map(i => i.ref) };
   }
-  return { check, clear() { cache.clear(); failures.clear(); } };
+  return { check, clear(profileOnly) { if (!profileOnly) cache.clear(); failures.clear(); } };
 }
