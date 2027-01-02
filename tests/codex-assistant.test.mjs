@@ -20,12 +20,14 @@ async function appWith(t, turns, browser = fakeBrowser(), settings = {}, flags) 
 
 test('real HTTP tools return pictures and errors, run once, and keep the chat on a single thread', async t => {
   const image = 'cGljdHVyZQ==';
-  const h = await appWith(t, [[usage, { tool: 'browser_look' }, usage, click, 'Done.'], ['Again.']],
+  const h = await appWith(t, [[{ tool: 'browser_look' }, usage, click, usage, 'Done.'], ['Again.']],
     fakeBrowser({ look: { image, width: 50, height: 30 }, click() { throw Error('button missing'); } }));
   const reply = await h.open('Look and click').ended;
   assert.equal(last(reply).text, 'Done.');
   assert.equal(last(reply).usage.inputTokens, 80);
-  assert.equal(last(reply).steps.length, 2);
+  // Codex reports a request after the tools it asked for: each tool belongs to the report that follows it.
+  assert.deepEqual(last(reply).steps.map(step => step.tools), [['browser_look'], ['browser_click']]);
+  assert.deepEqual(last(reply).tools.map(tool => tool.stepNo), [1, 2]);
   assert.deepEqual(h.browser.calls.map(c => c.action), ['look', 'click']);
   assert.equal(h.browser.calls[1].context.takeover, false);
   assert.equal(h.browser.calls[1].context.by, 'assistant');
@@ -114,6 +116,7 @@ for (const stage of ['before', 'read', 'fill', 'send', 'twice']) test('one recov
   assert.equal(h.prompts().length, 3);
   assert.match(h.prompts()[2], /Earlier reply/);
   assert.doesNotMatch(h.prompts()[2], /partial/);
+  assert.match(h.prompts()[2], /Continue/);
   if (stage === 'twice') {
     assert.equal(last(reply).errorCode, 'cli-exit');
     assert.equal(last(reply).service, 'codex-cli');
@@ -127,6 +130,10 @@ for (const stage of ['before', 'read', 'fill', 'send', 'twice']) test('one recov
     assert.match(h.prompts()[2], /waiting for receipt/);
     assert.match(h.prompts()[2], /Never submit/);
     assert.equal(h.messages.filter(m => m.tool === 'browser_click').at(-1).response.result.isError, true);
+  } else if (stage === 'before') {
+    // Nothing was done in this reply, and it is no application: the page is none of its business.
+    assert.equal(browser.calls.filter(c => c.action === 'read').length, 0);
+    assert.doesNotMatch(h.prompts()[2], /current form/);
   } else {
     assert.match(h.prompts()[2], /current form/);
     assert.equal(browser.calls.filter(c => c.action === 'type').length, stage === 'fill' ? 1 : 0);

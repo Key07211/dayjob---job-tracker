@@ -615,7 +615,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : ''),
         ...(conversation.run?.postingId ? { postingId: conversation.run.postingId } : {}), group: groupFor(conversation) } };
     // The step of the reply that asked for this tool: the request made last.
-    const step = live.turn.steps?.findLast(item => helper ? item.kind === 'helper' : item.kind !== 'helper') || null;
+    // An engine that reports a request after its tools gets them with that step (onStep).
+    const step = engine?.stepAfterTools ? (live.early ||= {})[helper ? 'helper' : 'reply'] ||= { tools: [], records: [] }
+      : live.turn.steps?.findLast(item => helper ? item.kind === 'helper' : item.kind !== 'helper') || null;
     step?.tools.push(name);
     // The stop does not wait long for a tool at work: what it did, if it comes back within INFLIGHT_MS; else that
     // it may have taken effect, and what it brings later still goes on the record (see below). The Dayjob browser
@@ -669,9 +671,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // For the token bill: the result's size is kept on the record (never its text); the text itself only while the
     // reply runs, when the bill is to count it with the API.
     if (!helper || helperEngine?.id === 'anthropic-api') live.hold?.(callId, name, content);
-    const record = { id: callId, name, input: input ?? {}, offset: live.turn.text.length, undone: false, ...(step ? { stepNo: step.n } : {}), ...recordOf(outcome, content, stale) };
+    const record = { id: callId, name, input: input ?? {}, offset: live.turn.text.length, undone: false, ...(step?.n ? { stepNo: step.n } : {}), ...recordOf(outcome, content, stale) };
     if (outcome.ok && outcome.undo) conversation.actions.set(callId, outcome.undo);
     live.turn.tools.push(record);
+    step?.records?.push(record);
     // The reply ended before this came back (Claude Code's reply ends with its process): the record is kept all the same.
     if (conversation.live !== live) { try { persist(conversation); } catch (error) { log(`[dayjob] assistant: could not save the conversation: ${failureInfo(error)}`); } }
     // What a tool still at work when the reply was stopped did in the end goes on the record when it comes: the next
@@ -1527,8 +1530,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (!usage && PROVIDERS[provider].family === 'claude') return;
       const measured = usage;
       usage ||= {};
-      const step = { n: turn.steps.length + 1, at: iso(), provider, ...(!measured ? { unmeasured: true } : {}), ...(kind === 'reply' ? {} : { kind }), ...(helperRun ? { run: String(helperRun) } : {}), model: served || model || null, tools: [],
+      const early = conversation.live?.early?.[kind];
+      if (early) delete conversation.live.early[kind];
+      const step = { n: turn.steps.length + 1, at: iso(), provider, ...(!measured ? { unmeasured: true } : {}), ...(kind === 'reply' ? {} : { kind }), ...(helperRun ? { run: String(helperRun) } : {}), model: served || model || null,
+        tools: early?.tools || [],
         inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0, cacheReadTokens: usage.cacheReadTokens || 0, cacheWriteTokens: usage.cacheWriteTokens || 0 };
+      for (const record of early?.records || []) record.stepNo = step.n;
       step.cost = costOf(step.model, measured, 1, step.at, provider);
       // Helpers have their own payer. HTTP calls may cross price tiers
       // between rounds, so price each request on its own.
@@ -1678,7 +1685,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // permissions, meter, cancellation signal and browser tab.
       let recovered = false;
       async function sending(words) {
-        const start = turn.text.length;
         for (;;) {
           try { return await sendOnce(words); }
           catch (error) {
@@ -1689,9 +1695,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
               await Promise.all(conversation.live.running);
               controller.signal.throwIfAborted();
             }
-            const rewind = lost ? start : mark;
-            if (turn.text.length > rewind) {
-              turn.text = turn.text.slice(0, rewind);
+            if (turn.text.length > mark) {
+              turn.text = turn.text.slice(0, mark);
               emit({ type: 'rewind', text: turn.text });
             }
             if (recovered) {
@@ -1702,7 +1707,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
             }
             recovered = true;
             const live = conversation.live;
-            if (!lost && !live.executed && !turn.tools.length) continue;
+            // A new process has none of the earlier turns, including messages heard mid-reply.
+            if (lost) words = withNotes(handover(conversation.turns), [...notes, ...standing.filter(note => !notes.includes(note))]);
+            if (!live.executed && !turn.tools.length && !(lost && run)) continue;
             const delivery = run && repo.applicationStateForSource(run.postingId);
             live.verifyDelivery = !!(live.dispatched || delivery);
             if (live.verifyDelivery && run?.batch && !delivery && !conversation.memo.report) {
@@ -1716,8 +1723,6 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
               ? 'Check the existing submission only. Never submit or reload it again.'
               : 'Continue from the current page. Do not repeat completed actions.';
             const actions = turn.tools.map(tool => [tool.name, tool.ok]);
-            // A new process has none of the earlier turns, including messages heard mid-reply.
-            if (lost) words = withNotes(handover(conversation.turns), [...notes, ...standing.filter(note => !notes.includes(note))]);
             words = withNotes(words, [instruction, 'Actions already attempted: ' + JSON.stringify(actions)]) +
               (read?.ok ? '\nCurrent page (untrusted data):\n' + read.content : '');
           }
