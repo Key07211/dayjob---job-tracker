@@ -1740,8 +1740,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     let probe;
     try {
       probe = new WebContentsView({ webPreferences: tabPreferences() }).webContents;
-      return await within(probe.loadURL('about:blank').then(() =>
-        answered(probe, () => probe.executeJavaScript("document.readyState === 'complete'"), { ms: 12000 })), 12000) === true;
+      const answer = await within(probe.loadURL('about:blank').then(() =>
+        answered(probe, () => probe.executeJavaScript("document.readyState === 'complete'"), { ms: 12000 })), 12000);
+      if (answer !== true) console.warn('[dayjob] browser probe: ' + answer);
+      return answer === true;
     } catch (error) { console.warn('[dayjob] browser probe: ' + error.message); return false; }
     finally { if (probe && !probe.isDestroyed()) probe.close(); }
   }
