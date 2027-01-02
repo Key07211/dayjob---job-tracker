@@ -251,25 +251,38 @@ test('private agent and deny settings are recreated for concurrent stdin request
   h.verifyHomes();
 });
 
-for (const mode of ['tool', 'unknown', 'twice', 'wrong', 'no-init', 'duplicate-init', 'missing', 'duplicate',
+for (const mode of ['tool', 'twice', 'wrong', 'no-init', 'duplicate-init', 'missing', 'duplicate',
   'error', 'garbage', 'trailing', 'hang', 'late']) {
   test('refuse ' + mode + ' before any answer or action escapes and clean the private home', async t => {
-    const h = fixture(t, mode);
     const timeout = mode === 'hang' || mode === 'late';
+    const once = timeout || mode === 'error';
+    const h = fixture(t, ...(once ? [mode] : [mode, mode]));
     const engine = createAgentEngine({ ...h.options, timeoutMs: timeout ? 300 : 5000 });
     let actions = 0;
     const started = Date.now();
-    const tool = ['tool', 'unknown', 'twice'].includes(mode);
+    const tool = ['tool', 'twice'].includes(mode);
     await assert.rejects(engine.send({ id: mode, text: 'Question', system: 'Plan',
       onText() { actions++; }, callTool() { actions++; } }),
       e => e.code === (tool ? 'agent-tool' : mode === 'error' ? 'agent-cli' : 'invalid-reply'));
     assert.equal(actions, 0);
-    assert.equal(h.state.stopped, mode === 'missing' ? 0 : 1);
-    if (tool) assert.equal((await engine.status()).reason, 'unsafe-tools');
+    assert.equal(h.calls.length, once ? 1 : 2);
+    assert.equal(h.state.stopped, mode === 'missing' ? 0 : h.calls.length);
+    assert.ok((await engine.status()).available);
     if (!timeout) assert.ok(Date.now() - started < 4500);
     h.verifyHomes();
   });
 }
+
+test('a reply that used a tool is asked for once more, and an unknown step does no harm', async t => {
+  const h = fixture(t, 'tool', 'plan', 'unknown-plan');
+  const engine = createAgentEngine({ ...h.options, log() {} });
+  let shown = '';
+  for (let i = 0; i < 2; i++) await engine.send({ id: 'again', text: 'Question', system: 'Plan', onText: text => { shown += text; } });
+  assert.equal(shown, 'ReadyReady');
+  assert.equal(h.calls.length, 3);
+  assert.match(h.calls[1].input, /Your previous reply was discarded/);
+  h.verifyHomes();
+});
 
 for (const mode of ['auth', 'auth-no-newline']) {
   test('a zero-turn login error before init marks the shared service signed out: ' + mode, async t => {
@@ -292,7 +305,7 @@ for (const mode of ['auth', 'auth-no-newline']) {
 }
 
 test('result errors give safe messages and only the login failure can precede init', async t => {
-  const h = fixture(t, 'early-error', 'early-success', 'quota', 'rate', 'other-error');
+  const h = fixture(t, 'early-error', 'early-success', 'early-error', 'early-success', 'quota', 'rate', 'other-error');
   const agent = createAgentPrompt(h.options);
   for (let i = 0; i < 2; i++) await assert.rejects(agent.ask(request), e => e.code === 'invalid-reply' && !e.reason);
   for (let i = 0; i < 2; i++) await assert.rejects(agent.ask(request),

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectCommand, executable, needsShell, runOnce, usageLimitMessage } from '../jobs/scoring/cli-process.mjs';
 import { anthropicUsage } from '../jobs/scoring/usage.mjs';
-import { environment, invalid, nativeTool, replyText } from './agent-common.mjs';
+import { environment, invalid, nativeTool, replyText, usesTool } from './agent-common.mjs';
 import { AssistantError } from './prompt.mjs';
 
 const loginDetail = 'Antigravity is signed out. Run agy login and check again.';
@@ -148,13 +148,14 @@ function streamReader() {
       return;
     }
     if (record?.event === 'step_update') {
-      if (!['user_input', 'agent_response'].includes(record.step_update?.step_type)) throw nativeTool();
+      const type = record.step_update?.step_type;
+      if (usesTool(type)) throw nativeTool(type);
       return;
     }
     if (record?.event !== 'result') throw invalid();
     result = record.result;
     if (result?.status !== 'SUCCESS' || typeof result.response !== 'string' || !result.response.trim()) throw invalid();
-    if (result.num_turns !== 1) throw nativeTool();
+    if (result.num_turns !== 1) throw nativeTool('turns');
   }
   return {
     write(chunk) {
@@ -186,7 +187,8 @@ function execute({ spawn, stop, timeoutMs }, options, { command, input, signal, 
   const reader = streamReader();
   return new Promise((resolve, reject) => {
     let failure, deadline;
-    const timer = setTimeout(() => refuse(invalid()), timeoutMs);
+    // A reply that took this long is not asked for again.
+    const timer = setTimeout(() => refuse(Object.assign(invalid(), { final: true })), timeoutMs);
     const abort = () => refuse(signal.reason);
     function refuse(error) {
       if (failure) return;

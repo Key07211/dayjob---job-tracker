@@ -45,13 +45,14 @@ process.stdin.on('end', () => {
   const step = step_type => send({ event: 'step_update', step_update: { step_type, state: 'DONE', text_delta: 'unused' } });
   step('user_input');
   if (mode === 'tool') step('tool');
-  if (mode === 'unknown') step('unknown');
+  if (mode === 'unknown-plan') step('unknown');
   if (mode === 'garbage') process.stdout.write('garbage\n');
   step('agent_response');
   if (mode === 'missing') return;
   const answer = { text: 'Ready', name: '', arguments: '{}' };
   const payload = {
     plan: answer,
+    'unknown-plan': answer,
     helper: { ...answer, text: 'DONE' },
     action: { text: '', name: 'check', arguments: '{}' },
     score: { score: 80, summary: 'ok' },
@@ -75,6 +76,6 @@ process.stdin.on('end', () => {
   if (mode === 'trailing') step('agent_response');
   // Unsafe records must terminate a live child, even if it has already
   // written a plausible response. Do not rely on its exit or timeout.
-  if (['wrong', 'no-init', 'duplicate-init', 'tool', 'unknown', 'garbage', 'twice', 'error', 'duplicate', 'trailing', 'late'].includes(mode))
+  if (['wrong', 'no-init', 'duplicate-init', 'tool', 'garbage', 'twice', 'error', 'duplicate', 'trailing', 'late'].includes(mode))
     setInterval(() => {}, 10000);
 });

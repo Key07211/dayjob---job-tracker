@@ -9,7 +9,7 @@ import { effortsFor, validModelId } from '../jobs/scoring/models.mjs';
 import { createToolEngine, tooLong } from './engine-loop.mjs';
 import { functionTools } from './function-tools.mjs';
 import { AssistantError, estimateTokens } from './prompt.mjs';
-import { environment, invalid, nativeTool, replyText } from './agent-common.mjs';
+import { askedTwice, environment, invalid, nativeTool, replyText, usesTool } from './agent-common.mjs';
 import { findAntigravity, requestAntigravity } from './antigravity.mjs';
 
 // The CLI is a text planner. It gets neither the Dayjob MCP bearer nor a
@@ -98,25 +98,24 @@ function codexRequest(model, outputSchema) {
   return { args, files: { 'schema.json': JSON.stringify(outputSchema) }, env: environment() };
 }
 
+// The last message is the answer. Codex can also write a to-do list, a warning or a passing connection error.
 function codexReply(stdout) {
   let text;
   let completed = false;
   let usage;
+  let tool;
   for (const line of stdout.split(/\r?\n/).filter(Boolean)) {
     const event = JSON.parse(line);
-    if (completed) throw invalid();
-    if (['turn.started', 'thread.started'].includes(event.type)) continue;
+    const item = /^item\./.test(event.type);
+    if (completed && (item || /^turn\./.test(event.type))) throw invalid();
+    if (event.type === 'turn.failed') throw notReady();
     if (event.type === 'turn.completed') {
       completed = true;
       usage = openAiUsage({ ...event.usage, input_tokens_details: { cached_tokens: event.usage?.cached_input_tokens } });
-    } else if (['item.started', 'item.updated', 'item.completed'].includes(event.type)) {
-      if (!['agent_message', 'reasoning'].includes(event.item?.type)) throw nativeTool();
-      if (event.type === 'item.completed' && event.item.type === 'agent_message') {
-        if (text !== undefined) throw invalid();
-        text = event.item.text;
-      }
-    } else throw invalid();
+    } else if (item && usesTool(event.item?.type)) tool = event.item.type;
+    else if (event.type === 'item.completed' && event.item?.type === 'agent_message') text = event.item.text;
   }
+  if (tool) throw Object.assign(nativeTool(tool), { usage });
   if (!completed || typeof text !== 'string') throw invalid();
   return { text, usage };
 }
@@ -213,7 +212,7 @@ function geminiReply(stdout) {
   const result = JSON.parse(stdout);
   if (result.error && loginRequired.test(result.error.message || result.error)) throw signedOut(true);
   if (result.error || typeof result.response !== 'string') throw invalid();
-  if (result.stats?.tools?.totalCalls !== 0) throw nativeTool();
+  if (result.stats?.tools?.totalCalls !== 0) throw nativeTool('tools');
   const rows = Object.entries(result.stats?.models || {});
   const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   for (const [, row] of rows) {
@@ -243,13 +242,14 @@ function plan(text, functions, summary) {
   if (!reply || Object.keys(reply).length !== 3 || !['text', 'name', 'arguments'].every(k => typeof reply[k] === 'string'))
     throw invalid();
   if (!reply.name) {
-    if (!reply.text.trim() || !/^\{\s*\}$/.test(reply.arguments.trim())) throw invalid();
+    if (!reply.text.trim()) throw invalid();
     return { text: reply.text, calls: [] };
   }
-  if (reply.text.trim() || summary) throw invalid();
+  if (summary) throw invalid();
+  // A word beside the request is shown, like any other model's.
   const call = functions.call(randomUUID(), reply);
   if (call.invalid) throw invalid();
-  return { text: '', calls: [call] };
+  return { text: reply.text.trim() ? reply.text : '', calls: [call] };
 }
 
 function history(messages) {
@@ -283,6 +283,7 @@ export function createAgentPrompt({
   clock,
   stop = stopProcess,
   timeoutMs = 360000,
+  log = console.warn,
 }) {
   const gemini = id === 'gemini-cli';
   const agy = id === 'antigravity-cli' && { env, platform, dataDir, fsImpl, run, spawn, stop, timeoutMs };
@@ -393,8 +394,10 @@ export function createAgentPrompt({
     return response;
   }
 
+  const twice = attempt => askedTwice(attempt, { name: id, log });
+
   return {
-    prepare, prompt,
+    prepare, prompt, twice,
     async status(signal, refresh = false) {
       const { command, ...state } = await find(signal, refresh);
       return state;
@@ -402,10 +405,13 @@ export function createAgentPrompt({
     async ask({ system, prompt: question, schema, signal, use = {} }) {
       const model = use.model || '';
       const input = system + '\n' + JSON.stringify({ question, schema });
-      const result = await prompt({ input, outputSchema: schema, model, effort: use.effort, signal });
-      let value;
-      try { value = JSON.parse(result.text); } catch { throw invalid(); }
-      return { value, model: result.served || model, usage: result.usage, provider: id, turns: 1 };
+      return twice(async reminder => {
+        const result = await prompt({ input: input + reminder, outputSchema: schema, model, effort: use.effort, signal });
+        let value;
+        try { value = JSON.parse(result.text); } catch { throw Object.assign(invalid(), { usage: result.usage }); }
+        return { value, model: result.served || model, usage: result.usage, provider: id, turns: 1 };
+      }).then(({ discarded, ...reply }) => (discarded && reply.usage
+        ? { ...reply, usage: Object.fromEntries(Object.entries(reply.usage).map(([key, count]) => [key, count + (discarded[key] || 0)])) } : reply));
     },
   };
 }
@@ -429,8 +435,11 @@ export function createAgentEngine(options) {
             instructions +
             '\n' +
             JSON.stringify({ system, tools: summary ? [] : functions.declarations, messages: history(messages) });
-          const response = await agent.prompt({ input, outputSchema: schema, model, effort, signal, ready, planning: true });
-          const { text, calls } = plan(response.text, functions, summary);
+          const { response, text, calls, discarded } = await agent.twice(async reminder => {
+            const response = await agent.prompt({ input: input + reminder, outputSchema: schema, model, effort, signal, ready, planning: true });
+            try { return { response, ...plan(response.text, functions, summary) }; }
+            catch (error) { throw Object.assign(error, { usage: response.usage }); }
+          });
           if (text) onText?.(text);
           return {
             model: response.served || model,
@@ -438,6 +447,7 @@ export function createAgentEngine(options) {
             calls,
             message: { role: 'assistant', content: text, calls },
             usage: response.usage,
+            discarded,
             estimate: estimateTokens(input) + estimateTokens(response.text),
           };
         },

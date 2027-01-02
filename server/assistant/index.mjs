@@ -238,7 +238,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const channels = engines || {
     'claude-cli': createCliEngine({ getSettings, signIn, cliUpdates, mcpUrl: () => `${baseUrl()}/api/assistant/mcp` }),
     'anthropic-api': createApiEngine({ getSettings }),
-    ...Object.fromEntries(PLANNER_IDS.map(id => [id, createAgentEngine({ id, getSettings, cliUpdates, agent: agentPrompts?.[id] })])),
+    ...Object.fromEntries(PLANNER_IDS.map(id => [id, createAgentEngine({ id, getSettings, cliUpdates, log, agent: agentPrompts?.[id] })])),
     ...Object.fromEntries(['openai-api', 'gemini-api', 'compatible-api'].map(id => [id, createHttpEngine({ id, getSettings })])),
   };
   // Includes helper, mail and compaction turns as well as the main reply.

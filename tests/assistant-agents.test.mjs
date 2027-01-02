@@ -105,7 +105,8 @@ function program(id, replies, { signedIn = true, version = '0.180.0', timeoutMs 
     };
     return child;
   }
-  return { calls, deleted, config: { id, getSettings, run, spawn, timeoutMs } };
+  const logs = [];
+  return { calls, deleted, logs, config: { id, getSettings, run, spawn, timeoutMs, log: line => logs.push(line) } };
 }
 const envelope = (text, name = '', args = {}) => JSON.stringify({ text, name, arguments: JSON.stringify(args) });
 const codex = (text, extra = []) =>
@@ -194,7 +195,7 @@ test('an unsupported CLI, built-in action, malformed response or undeclared tool
     codex(go) + '\n' + codex(go),
     codex('malformed do not echo'),
   ]) {
-    const h = program('codex-cli', [reply]);
+    const h = program('codex-cli', [reply, reply]);
     let count = 0;
     await assert.rejects(
       createAgentEngine(h.config).send({
@@ -206,6 +207,9 @@ test('an unsupported CLI, built-in action, malformed response or undeclared tool
       e => !e.message.includes('do not echo') && ['invalid-reply', 'agent-tool'].includes(e.code)
     );
     assert.equal(count, 0);
+    assert.equal(h.calls.length, 2, 'one more request, and no third');
+    assert.doesNotMatch(h.logs.join(), /do not echo/);
+    assert.ok((await createAgentEngine(h.config).status()).available, 'a slip of the model is not a fault of the service');
   }
   const old = program('codex-cli', [codex(go)], { version: '0.100.0' });
   const state = await createAgentEngine(old.config).status();
@@ -216,6 +220,84 @@ test('an unsupported CLI, built-in action, malformed response or undeclared tool
   assert.equal((await createAgentEngine(out.config).status()).reason, 'signed-out');
   await assert.rejects(createAgentEngine(out.config).send(sample), /Sign in to Codex/);
   assert.equal(out.calls.length, 0);
+});
+
+test('what Codex notes for itself does not end a reply, and its last message is the answer', async () => {
+  const { createAgentEngine } = await import('../server/assistant/engine-agent.mjs');
+  const list = { type: 'todo_list', items: [{ text: 'read the page', completed: false }] };
+  const extra = [
+    { type: 'error', message: 'Reconnecting... 1/5' },
+    { type: 'item.started', item: list },
+    { type: 'item.updated', item: list },
+    { type: 'item.completed', item: { type: 'error', message: 'a warning' } },
+    { type: 'item.completed', item: { type: 'reasoning', text: 'thinking' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'I will look at the listings first.' } },
+  ];
+  const h = program('codex-cli', [codex(envelope('', 'list_postings', { limit: 2 }), extra), codex(envelope('Found two.'), extra)]);
+  const actions = [];
+  let shown = '';
+  const result = await createAgentEngine(h.config).send({
+    ...sample,
+    onText: text => { shown += text; },
+    callTool: async (name, input) => { actions.push({ name, input }); return { ok: true, content: 'two' }; },
+  });
+  assert.deepEqual(actions, [{ name: 'list_postings', input: { limit: 2 } }]);
+  assert.equal(shown, 'Found two.');
+  assert.equal(result.rounds, 2);
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(h.logs, []);
+});
+
+test('a word beside a requested function is shown and the function still runs', async () => {
+  const { createAgentEngine } = await import('../server/assistant/engine-agent.mjs');
+  const h = program('codex-cli', [codex(envelope('Looking. ', 'list_postings', { limit: 2 })), codex(envelope('Found two.'))]);
+  const actions = [];
+  let shown = '';
+  await createAgentEngine(h.config).send({ ...sample, onText: text => { shown += text; },
+    callTool: async name => { actions.push(name); return { ok: true, content: 'two' }; } });
+  assert.deepEqual(actions, ['list_postings']);
+  assert.equal(shown, 'Looking. Found two.');
+  assert.equal(h.calls.length, 2);
+});
+
+test('a reply that used a built-in tool, or could not be read, is asked for once more and the work goes on', async () => {
+  const { createAgentEngine, createAgentPrompt } = await import('../server/assistant/engine-agent.mjs');
+  const go = envelope('', 'list_postings', { limit: 2 });
+  const tried = [{ type: 'item.completed', item: { type: 'command_execution', command: 'private-marker' } }];
+  for (const [first, why] of [
+    [codex(go, tried), /agent-tool \(command_execution\)/],
+    [codex('private-marker, not an object'), /invalid-reply/],
+    [codex(envelope('', 'browser_submit', {})), /invalid-reply/],
+  ]) {
+    const h = program('codex-cli', [first, codex(go), codex(envelope('Found two.'))]);
+    const actions = [];
+    const steps = [];
+    let shown = '';
+    const result = await createAgentEngine(h.config).send({
+      ...sample,
+      onText: text => { shown += text; },
+      onStep: step => steps.push(step),
+      callTool: async name => { actions.push(name); return { ok: true, content: 'two' }; },
+    });
+    assert.deepEqual(actions, ['list_postings'], 'the discarded reply runs nothing');
+    assert.equal(shown, 'Found two.');
+    assert.equal(h.calls.length, 3);
+    assert.doesNotMatch(h.calls[0].prompt, /discarded/);
+    assert.match(h.calls[1].prompt, /Your previous reply was discarded/);
+    assert.doesNotMatch(h.calls[2].prompt, /discarded/, 'the reminder is not kept in the conversation');
+    assert.match(h.logs.join(), why);
+    assert.equal(h.logs.length, 1);
+    assert.doesNotMatch(h.logs.join(), /private-marker/);
+    // The discarded reply was paid for, and is no part of the conversation's size.
+    assert.deepEqual(result.usage, { inputTokens: 270, cacheReadTokens: 90, outputTokens: 24, cacheWriteTokens: 0 });
+    assert.equal(result.context.tokens < 250, true);
+    assert.equal(steps.length, 3);
+  }
+  const h = program('codex-cli', [codex('{}', tried), codex('{"score":80}')]);
+  const reply = await createAgentPrompt(h.config).ask({ system: 'Check', prompt: 'x', schema: { type: 'object' } });
+  assert.deepEqual(reply.value, { score: 80 });
+  assert.equal(reply.usage.outputTokens, 16);
+  assert.ok(!('discarded' in reply));
 });
 
 const gemini = (response, totalCalls = 0) =>
@@ -241,7 +323,7 @@ test('local scoring, skill reading and review share the restricted prompt adapte
   const h = program(id, [
     gemini(JSON.stringify({ score: 81, summary: 'match' })),
     gemini(JSON.stringify({ requirements: [{ name: 'SQL', kind: 'must' }] })),
-    gemini('{}'), gemini('{}', 1),
+    gemini('{}'), gemini('{}', 1), gemini('{}', 1),
   ]);
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, scoringAgent: h.config, notify() {}, log() {} });
   t.after(() => app.close());
@@ -270,11 +352,9 @@ test('local scoring, skill reading and review share the restricted prompt adapte
   const request = { system: 'Check', prompt: '{}', schema: { type: 'object' }, use: { model } };
   assert.deepEqual((await channels.ask(id, request)).value, {});
   await assert.rejects(app.scorer.ask(request), e => e.code === 'agent-tool');
-  const unsafe = await app.scorer.providerStatus(id);
-  assert.equal(unsafe.available, false);
-  assert.equal(unsafe.reason, 'unsafe-tools');
-  assert.equal(h.calls.length, 4);
-  assert.equal(h.deleted.length, 4);
+  assert.ok((await app.scorer.providerStatus(id)).available);
+  assert.equal(h.calls.length, 5);
+  assert.equal(h.deleted.length, 5);
   for (const call of h.calls) {
     assert.equal(call.args[call.args.indexOf('--model') + 1], model);
     assert.match(call.rules, /decision = "deny"/);
@@ -325,7 +405,7 @@ test('single-prompt review uses fresh tool-free CLI sessions and rejects native 
       }
     }
   }
-  const unsafe = program('gemini-cli', [gemini('{}', 1)]);
+  const unsafe = program('gemini-cli', [gemini('{}', 1), gemini('{}', 1)]);
   await assert.rejects(createAgentPrompt(unsafe.config).ask(request), e => e.code === 'agent-tool');
   const unsupported = program('codex-cli', []);
   const run = unsupported.config.run;
@@ -367,7 +447,7 @@ test('Gemini CLI receives only the plan and uses a deny-all local policy, withou
     assert.ok(!c.args.join(' ').includes(sample.text));
     assert.equal(existsSync(c.cwd), false);
   }
-  const unsafe = program('gemini-cli', [gemini(envelope('done'), 1)]);
+  const unsafe = program('gemini-cli', [gemini(envelope('done'), 1), gemini(envelope('done'), 1)]);
   await assert.rejects(createAgentEngine(unsafe.config).send(sample), e => e.code === 'agent-tool');
 });
 
@@ -380,6 +460,7 @@ for (const [id, encode] of [
     const h = program(id, [
       encode(envelope('', 'browser_click', { ref: 'e1' })),
       encode(envelope('Done')),
+      encode(envelope('', 'exec_command', { cmd: 'private-test-marker' })),
       encode(envelope('', 'exec_command', { cmd: 'private-test-marker' })),
     ]);
     const engine = createAgentEngine(h.config);
