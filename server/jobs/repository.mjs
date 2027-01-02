@@ -30,7 +30,7 @@ export const SCORE_MODES = ['auto', 'saved', 'manual'];
 export const API_SERVICES = Object.values(KEY_SERVICE);
 export const MAX_API_KEYS = 12;
 
-export const DEFAULT_SETTINGS = {
+const APP_DEFAULTS = {
   language: 'zh',
   schedule: { enabled: true, time: '08:30' },
   // How many results each board is asked for in a run (source-quota.mjs).
@@ -56,6 +56,10 @@ export const DEFAULT_SETTINGS = {
   // page counts by ('words' or 'model').
   skills: { added: [], merged: [], hidden: [], line: 5, model: false, source: 'words' },
 };
+
+// Callers rendering the 0.95 settings form from these defaults need an empty
+// object. It has no options and is never part of stored or served settings.
+export const DEFAULT_SETTINGS = { ...APP_DEFAULTS, jobspy: {} };
 
 const json = (value, fallback) => {
   if (value === null || value === undefined) return fallback;
@@ -113,7 +117,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       stored.apiKeys = [['anthropic', stored.ai?.apiKey], ['openai', stored.ai?.openaiApiKey]].filter(([, key]) => key)
         .map(([service, key]) => ({ id: `first-${service}`, service, name: '', key, active: true }));
     }
-    const settings = merge(DEFAULT_SETTINGS, stored);
+    const settings = merge(APP_DEFAULTS, stored);
     settings.apiKeys = oneInUse(settings.apiKeys);
     // The scoring providers read the key in use from ai, as they always have.
     settings.ai.apiKey = inUse(settings.apiKeys, 'anthropic')?.key || '';
