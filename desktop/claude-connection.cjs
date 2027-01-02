@@ -128,8 +128,8 @@ function agentTargets(agent, env = process.env, options = {}) {
   return [{ id: agent, label: agentNames.get(agent), configPath: path.join(profile, 'config', 'mcp_config.json'), installed }];
 }
 
-// check() never writes. ensure() may only add a missing entry or repoint
-// a recognisable older bridge, leaving every other setting untouched.
+// Only explicit ensure/disconnect requests can change a client's registration.
+// Startup and settings checks must never put an unplugged bridge back.
 function createAgentConnection({ agent, command, args = [], env = {}, serverName = 'dayjob',
   probe = probeDayjob, fsImpl = fs, timeoutMs = 12000, now = () => new Date(), processEnv = process.env,
   targets = () => agentTargets(agent, processEnv, { fsImpl }) } = {}) {
@@ -146,9 +146,9 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
   let flight = null;
 
   const snapshot = () => ({ ...last, clients: last.clients.map(client => ({ ...client })) });
-  function publish(state, clients, message, toolCount = 0) {
+  function publish(state, clients, message, toolCount = 0, scope = clients) {
     const date = new Date(now());
-    last = { state, registered: clients.some(client => client.registered), toolCount, serviceUrl, clients,
+    last = { state, registered: scope.some(client => client.registered), toolCount, serviceUrl, clients,
       checkedAt: (Number.isFinite(date.getTime()) ? date : new Date()).toISOString(), ...(message ? { message } : {}) };
     return snapshot();
   }
@@ -185,7 +185,7 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
     const temporary = `${target.configPath}.${randomUUID()}.dayjob-tmp`;
     fsImpl.mkdirSync(directory, { recursive: true });
     function unchanged() {
-      if (readText(target.configPath) !== original) throw new Error('Configuration changed while connecting.');
+      if (readText(target.configPath) !== original) throw new Error('Configuration changed during update.');
     }
     try {
       unchanged();
@@ -198,26 +198,32 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
       fsImpl.renameSync(temporary, target.configPath);
     } finally { if (fsImpl.existsSync(temporary)) fsImpl.unlinkSync(temporary); }
   }
-  function inspect(target, ensure) {
+  function inspect(target, action) {
     const client = { id: target.id, label: target.label, configPath: target.configPath, registered: false };
     if (!target.installed) return { ...client, state: 'unavailable' };
     const read = readConfig(target);
     if (read.failure) return { ...client, state: 'error', message: 'unreadable' };
     const { entry } = read;
-    if (entry !== undefined && matches(entry)) return { ...client, state: 'configured', registered: true };
-    if (entry !== undefined && !formerDayjob(entry)) return { ...client, state: 'conflict', registered: true };
-    if (!ensure) return { ...client, state: entry === undefined ? 'missing' : 'conflict', registered: entry !== undefined };
+    const remove = action === 'disconnect';
+    const ours = matches(entry);
+    if (entry === undefined && action !== 'ensure') return { ...client, state: 'missing' };
+    if (ours && !remove) return { ...client, state: 'configured', registered: true };
+    if (entry !== undefined && !ours && (action === 'check' || !formerDayjob(entry))) {
+      return { ...client, state: 'conflict', registered: true };
+    }
+    const retained = value => remove ? value === undefined : matches(value);
+    client.registered = entry !== undefined;
     let updated;
     try {
       const registration = target.entryType ? { type: target.entryType, ...desired } : desired;
-      updated = read.update(registration, { removeType });
-      if (!matches(parse(updated).entry)) throw new Error('Invalid bridge configuration.');
+      updated = remove ? read.remove() : read.update(registration, { removeType });
+      if (!retained(parse(updated).entry)) throw new Error('Invalid bridge configuration.');
     } catch { return { ...client, state: 'error', message: 'unreadable' }; }
     try { write(target, read.text, updated); }
     catch { return { ...client, state: 'error', message: 'write-failed' }; }
     const verified = readConfig(target);
-    if (verified.failure || !matches(verified.entry)) return { ...client, state: 'error', message: 'not-retained' };
-    return { ...client, state: 'configured', registered: true };
+    if (verified.failure || !retained(verified.entry)) return { ...client, state: 'error', message: 'not-retained' };
+    return { ...client, state: remove ? 'missing' : 'configured', registered: !remove };
   }
   async function health() {
     const controller = new AbortController();
@@ -232,57 +238,73 @@ function createAgentConnection({ agent, command, args = [], env = {}, serverName
     } catch { return 0; }
     finally { clearTimeout(timer); controller.abort(); }
   }
-  async function run(ensure) {
-    const clients = targets().map(target => inspect(target, ensure));
-    if (!clients.some(client => client.state !== 'unavailable')) {
-      return publish('unavailable', clients, agent === 'claude' ? 'Neither Claude Code nor Claude Desktop was found.' : `${name} was not found.`);
-    }
-    const configured = clients.filter(client => client.state === 'configured');
-    if (configured.length) {
-      const toolCount = await health();
-      if (!toolCount) {
-        for (const client of configured) client.state = 'error';
-        return publish('error', clients, `Registered in ${name}, but the Dayjob MCP health check failed. Keep Dayjob running and retry.`);
+  async function run(action, id) {
+    const clients = targets().map(target => inspect(target, id === undefined || target.id === id ? action : 'check'));
+    // Always return the full list. Summarise the selected client for a connect or a failed
+    // disconnect. After removal the summary is the same as a fresh check.
+    const selected = id === undefined ? clients : clients.filter(client => client.id === id);
+    const scope = action === 'disconnect' && selected[0]?.state === 'missing' ? clients : selected;
+    const report = (state, message, count) => publish(state, clients, message, count, scope);
+    const counts = await Promise.all(clients.map(async client => {
+      if (client.state !== 'configured') return 0;
+      // A failed probe for a newly plugged client must not turn off a working sibling.
+      if (!scope.includes(client) && last.clients.some(c => c.id === client.id && c.state === 'ready')) {
+        client.state = 'ready';
+        return 0;
       }
-      for (const client of configured) client.state = 'ready';
-      return publish('ready', clients, undefined, toolCount);
+      const count = await health();
+      client.state = count ? 'ready' : 'error';
+      return scope.includes(client) ? count : 0;
+    }));
+    const toolCount = Math.max(0, ...counts);
+    if (!scope.some(client => client.state !== 'unavailable')) {
+      return report('unavailable', agent === 'claude' && id === undefined
+        ? 'Neither Claude Code nor Claude Desktop was found.' : `${scope[0]?.label || name} was not found.`);
     }
-    if (clients.some(client => client.state === 'conflict')) {
-      return publish('conflict', clients, `A different Dayjob connection already exists in ${name}. It was not changed.`);
+    if (toolCount) return report('ready', undefined, toolCount);
+    if (scope.some(client => client.state === 'error' && client.registered && !client.message)) {
+      return report('error', `Registered in ${name}, but the Dayjob MCP health check failed. Keep Dayjob running and retry.`);
     }
-    if (clients.some(client => client.state === 'error')) {
-      return publish('error', clients, `Unable to update the ${name} configuration. Existing settings were not changed.`);
+    if (scope.some(client => client.state === 'conflict')) {
+      return report('conflict', `A different Dayjob connection already exists in ${name}. It was not changed.`);
     }
-    return publish('missing', clients, `Dayjob has not been registered in ${name}.`);
+    if (scope.some(client => client.state === 'error')) {
+      return report('error', `Unable to update the ${name} configuration. Existing settings were not changed.`);
+    }
+    return report('missing', `Dayjob has not been registered in ${name}.`);
   }
-  function start(ensure) {
-    // A connect arriving during a read-only check must still get a chance
-    // to repoint an old bridge, even when that check reports a conflict.
-    if (flight) return ensure && !flight.ensure ? flight.promise.then(() => start(true)) : flight.promise;
-    const promise = Promise.resolve().then(() => run(ensure))
+  function start(action, id) {
+    const valid = agent === 'claude' ? ['code', 'desktop'].includes(id) : id === agent;
+    if (!valid && (id !== undefined || action === 'disconnect')) throw new Error('Unsupported client.');
+    // Queue different requests in press order. Only consecutive identical requests can share a result.
+    if (flight && flight.action === action && flight.id === id) return flight.promise;
+    const promise = (flight?.promise || Promise.resolve()).then(() => run(action, id))
       .catch(() => publish('error', [], `Unable to check the ${name} connection.`))
-      .finally(() => { flight = null; });
-    flight = { promise, ensure };
+      .finally(() => { if (flight?.promise === promise) flight = null; });
+    flight = { promise, action, id };
     return promise;
   }
-  return { check: () => start(false), ensure: () => start(true), getStatus: snapshot };
+  return { check: () => start('check'), ensure: id => start('ensure', id), disconnect: id => start('disconnect', id), getStatus: snapshot };
 }
 
 function registerAgentIpc({ ipcMain, verifiedSender, portableMessage, processEnv = process.env, ...options }) {
   const connections = new Map();
   for (const agent of agentNames.keys()) connections.set(agent, createAgentConnection({ ...options, agent, processEnv }));
   function handle(channel, method) {
-    ipcMain.handle(channel, (event, agent) => {
+    ipcMain.handle(channel, (event, agent, client) => {
       verifiedSender(event);
       const connection = connections.get(agent);
       if (!connection) throw new Error('Unsupported agent.');
-      if (method === 'ensure' && processEnv.PORTABLE_EXECUTABLE_DIR) throw new Error(portableMessage(agentNames.get(agent)));
-      return connection[method]();
+      if ((method === 'ensure' || method === 'disconnect') && processEnv.PORTABLE_EXECUTABLE_DIR) {
+        throw new Error(portableMessage(agentNames.get(agent)));
+      }
+      return connection[method](client);
     });
   }
   handle('dayjob:agent-status', 'getStatus');
   handle('dayjob:check-agent', 'check');
   handle('dayjob:connect-agent', 'ensure');
+  handle('dayjob:disconnect-agent', 'disconnect');
   return () => connections.get('claude').check();
 }
 

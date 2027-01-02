@@ -95,12 +95,10 @@ function readBridgeConfig(text, serverName, toml) {
     }
     return parent;
   }
-  function header(root) {
-    const array = take('[');
-    const parts = keys();
+  function header(root, array, parts) {
     expect(array ? ']]' : ']');
-    const key = parts.pop();
-    const parent = descend(root, parts, true);
+    const key = parts.at(-1);
+    const parent = descend(root, parts.slice(0, -1), true);
     if (array) {
       if (!(key in parent)) tableArrays.add(parent[key] = []);
       if (!tableArrays.has(parent[key])) unreadable();
@@ -119,14 +117,16 @@ function readBridgeConfig(text, serverName, toml) {
   function assignment(scope) {
     const from = at;
     const parts = keys();
-    const key = parts.pop();
-    const parent = descend(scope, parts, false);
+    const key = parts.at(-1);
+    const parent = descend(scope, parts.slice(0, -1), false);
     if (key in parent) unreadable();
     expect(toml ? '=' : ':');
     if (toml) space(); else trivia();
     const begin = at;
     parent[key] = value();
     metadata.get(parent).fields.set(key, { from, begin, end: at });
+    metadata.get(scope).members?.push({ key: parts[0], from, end: at });
+    return parts;
   }
   function value() {
     if (text[at] === '"' || (toml && text[at] === "'")) return quoted(true);
@@ -148,6 +148,7 @@ function readBridgeConfig(text, serverName, toml) {
     if (take('{')) {
       const object = table('inline');
       const info = metadata.get(object);
+      info.members = [];
       info.end = at;
       if (toml) space(); else trivia();
       if (!take('}')) {
@@ -172,6 +173,9 @@ function readBridgeConfig(text, serverName, toml) {
     return null;
   }
 
+  // A TOML server may be spread across non-adjacent sections or dotted keys.
+  // Record complete statements while parsing, never scan inside strings for headers.
+  const statements = [];
   function document() {
     if (!toml) {
       if (/^[\r\n\t ]*$/.test(text.slice(start))) return null;
@@ -183,14 +187,22 @@ function readBridgeConfig(text, serverName, toml) {
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n)/.test(text)) unreadable();
     const root = table('header');
     let scope = root;
+    let section = [];
     trivia();
     while (at < text.length) {
-      if (take('[')) scope = header(root);
-      else assignment(scope);
+      const from = Math.max(start, text.lastIndexOf('\n', at - 1) + 1);
+      let path;
+      if (take('[')) {
+        const array = take('[');
+        section = keys();
+        scope = header(root, array, section);
+        path = section;
+      } else path = section.concat(assignment(scope));
       space();
       comment();
       metadata.get(scope).end = at;
       if (at < text.length && !take('\r\n') && !take('\n')) unreadable();
+      if (path[0] === rootKey && path[1] === serverName) statements.push({ from, end: at });
       trivia();
     }
     return root;
@@ -274,7 +286,26 @@ function readBridgeConfig(text, serverName, toml) {
     }
     return result;
   }
-  return { entry, update };
+  function remove() {
+    if (entry === undefined) return text;
+    const { members } = metadata.get(servers);
+    if (!members) {
+      let kept = '', cursor = 0;
+      for (const { from, end } of statements) {
+        kept += text.slice(cursor, from);
+        cursor = end;
+      }
+      return kept + text.slice(cursor);
+    }
+    // Keep each surviving member with its original separator, except for the first.
+    let kept = '';
+    for (const [i, member] of members.entries()) {
+      if (member.key === serverName) continue;
+      kept += text.slice(kept ? members[i - 1].end : member.from, member.end);
+    }
+    return text.slice(0, members[0].from) + kept + text.slice(members.at(-1).end);
+  }
+  return { entry, update, remove };
 }
 
 module.exports = { readBridgeConfig };
