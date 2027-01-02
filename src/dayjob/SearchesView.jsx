@@ -307,8 +307,11 @@ function Suggestions({ boot, reload, onEdit, setView, onAdded }) {
   );
 }
 
+// Companies followed by themselves (addedBy) can make the list long: it opens with the first ones.
+const COMPANIES_FIRST = 12;
 function Companies({ companies, onChange }) {
   const { t } = useI18n();
+  const [all, setAll] = useState(false);
   const [arrived, markArrived] = useArrived();
   const [url, setUrl] = useState('');
   const [name, setName] = useState('');
@@ -344,9 +347,21 @@ function Companies({ companies, onChange }) {
       catch (failure) { setError(failure.message); return false; }
     });
   }
+  const byItself = companies.filter(company => company.addedBy).length;
+  async function undo() {
+    if (!window.confirm(t(`撤销自动关注的 ${byItself} 家公司？它们不会再被自动加入，已抓到的岗位会保留。`,
+      `Unfollow the ${byItself} ${byItself === 1 ? 'company' : 'companies'} Dayjob added by itself? They are not added again, and jobs already found are kept.`))) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try { await api('/api/companies/undo-auto', { method: 'POST', body: {} }); await onChange(); }
+    catch (failure) { setError(failure.message); } finally { setBusy(false); }
+  }
+  // One that was just added is shown wherever it stands.
+  const rows = all ? companies : companies.filter((company, index) => index < COMPANIES_FIRST || company.id === arrived);
   return (
     <section className="card-section">
-      <h2><Building2 size={18} />{t('关注的公司', 'Followed companies')}</h2>
+      <h2><Building2 size={18} />{t('关注的公司', 'Followed companies')}{companies.length ? <span className="count">{companies.length}</span> : null}</h2>
       <Tip>{t('直接读取公司自己的招聘系统（Greenhouse、Lever、Ashby 的官方公开接口），最稳定，也能准确知道岗位何时下线。每天保留和上面搜索的关键词、地点匹配的所有开放岗位，不受发布时间限制。',
         'Reads the company\'s own hiring system (the official public Greenhouse, Lever and Ashby feeds): the most reliable source, and it knows exactly when a job closes. Every day Dayjob keeps all open jobs that match your searches\' keywords and location, however long ago they were posted.')}</Tip>
       <form className="inline-form" onSubmit={add}>
@@ -356,16 +371,23 @@ function Companies({ companies, onChange }) {
       </form>
       {error ? <p className="notice error">{error}</p> : null}
       {message ? <p className="notice">{message}</p> : null}
+      {byItself ? (
+        <p className="auto-followed">{t(`${byItself} 家由 Dayjob 自动关注`, `${byItself} followed by Dayjob itself`)}
+          <button type="button" className="link" disabled={busy} onClick={undo}>{t('撤销', 'Undo')}</button></p>
+      ) : null}
       {companies.length ? (
         <ul className="company-list">
-          {companies.map(company => (
+          {rows.map(company => (
             <li key={company.id} className={`${company.enabled ? '' : 'disabled'}${arrived === company.id ? ' dropped' : ''}`}>
-              <strong>{company.name}</strong><span>{label('site', company.ats)} · {company.slug}</span>
+              <strong>{company.name}</strong><span>{label('site', company.ats)} · {company.slug}{company.addedBy ? t(' · 自动', ' · automatic') : ''}</span>
               <label className="switch"><input type="checkbox" checked={company.enabled} onChange={() => toggle(company)} />{company.enabled ? t('启用', 'On') : t('暂停', 'Paused')}</label>
               <button className="icon-button" title={t('取消关注', 'Unfollow')} onClick={event => remove(company, event.currentTarget.closest('li'))}><Trash2 size={15} /></button>
             </li>
           ))}
         </ul>
+      ) : null}
+      {companies.length > COMPANIES_FIRST ? (
+        <button type="button" className="link" aria-expanded={all} onClick={() => setAll(value => !value)}>{all ? t('收起', 'Show fewer') : t(`显示全部 ${companies.length} 家`, `Show all ${companies.length}`)}</button>
       ) : null}
     </section>
   );

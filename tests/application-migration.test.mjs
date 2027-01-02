@@ -14,6 +14,7 @@ function sample(t) {
   const db = new DatabaseSync(filename);
   db.exec(`PRAGMA user_version=21;
     CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE companies(id TEXT PRIMARY KEY, name TEXT, ats TEXT, slug TEXT);
     INSERT INTO settings VALUES ('fixture','retained');
     CREATE TABLE postings(id TEXT PRIMARY KEY, title TEXT, company TEXT);
     INSERT INTO postings VALUES('role-41','Sample role','Sample company');

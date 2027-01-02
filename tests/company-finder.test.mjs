@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/app.mjs';
+import { posting } from '../server/jobs/normalize.mjs';
 import { boardLinks, findCompanyBoards, publicPage, slugCandidates } from '../server/jobs/company-finder.mjs';
-import { fakeHttp, fixture } from './helpers.mjs';
+import { clock, fakeHttp, fixture } from './helpers.mjs';
 
 const GREENHOUSE = JSON.parse(fixture('greenhouse.json'));
 const LEVER = JSON.parse(fixture('lever.json'));
@@ -38,6 +39,7 @@ test('a board is found by the company\'s name, with what is open and what the se
   const { http, calls } = fakeHttp([
     ['boards-api.greenhouse.io/v1/boards/acmeai/jobs', { body: GREENHOUSE }],
     ['api.lever.co/v0/postings/acme-ai?', { body: LEVER }],
+    ['jobs.lever.co/acme-ai', { body: `<title>${GREENHOUSE.jobs[0].company_name} - Jobs</title>` }],
     ['api.ashbyhq.com', { status: 404, body: 'Not Found' }],
   ]);
   const searches = [{ keywords: 'machine learning engineer, data scientist', location: '', isRemote: false, titleInclude: [], excludeKeywords: [] }];
@@ -51,6 +53,7 @@ test('a board is found by the company\'s name, with what is open and what the se
   assert.match(found.boards[0].jobs[0].url, /^https:\/\//);
   assert.equal(found.boards[0].link, 'https://job-boards.greenhouse.io/acmeai');
   assert.deepEqual([found.boards[1].companyId, found.boards[1].enabled], ['c1', false]);
+  assert.deepEqual(found.boards.map(board => board.confirmed), [true, true]);
   assert.equal(found.note, undefined);
   // Lever had no "acmeai", so the next id was tried; Ashby has neither and answers with something that is not JSON.
   assert.ok(found.looked.includes('lever/acmeai: no such board') && found.looked.includes('lever/acme-ai: 1 open'), found.looked.join(' | '));
@@ -60,6 +63,29 @@ test('a board is found by the company\'s name, with what is open and what the se
   const none = await findCompanyBoards({ company: 'Nobody Corp' }, { http });
   assert.deepEqual(none.boards, []);
   assert.match(none.note, /No Greenhouse, Lever or Ashby board was found for Nobody Corp/);
+});
+
+test('the finder reports each board’s own name and distinguishes title evidence from a slug', async () => {
+  const { http } = fakeHttp([
+    ['boards-api.greenhouse.io', { body: { jobs: [null, { ...GREENHOUSE.jobs[0], company_name: 'Example Co' }] } }],
+    ['api.lever.co', { body: [] }],
+    ['jobs.lever.co/nimbusanalytics', { body: '<title>Example &amp; Partners Careers</title>' }],
+    ['api.ashbyhq.com', { body: { jobs: [] } }],
+    ['jobs.ashbyhq.com/nimbusanalytics', { body: '<title>Jobs at Nimbus-Analytics, LLC | Ashby</title>' }],
+  ]);
+  const found = await findCompanyBoards({ company: 'NIMBUS Analytics Inc.' }, { http });
+  assert.deepEqual(found.boards.map(({ ats, name, confirmed }) => [ats, name, confirmed]), [
+    ['greenhouse', 'Example Co', false], ['lever', 'Example & Partners', false], ['ashby', 'Nimbus-Analytics, LLC', true],
+  ]);
+});
+
+test('an unreadable public title leaves the open jobs visible under the slug, unconfirmed', async () => {
+  const { http } = fakeHttp([
+    ['api.lever.co', { body: LEVER }], ['jobs.lever.co', new Error('offline')],
+    ['api.ashbyhq.com', { body: { jobs: [] } }], ['jobs.ashbyhq.com', { body: '<body>No title</body>' }],
+  ]);
+  const found = await findCompanyBoards({ company: 'Example Co' }, { http });
+  assert.deepEqual(found.boards.map(({ name, confirmed, open }) => [name, confirmed, open]), [['example', false, 1], ['example', false, 0]]);
 });
 
 test('a board is found from a link: the board itself, one of its jobs, or the company\'s own careers page', async () => {
@@ -90,7 +116,7 @@ test('a board is found from a link: the board itself, one of its jobs, or the co
 });
 
 // The app with a stand-in assistant engine: "call:<tool> <json>" runs that tool.
-async function start(http) {
+async function start(http, now) {
   const engine = id => ({ id, status: async () => ({ available: true, detail: 'test' }), live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
     async send({ text, callTool, onRound, onText }) {
       const wanted = /^call:(\w+)\s*(\{.*\})?$/s.exec(text.split(/<\/earlier_conversation>|<\/dayjob_note>/).at(-1).trim());
@@ -99,7 +125,7 @@ async function start(http) {
       onText(outcome.ok ? 'Done.' : 'Failed.');
       return { usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, model: 'test-model', rounds: 1 };
     } });
-  const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, http,
+  const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, http, now,
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
     assistantEngines: { 'claude-cli': engine('claude-cli'), 'anthropic-api': engine('anthropic-api') } });
@@ -118,6 +144,57 @@ async function start(http) {
   };
   return { app, call, chat };
 }
+
+test('undo-auto removes only automatic follows and a manual follow clears both declines', async t => {
+  const now = clock('2026-12-15T18:00:00Z');
+  const { http } = fakeHttp([['api.lever.co', { body: [] }]]);
+  const { app, call } = await start(http, now);
+  t.after(() => app.close());
+  const { repo } = app;
+  const manual = repo.addCompany({ ats: 'lever', slug: 'example', name: 'Example Co' });
+  const byLink = repo.addCompany({ ats: 'lever', slug: 'Nimbus', name: 'Nimbus Analytics, Inc.', addedBy: 'link' });
+  repo.addCompany({ ats: 'ashby', slug: 'example-labs', name: 'Example Labs', addedBy: 'name' });
+  repo.setCompanyEnabled(byLink.id, false);
+  assert.deepEqual(manual, { id: manual.id, ats: 'lever', slug: 'example', name: 'Example Co', enabled: true, createdAt: now().toISOString(), addedBy: null });
+  const undo = () => call('/api/companies/undo-auto', { method: 'POST' });
+  assert.deepEqual(await undo(), { status: 200, body: { removed: 2, companies: [manual] } });
+  assert.deepEqual((await undo()).body, { removed: 0, companies: [manual] });
+  for (const key of ['board:lever/nimbus', 'name:nimbusanalytics', 'board:ashby/example-labs', 'name:examplelabs']) {
+    assert.equal(repo.companyCheck(key), 'declined', key);
+  }
+  const follow = slug => call('/api/companies', { method: 'POST', body: { ats: 'lever', slug, name: 'Nimbus Analytics LLC' } });
+  const again = await follow('NIMBUS');
+  assert.equal(again.status, 201);
+  assert.equal(again.body.addedBy, null);
+  assert.equal((await follow('nimbus')).body.already, true);
+  assert.equal(repo.companyCheck('board:lever/nimbus'), undefined);
+  assert.equal(repo.companyCheck('name:nimbusanalytics'), undefined);
+  assert.equal((await undo()).body.removed, 0);
+  assert.equal((await call('/api/companies/' + manual.id, { method: 'DELETE' })).body.ok, true);
+  assert.equal(repo.companyCheck('board:lever/example'), 'declined');
+  assert.equal(repo.companyCheck('name:example'), 'declined');
+  await call('/api/companies/' + again.body.id, { method: 'DELETE' });
+  assert.equal(repo.companyCheck('name:nimbusanalytics'), 'declined');
+  const byUrl = await call('/api/companies', { method: 'POST', body: { url: 'https://jobs.lever.co/Nimbus' } });
+  assert.equal(byUrl.status, 201);
+  assert.equal(repo.companyCheck('board:lever/nimbus'), undefined);
+  assert.equal(repo.companyCheck('name:nimbusanalytics'), undefined);
+  assert.equal(repo.companyCheck('name:example'), 'declined');
+});
+
+test('a posting link can start a full manual run before the first search or follow', async t => {
+  const { http, calls } = fakeHttp([['api.lever.co', { body: [] }]]);
+  const { app, call } = await start(http, clock('2026-12-15T18:00:00Z'));
+  t.after(() => app.close());
+  app.repo.upsertPosting(posting({ site: 'manual', externalId: 'example', company: 'Example Co', title: 'Analyst',
+    jobUrl: 'https://jobs.lever.co/example/1' }));
+  assert.equal((await call('/api/runs', { method: 'POST' })).status, 202);
+  await app.scheduler.waitSearch();
+  assert.equal(calls.length, 1);
+  assert.equal((await call('/api/companies')).body[0].addedBy, 'link');
+  assert.deepEqual((await call('/api/companies/undo-auto', { method: 'POST' })).body, { removed: 1, companies: [] });
+  assert.equal((await call('/api/runs', { method: 'POST' })).status, 409);
+});
 
 test('the assistant finds a company\'s board, follows it and fetches it, and each step can be taken back', async t => {
   const { http, calls } = fakeHttp([

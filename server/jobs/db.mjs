@@ -464,6 +464,14 @@ const migrations = [
     search_id TEXT
   );
   `,
+  `
+  ALTER TABLE companies ADD COLUMN added_by TEXT;
+  CREATE TABLE company_checks (
+    key TEXT PRIMARY KEY,
+    result TEXT NOT NULL,
+    checked_at TEXT NOT NULL
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

@@ -87,13 +87,13 @@ test('v24 migrates only explicit pending evidence, preserves confirmed and later
   const rows = ['waiting','confirmed','interview'].map(company => repo.createApplication({company,title:'Analyst',note:'No confirmation yet'}));
   repo.updateApplication(rows[2].id, {status:'interview'});
   db.prepare('UPDATE applications SET to_check_at=created_at WHERE id=?').run(rows[0].id);
-  db.exec('PRAGMA user_version=23');
+  db.exec('DROP TABLE company_checks; ALTER TABLE companies DROP COLUMN added_by; PRAGMA user_version=23');
   db.close();
   for(let attempt=0;attempt<2;attempt++) {
     const {db} = openDatabase(dir);
     try {
       const repo = createRepository(db);
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version,25);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version,26);
       const [held, sent, advanced] = rows.map(row => repo.getApplication(row.id));
       assert.equal(held.status,'unconfirmed');
       assert.equal(held.events[0].toStatus,'unconfirmed');

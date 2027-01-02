@@ -252,6 +252,12 @@ Nothing is added until you click **Add** or **Follow**; you can also edit a sear
 - When a run ends, the bottom left says how many jobs it found and how many of them are new. When not all are new, **Today** says where the others stand, such as “12 already in Today, 2 in Not interested” (close the note with **OK**; it returns after the next run), and every run under **Searches → Recent searches** carries the same line. A job you moved to Not interested does not come back when it is found again.
 - Followed company boards are not counted: every open job on them is read each time.
 
+### Companies followed by themselves
+
+- **From job links.** When a job that was found (in the last 60 days, and not marked Not interested) links to a company's own board on Greenhouse, Lever or Ashby, Dayjob follows that company and reads its board in the same run, still filtered by your titles and places.
+- **By name.** The companies of saved and applied jobs are looked up, 10 a day at most and each one once. A board is followed only when it gives the same company name itself, or when the company's own website points to it; otherwise it is skipped.
+- **Undo.** **Undo** under **Searches → Followed companies** unfollows every company added this way; one can also be unfollowed by itself. What you unfollow is not added again by Dayjob, and you can still add it by hand. Jobs already found are kept.
+
 ### When there is a lot to fetch from LinkedIn
 
 - **In batches.** One run sends LinkedIn about 80 requests at most; what is left goes on in batches, 3 hours apart, while Dayjob is open. The lists come first and the descriptions after them. A job whose description is still to come is not scored yet, and opening it reads the description at once. The searches of a run you start yourself are not held to the 80 and do not wait.

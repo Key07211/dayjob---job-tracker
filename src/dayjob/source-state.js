@@ -33,6 +33,8 @@ export function runRows(detail = []) {
   const bySource = new Map();
   for (const entry of detail) {
     if (!entry.status) { rows.push({ entry }); continue; }
+    // The companies Dayjob followed by itself in this run.
+    if (entry.kind === 'follow') { rows.push({ key: 'follow', follow: entry, status: 'ok', total: 1, done: 1, warnings: [], errors: [] }); continue; }
     const board = Boolean(entry.companyId);
     const key = board ? 'companies' : entry.site || entry.source;
     let row = bySource.get(key);
@@ -60,8 +62,12 @@ export function runRows(detail = []) {
 }
 export const isHeld = row => HELD.includes(row.status);
 export const failures = rows => rows.reduce((all, row) => all + (row.entry ? Number(Boolean(row.entry.error)) : row.errors.length), 0);
-export const rowName = (row, t) => joined([row.board ? t('公司官网', 'Company boards') : row.name, row.total > 1 || row.board ? `${row.done}/${row.total}` : '']);
+export const rowName = (row, t) => row.follow ? t('自动关注公司', 'Companies followed') : joined([row.board ? t('公司官网', 'Company boards') : row.name, row.total > 1 || row.board ? `${row.done}/${row.total}` : '']);
 export function rowText(row, t) {
+  if (row.follow) {
+    const { added = 0, looked = 0, names = [] } = row.follow;
+    return joined([t(`新关注 ${added} 家`, `${added} new`), looked ? t(`查过 ${looked} 家`, `${looked} looked up`) : '', names.slice(0, 5).join(t('、', ', ')) + (names.length > 5 ? t(' 等', ' and more') : '')]);
+  }
   const number = (count, zh, en) => (count === null ? '' : t(`${zh} ${count}`, `${count} ${en}`));
   const counted = row.raw !== null;
   return joined([

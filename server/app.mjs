@@ -14,6 +14,7 @@ import { COUNTRIES } from './jobs/scrapers/indeed.mjs';
 import { builtInJobspy, createJobspyBridge, detectJobspy } from './jobs/scrapers/jobspy-bridge.mjs';
 import { fetchCompanyBoard, parseCompanyBoard } from './jobs/scrapers/company-boards.mjs';
 import { findCompanyBoards } from './jobs/company-finder.mjs';
+import { canStartSearch } from './jobs/company-follow.mjs';
 import { companyJobMatches } from './jobs/matching.mjs';
 import { createSearchRunner } from './jobs/search-runner.mjs';
 import { createScorer } from './jobs/scoring/index.mjs';
@@ -275,7 +276,7 @@ export async function createApp(options = {}) {
       if (error.status === 404) throw new HttpError(422, `No ${board.ats} job board named "${board.slug}" was found.`);
       log(`[dayjob] company check ${board.ats}/${board.slug}: ${error.message}`);
     }
-    const already = repo.listCompanies().some(company => company.ats === board.ats && company.slug === board.slug);
+    const already = repo.listCompanies().some(company => company.ats === board.ats && company.slug.toLowerCase() === board.slug.toLowerCase());
     const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 120) : board.slug;
     return { ...repo.addCompany({ name, ...board }), listed, matching, already };
   }
@@ -565,6 +566,7 @@ export async function createApp(options = {}) {
       if (!match[2] && method === 'DELETE') { schedules.remove(match[1]); return scheduleList(); }
     }
     if (pathname === '/api/companies/find' && method === 'POST') return findCompany(companySearch(input));
+    if (pathname === '/api/companies/undo-auto' && method === 'POST') return repo.undoAutoCompanies();
     if (pathname === '/api/companies' && method === 'POST') return [201, await followCompany(input)];
     match = pathname.match(/^\/api\/companies\/([^/]+)$/);
     if (match) {
@@ -579,7 +581,7 @@ export async function createApp(options = {}) {
       const ids = value => (Array.isArray(value) ? value.filter(id => typeof id === 'string').slice(0, 50) : undefined);
       const searchIds = ids(input.searchIds);
       const companyIds = ids(input.companyIds);
-      if (!repo.listSearches().some(search => search.enabled) && !repo.listCompanies().some(company => company.enabled)) {
+      if (!canStartSearch(repo, { searchIds, companyIds })) {
         throw new HttpError(409, 'Add a search or follow a company first.');
       }
       const already = scheduler.running;

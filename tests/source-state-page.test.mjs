@@ -55,6 +55,16 @@ test('followed companies share a row, and one that failed is named', () => {
   assert.equal(failures(rows), 2);
 });
 
+test('companies followed by themselves are one line of the run', () => {
+  const names = ['Example A', 'Example B', 'Example C', 'Example D', 'Example E', 'Example F'];
+  const rows = runRows([entry({}), { ...entry({ site: null, source: 'companies', searchId: null }), kind: 'follow', added: 6, looked: 10, names }]);
+  assert.deepEqual(rows.map(row => rowName(row, zh)), ['LinkedIn', '自动关注公司']);
+  assert.equal(rowText(rows[1], zh), '新关注 6 家 · 查过 10 家 · Example A、Example B、Example C、Example D、Example E 等');
+  assert.equal(rowText(runRows([{ kind: 'follow', status: 'ok', added: 1, looked: 0, names: ['Example A'] }])[0], en), '1 new · Example A');
+  assert.equal(isHeld(rows[1]), false);
+  assert.equal(failures(rows), 0);
+});
+
 test('a run from before 0.94 stays as it was', () => {
   const old = [{ source: 'LinkedIn · Analyst', error: 'HTTP 429', blocked: true }, { source: 'Example Co', found: 4, new: 1 }];
   assert.deepEqual(runRows(old), old.map(item => ({ entry: item })));
