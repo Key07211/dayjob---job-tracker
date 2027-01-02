@@ -281,6 +281,12 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   browserSession.setUserAgent(browserSession.getUserAgent().replace(/\s(?:Electron|Dayjob|dayjob)\/\S+/g, ''));
   browserSession.setPermissionRequestHandler((_contents, permission, callback) => callback(PERMISSIONS.has(permission)));
   browserSession.setPermissionCheckHandler((_contents, permission) => PERMISSIONS.has(permission));
+  // The job searches' own session: the same browser by name, with nothing to allow and nothing to download.
+  const boardSession = session.fromPartition(BOARD_PARTITION);
+  boardSession.setUserAgent(browserSession.getUserAgent());
+  boardSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  boardSession.setPermissionCheckHandler(() => false);
+  boardSession.on('will-download', event => event.preventDefault());
   const appPort = new URL(appOrigin).port;
   // Every tab's page, also a window a page opened that is taken in as a tab (see takeIn): no preload, no Node. A new
   // object each time: Electron writes into what it is given for a window a page opens (the window's own contents

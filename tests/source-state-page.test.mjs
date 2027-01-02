@@ -42,6 +42,10 @@ test('a site that waits for the user\'s check says so and names its page', () =>
   const row = runRows([held({ site: 'glassdoor', status: 'waiting', retryAt: null, reason: 'check' })])[0];
   assert.ok(isHeld(row));
   assert.match(rowText(row, en), /Waiting for you to pass a check/);
+  // The searches behind the check only wait for it; with no tab to read in, that is no rate limit.
+  const behind = runRows([held({ site: 'glassdoor', engine: 'browser', status: 'waiting' }), held({ site: 'glassdoor', engine: 'browser', status: 'deferred' })])[0];
+  assert.equal(behind.status, 'waiting');
+  assert.match(rowText(runRows([held({ site: 'google', engine: 'browser', status: 'deferred', retryAt: null })])[0], zh), /标签页满了，下次再抓/);
 });
 
 test('a run has one row per source, its searches added up', () => {

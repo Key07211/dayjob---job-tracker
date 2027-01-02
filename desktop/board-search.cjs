@@ -138,6 +138,11 @@ function readBoard(doc, address, site, max, detail = null) {
   return { status: 'unavailable', reason: 'Could not read job listings on this page.', html: doc.documentElement?.outerHTML || doc.toString() };
 }
 
+// A list or a description is often drawn a few seconds after the page has loaded, and a site's own look at the browser
+// ("Just a moment…") often passes by itself: the page is read again this many times before its first answer stands.
+const LOOKS = { list: 6, detail: 3 };
+const settled = result => !result.status && !(result.detail && !result.detail.description);
+
 // Only one worker navigates. A page handed to the user stays where it is until
 // a tick sees the results. Never borrow an application tab, even on resume.
 function createBoardSearch({ open, load, close, read, park, reclaim, pause }) {
@@ -199,9 +204,18 @@ function createBoardSearch({ open, load, close, read, park, reclaim, pause }) {
         if (worker !== tab) return stopped.promise;
         signal?.throwIfAborted();
       }
-      const result = await Promise.race([read(tab, input), stopped.promise]);
-      if (worker !== tab) return stopped.promise;
-      signal?.throwIfAborted();
+      let result, failure;
+      for (let look = detail ? LOOKS.detail : LOOKS.list; look >= 0; look--) {
+        // A page that moves on by itself cannot be read for a moment.
+        try { result = await Promise.race([read(tab, input), stopped.promise]); failure = null; } catch (error) { failure = error; }
+        if (worker !== tab) return stopped.promise;
+        signal?.throwIfAborted();
+        if (!look || (!failure && settled(result))) break;
+        await Promise.race([pause(signal), stopped.promise]);
+        if (worker !== tab) return stopped.promise;
+        signal?.throwIfAborted();
+      }
+      if (failure) throw failure;
       if (result.status === 'waiting') {
         worker = null;
         waiting.set(site, { tab, input });

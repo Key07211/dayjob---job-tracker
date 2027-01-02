@@ -382,3 +382,22 @@ test('when two boards ask for checks the first one solved can go on without the 
   assert.equal(glassdoor.run.newCount, 1);
   assert.equal(tabs.size, 0);
 });
+
+test('a page that fills in late, or whose own look at the browser passes, is read again before it counts', async t => {
+  const { repo, runner, pages, details, controls, loaded, tabs } = harness(t);
+  repo.saveSearch(sample);
+  const jobs = { ...pages }, whole = details.google;
+  Object.assign(pages, { google: check, zip_recruiter: '<div id="app"></div>' });
+  details.google = '<h1>Example</h1>';
+  let looks = 0;
+  controls.load = (_tab, url) => { if (url.includes('jobs-search') || url.includes('/search')) looks = 0; };
+  controls.pause = () => {
+    if (++looks === 3) Object.assign(pages, jobs);
+    if (looks === 4) details.google = whole;
+  };
+  const { run } = await runner.run();
+  assert.deepEqual(run.detail.map(row => [row.status, row.new]), [['ok', 1], ['ok', 1], ['ok', 1]]);
+  assert.match(repo.getPosting('go-job-001').description, /Forecast/);
+  assert.equal(loaded.length, 6, 'read again, never loaded again');
+  assert.equal(tabs.size, 0);
+});

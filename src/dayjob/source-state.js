@@ -6,6 +6,7 @@ const WORDS = {
   limited: ['限流中', 'Rate limited'],
   spread: ['分批抓取', 'In batches'],
   waiting: ['等你完成验证', 'Waiting for you to pass a check'],
+  deferred: ['标签页满了，下次再抓', 'No free tab, next run'],
   unavailable: ['暂不可用', 'Not available now'],
   error: ['出错', 'Failed'],
 };
@@ -51,7 +52,7 @@ export function runRows(detail = []) {
     else {
       row.held += 1;
       // "limited" is the one that says why; the searches behind it only wait for it.
-      if (row.status === 'ok' || entry.status === 'limited') Object.assign(row, { status: entry.status === 'deferred' ? 'limited' : entry.status, reason: entry.reason || row.reason });
+      if (row.status === 'ok' || entry.status === 'limited') Object.assign(row, { status: entry.status === 'deferred' && entry.engine !== 'browser' ? 'limited' : entry.status, reason: entry.reason || row.reason });
       row.retryAt ||= entry.retryAt || null;
     }
     for (const field of ['requests', 'raw', 'filtered', 'known', 'found', 'new', 'closed']) {
@@ -78,6 +79,6 @@ export function rowText(row, t) {
     counted ? number(row.known, '已见过', 'known') : '',
     number(row.new, '新增', 'new'),
     row.closed ? t(`${row.closed} 个已下线`, `${row.closed} closed`) : '',
-    isHeld(row) ? joined([stateWord(row.status, t), searchesLeft(row.held, t), again(row.retryAt, t)]) : '',
+    isHeld(row) ? joined([stateWord(row.status, t), row.status === 'unavailable' ? '' : searchesLeft(row.held, t), again(row.retryAt, t)]) : '',
   ]);
 }

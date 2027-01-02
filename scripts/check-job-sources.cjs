@@ -47,12 +47,14 @@ async function check() {
       const name = routes[url.pathname];
       if (!name) return html('');
       visits.push(url.pathname);
+      agents.add(request.headers.get('user-agent') || network.getUserAgent());
       if (name === 'google-jobs' && googlePage) return html(googlePage);
       return html(fixture(checked === name ? 'board-check' : name));
     });
   }
   await ordinary.cookies.set({ url: 'https://www.google.com/', name: 'example', value: 'signed-in' });
   assert.deepEqual(await network.cookies.get({ name: 'example' }), []);
+  const agents = new Set();
 
   const win = new BrowserWindow({ show: false, focusable: false, opacity: 0, skipTaskbar: true, width: 1100, height: 800 });
   const browser = createBrowser({ window: win, appOrigin: 'http://127.0.0.1:4318', settingsFile: join(root, 'browser.json'),
@@ -86,9 +88,13 @@ async function check() {
     const application = await browser.agent('open', { url: 'https://example.invalid/apply' }, applying);
     const before = browser.state().tabs.map(tab => [tab.id, tab.url]);
     assert.ok(before.some(([id]) => id === application.page.id));
+    // The assistant's own pages may bring the window up; a search reads with Dayjob in the tray and leaves it there.
+    win.hide();
     const { run } = await runner.run();
+    assert.equal(win.isVisible(), false);
     record(JSON.stringify(run.detail));
     assert.deepEqual(run.detail.map(row => [row.engine, row.status, row.found]), sites.map(() => ['browser', 'ok', 1]));
+    for (const agent of agents) assert.doesNotMatch(agent, /Electron|Dayjob/i, 'sites that turn Electron away see the same browser as everywhere in Dayjob');
     assert.equal(workers.size, 1, 'same webContents throughout all three lists and details');
     assert.match(repo.getPosting('go-job-001').description, /Forecast demand/);
     assert.match(repo.getPosting('zr-zip-001').description, /Track shipments/);
@@ -175,7 +181,6 @@ async function check() {
     stop.abort();
     assert.equal((await stopping).run.cancelled, true);
     assert.equal(browser.space().open, before.length + 1);
-    assert.equal(win.isVisible(), false);
     record('PASS isolated browser, three sources, checks, continuation, room and stop');
   } finally {
     browser.dispose();
