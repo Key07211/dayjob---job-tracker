@@ -14,6 +14,7 @@ export function scheduledAt(time, date) {
 // up to its schedule on the 定时 page (schedules.mjs, which calls daily()); whether postings are still open is
 // the posting check's job there, not this run's.
 export function createScheduler({ repo, runner, scorer, tracker, notify, now = () => new Date(), log = console.warn }) {
+  let closing = false;
   let phase = null;
   let flight = null;
   let stopper = null;
@@ -43,7 +44,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
 
   function summarize(run, scoring, minScore) {
     const strong = (scoring.results || []).filter(item => item.score >= minScore).sort((a, b) => b.score - a.score);
-    if (!run.newCount && !strong.length) return;
+    if (!strong.length && (!run.newCount || ['retry', 'spread'].includes(run.trigger))) return;
     const names = strong.slice(0, 3).map(item => {
       const posting = repo.postingForScoring(item.id);
       return posting ? `${posting.company || ''} ${posting.title} (${item.score})`.trim() : null;
@@ -51,30 +52,47 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     notify({ kind: 'daily', ...message(repo.getSettings().language, 'daily', { newCount: run.newCount, strong: strong.length, names }), refId: run.id });
   }
 
+  function warning(site, reason, cancelled = false) {
+    return { site, source: site, searchId: null, searchName: null, companyId: null, status: cancelled ? 'deferred' : 'error',
+      at: now().toISOString(), requests: 0, raw: 0, filtered: 0, known: 0, new: 0, found: 0, hours: null,
+      retryAt: null, reason, warnings: [reason], warning: reason, ...(cancelled ? { cancelled } : {}) };
+  }
+
   // A stopped run keeps what it found and skips what is left: the rest of the
   // search, the scoring and the application check.
-  async function pipeline({ trigger, searchIds, companyIds, track, signal }) {
+  async function pipeline({ trigger, searchIds, companyIds, only, signal }) {
     const settings = repo.getSettings();
     phase = 'search';
-    const { run, newIds } = await runner.run({ trigger, searchIds, companyIds, signal });
+    const daily = trigger === 'schedule';
+    const continuation = trigger === 'retry' || trigger === 'spread';
+    const started = now();
+    if (daily) repo.setMeta('lastDailyRun', { day: localDay(started), startedAt: started.toISOString() });
+    const { run, newIds, foundIds } = await runner.run({ trigger, searchIds, companyIds, only, signal, deferReport: true });
     let scoring = { scored: 0, results: [] };
     const mode = settings.ai.scoreMode;
     if (signal.aborted) return { run, scoring: { scored: 0, failed: 0, reason: null }, tracking: null, cancelled: true };
     if (mode === 'auto' || mode === 'saved') {
       phase = 'score';
       try {
-        // auto: today's new postings first, then any older ones still unscored.
-        // saved: only the saved jobs that are still unscored.
-        const backlog = repo.unscoredPostingIds(settings.ai.maxPerRun, { savedOnly: mode === 'saved' });
-        const ids = mode === 'auto' ? [...new Set([...newIds, ...backlog])] : backlog;
-        // An empty list would make scoreBatch fall back to every unscored job.
-        if (ids.length) scoring = await scorer.scoreBatch(ids, { limit: settings.ai.maxPerRun, signal });
+        const cap = settings.ai.maxPerRun;
+        const date = run.startedAt ? new Date(run.startedAt) : started;
+        const spent = cap && trigger !== 'manual' ? repo.runsOn(date)
+          .reduce((sum, row) => sum + (row.trigger === 'manual' ? 0 : row.scored), 0) : 0;
+        const limit = cap ? Math.max(0, cap - spent) : 0;
+        if (!cap || limit) {
+          const selection = { savedOnly: mode === 'saved', describedOnly: true };
+          const priority = repo.unscoredPostingIds(limit, { ...selection, ids: continuation ? foundIds ?? newIds : newIds });
+          const backlog = continuation ? [] : repo.unscoredPostingIds(limit, selection);
+          const ids = [...new Set([...priority, ...backlog])];
+          // An empty list would ask the scorer to load the entire backlog.
+          if (ids.length) scoring = await scorer.scoreBatch(limit ? ids.slice(0, limit) : ids, { limit, signal });
+        }
         if (scoring.reason && scoring.reason !== 'no-resume') {
-          run.detail.push({ source: 'AI', warning: scoring.reason });
+          run.detail.push(warning('AI', scoring.reason));
           if (run.status === 'succeeded') run.status = 'partial';
         }
         if (scoring.cancelled) {
-          run.detail.push({ source: 'dayjob', warning: 'Stopped before it finished.', cancelled: true });
+          run.detail.push(warning('dayjob', 'Stopped before it finished.', true));
           if (run.status === 'succeeded') run.status = 'partial';
         }
         repo.updateRunScoring(run.id, { scored: scoring.scored, status: run.status, detail: run.detail });
@@ -82,7 +100,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     }
     if (signal.aborted) return { run: { ...run, scored: scoring.scored }, scoring: { scored: scoring.scored, failed: scoring.failed || 0, reason: null }, tracking: null, cancelled: true };
     let tracking = null;
-    if (track) {
+    if (daily) {
       phase = 'track';
       try { tracking = await tracker.run({ signal, postings: false }); } catch (error) { log(`[dayjob] tracking: ${error.message}`); }
       repo.purgeOldPostings(settings.retentionDays);
@@ -91,27 +109,37 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     return { run: { ...run, scored: scoring.scored }, scoring: { scored: scoring.scored, failed: scoring.failed || 0, reason: scoring.reason || null }, tracking };
   }
 
+  // Append explicit requests to the same flight. A tick only observes the
+  // queue when it is empty, so a continuation cannot jump a manual run.
   function start(options) {
-    if (flight) return flight;
-    stopper = new AbortController();
-    flight = pipeline({ ...options, signal: stopper.signal }).finally(() => { flight = null; phase = null; stopper = null; });
-    return flight;
+    async function work() {
+      if (closing || options.signal?.aborted) return { cancelled: true };
+      // A second search schedule can come due on the same local day. Its
+      // remaining work belongs to the first schedule's continuation.
+      if (options.trigger === 'schedule' && repo.getMeta('lastDailyRun')?.day === localDay(now())) return {};
+      const controller = stopper = new AbortController();
+      const relay = () => controller.abort(options.signal.reason);
+      options.signal?.addEventListener('abort', relay, { once: true });
+      try {
+        const result = await pipeline({ ...options, signal: controller.signal });
+        if (controller.signal.aborted && !closing && !controller.signal.reason?.closing) runner.sources?.drop();
+        runner.report?.write(result.run);
+        return result;
+      } finally {
+        options.signal?.removeEventListener('abort', relay);
+        stopper = null;
+        phase = null;
+      }
+    }
+    const next = flight ? flight.then(work, work) : work();
+    const current = next.finally(() => { if (flight === current) flight = null; });
+    flight = current;
+    return current;
   }
 
-  // The run its schedule asks for: after a search the user started has ended, with the applications updated.
-  // signal: stops it (the 定时 page's stop). -> { newCount, scored, state: 'done' | 'stopped' }
-  async function daily({ signal } = {}) {
-    if (flight) await flight.catch(() => {});
-    if (signal?.aborted) return { state: 'stopped', newCount: 0, scored: 0 };
-    const current = now();
-    repo.setMeta('lastDailyRun', { day: localDay(current), startedAt: current.toISOString() });
-    const run = start({ trigger: 'schedule', track: true });
-    const onStop = () => { if (stopper && !stopper.signal.aborted) stopper.abort(Object.assign(new Error('The search was stopped.'), { cancelled: true })); };
-    signal?.addEventListener('abort', onStop, { once: true });
-    try {
-      const result = await run;
-      return { state: result.cancelled ? 'stopped' : 'done', newCount: result.run?.newCount || 0, scored: result.scoring?.scored || 0 };
-    } finally { signal?.removeEventListener('abort', onStop); }
+  async function daily({ signal, trigger } = {}) {
+    const result = await start({ trigger: trigger === 'manual' ? 'manual' : 'schedule', signal });
+    return { state: result.cancelled ? 'stopped' : 'done', newCount: result.run?.newCount || 0, scored: result.scoring?.scored || 0 };
   }
 
   return {
@@ -120,14 +148,25 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     get stopping() { return Boolean(stopper?.signal.aborted); },
     // Stops the running search (manual or daily); false when none is running.
     cancel() {
-      if (!flight || stopper.signal.aborted) return false;
+      if (!stopper || stopper.signal.aborted) return false;
       stopper.abort(Object.assign(new Error('The search was stopped.'), { cancelled: true }));
       return true;
     },
     daily,
-    // Manual runs search and score; the daily run also updates applications.
-    // searchIds, companyIds: only those searches and followed companies; such a part run leaves the applications alone.
-    runNow: ({ searchIds, companyIds, track = !searchIds?.length && !companyIds?.length } = {}) => start({ trigger: 'manual', searchIds, companyIds, track }),
+    retry() {
+      if (flight || closing) return;
+      const due = runner.due?.();
+      if (due) return start(due);
+    },
+    pause() {
+      runner.sources?.drop();
+      if (stopper && !stopper.signal.aborted) stopper.abort();
+    },
+    close() {
+      closing = true;
+      stopper?.abort(Object.assign(new Error('Dayjob is closing.'), { closing: true }));
+    },
+    runNow: ({ searchIds, companyIds } = {}) => start({ trigger: 'manual', searchIds, companyIds }),
     track,
     get tracking() {
       return { running: Boolean(tracking), queued: Boolean(tracking?.queued), id: tracking?.id ?? null,

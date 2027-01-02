@@ -15,6 +15,7 @@ function pool({ count = 12, ai = {}, failures = {}, slower = {}, cleanup = 0 } =
   repo.updateSettings({ ai });
   repo.addResume({ name: 'cv', mime: 'text/plain', size: 5, text: 'Sales' });
   const ids = Array.from({ length: count }, (_, i) => repo.upsertPosting(posting({
+    description: 'Sales',
     site: 'manual', externalId: String(i), title: `Sales ${i}`, company: `Firm ${i}`, jobUrl: `https://example.test/jobs/${i}`,
   })).id);
   const started = [], answered = [], aborted = [], overlaps = [], active = new Set();
