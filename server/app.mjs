@@ -227,8 +227,8 @@ export async function createApp(options = {}) {
   const savedScores = new Map();
   async function ensureDescription(posting) {
     if (posting?.site === 'linkedin' && !posting.description) {
-      const updated = await runner.description(posting);
-      if (!updated?.description) throw new HttpError(422, 'The job page has no description.');
+      try { await runner.description(posting); }
+      catch (error) { throw new HttpError(502, error.message); }
     }
   }
   async function scoreOne(posting, options) {

@@ -18,6 +18,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
   let phase = null;
   let flight = null;
   let stopper = null;
+  let manual = false;
   let tracking = null, sequence = 0;
   function track() {
     if (tracking) return tracking.promise;
@@ -60,7 +61,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
 
   // A stopped run keeps what it found and skips what is left: the rest of the
   // search, the scoring and the application check.
-  async function pipeline({ trigger, searchIds, companyIds, only, signal }) {
+  async function pipeline({ trigger, searchIds, companyIds, only, track, signal }) {
     const settings = repo.getSettings();
     phase = 'search';
     const daily = trigger === 'schedule';
@@ -80,7 +81,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
           .reduce((sum, row) => sum + (row.trigger === 'manual' ? 0 : row.scored), 0) : 0;
         const limit = cap ? Math.max(0, cap - spent) : 0;
         if (!cap || limit) {
-          const selection = { savedOnly: mode === 'saved', describedOnly: true };
+          const selection = { savedOnly: mode === 'saved', described: true };
           const priority = repo.unscoredPostingIds(limit, { ...selection, ids: continuation ? foundIds ?? newIds : newIds });
           const backlog = continuation ? [] : repo.unscoredPostingIds(limit, selection);
           const ids = [...new Set([...priority, ...backlog])];
@@ -100,7 +101,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     }
     if (signal.aborted) return { run: { ...run, scored: scoring.scored }, scoring: { scored: scoring.scored, failed: scoring.failed || 0, reason: null }, tracking: null, cancelled: true };
     let tracking = null;
-    if (daily) {
+    if (track) {
       phase = 'track';
       try { tracking = await tracker.run({ signal, postings: false }); } catch (error) { log(`[dayjob] tracking: ${error.message}`); }
       repo.purgeOldPostings(settings.retentionDays);
@@ -114,15 +115,13 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
   function start(options) {
     async function work() {
       if (closing || options.signal?.aborted) return { cancelled: true };
-      // A second search schedule can come due on the same local day. Its
-      // remaining work belongs to the first schedule's continuation.
-      if (options.trigger === 'schedule' && repo.getMeta('lastDailyRun')?.day === localDay(now())) return {};
       const controller = stopper = new AbortController();
+      manual = options.trigger === 'manual';
       const relay = () => controller.abort(options.signal.reason);
       options.signal?.addEventListener('abort', relay, { once: true });
       try {
         const result = await pipeline({ ...options, signal: controller.signal });
-        if (controller.signal.aborted && !closing && !controller.signal.reason?.closing) runner.sources?.drop();
+        if (controller.signal.aborted && options.trigger !== 'manual' && !closing && !controller.signal.reason?.closing) runner.sources?.drop();
         runner.report?.write(result.run);
         return result;
       } finally {
@@ -138,7 +137,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
   }
 
   async function daily({ signal, trigger } = {}) {
-    const result = await start({ trigger: trigger === 'manual' ? 'manual' : 'schedule', signal });
+    const result = await start({ trigger: trigger === 'manual' ? 'manual' : 'schedule', track: true, signal });
     return { state: result.cancelled ? 'stopped' : 'done', newCount: result.run?.newCount || 0, scored: result.scoring?.scored || 0 };
   }
 
@@ -158,15 +157,18 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
       const due = runner.due?.();
       if (due) return start(due);
     },
+    // The last search schedule was switched off. A run the user started goes on.
     pause() {
       runner.sources?.drop();
-      if (stopper && !stopper.signal.aborted) stopper.abort();
+      if (stopper && !manual && !stopper.signal.aborted) stopper.abort(Object.assign(new Error('The search was stopped.'), { cancelled: true }));
     },
     close() {
       closing = true;
       stopper?.abort(Object.assign(new Error('Dayjob is closing.'), { closing: true }));
     },
-    runNow: ({ searchIds, companyIds } = {}) => start({ trigger: 'manual', searchIds, companyIds }),
+    // searchIds, companyIds: only those searches and followed companies; such a part run leaves the applications alone,
+    // as a continuation does.
+    runNow: ({ searchIds, companyIds, track = !searchIds?.length && !companyIds?.length } = {}) => start({ trigger: 'manual', searchIds, companyIds, track }),
     track,
     get tracking() {
       return { running: Boolean(tracking), queued: Boolean(tracking?.queued), id: tracking?.id ?? null,

@@ -192,10 +192,15 @@ export function createSchedules({ db, repo, onTick, kinds = {}, mirror = {}, now
     }
   });
 
+  // What a search still has to do is dropped once no search schedule is on.
+  function searchesOff(row) {
+    if (row?.kind === 'search' && !q("SELECT 1 FROM schedules WHERE kind = 'search' AND enabled = 1").get()) kinds.search?.pause?.();
+  }
+
   // The old settings follow the builtin schedules: the search's switch and time, "check whether postings closed",
   // and the status check's switch.
   function mirrorOut(row) {
-    if (row?.kind === 'search' && !row.enabled) kinds.search?.pause?.();
+    searchesOff(row);
     if (!row?.builtin) return;
     const rule = json(row.rule, {});
     try {
@@ -296,6 +301,7 @@ export function createSchedules({ db, repo, onTick, kinds = {}, mirror = {}, now
     if (dry) return view(row);
     stop(id);
     q('DELETE FROM schedules WHERE id = ?').run(id);
+    searchesOff(row);
     return { ok: true };
   }
 
@@ -311,6 +317,7 @@ export function createSchedules({ db, repo, onTick, kinds = {}, mirror = {}, now
     if (!row || row.updated_at !== at) throw new HttpError(409, CHANGED);
     stop(id);
     q('DELETE FROM schedules WHERE id = ?').run(id);
+    searchesOff(row);
   }
   // Puts a schedule back as `before` had it: one the assistant changed (still as it left it: `at`), or one it removed
   // (not there again since).
@@ -365,7 +372,7 @@ export function createSchedules({ db, repo, onTick, kinds = {}, mirror = {}, now
   const overDay = row => RUNS_A_DAY[row.kind] !== undefined && runsToday(row.id) >= RUNS_A_DAY[row.kind];
   function enqueue(id, trigger) {
     const manualSearch = trigger === 'manual' && rowOf(id)?.kind === 'search';
-    if (!manualSearch && (current?.id === id || going.has(id) || queue.some(item => item.id === id))) return false;
+    if (queue.some(item => item.id === id) || (!manualSearch && (current?.id === id || going.has(id)))) return false;
     queue.push({ id, trigger });
     if (!draining) draining = drain().finally(() => { draining = null; });
     return true;

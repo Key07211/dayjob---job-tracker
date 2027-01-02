@@ -79,12 +79,14 @@ export function createSourceState({ repo, now = () => new Date() }) {
       tasks.sort((a, b) => a.priority - b.priority || Boolean(a.wide) - Boolean(b.wide)
         || (b.last?.fresh || 0) - (a.last?.fresh || 0));
     }
-    const postponed = site === LI && trigger === 'schedule' && Date.parse(row.retryAfter) > +now();
+    // A second search schedule on the same day joins what LinkedIn still has
+    // to do instead of asking before its time. Other sites run again.
+    const postponed = site === LI && trigger === 'schedule' && left(site, row) > 0 && Date.parse(row.retryAt) > +now();
     if (trigger === 'schedule' && queued.includes(site)) {
       // Stage the day's list before its first request, replacing yesterday's
       // unfinished list. Details are independent and survive this replacement.
       row.pending = tasks.map(descriptor);
-      if (row.status !== 'limited' || !left(site, row)) Object.assign(row, clear);
+      if (!left(site, row) || (row.status !== 'limited' && !postponed)) Object.assign(row, clear);
       if (!postponed && left(site, row)) Object.assign(row, { kind: 'spread', retryAt: iso(+now()) });
       save(site, row);
     }
@@ -185,14 +187,9 @@ export function createSourceState({ repo, now = () => new Date() }) {
     } else if (row.pending.every(item => item.missed) && !details(LI)) {
       row.retryAt = null;
       if (row.status !== 'limited') row.status = 'unavailable';
-    } else if (current.used < current.size && row.pending.every(item => item.missed)) {
-      // Only unreadable pages remain. Keep them for the next daily pass.
-      row.retryAt = null;
-      if (row.status !== 'limited') Object.assign(row, { status: 'unavailable', reason: 'Could not read a job page.' });
     } else {
-      if (row.status !== 'limited') row.status = 'spread';
-      row.retryAt = iso(+now() + 3 * HOUR);
-      row.kind = 'spread';
+      // LinkedIn answered this whole batch, so an earlier refusal is over.
+      Object.assign(row, clear, { status: 'spread', kind: 'spread', retryAt: iso(+now() + 3 * HOUR) });
     }
     save(LI, row);
   }

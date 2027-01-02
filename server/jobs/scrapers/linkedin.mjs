@@ -111,7 +111,9 @@ export function parseDetail(html) {
 export async function readLinkedInPage(externalId, http) {
   const url = `${BASE}/jobs/view/${externalId}`;
   const response = await http.request(url, { headers: HEADERS, autoRetry: false });
-  return new URL(response.url || url).pathname.startsWith('/jobs/view/') ? parseDetail(response.body) : {};
+  const { pathname } = new URL(response.url || url);
+  if (/^\/(authwall|login|signup|checkpoint|uas)\b/.test(pathname)) throw new ScrapeError('LinkedIn asked for a sign-in instead of the job page.');
+  return pathname.startsWith('/jobs/view/') ? parseDetail(response.body) : {};
 }
 
 export const linkedin = {

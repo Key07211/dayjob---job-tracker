@@ -798,9 +798,10 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     return changed;
   }
   function getScore(postingIdValue, resumeId) { return scoreRow(q('SELECT * FROM scores WHERE posting_id = ? AND resume_id = ?').get(postingIdValue, resumeId)) ?? null; }
-  function unscoredPostingIds(limit, { savedOnly = false, describedOnly = false, ids } = {}) {
+  // described: leaves out jobs whose description is still to be read.
+  function unscoredPostingIds(limit, { savedOnly = false, described = false, ids } = {}) {
     return q(`SELECT p.id FROM postings p WHERE p.status IN (${savedOnly ? "'saved'" : "'new', 'saved'"}) AND p.duplicate_of IS NULL AND p.closed_at IS NULL
-      ${describedOnly ? "AND trim(p.description) <> ''" : ''}
+      ${described ? 'AND NOT EXISTS (SELECT 1 FROM search_details d WHERE d.posting_id = p.id)' : ''}
       ${ids ? 'AND p.id IN (SELECT value FROM json_each(?))' : ''}
       AND p.resume_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM scores s WHERE s.posting_id = p.id AND s.resume_id = p.resume_id)
       ORDER BY p.first_seen_at DESC LIMIT ?`).all(...(ids ? [JSON.stringify(ids)] : []), limit === 0 ? -1 : limit).map(row => row.id);

@@ -239,7 +239,8 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
 
     async function linkedIn() {
       if (sources.postponed) {
-        for (const task of linked) { defer(task); progress.done++; }
+        const spread = sources.state(LI).status !== 'limited';
+        for (const task of linked) { defer(task, spread); progress.done++; }
         return;
       }
       let first = true;
@@ -254,27 +255,32 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
         linked.shift();
         progress.done++;
       }
-      let read = 0;
+      let read = 0, missed = 0;
       for (const { id, searchId } of repo.pendingDetails()) {
         if (signal?.aborted || sources.refusal || sources.full()) break;
         if (trigger === 'manual' && !listed.has(id)) continue;
         if (read++) await http.sleep(jitter([1, 2.5]));
         if (sources.refusal || sources.full()) break;
         const item = repo.postingForScoring(id);
-        if (!item || item.description) { repo.finishDetail(id); continue; }
+        if (!item || item.description || item.status === 'dismissed' || item.closedAt) { repo.finishDetail(id); continue; }
         const entry = detailEntry(searchId);
         try {
           const result = await description(item, counted(http, entry));
           if (result?.description) filled.add(id);
-          else entry.warnings.push('No description on the job page.');
+          // The page was read and has none: there is nothing to come back for.
+          else repo.finishDetail(id);
+          missed = 0;
         } catch (error) {
           if (signal?.aborted) break;
           if (sources.refusal) {
             fail({ site: LI, entry }, error);
             break;
           }
-          entry.warnings.push('Could not read a job page.');
-          if ([404, 410].includes(error.status)) repo.finishDetail(id);
+          // The site answered without the job. Opening it in the list asks again.
+          if (error.status) { repo.finishDetail(id); continue; }
+          if (!missed) entry.warnings.push('Could not read a job page.');
+          // Three in a row is the connection, not the pages: the rest wait for the next batch.
+          if (++missed === 3) break;
         }
       }
     }
@@ -315,7 +321,7 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
     let status = !failures.length ? 'succeeded' : detail.every(entry => entry.status === 'error' && !entry.found) ? 'failed' : 'partial';
     if (!enabled.length && !detail.length) detail.push({ ...entryFor({ site: 'dayjob' }, now), warning: 'No enabled searches yet.' });
     if (signal?.aborted) {
-      if (!signal.reason?.closing) sources.drop();
+      if (trigger !== 'manual' && !signal.reason?.closing) sources.drop();
       detail.push({ ...entryFor({ site: 'dayjob' }, now), status: 'deferred', warning: 'Stopped before it finished.', cancelled: true });
       status = 'partial';
     }

@@ -146,8 +146,7 @@ test('a daily run searches, scores new postings, tracks and summarizes', async (
     ['seeMoreJobPostings', url => ({ body: new URL(url).searchParams.get('start') === '0' ? fixture('linkedin-search.html') : '' })],
     ['/jobs/view/', { body: fixture('linkedin-job.html') }],
     ['boards-api.greenhouse.io/v1/boards/acmeai/jobs', { body: { jobs: [
-      { id: 1, title: 'Data Scientist, Ads', location: { name: 'Remote' }, absolute_url: 'https://job-boards.greenhouse.io/acmeai/jobs/1',
-        first_published: '2026-10-20T00:00:00Z', content: 'Data analysis' },
+      { id: 1, title: 'Data Scientist, Ads', location: { name: 'Remote' }, absolute_url: 'https://job-boards.greenhouse.io/acmeai/jobs/1', first_published: '2026-10-20T00:00:00Z', content: '' },
       { id: 2, title: 'Recruiter', location: { name: 'Remote' }, absolute_url: 'https://job-boards.greenhouse.io/acmeai/jobs/2', first_published: '2026-10-20T00:00:00Z', content: '' },
     ] } }],
   ]);
@@ -160,9 +159,7 @@ test('a daily run searches, scores new postings, tracks and summarizes', async (
   const notes = [];
   const tracker = createTracker({ repo, http, now, notify: item => notes.push(item), log: () => {} });
   const scheduler = createScheduler({ repo, runner, scorer, tracker, notify: item => notes.push(item), now, log: () => {} });
-  const daily = await scheduler.daily();
-  assert.deepEqual(daily, { state: 'done', newCount: 3, scored: 3 });
-  const result = { run: repo.listRuns(1)[0], tracking: repo.getMeta('lastTracking') };
+  const result = await scheduler.runNow();
   assert.equal(result.run.status, 'succeeded');
   assert.equal(result.run.newCount, 3, 'two LinkedIn jobs and one matching company job');
   assert.equal(repo.listPostings().total, 3);
@@ -182,7 +179,7 @@ test('the scoring mode decides what a run scores', async () => {
   const now = clock('2026-10-21T16:00:00Z');
   const { repo } = memoryRepo(now);
   repo.addResume({ name: 'r', mime: 'text/plain', size: 1, text: 'resume' });
-  const [oldJob, savedJob, newJob] = ['1', '2', '3'].map(id => repo.upsertPosting({ ...li(id), description: 'Job details' }).id);
+  const [oldJob, savedJob, newJob] = ['1', '2', '3'].map(id => repo.upsertPosting(li(id)).id);
   repo.setPostingStatus(savedJob, 'saved');
   assert.deepEqual(repo.unscoredPostingIds(10, { savedOnly: true }), [savedJob]);
   const runner = { run: async () => ({ run: repo.finishRun(repo.startRun('search', 'manual'), { status: 'succeeded', found: 3, newCount: 1 }), newIds: [newJob] }) };

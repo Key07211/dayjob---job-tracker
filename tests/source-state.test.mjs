@@ -256,16 +256,97 @@ test('300 distinct requests in four batches, one daily score budget, one report 
   assert.equal(h.updates.length, 1);
 });
 
-test('multiple daily schedules share one set of requests while manual can ask a zero-share search', async t => {
+test('a second daily schedule searches again while manual can ask a zero-share search', async t => {
   const h = setup(t);
   const searches = h.add(2);
   h.repo.updateSettings({ sources: { mode: 'count', counts: { linkedin: 1 } } });
   await h.scheduler.daily();
   await h.scheduler.daily();
-  assert.deepEqual(h.calls.map(c => c.key), ['100']);
+  assert.deepEqual(h.calls.map(c => c.key), ['100', '100']);
   await h.scheduler.runNow({ searchIds: [searches[1].id] });
-  assert.deepEqual(h.calls.map(c => c.key), ['100', '101']);
-  assert.equal(h.updates.length, 1);
+  assert.deepEqual(h.calls.map(c => c.key), ['100', '100', '101']);
+  assert.equal(h.updates.length, 2);
+});
+
+test('a second daily schedule leaves LinkedIn to its own time and asks the other sites', async t => {
+  const indeed = () => Response.json({ data: { jobSearch: { results: [] } } });
+  for (const limited of [true, false]) {
+    const h = setup(t, { respond: ({ key }, calls) => key ? (limited && calls.filter(call => call.key).length === 1 ? refused(429) : null) : indeed() });
+    h.add(limited ? 2 : 83, ['linkedin']);
+    h.add(1, ['indeed']);
+    await h.scheduler.daily();
+    const { retryAt } = h.state(), before = h.calls.filter(call => call.key).length;
+    h.now.advance(HOUR);
+    await h.scheduler.daily();
+    assert.equal(h.calls.filter(call => call.key).length, before);
+    assert.equal(h.calls.filter(call => !call.key).length, 2);
+    assert.equal(h.state().status, limited ? 'limited' : 'spread');
+    assert.equal(h.state().retryAt, retryAt);
+    h.now.advance(2 * HOUR);
+    await h.scheduler.retry();
+    assert.ok(h.calls.filter(call => call.key).length > before);
+  }
+});
+
+test('a page without a description is done, a broken connection waits for the next batch, a dismissed job is not read', async t => {
+  let down = true;
+  const h = setup(t, { count: 6, respond: ({ key, pathname }) => {
+    if (key) return null;
+    if (pathname.endsWith('1000')) return new Response('<p>Nothing</p>');
+    if (pathname.endsWith('1001')) return { ok: false, status: 400, headers: new Headers() };
+    if (down) throw new TypeError('fetch failed');
+  } });
+  h.repo.addResume({ name: 'r', mime: 'text/plain', size: 1, text: 'resume' });
+  h.add(1);
+  await h.scheduler.daily();
+  assert.equal(h.calls.filter(call => !call.key).length, 5, 'three failures in a row end the batch');
+  assert.equal(h.state().leftDetails, 4);
+  assert.equal(h.state().status, 'spread');
+  assert.equal(Date.parse(h.state().retryAt), +h.now() + 3 * HOUR);
+  const scored = h.scores.at(-1).ids.map(id => h.repo.getPosting(id).externalId).sort();
+  assert.deepEqual(scored, ['1000', '1001'], 'only the jobs still waiting for a description are left out');
+  h.repo.setPostingStatus(h.repo.pendingDetails()[0].id, 'dismissed');
+  down = false;
+  h.now.advance(3 * HOUR);
+  await h.scheduler.retry();
+  assert.equal(h.calls.filter(call => !call.key).length, 8);
+  assert.equal(h.state().status, 'ok');
+  assert.equal(h.scores.at(-1).ids.length, 3);
+});
+
+test('a sign-in page instead of the job keeps the description for later', async t => {
+  const h = setup(t, { count: 1, respond: ({ key }) => key ? null
+    : Object.defineProperty(new Response('<form></form>'), 'url', { value: 'https://www.linkedin.com/authwall?x=1' }) });
+  h.add(1);
+  await h.scheduler.daily();
+  assert.equal(h.state().leftDetails, 1);
+  assert.equal(h.state().status, 'spread');
+});
+
+test('switching off one of two search schedules, or stopping a manual run, keeps what is left', async t => {
+  const h = setup(t, { respond: (_, calls) => {
+    if (calls.length === 1) return refused(429);
+    if (calls.length === 2) h.scheduler.cancel();
+  } });
+  const searches = h.add(3);
+  const schedules = createSchedules({ db: h.db, repo: h.repo, now: h.now,
+    kinds: { search: { pause: h.scheduler.pause, run: h.scheduler.daily } } });
+  const other = schedules.create({ kind: 'search', name: 'Evening', rule: { kind: 'daily', time: '19:00' } });
+  await h.scheduler.daily();
+  await h.scheduler.runNow({ searchIds: [searches[2].id] });
+  assert.equal(h.state().leftSearches, 3);
+  schedules.update(schedules.builtin('search').id, { enabled: false });
+  assert.equal(h.state().leftSearches, 3);
+  schedules.remove(other.id);
+  assert.equal(h.state().leftSearches, 0);
+});
+
+test('switching the schedules off lets a manual run finish', async t => {
+  const h = setup(t, { respond: (_, calls) => { if (calls.length === 1) h.scheduler.pause(); } });
+  h.add(3);
+  const result = await h.scheduler.runNow();
+  assert.equal(result.cancelled, undefined);
+  assert.equal(h.calls.length, 3);
 });
 
 test('a refusal from an open check clears at the next daily run even without a LinkedIn search', async t => {
@@ -356,7 +437,8 @@ test('batch two refusal halves the size, a clean full batch grows it and no spre
   assert.equal(run.trigger, 'retry');
   assert.equal(h.calls.length, 135);
   assert.equal(h.repo.getMeta('source:linkedin').size, 50);
-  assert.equal(h.state().status, 'limited');
+  assert.equal(h.state().status, 'spread');
+  assert.equal(h.state().reason, null);
   for (const size of [60, 70, 80]) {
     h.now.advance(3 * HOUR);
     assert.equal((await h.scheduler.retry()).run.trigger, 'spread');
@@ -755,5 +837,5 @@ test('schedule-page run now during a scheduled search is a separate manual run',
   await schedules.wait();
   assert.equal(h.calls.length, 2);
   assert.deepEqual(h.repo.runsOn(h.now()).map(row => row.trigger), ['schedule', 'manual']);
-  assert.equal(h.updates.length, 1);
+  assert.equal(h.updates.length, 2);
 });
