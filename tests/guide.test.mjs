@@ -9,7 +9,7 @@ const VIEWS = ['home', 'feed', 'saved', 'applications', 'browser', 'searches', '
 const pairs = step => [step.title, ...step.say.map(part => part.text), ...(step.can || []).map(item => item.text), ...(step.where || []).flatMap(item => [item.what, item.at]),
   ...(step.terms || []).flatMap(item => [item.name, item.means]), ...(step.lead ? [step.lead] : []), ...(step.foot ? [step.foot] : []), ...(step.note ? [step.note] : [])];
 // The groups of the Settings page, top to bottom.
-const GROUPS = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'jobspy', 'tracking', 'notify', 'assistant', 'memory', 'vault', 'browser', 'look', 'performance', 'sound', 'close', 'updates'];
+const GROUPS = ['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp', 'daily', 'sources', 'tracking', 'notify', 'assistant', 'memory', 'vault', 'browser', 'look', 'performance', 'sound', 'close', 'updates'];
 const DESKTOP_ONLY = ['vault', 'browser', 'performance', 'close', 'updates'];
 
 // Everything the app itself shows, outside the guide: the words the guide may point at.
@@ -185,7 +185,7 @@ test('the Settings guide goes through the groups of the page from top to bottom'
   assert.deepEqual([...marked].sort(), [...GROUPS].sort());
   // The rest are reached from Explain settings: only a group whose name needs explaining has a question mark.
   const asked = new Set([...page.matchAll(/<GuideHelp id="([a-z]+)"|\bhelp="([a-z]+)"/g)].map(match => match[1] || match[2]));
-  assert.deepEqual([...asked].sort(), ['accounts', 'close', 'jobspy', 'keys', 'memory', 'spend', 'updates']);
+  assert.deepEqual([...asked].sort(), ['accounts', 'close', 'keys', 'memory', 'spend', 'updates']);
   // The web build has no vault, browser, tray or updates.
   const web = settingsSteps({ browser: false });
   assert.deepEqual(web.map(step => step.id), GROUPS.filter(id => !DESKTOP_ONLY.includes(id)));

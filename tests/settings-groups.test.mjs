@@ -80,7 +80,7 @@ test('the four groups lead to all fourteen screens, with the settings guide in a
   }
   assert.equal(page.querySelector('.settings-menu [aria-current=page]').getAttribute('aria-controls'), 'screen-models');
   assert.equal(page.querySelectorAll('.settings-screen:not([hidden])').length, 1);
-  const order = [['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp'], ['daily', 'sources', 'jobspy', 'tracking', 'notify'],
+  const order = [['models', 'scoring', 'keys', 'accounts', 'spend', 'mcp'], ['daily', 'sources', 'tracking', 'notify'],
     ['assistant', 'memory', 'vault', 'browser'], ['look', 'performance', 'sound', 'close', 'updates']];
   assert.deepEqual(ids.map(row => row.flatMap(id => [...new Set(page.querySelector('#screen-' + id).querySelectorAll('[data-guide]').map(node => node.getAttribute('data-guide')))])), order);
   for (const step of settingsSteps()) {
@@ -88,7 +88,7 @@ test('the four groups lead to all fourteen screens, with the settings guide in a
   }
   assert.deepEqual(settingsSteps().map(step => step.id), order.flat());
   // A group is on one page only. The question mark is kept for the groups whose names do not explain themselves.
-  const asked = ['keys', 'accounts', 'spend', 'jobspy', 'memory', 'close', 'updates'];
+  const asked = ['keys', 'accounts', 'spend', 'memory', 'close', 'updates'];
   for (const id of order.flat()) {
     const parts = page.querySelectorAll(`[data-guide="${id}"]`);
     assert.equal(new Set(parts.map(node => node.closest('.settings-screen'))).size, 1, `one page for ${id}`);
@@ -232,7 +232,7 @@ test('neither language points back to the old resume page for scoring or models'
 test('every group, screen and deep link opens exactly one screen and selects its own menu row', () => {
   const links = {
     models: ['ai'], scoring: [], accounts: ['api-keys', 'ai-status', 'api-spend'], mcp: [],
-    daily: ['search', 'source-quota', 'jobspy'], tracking: [], notify: [],
+    daily: ['search', 'source-quota'], tracking: [], notify: [],
     assistant: ['applying', 'assistant-memory'], vault: [], browser: ['form-records'],
     look: ['app'], performance: [], sound: [], background: ['close', 'updates'],
   };
@@ -250,10 +250,10 @@ test('every group, screen and deep link opens exactly one screen and selects its
 test('each search screen sends only its fields, even when handed all three drafts', () => {
   const boot = { settings: DEFAULT_SETTINGS, sites: [{ id: 'example' }] };
   const stored = Object.assign({}, ...['daily', 'tracking', 'notify'].map(id => searchForm(id, boot)));
-  const form = { ...stored, time: '12:45', retentionDays: '63', pythonCommand: 'example', followUpDays: '24', minScore: '86',
+  const form = { ...stored, time: '12:45', retentionDays: '63', followUpDays: '24', minScore: '86',
     sources: { ...stored.sources, mode: 'count' } };
   assert.deepEqual(searchPatch('daily', stored, form, boot.sites), {
-    schedule: { time: '12:45' }, retentionDays: 63, jobspy: { pythonCommand: 'example' }, sources: { mode: 'count' },
+    schedule: { time: '12:45' }, retentionDays: 63, sources: { mode: 'count' },
   });
   assert.deepEqual(searchPatch('tracking', stored, form), { tracking: { followUpDays: 24 } });
   assert.deepEqual(searchPatch('notify', stored, form), { notifications: { minScore: 86 } });

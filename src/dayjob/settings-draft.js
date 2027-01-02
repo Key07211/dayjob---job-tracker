@@ -98,7 +98,6 @@ export function searchForm(screen, { settings, sites }) {
   }
   return {
     scheduleEnabled: settings.schedule.enabled, time: settings.schedule.time, retentionDays: settings.retentionDays,
-    pythonCommand: settings.jobspy.pythonCommand, runner: settings.jobspy.runner,
     sources: { mode: settings.sources.mode, total: totalOf(settings.sources),
       counts: Object.fromEntries(sites.map(site => [site.id, countOf(settings.sources, site.id)])),
       shares: Object.fromEntries(sites.map(site => [site.id, shareOf(settings.sources, site.id)])) },
@@ -115,7 +114,6 @@ export function searchPatch(screen, stored, form, sites) {
     return {
       schedule: { enabled: value.scheduleEnabled, time: value.time },
       sources: sourceNumbers(value.sources, sites.map(site => site.id)),
-      jobspy: { runner: value.runner, pythonCommand: value.pythonCommand },
       retentionDays: Number(value.retentionDays),
     };
   }

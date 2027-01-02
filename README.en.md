@@ -42,7 +42,7 @@ The companies, jobs, applications and resume in the demo are made up. How the de
 
 In **Today** and **Saved**, the list and details scroll independently when the window has room. Pick another job to read it from the top.
 
-Desktop Settings has 13 screens in four groups. Choose one on the left or use the picker at the top in a narrow window. A dot marks unsaved edits. Daily search (including JobSpy), Application tracking and Notifications save separately.
+Desktop Settings has 13 screens in four groups. Choose one on the left or use the picker at the top in a narrow window. A dot marks unsaved edits. Daily search, Application tracking and Notifications save separately.
 
 Upload resumes under **Resume & profile**. The scoring model and limit appear at the top. Choose the scoring, assistant and helper models under **Settings → AI → Models**. Choices save immediately. For a typed model ID, press Enter or leave the box.
 
@@ -95,4 +95,4 @@ npm run desktop:preview   # desktop app: builds the interface and opens it in El
 - **[The full guide](docs/guide.en.md)**: every feature in detail, including [First steps](docs/guide.en.md#first-steps), [AI scoring](docs/guide.en.md#ai-scoring), [Schedules](docs/guide.en.md#schedules) and [Where the data lives](docs/guide.en.md#where-the-data-lives).
 - **Scoring stopped?** Most likely Claude Code's sign-in has expired: Dayjob shows "Claude Code's sign-in has expired"; press **Sign in in a terminal** to sign in again. See [First steps](docs/guide.en.md#first-steps).
 - Dayjob is the job-search mode of [Daylight](https://github.com/Key07211/daylight). It is developed as a separate project first and will be merged into Daylight once every feature is finished and verified.
-- The scrapers follow [JobSpy](https://github.com/speedyapply/JobSpy) (MIT). The licenses of the Python, JobSpy and packages inside the installer are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- The scrapers follow [JobSpy](https://github.com/speedyapply/JobSpy) (MIT). The licenses of everything inside the installer are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -34,6 +34,16 @@ test('Today names the sources that are not done, what is left and when they go o
   assert.deepEqual(troubled(undefined, searches, zh), []);
 });
 
+test('a site that waits for the user\'s check says so and names its page', () => {
+  const searches = [{ enabled: true, sites: ['glassdoor', 'google'] }];
+  const list = troubled({ glassdoor: { status: 'waiting', tabId: 7, leftSearches: 2 }, google: { status: 'unavailable', tabId: 9 } }, searches, zh);
+  assert.deepEqual(list.map(item => [item.id, item.tabId]), [['glassdoor', 7], ['google', null]]);
+  assert.equal(list[0].text, '等你完成验证 · 还剩 2 条搜索');
+  const row = runRows([held({ site: 'glassdoor', status: 'waiting', retryAt: null, reason: 'check' })])[0];
+  assert.ok(isHeld(row));
+  assert.match(rowText(row, en), /Waiting for you to pass a check/);
+});
+
 test('a run has one row per source, its searches added up', () => {
   const rows = runRows([entry({}), entry({ searchId: 's2', new: 1, known: 16, warnings: ['slow'] }), held({ searchId: 's3', status: 'limited', reason: 'HTTP 429' }),
     held({ searchId: 's4', status: 'deferred' }), entry({ site: 'indeed', source: 'Analyst · indeed' })]);

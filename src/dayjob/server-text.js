@@ -224,8 +224,6 @@ const EXACT = {
   'LinkedIn returned a page without jobs (it may be limiting requests).': 'LinkedIn 返回的页面里没有岗位（可能在限流）。',
   'LinkedIn limited the job-page requests; some descriptions are missing.': 'LinkedIn 限制了岗位详情请求，部分岗位没有描述。',
   'Indeed refused the request (HTTP 401); it usually works again on the next run.': 'Indeed 拒绝了请求（HTTP 401），通常下次抓取就会恢复。',
-  'Needs Python with: pip install python-jobspy': '需要 Python：pip install python-jobspy',
-  'The JobSpy inside Dayjob did not start.': 'Dayjob 自带的 JobSpy 没能启动。',
   'Neither Claude Code nor Claude Desktop was found.': '没有找到 Claude Code 或 Claude Desktop。',
   'Registered in Claude, but the Dayjob MCP health check failed. Keep Dayjob running and retry.': '已经写入 Claude 配置，但 Dayjob MCP 检查没有通过。请保持 Dayjob 运行后重试。',
   'A different Dayjob connection already exists in Claude. It was not changed.': 'Claude 里已经有另一个 Dayjob 连接，没有改动它。',

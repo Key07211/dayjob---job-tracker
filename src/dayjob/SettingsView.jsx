@@ -769,7 +769,7 @@ function SourceQuota({ value, onChange, sites, searches }) {
   function note(site) {
     const row = plan.sites[site.id];
     if (!row.searches) return t('没有启用的搜索勾选它', 'No enabled search ticks it');
-    if (!site.available) return t('需要 JobSpy，现在抓不了', 'Needs JobSpy, which is not there');
+    if (!site.available) return t('要在 Dayjob 桌面版里抓', 'Only in the Dayjob desktop app');
     if (!row.asked) return t('不抓', 'Left out');
     const parts = [];
     if (value.mode === 'share') parts.push(t(`${row.asked} 条`, `${row.asked} results`));
@@ -806,10 +806,8 @@ function SourceQuota({ value, onChange, sites, searches }) {
   );
 }
 
-function DailyFields({ form, set, sites, searches, onCheck, checking }) {
+function DailyFields({ form, set, sites, searches }) {
   const { t } = useI18n();
-  const jobspy = sites.find(site => site.engine === 'jobspy');
-  const own = form.runner === 'own';
   return (
     <>
       <Columns>
@@ -824,29 +822,6 @@ function DailyFields({ form, set, sites, searches, onCheck, checking }) {
         </Group>
       </Columns>
       <SourceQuota value={form.sources} onChange={value => set('sources', value)} sites={sites} searches={searches} />
-      <Group id="jobspy" data-guide="jobspy" as="h2" title="JobSpy" help={<GuideHelp id="jobspy" />}
-        tip={jobspy?.builtIn ? t('Glassdoor、ZipRecruiter、Google Jobs 通过 JobSpy 抓取。Dayjob 自带 JobSpy，装好就能用，不需要另外安装 Python。LinkedIn、Indeed 和公司招聘页不经过它。',
-          'Glassdoor, ZipRecruiter and Google Jobs are fetched through JobSpy. Dayjob carries its own, ready to use: no Python to install. LinkedIn, Indeed and company boards do not go through it.') : null}>
-        {jobspy?.builtIn ? (
-          <Row label={t('用哪一个', 'Which one')}>
-            <Segments label={t('用哪一个', 'Which one')} value={own ? 'own' : 'builtin'} onChange={runner => set('runner', runner)}
-              options={[['builtin', t('Dayjob 自带的', 'The one inside Dayjob')], ['own', t('我自己的 Python', 'My own Python')]]} />
-          </Row>
-        ) : (
-          <p className="set-note">{t('Glassdoor、ZipRecruiter、Google Jobs 需要 Python 版 JobSpy：安装 Python 后运行 ', 'Glassdoor, ZipRecruiter and Google Jobs need the Python JobSpy: install Python, then run ')}<code>pip install python-jobspy</code>
-            {t('。LinkedIn、Indeed 和公司招聘页不需要。Windows 安装版自带 JobSpy，不用装。', '. LinkedIn, Indeed and company boards do not need it. The installed Windows app carries its own.')}</p>
-        )}
-        {!jobspy?.builtIn || own ? <Field label={t('Python 命令', 'Python command')}><input value={form.pythonCommand} onChange={event => set('pythonCommand', event.target.value)} maxLength={1024} placeholder="python" /></Field> : null}
-        {jobspy?.builtIn && own ? <p className="set-note">{t('你的 Python 里要先装好 JobSpy：', 'Your Python needs JobSpy first: ')}<code>pip install python-jobspy</code></p> : null}
-        <Row label={t('状态', 'Status')}><Lamp on={Boolean(jobspy?.available)} off={!jobspy?.available}>{checking ? t('检查中…', 'Checking…') : jobspy?.available
-          ? `${jobspy.detail}${jobspy.using === 'builtin' ? t('（Dayjob 自带）', ' (inside Dayjob)') : ''}` : t('没有找到', 'Not found')}</Lamp></Row>
-        {jobspy?.available ? null : <p className="set-note">{jobspy?.using === 'builtin' ? t('Dayjob 自带的 JobSpy 没能启动。重新安装 Dayjob 可以把它放回来；也可以先改用自己的 Python。', 'The JobSpy inside Dayjob did not start. Installing Dayjob again puts it back; or use your own Python meanwhile.')
-          : /No module named '?jobspy/i.test(jobspy?.reason || '')
-            ? t(`这个 Python 里没有装 JobSpy（${jobspy.reason}）。电脑上有几个 Python 时，JobSpy 要装进 Dayjob 用的这一个：${jobspy.command} -m pip install python-jobspy；或者把 Python 命令改成装了 JobSpy 的那个，比如 py。`,
-              `This Python has no JobSpy in it (${jobspy.reason}). On a computer with several Pythons, JobSpy has to go into the one Dayjob runs: ${jobspy.command} -m pip install python-jobspy. Or change the Python command to the one that has it, py for example.`)
-            : jobspy?.reason ? t(`未检测到 JobSpy（${jobspy.reason}）。`, `JobSpy was not found (${jobspy.reason}).`) : t('未检测到 JobSpy。', 'JobSpy was not found.')}</p>}
-        <ActionRow icon={RefreshCw} data-fx="refresh" onClick={onCheck} disabled={checking}>{t('重新检测', 'Check again')}</ActionRow>
-      </Group>
     </>
   );
 }
@@ -855,14 +830,8 @@ function SearchSettings({ screen, boot, reload, active }) {
   const { t } = useI18n();
   const stored = searchForm(screen, boot);
   const { form, set, saved: clearSaved, dirty } = useSettingsDraft(stored, { quiet: true });
-  const [sites, setSites] = useState(boot.sites);
-  useEffect(() => { setSites(boot.sites); }, [boot.sites]);
+  const { sites } = boot;
   const [error, setError] = useState('');
-  const [checking, setChecking] = useState(false);
-  async function check() {
-    setChecking(true);
-    try { setSites(await api('/api/sites?refresh=1')); } catch (failure) { setError(failure.message); } finally { setChecking(false); }
-  }
   const { follow, ghost } = { follow: form.followUpDays, ghost: form.ghostDays };
   const whole = (value, min, max) => value !== '' && Number.isInteger(Number(value)) && Number(value) >= min && Number(value) <= max;
   const valid = screen !== 'daily' || (whole(form.retentionDays, 7, 365) && (form.sources.mode !== 'share' || whole(form.sources.total, 1, TOTAL_MAX))
@@ -874,15 +843,13 @@ function SearchSettings({ screen, boot, reload, active }) {
       if (Object.keys(body).length) await api('/api/settings', { method: 'PATCH', body });
       await reload();
       clearSaved();
-      // Another Python, or another JobSpy: whether it works is found out straight away.
-      if (body.jobspy) void check();
       return true;
     } catch (failure) { setError(failure.message); return false; }
   } });
 
   return (
     <div className="set-stack" {...auto}>
-      {screen === 'daily' ? <DailyFields form={form} set={set} sites={sites} searches={boot.searches} onCheck={check} checking={checking} /> : null}
+      {screen === 'daily' ? <DailyFields form={form} set={set} sites={sites} searches={boot.searches} /> : null}
       {screen === 'tracking' ? (
         <>
           <Group data-guide="tracking" title={t('提醒', 'Reminders')}>
@@ -957,7 +924,7 @@ const screens = {
   scoring: [Sparkles, '打分', 'Scoring', 'b', 'scoring', [['每次最多打分', 'Scores per run'], ['同时打几个', 'At the same time'], ['低分线', 'Low-score line'], ['分析语言', 'Analysis language'], ['什么时候打分', 'When to score'], ['评分公式', 'Score formula'], ['权重', 'Weights'], ['技能需求', 'Skills'], ['词表', 'Word list'], ['用量', 'Usage']]],
   accounts: [Wallet, '账号与花费', 'Accounts & spending', 'c', 'keys', [['API key'], ['API 消费', 'API spending'], ['预算', 'Budget'], ['Claude Code 路径', 'Claude Code path'], ['Codex 路径', 'Codex path'], ['命令行更新', 'Command line updates'], ['登录', 'Sign in']]],
   mcp: [Link2, '连接助手', 'Connect an assistant', 'd', 'mcp', [['MCP'], ['Claude Desktop'], ['Codex'], ['Gemini CLI'], ['Antigravity']]],
-  daily: [Search, '每日抓取', 'Daily search', 'a', 'daily', [['时间', 'Time'], ['岗位保留', 'Keep jobs'], ['每个来源抓多少', 'Results per source'], ['JobSpy'], ['Python']]],
+  daily: [Search, '每日抓取', 'Daily search', 'a', 'daily', [['时间', 'Time'], ['岗位保留', 'Keep jobs'], ['每个来源抓多少', 'Results per source']]],
   tracking: [BriefcaseBusiness, '投递追踪', 'Application tracking', 'd', 'tracking', [['跟进提醒', 'Follow-up reminder'], ['无回音提示', 'No-reply flag'], ['申请状态检查', 'Status check'], ['岗位是否关闭', 'Closed jobs'], ['读邮件', 'Read mail']]],
   notify: [Bell, '通知', 'Notifications', 'b', 'notify', [['高匹配分数线', 'Strong-match score'], ['Windows 桌面通知', 'Windows desktop notifications']]],
   assistant: [Bot, '助手', 'Assistant', 'c', 'assistant', [['替你投递', 'Applying for you'], ['全权接管', 'Full takeover'], ['自动同意条款', 'Accept terms'], ['隐私政策', 'Privacy policy'], ['同时申请', 'At the same time'], ['邮箱', 'Mailbox'], ['Gmail'], ['Outlook'], ['验证码', 'Codes by mail'], ['记忆', 'Memory'], ['工作许可', 'Work authorization'], ['申请账单', 'Token bills'], ['问题反馈文件', 'Feedback file']]],

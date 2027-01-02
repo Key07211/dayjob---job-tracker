@@ -5,10 +5,11 @@ import { label, recentTime } from './format.js';
 const WORDS = {
   limited: ['限流中', 'Rate limited'],
   spread: ['分批抓取', 'In batches'],
+  waiting: ['等你完成验证', 'Waiting for you to pass a check'],
   unavailable: ['暂不可用', 'Not available now'],
   error: ['出错', 'Failed'],
 };
-const HELD = ['limited', 'deferred', 'spread', 'unavailable'];
+const HELD = ['limited', 'deferred', 'spread', 'waiting', 'unavailable'];
 export const stateWord = (status, t) => (WORDS[status] ? t(...WORDS[status]) : '');
 const again = (at, t) => (at ? t(`${recentTime(at)} 继续`, `goes on ${recentTime(at)}`) : '');
 const searchesLeft = (count, t) => (count ? t(`还剩 ${count} 条搜索`, `${count} ${count === 1 ? 'search' : 'searches'} left`) : '');
@@ -19,7 +20,7 @@ const joined = parts => parts.filter(Boolean).join(' · ');
 export function troubled(states, searches, t) {
   const asked = new Set(searches.filter(search => search.enabled).flatMap(search => search.sites));
   return Object.entries(states || {}).filter(([id, state]) => asked.has(id) && WORDS[state?.status]).map(([id, state]) => ({
-    id, name: label('site', id), status: state.status,
+    id, name: label('site', id), status: state.status, tabId: state.status === 'waiting' ? state.tabId ?? null : null,
     text: joined([stateWord(state.status, t), searchesLeft(state.leftSearches, t), detailsLeft(state.leftDetails, t), again(state.retryAt, t)]),
   }));
 }
