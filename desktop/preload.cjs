@@ -2,7 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const getAgentStatus = agent => ipcRenderer.invoke('dayjob:agent-status', agent);
 const checkAgent = agent => ipcRenderer.invoke('dayjob:check-agent', agent);
-const connectAgent = agent => ipcRenderer.invoke('dayjob:connect-agent', agent);
+const connectAgent = (agent, client) => ipcRenderer.invoke('dayjob:connect-agent', agent, client);
+const disconnectAgent = (agent, client) => ipcRenderer.invoke('dayjob:disconnect-agent', agent, client);
 
 const listen = (channel, callback) => {
   const listener = (_event, value) => callback(value);
@@ -28,7 +29,7 @@ contextBridge.exposeInMainWorld('dayjobDesktop', Object.freeze({
   hasRecord: id => ipcRenderer.invoke('dayjob:has-record', String(id)),
   openRecord: id => ipcRenderer.invoke('dayjob:open-record', String(id)),
   mailboxSettings: input => ipcRenderer.invoke('dayjob:mailbox', input),
-  getAgentStatus, checkAgent, connectAgent,
+  getAgentStatus, checkAgent, connectAgent, disconnectAgent,
   getClaudeStatus: () => getAgentStatus('claude'),
   checkClaude: () => checkAgent('claude'),
   connectClaude: () => connectAgent('claude'),

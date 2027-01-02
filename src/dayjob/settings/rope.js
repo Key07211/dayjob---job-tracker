@@ -1,5 +1,6 @@
 // The patch cable of the connection screen: a row of small weights tied together between two jacks. It hangs by its
-// own weight, follows the hand that holds it and swings back when let go.
+// own weight, follows the hand that holds it and swings back when let go. Its far end is a plug that can be moved: it
+// glides to line.end when one is set.
 const JOINTS = 18;
 const WEIGHT = 2400;
 const TICK = 1 / 120;
@@ -21,6 +22,13 @@ function tick(line, hold, keep) {
   const last = at.length - 1;
   const fixed = i => i === 0 || i === last || i === hold?.joint;
   let moved = 0;
+  if (line.end) {
+    const p = at[last];
+    p.px = p.x;
+    p.py = p.y;
+    p.x += (line.end.x - p.x) * line.end.pull;
+    p.y += (line.end.y - p.y) * line.end.pull;
+  }
   for (let i = 1; i < last; i++) {
     const p = at[i];
     const vx = (p.x - p.px) * keep;
@@ -55,6 +63,15 @@ export function hang(line) {
   for (let i = 0; i < 900; i++) tick(line, null, .94);
   for (const p of line.at) { p.px = p.x; p.py = p.y; }
   return line;
+}
+
+// How far the plug can go from the near end before the cable is taut.
+export const reach = line => line.tie * (line.at.length - 1);
+export function within(line, { x, y }) {
+  const a = line.at[0];
+  const far = Math.hypot(x - a.x, y - a.y);
+  const most = reach(line) * .99;
+  return far <= most ? { x, y } : { x: a.x + (x - a.x) * most / far, y: a.y + (y - a.y) * most / far };
 }
 
 // The joint nearest to a point, never one of the two ends.

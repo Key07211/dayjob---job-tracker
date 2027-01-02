@@ -106,7 +106,7 @@ export async function installPlan(id, command, { platform = process.platform, en
 
 export function createCliUpdates({ getSettings, dataDir, closeIdle, platform = process.platform, env = process.env,
   fsImpl = fs, run = execFile, clock, codex = detectCodex, fetch, signal } = {}) {
-  const newer = createCliReleases({ fetch, clock, signal });
+  const release = createCliReleases({ fetch, clock, signal });
   const active = new Map();
   const resets = new Map(ids.map(id => [id, new Set()]));
   const busy = id => Boolean(active.get(id));
@@ -127,13 +127,27 @@ export function createCliUpdates({ getSettings, dataDir, closeIdle, platform = p
     'antigravity-cli': (configured, signal) =>
       findAntigravity(configured, { ...options, run, dataDir }, signal, { versionOnly: true }),
   };
+  // The batch writes one decimal exit code beside itself as soon as the command
+  // returns. Its modification time is independent of when the user closes cmd.
+  function lastExit(id) {
+    if (!dataDir || dataDir === ':memory:') return null;
+    const file = path.join(dataDir, 'cli-updates', id, 'exit-code');
+    try {
+      const stat = fsImpl.statSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || !stat.size || stat.size > 13) return null;
+      const text = fsImpl.readFileSync(file, 'utf8');
+      if (!/^-?\d{1,10}(?:\r?\n)?$/.test(text)) return null;
+      return { at: Math.trunc(stat.mtimeMs), code: Number(text) };
+    } catch { return null; }
+  }
   function lookupFor(id) {
     return createCliLookup(async (configured, signal) => {
+      const ended = lastExit(id);
       const found = await detect[id](configured, signal);
-      if (!found.available) return found;
+      if (!found.available) return { ...found, ended };
       const plan = await installPlan(id, found.command, options);
       const version = found.version?.match(/\bv?(\d+(?:\.\d+)+)\b/i)?.[1] || '';
-      return { ...found, plan: { id, name: ASSISTANT_NAMES[id], version, ...plan } };
+      return { ...found, ended, plan: { id, name: ASSISTANT_NAMES[id], version, ...plan } };
     }, { platform, exists: fsImpl.existsSync, clock });
   }
   const lookups = new Map(ids.map(id => [id, lookupFor(id)]));
@@ -146,8 +160,19 @@ export function createCliUpdates({ getSettings, dataDir, closeIdle, platform = p
     }
     const ai = getSettings().ai;
     const configured = id === 'gemini-cli' ? env.GEMINI_BIN : ai[id.replace('-cli', 'Command')];
-    const { plan } = await lookup.get(configured || '');
-    return plan;
+    return lookup.get(configured || '');
+  }
+  async function item(id, refresh) {
+    let found = await read(id, refresh);
+    const ended = lastExit(id);
+    // A cached or in-flight probe can predate the exit. Never let that version
+    // stop the row's polling when a focus event or refresh sees a new result.
+    if (ended && (ended.at !== found.ended?.at || ended.code !== found.ended?.code)) {
+      found = await read(id, true);
+    }
+    if (!found.plan) return null;
+    const { name, version, method, copy } = found.plan;
+    return { id, name, version, method, command: copy, busy: busy(id), ...release(packages[id], version, method), ended: found.ended };
   }
   function requireIdle(id) {
     if (busy(id)) throw new Error(`${ASSISTANT_NAMES[id]} is working now. Update it when it is done.`);
@@ -156,9 +181,8 @@ export function createCliUpdates({ getSettings, dataDir, closeIdle, platform = p
     during, onRefresh,
     async list(id, refresh = false) {
       const selected = id == null ? ids : ids.filter(key => key === id);
-      const plans = await Promise.all(selected.map(key => read(key, refresh)));
-      return { items: plans.filter(Boolean).map(({ id, name, version, method, copy }) =>
-        ({ id, name, version, method, command: copy, busy: busy(id), newer: newer(packages[id], version, method) })) };
+      const items = await Promise.all(selected.map(key => item(key, refresh)));
+      return { items: items.filter(Boolean) };
     },
     // Private desktop action. Listing or refreshing can never close a
     // conversation or start an updater.
@@ -166,7 +190,7 @@ export function createCliUpdates({ getSettings, dataDir, closeIdle, platform = p
       if (!ids.includes(id)) return null;
       requireIdle(id);
       // Re-check the target and its capabilities in case the install changed since Settings opened.
-      const item = await read(id, true);
+      const { plan: item } = await read(id, true);
       requireIdle(id);
       if (!item?.command) return null;
       await closeIdle(id);

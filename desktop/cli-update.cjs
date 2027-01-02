@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { launchWindow } = require('./claude-login.cjs');
@@ -23,12 +24,17 @@ async function terminalEnvironment(env = process.env, run = execFile) {
   return result;
 }
 
+function writeUpdate(file, script) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, script);
+}
+
 function launchCliUpdate(plan, options) {
   const { command, args, copy } = plan;
-  return launchWindow({ command, args, title: `Update ${plan.name}`, lines: [
+  return launchWindow({ command, args, recordExit: true, title: `Update ${plan.name}`, lines: [
     `Updating ${plan.name}.`,
     'Dayjob reads the new version by itself. You can close this window when the update finishes.',
-  ] }, { environment: terminalEnvironment, ...options, copy });
+  ] }, { environment: terminalEnvironment, write: writeUpdate, ...options, copy });
 }
 
 function registerCliUpdate({ ipcMain, verifiedSender, dataDir, plan, record, processEnv = process.env, launch = launchCliUpdate }) {
@@ -41,7 +47,8 @@ function registerCliUpdate({ ipcMain, verifiedSender, dataDir, plan, record, pro
       record(update);
       return { launched: true, copy: update.copy };
     }
-    return launch(update, { file: path.join(dataDir, 'cli-update.cmd') });
+    // Each tool owns its batch and exit-code file, even when two terminals overlap.
+    return launch(update, { file: path.join(dataDir, 'cli-updates', update.id, 'cli-update.cmd') });
   });
 }
 

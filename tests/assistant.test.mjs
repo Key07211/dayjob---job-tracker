@@ -6,6 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import Anthropic from '@anthropic-ai/sdk';
+import { createClaudeConnection } from '../desktop/claude-connection.cjs';
 import { createApp } from '../server/app.mjs';
 import { posting } from '../server/jobs/normalize.mjs';
 import { assistantArgs, createCliEngine, resultUsage } from '../server/assistant/engine-cli.mjs';
@@ -645,6 +646,28 @@ test('Claude Code is started locked down, with only Dayjob\'s tools', () => {
     { inputTokens: 11, outputTokens: 22, cacheReadTokens: 3, cacheWriteTokens: 4 });
   assert.deepEqual(resultUsage({ usage: { input_tokens: 5, output_tokens: 6, cache_read_input_tokens: 7 } }), { inputTokens: 5, outputTokens: 6, cacheReadTokens: 7, cacheWriteTokens: 0 });
   assert.equal(resultUsage({}), null);
+});
+
+test('after unplugging the external client the assistant still answers through its private bridge', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-unplug-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'roaming') };
+  const file = path.join(home, '.claude.json');
+  fs.writeFileSync(file, '{"mcpServers":{}}');
+  const serviceUrl = 'http://127.0.0.1:4318';
+  const external = createClaudeConnection({ processEnv: env, command: 'stand-in', env: { DAYJOB_URL: serviceUrl },
+    probe: async () => ({ serviceUrl, toolCount: 1 }) });
+  assert.equal((await external.ensure('code')).state, 'ready');
+  assert.equal((await external.disconnect('code')).state, 'missing');
+  const { engine, sent, spawned } = cliEngine(({ say }) => answered(say, 'msg_1', 'OK'), { env, tmpdir: () => home });
+  t.after(() => engine.close('private'));
+  const turn = sent('private', 'hello');
+  await turn.reply;
+  assert.equal(turn.heard.text, 'OK');
+  assert.deepEqual(Object.keys(spawned[0].mcp.mcpServers), ['dayjob_app']);
+  assert.equal(spawned[0].mcp.mcpServers.dayjob_app.url, serviceUrl + '/api/assistant/mcp');
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"mcpServers":{}}');
+  assert.equal((await external.check()).state, 'missing');
 });
 
 test('one Claude Code process serves a conversation: it streams text once and is reused for the next message', async () => {

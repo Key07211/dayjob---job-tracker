@@ -8,7 +8,8 @@ const { spawn: nodeSpawn } = require('node:child_process');
 // Characters cmd.exe would read as its own, even inside quotes. A path holding one is not launched: the popup shows
 // the command to copy instead.
 const UNSAFE = /[&^%!"\r\n]/;
-const needsCall = command => /\.(cmd|bat)$/i.test(command);
+// npm on Windows is normally npm.cmd. Without CALL the rest of our batch never runs.
+const needsCall = command => command === 'npm' || /\.(cmd|bat)$/i.test(command);
 
 // The command as the user would type it, for copying.
 function commandText({ command, args = [] }, platform = process.platform) {
@@ -19,7 +20,7 @@ function commandText({ command, args = [] }, platform = process.platform) {
 // The batch file the new window runs, and the line that starts that window. file: where the batch file goes (Dayjob's
 // data folder). stay: the window stays open afterwards (false only in the Windows test, which closes it).
 // -> { script, args } for cmd.exe with verbatim arguments, or { refused: true } when a path holds an unsafe character.
-function windowsLaunch({ command, args = [], typeLogin = false, file, stay = true, minimized = false,
+function windowsLaunch({ command, args = [], typeLogin = false, file, stay = true, minimized = false, recordExit = false,
   title = 'Claude Code', lines = [
     typeLogin ? 'Type /login and press Enter, then finish signing in in the browser.' : 'Finish signing in to Claude Code in the browser that opens.',
     'Dayjob sees the new sign-in by itself. You can close this window afterwards.',
@@ -30,7 +31,7 @@ function windowsLaunch({ command, args = [], typeLogin = false, file, stay = tru
   const line = `${needsCall(command) ? 'call ' : ''}${program}${args.length ? ` ${args.join(' ')}` : ''}`;
   // The file is UTF-8 and cmd.exe reads it in the console's code page: 65001 first, for a user name in Chinese.
   const script = ['@echo off', 'chcp 65001 >nul', `title ${title}`, ...lines.map(text => `echo ${text}`),
-    'echo.', line, ''].join('\r\n');
+    'echo.', line, ...(recordExit ? ['>"%~dp0exit-code" echo %ERRORLEVEL%'] : []), ''].join('\r\n');
   // /s takes off only the outermost pair of quotes and keeps the rest as it is, at both levels, so a folder with
   // spaces or brackets in its name still works; start's first quoted word is the window's title.
   return { script, args: ['/d', '/s', '/c', `"start "${title}"${minimized ? ' /min' : ''} cmd.exe /d /s ${stay ? '/k' : '/c'} ""${file}"""`] };

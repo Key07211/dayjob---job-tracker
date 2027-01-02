@@ -145,7 +145,7 @@ for (const [agent, name] of Object.entries(names)) {
     for (const [inputs, expected] of [[conflicts, 'conflict'], [invalid, 'error']]) {
       for (const original of inputs) {
         set(original);
-        for (const result of [await connection.check(), await connection.ensure()]) {
+        for (const result of [await connection.check(), await connection.ensure(), await connection.disconnect(agent === 'claude' ? 'code' : agent)]) {
           assert.equal(result.state, expected);
           assert.equal(result.clients[0].state, expected);
           assert.equal(result.registered, expected === 'conflict');
@@ -257,6 +257,35 @@ test('TOML repoints the old bridge in place, including quoted keys, inline and d
   assert.equal(probes.length, cases.length * 2);
 });
 
+test('TOML disconnect removes only bridge statements, including separated subtables, arrays and dotted or inline keys', async t => {
+  const { create, set, read, backup } = fixture(t);
+  const command = "command = '/prior/app'";
+  const args = "args = ['/prior/integrations/mcp-server.mjs']";
+  const url = 'DAYJOB_URL = "' + serviceUrl + '"';
+  const inline = '{ ' + command + ', ' + args + ', env.' + url + ' }';
+  const start = '\uFEFF# [mcp_servers.dayjob]\r\nx = """\r\n[mcp_servers.dayjob]\r\n"""\r\n';
+  const other = '[mcp_servers.dayjob2]\r\nkeep = 1_000 # untouched\r\n\r\n# keep this too\r\n';
+  const end = '[mcp_servers."dayjob.env"]\r\nvalue = true';
+  const section = '  ["mcp_servers".\'dayjob\'] # old\r\n  ' + command + "\r\nargs = [\r\n '/prior/integrations/mcp-server.mjs',\r\n]\r\n";
+  const env = '[mcp_servers."day\\u006aob".env]\r\n' + url + '\r\n[[mcp_servers.dayjob.more]]\r\nv = 3\r\n';
+  for (const [original, expected] of [
+    [start + section + other + env + end, start + other + end],
+    [start + env + other + section + end, start + other + end],
+    ['mcp_servers.dayjob = ' + inline, ''],
+    ['[mcp_servers]\ndayjob.' + command + '\nkeep = { a = 4 }\n"dayjob".' + args + '\ndayjob.env.' + url,
+      '[mcp_servers]\nkeep = { a = 4 }\n'],
+    ['mcp_servers.dayjob.' + command + '\nabc = 3\nmcp_servers.dayjob.' + args + '\nmcp_servers.dayjob.env.' + url, 'abc = 3\n'],
+    ['mcp_servers = { a = {}, dayjob = ' + inline + ', b = {} } # end', 'mcp_servers = { a = {}, b = {} } # end'],
+    ['mcp_servers = { dayjob.' + command + ', b = {}, dayjob.' + args + ', dayjob.env.' + url + ' }', 'mcp_servers = { b = {} }'],
+  ]) {
+    set(original);
+    const result = await create().disconnect('codex');
+    assert.equal(result.state, 'missing', original);
+    assert.equal(read(backup), original);
+    assert.equal(read(), expected);
+  }
+});
+
 test('Gemini JSON keeps unrelated bytes and backs up before adding or repointing without a type', async t => {
   const { create, set, read, backup } = fixture(t, 'gemini');
   const other = '"other" : { "n" : 9876543210987654321, "s": "// not a comment" }';
@@ -366,6 +395,99 @@ test('Antigravity registration refuses a concurrently created file', async t => 
   assert.equal(fs.readFileSync(config, 'utf8'), '{}');
 });
 
+test('a targeted connection writes only its client and reports that client even when its sibling is ready', async t => {
+  const { create, set, read, backup, processEnv } = fixture(t, 'claude');
+  const desktop = agentTargets('claude', processEnv)[1].configPath;
+  fs.mkdirSync(path.dirname(desktop), { recursive: true });
+  set('{}');
+  let healthy = true;
+  const connection = create({ probe: async () => {
+    if (!healthy) throw Error();
+    return { serviceUrl, toolCount: 7 };
+  } });
+  const first = await connection.ensure('desktop');
+  assert.equal(first.state, 'ready');
+  assert.deepEqual(first.clients.map(c => c.state), ['missing', 'ready']);
+  assert.equal(read(), '{}');
+  assert.equal(fs.existsSync(backup), false);
+  const saved = read(desktop);
+  for (const [text, state] of [['{', 'error'], ['{"mcpServers":{"dayjob":{}}}', 'conflict']]) {
+    set(text);
+    const result = await connection.ensure('code');
+    assert.equal(result.state, state);
+    assert.equal(result.registered, state === 'conflict');
+    assert.equal(result.toolCount, 0);
+    assert.deepEqual(result.clients.map(c => c.state), [state, 'ready']);
+    assert.equal(read(), text);
+    assert.equal(read(desktop), saved);
+  }
+  set('{}');
+  healthy = false;
+  const failed = await connection.ensure('code');
+  assert.equal(failed.state, 'error');
+  assert.equal(failed.clients[0].registered, true);
+  assert.deepEqual(failed.clients.map(c => c.state), ['error', 'ready']);
+  assert.equal(read(desktop), saved);
+  assert.equal(fs.existsSync(desktop + '.dayjob-backup'), false);
+});
+
+test('disconnect removes just the recognised JSON member, preserves all other bytes and is idempotent', async t => {
+  const { create, set, read, backup, probes } = fixture(t, 'gemini');
+  const prefix = '\uFEFF{\r\n  "mcpServers" : { ';
+  const suffix = ' },\r\n  "other" : [1e+03, 9876543210987654321]\r\n}';
+  const first = '"a": {"dayjob": "keep"}';
+  const last = '"dayjob2" : {"x": "}, {"}';
+  const member = '"day\\u006aob" : ' + JSON.stringify(old);
+  for (const [inside, remaining] of [
+    [member, ''], [member + ', ' + last, last], [first + ', ' + member, first],
+    [first + ', ' + member + ',\r\n    ' + last, first + ',\r\n    ' + last],
+    [first + ', "dayjob": ' + JSON.stringify(desired), first],
+  ]) {
+    const original = prefix + inside + suffix;
+    set(original);
+    const connection = create();
+    for (let press = 0; press < 2; press++) {
+      const result = await connection.disconnect('gemini');
+      assert.equal(result.state, 'missing');
+      assert.equal(result.registered, false);
+      assert.equal(result.clients[0].state, 'missing');
+      assert.equal(read(), prefix + remaining + suffix);
+      assert.equal(read(backup), original);
+    }
+  }
+  assert.equal(probes.length, 0);
+});
+
+test('disconnect checks for other writers both before backup and before replacement', async t => {
+  const { create, set, read, file, backup } = fixture(t, 'claude');
+  const original = JSON.stringify({ mcpServers: { dayjob: desired } });
+  const concurrent = JSON.stringify({ mcpServers: { dayjob: desired }, added: true });
+  for (const changedOn of [2, 3]) {
+    set(original);
+    let reads = 0;
+    const connection = create({ fsImpl: { ...fs, readFileSync(name, ...args) {
+      if (name === file && ++reads === changedOn) set(concurrent);
+      return fs.readFileSync(name, ...args);
+    } } });
+    const result = await connection.disconnect('code');
+    assert.equal(result.state, 'error');
+    assert.equal(result.clients[0].message, 'write-failed');
+    assert.equal(result.clients[0].registered, true);
+    assert.equal(read(), concurrent);
+    if (changedOn === 2) assert.equal(fs.existsSync(backup), false);
+    else assert.equal(read(backup), original);
+    assert.ok(!fs.readdirSync(path.dirname(file)).some(s => s.endsWith('.dayjob-tmp')));
+  }
+});
+
+test('a missing file needs neither a write nor a backup when unplugging', async t => {
+  const { create, home, file, backup } = fixture(t);
+  fs.mkdirSync(path.join(home, '.codex'));
+  assert.equal((await create().disconnect('codex')).state, 'missing');
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(backup), false);
+});
+
 test('a connect queued during a read-only check still repoints an old bridge just once', async t => {
   const { create, set, backup, read, probes } = fixture(t, 'gemini');
   const original = JSON.stringify({ mcpServers: { dayjob: old } });
@@ -395,7 +517,7 @@ test('a failed backup prevents replacement, including for an empty file', async 
   assert.equal(read(backup), '');
 });
 
-test('the main process checks only the initial client, validates every IPC call and refuses portable registration', async t => {
+test('IPC checks only on startup, validates both plug actions and preserves their order across clients', async t => {
   const { options, home, probes, processEnv } = fixture(t);
   for (const id of ['claude', 'codex', 'gemini']) fs.mkdirSync(path.join(home, '.' + id));
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity'));
@@ -409,7 +531,8 @@ test('the main process checks only the initial client, validates every IPC call 
     verifiedSender(event) { if (event !== sender) throw Error('untrusted'); },
     portableMessage: name => 'portable ' + name,
   });
-  assert.equal(handlers.size, 3);
+  assert.equal(handlers.size, 4);
+  assert.ok(handlers.has('dayjob:disconnect-agent'));
   for (const handler of handlers.values()) {
     for (const invalid of [undefined, null, false, 'other', '', 'Codex', 'constructor', '__proto__', {}, ['claude']]) {
       assert.throws(() => handler(sender, invalid), /Unsupported agent/);
@@ -423,7 +546,7 @@ test('the main process checks only the initial client, validates every IPC call 
       assert.equal(module, 'electron');
       return {
         contextBridge: { exposeInMainWorld(key, api) { bridge = api; } },
-        ipcRenderer: { invoke: (channel, agent) => handlers.get(channel)(sender, agent) },
+        ipcRenderer: { invoke: (channel, ...args) => handlers.get(channel)(sender, ...args) },
       };
     },
   });
@@ -435,12 +558,23 @@ test('the main process checks only the initial client, validates every IPC call 
     assert.equal((await bridge.checkAgent(id)).state, 'missing');
     assert.throws(() => bridge.connectAgent(id), { message: 'portable ' + name });
     for (const c of bridge.getAgentStatus(id).clients) {
+      assert.throws(() => bridge.connectAgent(id, c.id), { message: 'portable ' + name });
+      assert.throws(() => bridge.disconnectAgent(id, c.id), { message: 'portable ' + name });
       if (c.id === 'gemini') assert.equal(fs.readFileSync(c.configPath, 'utf8'), '{}');
       else assert.equal(fs.existsSync(c.configPath), false);
     }
   }
   delete processEnv.PORTABLE_EXECUTABLE_DIR;
   assert.equal(probes.length, 0);
+  for (const id of [null, '', 'claude', 'codex', 'constructor', ['code'], {}]) {
+    assert.throws(() => bridge.connectAgent('claude', id), /Unsupported client/);
+    assert.throws(() => bridge.disconnectAgent('claude', id), /Unsupported client/);
+  }
+  assert.throws(() => bridge.disconnectAgent('claude'), /Unsupported client/);
+  assert.throws(() => bridge.disconnectAgent('gemini', 'code'), /Unsupported client/);
+  const targeted = await bridge.connectAgent('claude', 'code');
+  assert.deepEqual(targeted.clients.map(c => c.state), ['ready', 'missing']);
+  assert.equal(fs.existsSync(targeted.clients[1].configPath), false);
   assert.equal((await bridge.connectClaude()).state, 'ready');
   assert.equal((await bridge.checkClaude()).state, 'ready');
   const clients = bridge.getClaudeStatus().clients;
@@ -449,10 +583,39 @@ test('the main process checks only the initial client, validates every IPC call 
     const entry = JSON.parse(fs.readFileSync(client.configPath, 'utf8')).mcpServers.dayjob;
     assert.deepEqual(entry, client.id === 'code' ? { type: 'stdio', ...desired } : desired);
   }
+  const [code, desktop] = clients.map(c => c.configPath);
+  const saved = fs.readFileSync(desktop);
+  const disconnected = await bridge.disconnectAgent('claude', 'code');
+  assert.deepEqual(disconnected.clients.map(c => c.state), ['missing', 'ready']);
+  assert.equal(disconnected.state, 'ready');
+  assert.deepEqual(fs.readFileSync(desktop), saved);
+  assert.equal(fs.existsSync(desktop + '.dayjob-backup'), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(code)).mcpServers, {});
+  const [on, off, other] = await Promise.all([
+    bridge.connectAgent('claude', 'code'), bridge.disconnectAgent('claude', 'code'), bridge.disconnectAgent('claude', 'desktop'),
+  ]);
+  assert.deepEqual([on, off, other].map(result => result.clients.map(c => c.state)),
+    [['ready', 'ready'], ['missing', 'ready'], ['missing', 'missing']]);
+  assert.deepEqual(fs.readFileSync(desktop + '.dayjob-backup'), saved);
+  const conflict = '{"mcpServers":{"dayjob":{"command":"other"}}}';
+  fs.writeFileSync(desktop, conflict);
+  await bridge.connectAgent('claude', 'code');
+  const refused = await bridge.disconnectAgent('claude', 'desktop');
+  assert.equal(refused.state, 'conflict');
+  assert.match(refused.message, /not changed/);
+  assert.deepEqual(refused.clients.map(c => c.state), ['ready', 'conflict']);
+  assert.equal(fs.readFileSync(desktop, 'utf8'), conflict);
+  await bridge.disconnectAgent('claude', 'code');
+  for (const check of [startup, bridge.checkClaude]) {
+    assert.equal((await check()).clients[0].state, 'missing');
+    assert.deepEqual(JSON.parse(fs.readFileSync(code)).mcpServers, {});
+  }
   for (const id of ['codex', 'gemini', 'antigravity']) {
     assert.equal(bridge.getAgentStatus(id).state, 'missing');
     assert.equal((await bridge.connectAgent(id)).state, 'ready');
     assert.equal(bridge.getAgentStatus(id).clients[0].id, id);
+    assert.equal((await bridge.disconnectAgent(id, id)).state, 'missing');
+    assert.equal((await bridge.checkAgent(id)).registered, false);
   }
 });
 

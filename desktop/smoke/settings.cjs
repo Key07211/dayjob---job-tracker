@@ -78,8 +78,8 @@ async function checkScreens(narrow) {
       missed.push({ id, overflow, top: Math.round(heading.top - bounds.top), outer: outer.scrollHeight - outer.clientHeight });
     }
     if (id === 'models') {
-      // 投递策略: one of three or a mix of one's own, with the tier and the review beside it.
-      if (!await wait(() => all('#models [data-strategy]').length === 3)) missed.push('strategies');
+      // 投递策略: one of three or 自定义, with the tier and the review beside it.
+      if (!await wait(() => all('#models [data-strategy]').length === 4)) missed.push('strategies');
       if (all('#models .set-strategy [role=combobox]').map(item => item.dataset.name).join() !== 'strategyTier,strategyReview') missed.push('strategy-pickers');
       // The heading, the sheets and the last row's sheet start on one line.
       const sheets = all('#models .set-sheet');

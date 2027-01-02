@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { registerCliUpdate, launchCliUpdate, terminalEnvironment } from '../desktop/cli-update.cjs';
@@ -53,7 +55,8 @@ test('the visible update stays open with the same shell line as the API, includi
     assert.deepEqual(await launchCliUpdate({ ...plan, name: update.name }, options), { launched: true, copy: command });
     const attempt = attempts.at(-1);
     assert.equal(attempt.name, file);
-    assert.equal(attempt.script.split('\r\n').at(-2), command.includes('.cmd') ? 'call ' + command : command);
+    const expected = command.includes('.cmd') || command.startsWith('npm ') ? 'call ' + command : command;
+    assert.deepEqual(attempt.script.split('\r\n').slice(-3), [expected, '>"%~dp0exit-code" echo %ERRORLEVEL%', '']);
     assert.match(attempt.script, /Dayjob reads the new version by itself/);
     assert.deepEqual(attempt.args, ['/d', '/s', '/c', `"start "Update Claude Code" /min cmd.exe /d /s /k ""${file}"""`]);
     assert.equal(attempt.opts.env.Path, 'machine;user');
@@ -63,6 +66,33 @@ test('the visible update stays open with the same shell line as the API, includi
   await launchCliUpdate(update, { ...options, minimized: false });
   assert.doesNotMatch(attempts.at(-1).args[3], /\/min/);
   assert.equal(attempts.at(-1).opts.windowsHide, false);
+});
+
+test('the update batch records the actual exit code of a local shim and npm without opening a window', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob 更新 '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cwd = path.join(dir, 'cli-updates', update.id);
+  const script = path.join(cwd, 'cli-update.cmd');
+  const { attempts, options } = terminal();
+  for (const [command, code] of [[path.join(dir, 'stand-in.cmd'), 17], ['npm', 0], ['npm', 23]]) {
+    fs.writeFileSync(command === 'npm' ? path.join(dir, 'npm.cmd') : command, '@exit /b ' + code + '\r\n');
+    attempts.push({});
+    const result = await launchCliUpdate({ ...update, command }, { file: script, platform: 'win32', minimized: true,
+      spawn: options.spawn, environment: options.environment });
+    assert.equal(result.launched, true);
+    assert.equal(attempts.at(-1).opts.windowsHide, true);
+    const batch = fs.readFileSync(script, 'utf8');
+    assert.match(batch, /call .+ update\r\n>"%~dp0exit-code" echo %ERRORLEVEL%\r\n$/);
+    if (process.platform === 'win32') {
+      // Execute only the generated batch in the hidden test process. No start, real npm or network.
+      const run = spawnSync(process.env.ComSpec, ['/d', '/c', 'cli-update.cmd'], {
+        cwd, windowsHide: true, encoding: 'utf8', timeout: 5000,
+        env: { SystemRoot: process.env.SystemRoot, Path: dir + ';' + path.join(process.env.SystemRoot, 'System32'), PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+      });
+      assert.ifError(run.error);
+      assert.equal(fs.readFileSync(path.join(cwd, 'exit-code'), 'utf8'), code + '\r\n', run.stderr);
+    }
+  }
 });
 
 test('unsafe executable or data paths never write or start a terminal, and failures return the command', async () => {
@@ -122,7 +152,7 @@ test('only a verified press supplies an id to the backend, and smoke records wit
   }
   assert.deepEqual(launches, []);
   assert.deepEqual(await bridge.updateCli(update.id, 'untrusted'), { launched: true, copy: update.copy });
-  assert.deepEqual(launches, [[update, { file: path.join('stand-in', 'cli-update.cmd') }]]);
+  assert.deepEqual(launches, [[update, { file: path.join('stand-in', 'cli-updates', update.id, 'cli-update.cmd') }]]);
   registerCliUpdate({ ...options, record: plan => recorded.push(plan) });
   await bridge.updateCli(update.id);
   assert.deepEqual(recorded, [update]);

@@ -124,13 +124,14 @@ Anthropic keys come in two kinds. A key made for one workspace works as soon as 
 
 ### Model and reasoning effort
 
-**Application strategy**, at the top of **Settings → AI → Models**, sets the performance tier, the review mode and the models in one go:
+**Application strategy**, at the top of **Settings → AI → Models**, picks the models for every kind of work in one go:
 
-- **Cheapest**: the quick model does everything, with basic review and no helper.
-- **Balanced**: the recommended model decides, the quick one helps and scores, with basic review.
-- **Most accurate**: the most capable model fills in, with strict review, and the recommended one scores.
+- **Cheapest**: the quick model does everything, with no helper.
+- **Balanced**: the recommended model decides, the quick one helps and scores.
+- **Most accurate**: the most capable model fills in, and the recommended one scores.
+- **Custom**: your own model for each kind of work. Any mix other than the three above is a custom one; Dayjob remembers it, so you can choose it again.
 
-A strategy changes models only within the services you chose, and never downloads a local model. After you change any part yourself it reads **Your own mix**, and you can go back to what you had. The levels rest on separate tests of each part; the whole combinations were not compared with each other.
+A strategy changes models only within the services you chose. The performance tier and the review mode below it stay as they are. The levels rest on separate tests of each part; the whole combinations were not compared with each other.
 
 Under **Settings → AI → Models**, choose a service for scoring, the assistant and the helper, then one of that service's models. The services are Claude Code, Codex, Gemini CLI and Antigravity on this computer and every service with a saved API key: add one under **Accounts & spending** and it appears. The light beside each title says whether the service is ready; when it is not, the reason and what to do stand below it, and above the assistant's message box. Dayjob never switches to another service by itself. Upgrading preserves saved choices.
 
@@ -711,7 +712,7 @@ Click **Explain settings** at the top right for the 20-step tour. Some headings,
 
 ## Connect an assistant (MCP)
 
-Desktop installer: the last screen under **Settings → AI** shows the app behind the service you use, and both when the assistant and scoring use different ones, along with every other app that is connected: **Connect Claude** with Claude, **Connect Codex** with ChatGPT, **Connect Gemini CLI** with Gemini, **Connect Antigravity** with Antigravity. **Connect to …** writes that app's config: Claude Code's `~/.claude.json` and Claude Desktop's file, Codex's `~/.codex/config.toml`, Gemini CLI's `~/.gemini/settings.json`, or Antigravity's `~/.gemini/config/mcp_config.json`. Each file is backed up first and only the `dayjob` entry is touched. Reopen the app afterwards.
+Desktop installer: the last screen under **Settings → AI** shows the app behind the service you use, and both when the assistant and scoring use different ones, along with every other app found on this computer: **Connect Claude** with Claude, **Connect Codex** with ChatGPT, **Connect Gemini CLI** with Gemini, **Connect Antigravity** with Antigravity. Put a plug into its jack to connect and pull it out to disconnect; the switches below do the same. Dayjob changes that app's config: Claude Code's `~/.claude.json` and Claude Desktop's file, Codex's `~/.codex/config.toml`, Gemini CLI's `~/.gemini/settings.json`, or Antigravity's `~/.gemini/config/mcp_config.json`. Each file is backed up first and only the `dayjob` entry is added, updated or removed. Reopen the app afterwards.
 
 From source, run this in a terminal (with your Dayjob folder):
 
