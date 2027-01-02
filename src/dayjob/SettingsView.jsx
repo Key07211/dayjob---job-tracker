@@ -1092,7 +1092,7 @@ export function SettingsView({ boot, reload, update, status, focus, focusAt = 0,
       <div className="set-stack accounts" id="accounts">
         <ApiKeys boot={boot} reload={reload} active={id === 'accounts'} />
         <AccountStatus ai={ai} status={status || boot} reload={reload} />
-        <CliUpdates active={id === 'accounts'} onUpdated={reload} />
+        <CliUpdates active={id === 'accounts'} onUpdated={() => { void assistant.refresh(); return reload(); }} />
         <Spend boot={boot} reload={reload} active={id === 'accounts'} focused={target === 'api-spend'} />
       </div>
     ),
