@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 // Fetch rejects these TCP ports before making a request. A system-assigned
 // port can be in this set even though listen(0) succeeded.
@@ -10,10 +11,19 @@ const blocked = new Set([
   3659,4045,4190,5060,5061,6000,6566,6665,6666,6667,6668,6669,6679,6697,10080
 ]);
 
-export async function listenLoopback(server, port = 0) {
+// patience: how long (ms) to keep asking for a port that is taken or that Windows withholds. A program that has just
+// ended may still hold it, and Windows lends whole ranges of ports to WSL and virtual networks for a while (EACCES).
+export async function listenLoopback(server, port = 0, { patience = 0, signal, pause = 500 } = {}) {
+  const until = Date.now() + patience;
   for (let attempt = 0; attempt < 8; attempt++) {
-    server.listen(port, '127.0.0.1');
-    await once(server, 'listening');
+    for (;;) {
+      server.listen(port, '127.0.0.1');
+      try { await once(server, 'listening'); break; }
+      catch (error) {
+        if (!['EACCES', 'EADDRINUSE'].includes(error.code) || Date.now() + pause > until) throw error;
+        await sleep(pause, undefined, { signal });
+      }
+    }
     const bound = server.address().port;
     if (port !== 0 || !blocked.has(bound)) return bound;
     await new Promise(resolve => server.close(resolve));

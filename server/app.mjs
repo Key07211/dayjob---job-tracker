@@ -1097,7 +1097,7 @@ export async function createApp(options = {}) {
     // Claude Code 登录过期, for the desktop app's 去终端登录: what to run (plan), then waiting for the sign-in (watch).
     claudeSignIn: { plan: () => claudeAuth.loginPlan(), watch: () => signIn.watch(), view: () => signIn.view(), state: signIn },
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {
-      await listenLoopback(server, port);
+      await listenLoopback(server, port, { patience: options.portPatience, signal: shutdown.signal });
       listening = true;
       if (options.browser) protection.start();
       // 定时: the schedules that are due run from now on; the status check owed today a little after the start.
