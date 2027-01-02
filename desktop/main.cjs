@@ -5631,7 +5631,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const shown = listed ? await ui(`[...${row}.querySelectorAll('.batch-tries li[data-outcome]')].map(li =>
           li.querySelector('.batch-try-outcome.parked') ? 'parked' : li.dataset.outcome).sort().join()`) : '';
         const head = listed ? await ui(`${row}.querySelector('.batch-run-head').textContent`) : '';
-        const totals = [/投出 1|Sent 1/, /待核实 0|to check 0/, /需要你 0|needs you 0/, /没成 0|did not go through 0/, /已关闭 1|closed 1/];
+        const totals = [/投出 1|Sent 1/, /待核实 0|to check 0/, /等待处理 2|waiting for you 2/, /没成 0|did not go through 0/, /已关闭 1|closed 1/];
         steps.batchListTrue = listed && shown === 'closed,parked,parked,submitted' && totals.every(pattern => pattern.test(head))
           && result.unconfirmed === 0 && result.sent === 1 && result.parked === 2 && result.failed === 0 && result.closed === 1
           || JSON.stringify({ listed, shown, head, result });
