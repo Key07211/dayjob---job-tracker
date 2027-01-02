@@ -135,19 +135,21 @@ export const indeed = {
       }
       const search = response.body?.data?.jobSearch;
       if (!search) throw new ScrapeError(`Indeed API error: ${JSON.stringify(response.body?.errors || 'no results').slice(0, 300)}`);
-      const fresh = (search.results || []).map(result => result.job).filter(job => job?.key && !seen.has(job.key));
+      const fresh = (search.results || []).map(result => result?.job).filter(job => job?.key && !seen.has(job.key));
       fresh.forEach(job => seen.add(job.key));
       for (const job of fresh) {
         if (added >= wanted) break;
         let item;
         try { item = toPosting(job, base); } catch (error) { log(`indeed ${job.key}: ${error.message}`); continue; }
+        input.onRaw?.();
         const turned = rejects(item);
         if (turned || known(job.key)) {
           if (passed >= past) { done = true; break; }
           passed += 1;
-          if (turned) continue;
+          if (turned) { input.onFiltered?.(); continue; }
         } else added += 1;
         results.push(item);
+        input.onPosting?.(item);
       }
       cursor = search.pageInfo?.nextCursor;
       if (!fresh.length || !cursor) break;

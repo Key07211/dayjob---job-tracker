@@ -33,6 +33,18 @@ test('ten suggested boards of one origin all checked once and in order', async (
   assert.deepEqual(result.companies.map(c => c.slug), list.map(c => c.slug));
   assert.deepEqual([peak, calls], [1, 10]);
 });
+test('Retry-After is reported for every refusal without a second transport cooldown', async () => {
+  for (const status of [403, 429, 999]) {
+    const http = createHttp({ now: () => 0, fetch: async url => url.endsWith('/1')
+      ? { ok: false, status, headers: new Headers({ 'retry-after': new Date(8 * 3600000).toUTCString() }) }
+      : new Response('ok') });
+    const first = http.request('https://example.invalid/1', { autoRetry: false });
+    const second = http.request('https://example.invalid/2');
+    await assert.rejects(first, { status, blocked: true, retryAfterMs: 8 * 3600000 });
+    assert.equal((await second).body, 'ok');
+    assert.equal(http.stats().attempts, 2);
+  }
+});
 test('Retry-After honors dates and seconds without retrying writes, queued abort never hits fetch', async () => {
   for (const header of ['60', new Date(60000).toUTCString()]) {
     let time = 0;

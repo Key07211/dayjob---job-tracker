@@ -101,7 +101,7 @@ function ruleFits(kind, rule) {
   return rule;
 }
 
-export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () => new Date(), log = console.warn }) {
+export function createSchedules({ db, repo, onTick, kinds = {}, mirror = {}, now = () => new Date(), log = console.warn }) {
   const q = sql => db.prepare(sql);
   const iso = () => now().toISOString();
   const queue = [];
@@ -195,6 +195,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   // The old settings follow the builtin schedules: the search's switch and time, "check whether postings closed",
   // and the status check's switch.
   function mirrorOut(row) {
+    if (row?.kind === 'search' && !row.enabled) kinds.search?.pause?.();
     if (!row?.builtin) return;
     const rule = json(row.rule, {});
     try {
@@ -363,14 +364,14 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   }
   const overDay = row => RUNS_A_DAY[row.kind] !== undefined && runsToday(row.id) >= RUNS_A_DAY[row.kind];
   function enqueue(id, trigger) {
-    if (current?.id === id || going.has(id) || queue.some(item => item.id === id)) return false;
+    const manualSearch = trigger === 'manual' && rowOf(id)?.kind === 'search';
+    if (!manualSearch && (current?.id === id || going.has(id) || queue.some(item => item.id === id))) return false;
     queue.push({ id, trigger });
     if (!draining) draining = drain().finally(() => { draining = null; });
     return true;
   }
   function drop(id) {
-    const index = queue.findIndex(item => item.id === id);
-    if (index >= 0) queue.splice(index, 1);
+    for (let index = queue.length - 1; index >= 0; index--) if (queue[index].id === id) queue.splice(index, 1);
   }
 
   async function drain() {
@@ -523,6 +524,9 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
       }
       enqueue(row.id, late > LATE ? 'catch-up' : 'schedule');
     }
+    // Search continuations run outside the schedules queue. A scheduled
+    // application and a search continuation can start on the same tick.
+    if (!queue.some(item => rowOf(item.id)?.kind === 'search')) onTick?.();
   }
 
   // A kind's word that there is no room for it to start, or null.
@@ -580,7 +584,7 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
     closed = true;
     stopTimers();
     queue.length = 0;
-    if (current) current.controller.abort(Object.assign(new Error('Dayjob is closing.'), { cancelled: true }));
+    if (current) current.controller.abort(Object.assign(new Error('Dayjob is closing.'), { cancelled: true, closing: true }));
     for (const item of going.values()) item.controller.abort(Object.assign(new Error('Dayjob is closing.'), { cancelled: true }));
   }
 

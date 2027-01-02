@@ -181,10 +181,18 @@ function setupIpc() {
   // letters, 'transcripts' for the folder of the transcripts, 'form-records' for 申请页面记录; anything else is the data folder itself.
   ipcMain.handle('dayjob:open-data-folder', async (event, what) => {
     verifiedSender(event);
-    const folder = ['feedback', 'usage', 'cover-letters', 'transcripts', 'form-records'].includes(what) ? path.join(dataDir, what) : dataDir;
+    const folder = ['feedback', 'usage', 'cover-letters', 'transcripts', 'form-records', 'search-reports'].includes(what) ? path.join(dataDir, what) : dataDir;
     if (folder !== dataDir) fs.mkdirSync(folder, { recursive: true });
     const error = await shell.openPath(folder);
     if (error) throw new Error(error);
+  });
+  ipcMain.handle('dayjob:open-search-report', async (event, day) => {
+    verifiedSender(event);
+    if (typeof day !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(day)) return { ok: false, error: 'Invalid report date.' };
+    try {
+      const error = await shell.openPath(path.join(dataDir, 'search-reports', day + '.md'));
+      return error ? { ok: false, error } : { ok: true };
+    } catch (error) { return { ok: false, error: error.message }; }
   });
   // 求职信: opens a letter's file in whatever the computer opens such files with. Only a file the service names
   // as a letter of its own is opened.

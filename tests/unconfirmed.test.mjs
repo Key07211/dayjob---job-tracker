@@ -93,7 +93,7 @@ test('v24 migrates only explicit pending evidence, preserves confirmed and later
     const {db} = openDatabase(dir);
     try {
       const repo = createRepository(db);
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version,24);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version,25);
       const [held, sent, advanced] = rows.map(row => repo.getApplication(row.id));
       assert.equal(held.status,'unconfirmed');
       assert.equal(held.events[0].toStatus,'unconfirmed');
