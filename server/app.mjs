@@ -11,7 +11,7 @@ import { APPLICATION_STATUSES, createRepository, MAX_API_KEYS, MAX_RESUMES } fro
 import { createHttp } from './jobs/scrapers/http-client.mjs';
 import { SITES } from './jobs/scrapers/index.mjs';
 import { COUNTRIES } from './jobs/scrapers/indeed.mjs';
-import { builtInJobspy, createJobspyBridge, detectJobspy } from './jobs/scrapers/jobspy-bridge.mjs';
+import { createBrowserSearch, DESKTOP_ONLY } from './jobs/scrapers/browser-search.mjs';
 import { fetchCompanyBoard, parseCompanyBoard } from './jobs/scrapers/company-boards.mjs';
 import { findCompanyBoards } from './jobs/company-finder.mjs';
 import { canStartSearch } from './jobs/company-follow.mjs';
@@ -126,24 +126,8 @@ export async function createApp(options = {}) {
     return logged;
   };
 
-  // JobSpy: the one inside the app (the desktop app says where it is) unless there is none or the user chose their own Python.
-  let jobspy = null;
-  const jobspyBuiltIn = builtInJobspy(options.jobspyDir ?? process.env.DAYJOB_JOBSPY_DIR);
-  const usesBuiltIn = () => Boolean(jobspyBuiltIn) && repo.getSettings().jobspy.runner !== 'own';
-  const jobspyCommand = () => (usesBuiltIn() ? jobspyBuiltIn.command : repo.getSettings().jobspy.pythonCommand || (process.platform === 'win32' ? 'python' : 'python3'));
-  async function jobspyStatus(refresh = false) {
-    const command = jobspyCommand();
-    const builtIn = usesBuiltIn();
-    if (jobspy && !refresh && jobspy.command === command && jobspy.builtIn === builtIn) return jobspy.result;
-    const result = builtIn && !refresh ? { command, builtIn, available: true, version: jobspyBuiltIn.version }
-      : Promise.resolve((options.detectJobspy || detectJobspy)(command)).then(info => ({ ...info, command, builtIn }));
-    const probe = { command, builtIn, result };
-    jobspy = probe;
-    try { return await result; }
-    catch (error) { if (jobspy === probe) jobspy = null; throw error; }
-  }
-  const bridge = () => (options.createBridge || createJobspyBridge)({ command: jobspyCommand(), builtIn: usesBuiltIn() });
-  const runner = createSearchRunner({ repo, http: httpClient, bridge, now, log });
+  const browserSearch = createBrowserSearch(options.browser, dataDir);
+  const runner = createSearchRunner({ repo, http: httpClient, browserSearch, now, log });
   // Claude Code 登录过期: one state for the app. Any call through Claude Code that fails signed out sets it (one
   // notification for the spell), any that answers clears it, and so does `claude auth status` once it shows a new
   // sign-in (claude-sign-in.mjs). Postings left unscored are scored then, in the automatic modes.
@@ -176,15 +160,9 @@ export async function createApp(options = {}) {
   let recommending = null;
   let readingProfile = null;
 
-  async function sites(refresh = false) {
-    const bridgeState = await jobspyStatus(refresh);
-    // builtIn: Dayjob carries a JobSpy; using: the one in use is that one.
-    return SITES.map(site => ({ ...site, available: site.engine === 'native' || bridgeState.available,
-      ...(site.engine === 'jobspy' ? { builtIn: Boolean(jobspyBuiltIn), using: bridgeState.builtIn ? 'builtin' : 'own',
-        detail: bridgeState.available ? `JobSpy ${bridgeState.version || ''}`.trim()
-          : bridgeState.builtIn ? 'The JobSpy inside Dayjob did not start.' : 'Needs Python with: pip install python-jobspy',
-        // What the Python that was asked answered, and that Python: "C:\\Python312\\python.exe: No module named jobspy".
-        ...(!bridgeState.available && bridgeState.reason ? { reason: bridgeState.reason, command: bridgeState.command } : {}) } : {}) }));
+  function sites() {
+    return SITES.map(site => site.engine === 'browser' && !browserSearch
+      ? { ...site, available: false, detail: DESKTOP_ONLY } : { ...site, available: true });
   }
   function schedulerState() {
     return { tracking: scheduler.tracking, busy: scheduler.running || scheduler.tracking.running, running: scheduler.running, stopping: scheduler.stopping, phase: scheduler.phase, nextRunAt: schedules?.builtin('search')?.nextRunAt ?? null, lastDailyRun: repo.getMeta('lastDailyRun'),
@@ -336,7 +314,7 @@ export async function createApp(options = {}) {
     const params = url.searchParams;
     if (pathname === '/api/bootstrap') {
       return { csrfToken, profileRevision:protection.facts.revision(), version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
-        ...searchState(), stats: repo.stats(), searches: repo.listSearches(), companies: repo.listCompanies(), sites: await sites(), resumes: repo.listResumes(),
+        ...searchState(), stats: repo.stats(), searches: repo.listSearches(), companies: repo.listCompanies(), sites: sites(), resumes: repo.listResumes(),
         transcripts: transcripts.list().map(item => ({ id: item.id, name: item.name, note: item.note, isDefault: item.isDefault })),
         scoring: await scorer.status(), claude: signIn.view(), scheduler: schedulerState(), runs: repo.listRuns(10), applicationStatuses: APPLICATION_STATUSES,
         countries: Object.keys(COUNTRIES) };
@@ -345,7 +323,7 @@ export async function createApp(options = {}) {
     if (pathname === '/api/status') return status();
     if (pathname === '/api/cli-updates') return cliUpdates.list(params.get('id'), params.get('refresh') === '1');
     if (pathname === '/api/claude') return signIn.view();
-    if (pathname === '/api/sites') return sites(flag(params.get('refresh')));
+    if (pathname === '/api/sites') return sites();
     if (pathname === '/api/scoring/status') {
       const refresh = flag(params.get('refresh'));
       const provider = params.get('provider');
@@ -1087,8 +1065,6 @@ export async function createApp(options = {}) {
     schedules.close();
     const reading = skillReader.close();
     const scoring = scorer.close?.();
-    // A search still going is stopped, as "click again to stop" does: what it found stays, and the Python that
-    // JobSpy runs in ends now instead of minutes later (it would keep an update from replacing Dayjob's files).
     scheduler.close();
     scheduler.cancelTracking();
     const conversations = assistant.close();
@@ -1111,8 +1087,6 @@ export async function createApp(options = {}) {
   }
   return {
     server, db, repo, protection, scheduler, schedules, scorer, assistant, cliUpdates, filename, trackApplied, postingAt, letters, transcripts, skillReader,
-    // Which JobSpy is in use and whether it starts: { command, builtIn, available, version }. refresh starts it to see.
-    jobspy: (refresh = false) => jobspyStatus(refresh),
     // Claude Code 登录过期, for the desktop app's 去终端登录: what to run (plan), then waiting for the sign-in (watch).
     claudeSignIn: { plan: () => claudeAuth.loginPlan(), watch: () => signIn.watch(), view: () => signIn.view(), state: signIn },
     async listen(port = Number(process.env.DAYJOB_PORT || DEFAULT_PORT)) {

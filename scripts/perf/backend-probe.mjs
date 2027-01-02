@@ -13,7 +13,7 @@ channel.on('message', async ({ data }) => {
     if (op === 'boot' && !instance && Number.isInteger(port)) {
       instance = epoch;
       app = await createApp({ dataDir: ':memory:', startScheduler: false, notify() {},
-        fetch: async () => { throw new Error('Offline'); }, jobspyDir: '' });
+        fetch: async () => { throw new Error('Offline'); } });
       const origin = await app.listen(port);
       reply({ origin, rss: process.memoryUsage().rss });
     } else if (op === 'load' && app) {

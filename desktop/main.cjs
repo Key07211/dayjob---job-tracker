@@ -27,7 +27,7 @@ if (smokeArg >= 0 && (!smokeOutput || !path.isAbsolute(smokeOutput))) {
 const smoke = Boolean(smokeOutput);
 // The smoke in parts (scripts/verify-windows-build.ps1): --smoke-part <name> runs one part alone, in the profile
 // beside its own report; without it every part runs in one process, in this order. The families are the built-in
-// browser's (smokeBrowser); app is the rest: language, frame, guide, update, music, JobSpy and closing the window.
+// browser's (smokeBrowser); app is the rest: language, frame, guide, update, music and closing the window.
 const { SMOKE_FAMILIES, SMOKE_REQUIRED } = smoke || process.argv.includes('--smoke-part') ? require('./smoke/manifest.cjs') : {};
 const smokePartArg = process.argv.indexOf('--smoke-part');
 const smokePart = smokePartArg >= 0 ? process.argv[smokePartArg + 1] : null;
@@ -235,7 +235,7 @@ function setupIpc() {
   handle('dayjob:browser-still', () => browser.still());
   handle('dayjob:browser-open', url => browser.show(String(url)));
   handle('dayjob:browser-go', url => browser.go(String(url)));
-  handle('dayjob:browser-command', (name, id) => browser.command(String(name), typeof id === 'string' ? id : undefined));
+  handle('dayjob:browser-command', (name, id) => browser.command(String(name), typeof id === 'string' || Number.isInteger(id) ? id : undefined));
   handle('dayjob:browser-answer', (id, allowed) => browser.answer(String(id), allowed === true));
   handle('dayjob:browser-agent-control', value => browser.setAgentControl(value === true));
   handle('dayjob:browser-auto-submit', value => browser.setAutoSubmit(value === true));
@@ -7018,7 +7018,7 @@ async function smokeSettle(startedIn, shows) {
   return {};
 }
 
-// The app part's steps after the browser's: the update, music, the JobSpy inside the app, and closing the window.
+// The app part's steps after the browser's: the update, music and closing the window.
 async function smokeClosing(started, timings) {
   const updateCheck = await smokeUpdate();
   timings.update = Date.now() - started;
@@ -7033,16 +7033,11 @@ async function smokeClosing(started, timings) {
   musicCheck.asked = soundRequests > asked;
   musicCheck.ok = musicCheck.ok && musicCheck.asked;
   timings.music = Date.now() - started;
-  // The JobSpy inside the app really starts (Python, pandas and all), asked the way a search asks it. A built
-  // Windows app must carry one; a run from the source folder has none.
-  const jobspy = await service.jobspy(true).then(({ builtIn, available, version }) => ({ builtIn, available, version }), error => ({ builtIn: false, available: false, error: error.message }));
-  jobspy.ok = !(app.isPackaged && process.platform === 'win32') || (jobspy.builtIn && jobspy.available);
-  timings.jobspy = Date.now() - started;
   // By default closing the window only hides it.
   window.close();
   await new Promise(resolve => setTimeout(resolve, 300));
   const closeKeepsRunning = !window.isDestroyed();
-  return { update: updateCheck, music: musicCheck, jobspy, closeKeepsRunning };
+  return { update: updateCheck, music: musicCheck, closeKeepsRunning };
 }
 
 async function smokeSettings() {
@@ -7086,7 +7081,7 @@ async function runSmoke() {
   const closing = appSteps ? await smokeClosing(started, timings) : {};
   const ok = response.ok && Boolean(state.csrfToken) && rendererLoaded && renderer.nodeUnavailable && Boolean(renderer.info.dataPath)
     && (!appSteps || (opening.languageAtStart.ok && opening.english && opening.languageSaved && opening.openingClosed && opening.frame.ok && opening.guide.ok
-      && opening.folds.ok && closing.update.ok && closing.music.ok && closing.jobspy.ok && closing.closeKeepsRunning))
+      && opening.folds.ok && closing.update.ok && closing.music.ok && closing.closeKeepsRunning))
     && (!browserCheck || browserCheck.ok);
   fs.writeFileSync(smokeOutput, JSON.stringify({ ok, part: smokePart || 'all', origin, rendererLoaded, ...opening, browser: browserCheck || undefined, ...closing, ...renderer, trayAvailable: Boolean(tray),
     windowSecurity: window.webContents.getLastWebPreferences(), version: app.getVersion(), executable: process.execPath, timings, log: smokeLog }, null, 2));
@@ -7129,8 +7124,7 @@ async function boot() {
     },
   });
   const config = { dataDir, distDir: path.join(app.getAppPath(), 'dist'), startScheduler: !smoke,
-    cliDiscovery: smoke ? { fetch: null } : undefined, portPatience: 12000,
-    jobspyDir: app.isPackaged ? path.join(process.resourcesPath, 'jobspy') : undefined };
+    cliDiscovery: smoke ? { fetch: null } : undefined, portPatience: 12000 };
   const desktop = { notify: desktopNotification, letterPdf,
     onSettings: settings => { setLanguage(settings.language); applyLoginItem(settings); applicationChanged(); },
     onProfile: applicationChanged,

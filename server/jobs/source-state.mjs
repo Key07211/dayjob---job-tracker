@@ -25,6 +25,24 @@ export function createSourceState({ repo, now = () => new Date() }) {
   const save = (site, row) => repo.setMeta(key(site), row);
   const details = site => site === LI ? repo.detailCount() : 0;
   const left = (site, row) => row.pending.length + details(site);
+  // A tab belongs to this desktop session. A saved numeric id could point to
+  // a different page after restart, so only ordinary source history goes to disk.
+  const checks = new Map();
+  function waitFor(site, tabId, tasks, pages) {
+    // A check supersedes an outstanding HTTP retry from an older install.
+    if (queued.includes(site)) save(site, { ...read(site), ...clear, pending: [] });
+    const prior = checks.get(site);
+    const pending = new Map(prior?.pending.map(item => [item.id, item]));
+    for (const task of tasks) pending.set(task.search.id, descriptor(task));
+    checks.set(site, { tabId, pending: [...pending.values()], pages: prior?.pages || pages });
+  }
+  function waiting(site) {
+    const check = checks.get(site);
+    if (!check) return null;
+    const pending = check.pending.filter(item => matches(repo.getSearch(item.id), site, item));
+    return { ...check, pending, obsolete: check.pending[0].id !== pending[0]?.id };
+  }
+
   let batch = null;
   let tail = Promise.resolve();
 
@@ -41,6 +59,9 @@ export function createSourceState({ repo, now = () => new Date() }) {
 
   function state(site) {
     const { status, reason, retryAt, pending, lastSuccessAt } = clean(site);
+    const check = waiting(site);
+    if (check && !check.obsolete) return { status: 'waiting', tabId: check.tabId, reason: null, retryAt: null,
+      leftSearches: check.pending.length - Number(Boolean(check.pages?.length)), leftDetails: check.pages?.length || 0, lastSuccessAt };
     return { status, reason, retryAt, leftSearches: pending.length, leftDetails: details(site), lastSuccessAt };
   }
 
@@ -82,7 +103,7 @@ export function createSourceState({ repo, now = () => new Date() }) {
     // A second search schedule on the same day joins what LinkedIn still has
     // to do instead of asking before its time. Other sites run again.
     const postponed = site === LI && trigger === 'schedule' && left(site, row) > 0 && Date.parse(row.retryAt) > +now();
-    if (trigger === 'schedule' && queued.includes(site)) {
+    if (trigger === 'schedule' && site === LI) {
       // Stage the day's list before its first request, replacing yesterday's
       // unfinished list. Details are independent and survive this replacement.
       row.pending = tasks.map(descriptor);
@@ -129,7 +150,8 @@ export function createSourceState({ repo, now = () => new Date() }) {
     if (row.pending.length && row.pending.every(item => item.missed) && !details(site)) row.retryAt = null;
     if (!left(site, row) || !queued.includes(site)) {
       Object.assign(row, clear);
-      if (entry.status === 'error') Object.assign(row, { status: 'unavailable', reason: entry.reason });
+      if (entry.status === 'error' || entry.status === 'unavailable') Object.assign(row, { status: 'unavailable', reason: entry.reason });
+      if (entry.status === 'deferred') Object.assign(row, { status: 'deferred', reason: entry.reason });
     }
     save(site, row);
   }
@@ -245,7 +267,7 @@ export function createSourceState({ repo, now = () => new Date() }) {
   }
 
   function full() { return batch && batch.used >= batch.size; }
-  return { state, guard, hoursOld, complete, detailDone, limit, due, plan, page, finish, full, drop,
+  return { state, guard, hoursOld, waitFor, waiting, clearWait: site => checks.delete(site), complete, detailDone, limit, due, plan, page, finish, full, drop,
     get refusal() { return batch?.refused; },
     get postponed() { return batch?.postponed; },
     get used() { return batch?.used || 0; },

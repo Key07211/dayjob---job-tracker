@@ -132,7 +132,7 @@ test('a run reads past the jobs it holds, counts each job once and says where th
     { id: 1, title: 'Analyst Intern', location: { name: 'Remote' }, absolute_url: 'https://job-boards.greenhouse.io/acmeai/jobs/1', first_published: '2026-10-20T00:00:00Z', content: '' },
   ] } }]]);
   const http = { request: (url, options) => (String(url).includes('greenhouse') ? board.http : site.http).request(url, options), sleep: async () => {} };
-  const runner = createSearchRunner({ repo, http, bridge: () => { throw new Error('unused'); }, log: () => {} });
+  const runner = createSearchRunner({ repo, http, browserSearch: () => { throw new Error('unused'); }, log: () => {} });
   const scorer = { pending: 0, scoreBatch: async ids => ({ scored: ids.length, results: [] }) };
   const scheduler = createScheduler({ repo, runner, scorer, tracker: { run: async () => null }, notify: () => {}, log: () => {} });
   const { run } = await scheduler.runNow();

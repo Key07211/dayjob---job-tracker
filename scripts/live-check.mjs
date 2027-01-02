@@ -3,7 +3,6 @@
 //   npm run live-check                         # boards + company pages
 //   npm run live-check -- --pipeline           # also a full run into a temporary database
 //   npm run live-check -- --score resume.pdf   # also score one posting with Claude Code
-//   npm run live-check -- --jobspy             # also try the Python JobSpy bridge
 //   npm run live-check -- --past               # also search LinkedIn and Indeed a second time, past the jobs of the first
 // Writes a JSON report next to the console summary (--out report.json).
 import fs from 'node:fs';
@@ -14,7 +13,6 @@ import { createHttp } from '../server/jobs/scrapers/http-client.mjs';
 import { linkedin } from '../server/jobs/scrapers/linkedin.mjs';
 import { indeed } from '../server/jobs/scrapers/indeed.mjs';
 import { checkCompanyJob, fetchCompanyBoard } from '../server/jobs/scrapers/company-boards.mjs';
-import { createJobspyBridge, detectJobspy } from '../server/jobs/scrapers/jobspy-bridge.mjs';
 import { boardQuery } from '../server/jobs/matching.mjs';
 import { lookPast } from '../server/jobs/search-runner.mjs';
 
@@ -27,9 +25,7 @@ const { values } = parseArgs({ options: {
   ashby: { type: 'string', default: 'openai' },
   pipeline: { type: 'boolean', default: false },
   score: { type: 'string' },
-  jobspy: { type: 'boolean', default: false },
   past: { type: 'boolean', default: false },
-  python: { type: 'string', default: process.platform === 'win32' ? 'python' : 'python3' },
   out: { type: 'string', default: 'live-check-report.json' },
 } });
 
@@ -112,16 +108,6 @@ if (values.past) {
 await check(`Greenhouse (${values.greenhouse})`, () => company('greenhouse', values.greenhouse));
 await check(`Lever (${values.lever})`, () => company('lever', values.lever));
 await check(`Ashby (${values.ashby})`, () => company('ashby', values.ashby));
-
-if (values.jobspy) {
-  await check('JobSpy（Python）', async () => {
-    const found = await detectJobspy(values.python);
-    if (!found.available) return { ok: false, problem: `${values.python} -m jobspy 无法运行；先 pip install python-jobspy` };
-    const { postings } = await createJobspyBridge({ command: values.python }).search('glassdoor', input, { log });
-    return { ok: postings.length > 0, problem: postings.length ? undefined : 'Glassdoor 没有返回岗位', found: postings.length,
-      version: found.version, completeness: completeness(postings), sample: sample(postings[0]), summary: `JobSpy ${found.version}，Glassdoor ${postings.length} 个岗位` };
-  });
-}
 
 let app = null;
 let dataDir = null;
