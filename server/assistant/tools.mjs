@@ -114,25 +114,43 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       // says ends it (ends) ends the application.
       const outcome = await browser.run(action, input, { by: 'assistant', takeover: !context?.check && !context?.scheduled && !context?.batch && applyMode() === 'takeover', signal: context?.signal,
         ...(context?.batch ? { batch: { signUp: context.batch.signUp === true, access: context.batch.access === 'full' ? 'full' : 'limited', home: String(context.batch.home || '') } } : {}),
+        ...(context?.returnToCard ? {returnToCard:context.returnToCard} : {}),
         ...(context?.replacing ? { replacing: context.replacing } : {}),
         ...(context?.inspectPosting ? { inspectPosting: true } : {}),
         ...(context?.run ? { run: context.run } : {}), ...(context?.check ? { unattended: true } : {}),
         ...(context?.scheduled ? { scheduled: true, waitMs: context.waitMs, unanswered: context.unanswered } : {}), ...(context?.helper ? { helper: true } : {}), ...(context?.noSend ? { noSend: true } : {}),
-        // 追加消息: a card that asks the user closes when they write (heed); nothing is sent while they wait to be read (unread).
+        // 追加消息: a card receives a scoped answer or yields for edits (heed); nothing is sent while they wait to be read (unread).
         ...(context?.heed ? { heed: context.heed, unread: context.unread } : {}) });
+      if (outcome?.pendingApproval && outcome.approvalId) {
+        context?.onWaitingCard?.(outcome.approvalId);
+        delete outcome.approvalId;
+      }
+      if (outcome?.reading?.page) {
+        delete outcome.reading.page.favicon;
+        if (context?.memo) context.memo.planPage = planPage(outcome.reading);
+        outcome.reading = leanReading(outcome.reading, { full: false });
+      }
       if (outcome?.page) delete outcome.page.favicon;
       if (context?.batch && outcome?.status === 'needs-user' && ['signin','signup','reset','sign-in','sign-up'].includes(action)) {
         context.park?.({ kind: outcome.why === 'captcha' ? 'human' : outcome.why === 'sso' ? 'sso' : 'signin' });
       }
       if (context?.memo) {
         const memo = context.memo;
+        if (outcome?.obstructed) {
+          (memo.obstructions ||= new Set()).add(outcome.obstructed.label);
+          delete outcome.obstructed;
+        }
+        if (outcome.reading?.page) {
+          const {id, url} = outcome.reading.page;
+          memo.page = {id, url};
+        }
         if (action === 'open' || action === 'read') {
           const page = outcome.page;
           if (action === 'open' || page?.url !== memo.page?.url) memo.failedUrl = [408,502,503,504].includes(outcome.status) ? page?.url : null;
           memo.technical = !!(page?.loading || page?.stuck || outcome.note || (memo.failedUrl && memo.failedUrl === page?.url));
         }
         if (action === 'read' && !context.helper) memo.planPage = planPage(outcome);
-        else if (!['options', 'values', 'look'].includes(action)) delete memo.planPage;
+        else if (!outcome.reading && !['options', 'values', 'look'].includes(action)) delete memo.planPage;
         if (action === 'open' || (action === 'tabs' && input.action && input.action !== 'list')) {
           delete memo.letterTarget;
           delete memo.uploaded;
@@ -1780,9 +1798,19 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       }
       try {
         const outcome = await tool.run(parsed.data, context);
+        if (outcome.result?.pendingApproval) return { ok: true, tier: tool.tier, view, result: outcome.result,
+          label: ['等待确认，先处理新消息', 'Approval pending while reading your message'] };
+        if (tool.tier === 'browser' && outcome.result?.skipped === true) {
+          const label = short(outcome.result.field || '', 60);
+          return { ok: true, tier: tool.tier, view, result: outcome.result,
+            label: [`已跳过${label ? '：' + label : ''}`, `Skipped${label ? ' ' + label : ''}`] };
+        }
         return { ok: true, tier: tool.tier, view, result: outcome.result, label: tool.label(parsed.data, outcome.result), undo: outcome.undo || null,
           changed: Boolean(outcome.changed), applied: Boolean(outcome.applied), ui: outcome.ui || null,
-          step: outcome.step || null, facts: outcome.facts || null, detail: outcome.detail || null, stale: outcome.stale || null, image: outcome.image || null };
+          step: outcome.step || null,
+          facts: tool.tier === 'browser' && outcome.result?.attachmentStatus
+            ? { ...outcome.facts, attachmentStatus: outcome.result.attachmentStatus } : outcome.facts || null,
+          detail: outcome.detail || null, stale: outcome.stale || null, image: outcome.image || null };
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
         return { ok: false, error: error.message, tier: tool.tier, view, ...(error.silent ? { silent: true } : {}) };

@@ -116,3 +116,21 @@ test('the backend may request a constrained read and cancel it, but not manage a
   await assert.rejects(result);
   await cancelled.promise;
 });
+
+test('a scoped reply reaches just the waiting browser card over the backend bridge', async t => {
+  const ready = Promise.withResolvers(), done = Promise.withResolvers();
+  let seen;
+  const { remote } = await launch(t, {
+    browser: { run: async (_, __, context) => {
+      context.heed(reply => { seen=reply; done.resolve(); });
+      ready.resolve();
+      await done.promise;
+      return seen;
+    } },
+  });
+  const work = remote.call('run', {key:'k',context:{},action:'click',version:0});
+  await ready.promise;
+  await remote.call('wrote', {key:'k',reply:'approve'});
+  done.resolve();
+  assert.equal(await work,'approve');
+});

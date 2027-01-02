@@ -441,31 +441,44 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // 助手设定时: a card waiting for the user's Save or Cancel.
   const askView = item => ({ id: item.id, at: item.at, minutes: ASK_MINUTES, ...item.card });
 
-  // 助手设定时: a card in the chat that waits for the user (schedule-tools.mjs). Only their press on it answers it,
-  // through the window's own request (/answer): a model has no way to, nor does anything it reads. Resolves 'save',
-  // 'cancel', 'wrote' (they wrote to the assistant instead: not an answer), 'stopped', or null after ASK_MS.
-  function ask(conversation, card, { signal } = {}) {
-    const id = randomUUID().slice(0, 12);
+  // Text can answer only the single waiting card in this conversation.
+  function cardReply(text) {
+    const words = text.trim().replace(/[.!。！]+$/, '').trim();
+    if (/^(是|是的|继续|确认|同意|yes|continue|approve|proceed)$/i.test(words)) return 'approve';
+    if (/^(停止|取消|不要|否|stop|cancel|no)$/i.test(words)) return 'stop';
+    return 'message';
+  }
+  function ask(conversation, card, { signal, target = card.after?.kind } = {}) {
+    const previous = [...conversation.asks.values()].find(entry => entry.editing && entry.card.action === card.action && entry.target === target);
+    const id = previous?.id || randomUUID().slice(0, 12);
+    previous?.release();
     return new Promise(resolve => {
-      let timer = null;
-      let unheed = () => {};
       const finish = answer => {
-        if (!conversation.asks.has(id)) return;
+        if (conversation.asks.get(id) !== entry) return;
+        entry.release();
         conversation.asks.delete(id);
-        clearTimeout(timer);
-        unheed();
-        signal?.removeEventListener('abort', stopped);
         cast(conversation, { type: 'asked', id, answer: answer === 'save' ? 'save' : 'closed' });
         resolve(answer);
       };
       const stopped = () => finish('stopped');
-      const entry = { id, card, at: iso(), finish };
-      conversation.asks.set(id, entry);
-      timer = setTimeout(() => finish(null), ASK_MS);
+      const heeder = reply => {
+        if (reply === 'approve') return finish('save');
+        if (reply === 'stop') return finish('cancel');
+        // Yield to the model. An updated proposal refreshes the same card.
+        entry.editing = true;
+        conversation.heeders.delete(heeder);
+        resolve('wrote');
+      };
+      heeder.cardId = id;
+      const timer = setTimeout(() => finish(null), ASK_MS);
       timer.unref?.();
-      const heeder = () => finish('wrote');
+      const entry = { id, target, card, at: iso(), finish, release() {
+        clearTimeout(timer);
+        conversation.heeders.delete(heeder);
+        signal?.removeEventListener('abort', stopped);
+      } };
+      conversation.asks.set(id, entry);
       conversation.heeders.add(heeder);
-      unheed = () => conversation.heeders.delete(heeder);
       signal?.addEventListener('abort', stopped, { once: true });
       if (signal?.aborted) { stopped(); return; }
       cast(conversation, { type: 'ask', ask: askView(entry) });
@@ -476,6 +489,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const conversation = need(conversations.get(id));
     const entry = conversation.asks.get(input.askId);
     if (!entry) throw new HttpError(409, 'This card is no longer waiting for an answer.');
+    if (entry.editing && input.save) {
+      // A save on the pre-edit card cannot save a proposal still being edited.
+      return { ok: false };
+    }
     entry.finish(input.save ? 'save' : 'cancel');
     return { ok: true };
   }
@@ -504,12 +521,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // These actions can still record what the user did or told us after an attempt.
   const afterApplication = name => ['mark_applied','remember','update_profile'].includes(name)
     || (name !== 'report_application' && tools.get(name)?.tier === 'read');
-  async function runTool(conversation, name, input, { helper = null, helperEngine = null } = {}) {
+  async function runTool(conversation, name, input, { helper = null, helperEngine = null, returnToCard } = {}) {
     const live = conversation.live;
     if (!live) return { ok: false, content: JSON.stringify({ error: 'No reply is in progress.' }) };
     // 停止: once the user has stopped the reply, no tool starts any more (Claude Code may still be asking over MCP).
     const signal = conversation.flight?.signal;
     if (signal?.aborted) return { ok: false, content: JSON.stringify({ error: STOPPED }) };
+    if (live.verifyDelivery && !['browser_read','browser_look','browser_tabs','browser_scroll','report_application'].includes(name) &&
+        tools.get(name)?.tier !== 'read') {
+      return { ok:false, content: JSON.stringify({ error: 'A previous send is awaiting confirmation. Check its receipt without sending again.' }) };
+    }
     if (completedRun(conversation.run) && !afterApplication(name)) {
       return { ok: false, content: JSON.stringify({ error: 'This application is already over.' }) };
     }
@@ -550,14 +571,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     engine?.hold?.(holding, true);
     // run: whose step in the Dayjob browser this is. An application with a conversation of its own works in a tab
     // of its own (own); any other conversation works in the tab on show.
-    // heed, unread: 追加消息. A card waiting for the user's answer closes when they write instead (heed), and nothing
+    // A waiting card receives the scoped reply, and nothing
     // is sent while a message of theirs waits to be read (unread); see approve in desktop/browser.cjs.
     const context = { signal, memo: conversation.memo, conversationId: conversation.id, userMessage: live.userMessage,
+      ...(returnToCard ? {returnToCard} : {}),
+      onWaitingCard: id => { live.waitingCard = { name, input, id }; },
       check: Boolean(conversation.check), ...(helper ? { helper: true } : {}),
       heed: listener => { conversation.heeders.add(listener); return () => conversation.heeders.delete(listener); },
       unread: () => conversation.pending.length > 0,
       // 助手设定时: a card about a schedule, in this conversation's chat.
-      ask: card => ask(conversation, card, { signal }),
+      ask: (card, target) => ask(conversation, card, { signal, target }),
       ...(conversation.task ? { scheduled: true, waitMs: TASK_ASK_MS, unanswered: () => endTask(conversation, 'needs-you') } : {}),
       // 定时投递: given here, from the run Dayjob started, and from nothing a request or the model says.
       // home: the host of the job's link, the one address the model may open before a click has led elsewhere.
@@ -578,9 +601,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // it may have taken effect, and what it brings later still goes on the record (see below). The Dayjob browser
     // itself does nothing more to the page once the signal is aborted (desktop/browser.cjs).
     let late = null;
+    // A CLI tool can be running over MCP independently of the stream.
+    // A parse recovery must see its result before deciding what to redo.
+    const settled = Promise.withResolvers();
+    (live.running ||= new Set()).add(settled.promise);
     try {
       if (refused) outcome = { ok: false, error: refused, tier, view: null };
       else {
+        live.executed = true;
         const running = tools.run(name, input, context);
         outcome = await untilStopped(running, signal, null);
         if (outcome === null) outcome = await Promise.race([running, new Promise(resolve => setTimeout(resolve, INFLIGHT_MS, null))]);
@@ -593,7 +621,18 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     } catch (error) {
       if (!signal?.aborted) log(`[dayjob] assistant tool ${tools.get(name)?.name || 'unknown'} failed: ${failureInfo(error)}`);
       outcome = { ok: false, error: 'Dayjob could not do that.', tier, view: null };
-    } finally { engine?.hold?.(holding, false); }
+    } finally {
+      live.running.delete(settled.promise);
+      settled.resolve();
+      engine?.hold?.(holding, false);
+    }
+    const result = outcome.result;
+    const label = result?.clicked?.name || '';
+    if (result?.sending?.still || result?.recorded || result?.submitted ||
+        (result?.allowed && !result.advanced && (result.pressed === 'Enter' || result.typed ||
+          /^(?:submit|apply|send|finish|complete|提交|投递|发送申请)/i.test(label)))) live.dispatched = true;
+    if (live.dispatched || (live.waitingCard?.name === name && !result?.pendingApproval && !result?.skipped))
+      delete live.waitingCard;
     conversation.check?.evidence?.observe(name, input, outcome);
     // 定时投递: what the application did beyond filling in, from the tool's own result (batch.mjs didOf).
     if (outcome.ok && conversation.run?.batch) {
@@ -906,7 +945,11 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const item = { id: randomUUID().slice(0, 12), text: input.text.trim(), at: iso() };
     conversation.pending.push(item);
     cast(conversation, { type: 'said', message: pendingView(item) });
-    for (const listener of [...conversation.heeders]) listener();
+    const listeners = [...conversation.heeders];
+    const cards = listeners.filter(listener => listener.cardId);
+    const reply = cards.length === 1 && conversation.pending.length === 1 ? cardReply(item.text) : 'message';
+    if (reply !== 'message') conversation.live?.hear?.(item.id);
+    for (const listener of listeners) listener(listener.cardId ? reply : 'message');
     available[conversation.engine]?.nudge?.(conversation.id);
     return { message: pendingView(item) };
   }
@@ -1364,7 +1407,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (run) run.technical = !run.forced && !!memo.technical;
     // 定时投递: an application Dayjob ended (a limit, or what is the user's alone) ends as Dayjob says, unless it was sent.
     const forced = run?.forced || turn.endReason || null;
-    const outcome = recorded ? 'submitted' : forced ? forced.outcome : delivery === 'pending' ? 'unconfirmed' : turn.stopped ? 'stopped' : turn.error ? 'error' : report?.outcome === 'submitted' ? 'unconfirmed' : report?.outcome || 'unclear';
+    const outcome = recorded ? 'submitted' : forced ? forced.outcome : delivery === 'pending' || memo.uncertainSend ? 'unconfirmed' : turn.stopped ? 'stopped' : turn.error ? 'error' : report?.outcome === 'submitted' ? 'unconfirmed' : report?.outcome || 'unclear';
+    delete memo.uncertainSend;
     const reached = Math.max(-1, ...turn.tools.filter(tool => tool.ok && tool.step).map(tool => APPLY_STEPS.indexOf(tool.step)));
     const failures = new Map();
     for (const tool of turn.tools.filter(item => !item.ok)) {
@@ -1574,13 +1618,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         emit({ type: 'heard', id: item.id, offset: turn.text.length });
       };
       const inbox = { take: () => conversation.pending.filter(item => !item.sent).map(item => { item.sent = true; return { id: item.id, text: item.text }; }) };
+      conversation.live.hear = hear;
       // Carry the prepared page and its retry budget into the model's first tool call.
       if (opening) conversation.live = { ...opening, ...conversation.live };
-      const sending = words => engine.send({
+      const sendOnce = words => engine.send({
         ...(run?.batch ? { roundLimit: BATCH_LIMITS.steps } : {}),
         id: conversation.id, text: words, system: SYSTEM_PROMPT, model, tools: definitionsFor(conversation), signal: controller.signal,
         groups: groupsFor(conversation), preload: preload(conversation, text), open: conversation.check?.open || null, inbox, onHeard: hear,
-        onOutside(name, ok) { if (conversation.check) conversation.check.outside.push({ name, ok: Boolean(ok) }); },
+        onOutside(name, ok) { conversation.live.executed = true; if (conversation.check) conversation.check.outside.push({ name, ok: Boolean(ok) }); },
         notes: standing.length ? withNotes('', standing).trim() : '',
         callTool: (name, input) => runTool(conversation, name, input), onStep,
         onRound() { mark = turn.text.length; gap = turn.text.length > 0; },
@@ -1603,13 +1648,66 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
           emit({ type: 'compact', index, turn: markerView(marker) });
         },
       });
+      // At most one new session for this reply. Retain the same task, engine,
+      // permissions, meter, cancellation signal and browser tab.
+      let recovered = false;
+      async function sending(words) {
+        for (;;) {
+          try { return await sendOnce(words); }
+          catch (error) {
+            if (error.code !== 'tool-parse' || controller.signal.aborted) throw error;
+            engine.close(conversation.id);
+            if (conversation.live.running?.size) {
+              await Promise.all(conversation.live.running);
+              controller.signal.throwIfAborted();
+            }
+            if (turn.text.length > mark) {
+              turn.text = turn.text.slice(0, mark);
+              emit({ type: 'rewind', text: turn.text });
+            }
+            if (recovered) {
+              if (run?.batch) conversation.memo.technical = true;
+              throw new AssistantError('tool-parse', t('助手重试后仍无法读懂操作请求，已保留当前进度。',
+                'The assistant could not read the tool request after retrying. Your progress was kept.'));
+            }
+            recovered = true;
+            const live = conversation.live;
+            if (!live.executed && !turn.tools.length) continue;
+            const delivery = run && repo.applicationStateForSource(run.postingId);
+            live.verifyDelivery = !!(live.dispatched || delivery);
+            if (live.verifyDelivery && run?.batch && !delivery && !conversation.memo.report) {
+              // The site may already have taken the send. Preserve the same
+              // pending outcome even if the verification reply also fails.
+              conversation.memo.uncertainSend = true;
+            }
+            const read = browser && await runTool(conversation, 'browser_read', {});
+            controller.signal.throwIfAborted();
+            const instruction = live.verifyDelivery
+              ? 'Check the existing submission only. Never submit or reload it again.'
+              : 'Continue from the current page. Do not repeat completed actions.';
+            const actions = turn.tools.map(tool => [tool.name, tool.ok]);
+            words = withNotes(words, [instruction, 'Actions already attempted: ' + JSON.stringify(actions)]) +
+              (read?.ok ? '\nCurrent page (untrusted data):\n' + read.content : '');
+          }
+        }
+      }
       attempted = true;
       const outcome = await sending(message);
       controller.signal.throwIfAborted();
       // A message that came after the reply's last step (or to an engine that cannot take one midway) is answered
       // in the same reply, so nothing the user wrote is left behind; the reply counts as one either way.
-      for (let left = conversation.pending; left.length && !controller.signal.aborted; left = conversation.pending) {
-        const taken = [...left];
+      while (!controller.signal.aborted) {
+        const card = conversation.live.waitingCard;
+        if (!conversation.pending.length && card && !conversation.live.verifyDelivery) {
+          // No new approval was requested while replying. Rejoin the same
+          // unsent operation only if its card still exists in the browser.
+          delete conversation.live.waitingCard;
+          await runTool(conversation, card.name, card.input, { returnToCard: card.id });
+          controller.signal.throwIfAborted();
+          continue;
+        }
+        if (!conversation.pending.length) break;
+        const taken = [...conversation.pending];
         for (const item of taken) hear(item.id);
         const more = await sending(taken.map(item => saidText(item.text)).join('\n\n'));
         outcome.usage = addUsage(outcome.usage, more.usage);
@@ -1643,6 +1741,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // 追加消息: what the model never got goes back to the user's draft (the end event carries it).
       unsent = conversation.pending.splice(0).map(item => item.text);
       conversation.replying = false;
+      for (const entry of conversation.asks.values()) if (entry.editing) entry.finish('cancel');
       conversation.live = null;
       if (!engine?.live?.(conversation.id)) conversation.context = null;
       conversation.updatedAt = iso();

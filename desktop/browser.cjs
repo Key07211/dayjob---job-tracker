@@ -511,6 +511,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
   function endReply(key, signal) {
     if (quitting || (signal && replies.get(key) !== signal)) return;
     replies.delete(key);
+    for (const item of approvals.values()) if (item.run === key && item.editing) item.resolve(false);
     drowse();
     broadcast();
   }
@@ -2368,10 +2369,16 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       }
       return true;
     }
-    if (!warnings?.length && !ticket?.earlier && !ticket?.changed) {
+    if (!context.returnToCard && !warnings?.length && !ticket?.earlier && !ticket?.changed) {
       if (!context.scheduled && (autoSubmit || context.takeover)) return true;
     }
-    const id = randomUUID();
+    const editing = [...approvals.values()].find(item => item.editing && item.tab === tab && item.run === (context.run?.key || null)
+      && item.action === action && item.name === String(name || '').slice(0, 120));
+    if (context.returnToCard && editing?.id !== context.returnToCard) fail(409, 'The approval target changed.');
+    const id = editing?.id || context.approvalId || randomUUID();
+    context.approvalId = id;
+    delete context.returnToCard;
+    editing?.release();
     const byAssistant = context.by === 'assistant';
     const wait = context.waitMs || (context.run?.own ? RUN_APPROVAL_MS : byAssistant ? ASSISTANT_APPROVAL_MS : APPROVAL_MS);
     const minutes = Math.round(wait / 60000);
@@ -2384,12 +2391,20 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     if (ticket?.earlier) asking.retryId = ticket.earlier.id.slice(0, 8);
     if (ticket?.changed) asking.changed = ticket.changed;
     approvals.set(id, asking);
-    const timer = setTimeout(() => resolve(null), wait);
-    const stopped = () => resolve(false);
+    const timer = setTimeout(() => asking.resolve(null), wait);
+    const stopped = () => asking.resolve(false);
     context.signal?.addEventListener('abort', stopped, { once: true });
     if (context.signal?.aborted) stopped();
-    // A message the user writes meanwhile is not their answer: the card closes as "not yet", and the model reads it.
-    const unheed = context.heed?.(() => resolve('wrote'));
+    const respond = reply => resolve(reply === 'approve' ? true : reply === 'stop' ? false : 'message');
+    respond.cardId = id;
+    const unheed = context.heed?.(respond);
+    asking.release = () => {
+      clearTimeout(timer);
+      context.signal?.removeEventListener('abort', stopped);
+      unheed?.();
+      if (approvals.get(id) === asking) approvals.delete(id);
+      if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
+    };
     let allowed;
     try {
       await reveal(context);
@@ -2400,16 +2415,25 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // else meant for this tab waits for the answer too, see agent.)
       allowed = context.hold ? await context.hold.away(answered) : await answered;
     } finally {
-      clearTimeout(timer);
-      context.signal?.removeEventListener('abort', stopped);
-      unheed?.();
-      approvals.delete(id);
-      if (!window.isDestroyed() && !approvals.size) window.flashFrame(false);
+      if (allowed === 'message') {
+        // The model needs the tool result to read the new message. Leave
+        // the card in place while it edits, without pressing the old target.
+        asking.editing = true;
+        unheed?.();
+        asking.resolve = value => {
+          if (value === false || value === null) { asking.release(); broadcast(); }
+          else if (value === true) {
+            // Never transfer a click on an outdated card to modified answers.
+            // Repaint the same id when the revised action comes back.
+            broadcast();
+          }
+        };
+      } else asking.release();
       broadcast();
       // 标签页分组: a tab that was to sleep once its card was answered.
       setTimeout(drowse, 0).unref?.();
     }
-    if (allowed === 'wrote') fail(409, 'Not done yet: the user wrote to you while this waited for their answer. Read their message; ask again only if it still fits.');
+    if (allowed === 'message') throw Object.assign(new Error('Read the new message, make any requested edits and return to this action to refresh the same card. Nothing was sent.'), { pendingApproval: true });
     if (allowed === null) {
       context.unanswered?.();
       fail(408, `The user did not answer in Dayjob within ${minutes} minutes, so nothing happened. Ask them in the chat before trying again.`);
@@ -5709,6 +5733,11 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const epoch = readerEpoch;
     const allowed = limits.long[action] || limits.turn;
     const call = { ...context };
+    if (context.returnToCard) {
+      const card = approvals.get(context.returnToCard);
+      if (!card?.editing || card.run !== context.run?.key || card.tab !== standing(call))
+        return { skipped: true, note: 'The previous approval is no longer open.' };
+    }
     queued.add(call);
     const hold = await turns.hold({ allowed, onAway: away => {
       working += away ? -1 : 1;
@@ -5741,7 +5770,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       // A tab that is waiting on the user's answer is left alone until they have given it.
       for (;;) {
         const tab = standing(call);
-        const waiting = tab && [...approvals.values()].find(item => item.tab === tab);
+        const waiting = tab && [...approvals.values()].find(item => item.tab === tab && !item.editing);
         if (!waiting) break;
         await hold.away(waiting.answered);
         if (context.signal?.aborted) fail(409, 'The user stopped the reply, so this was not done.');
@@ -5779,6 +5808,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       if (call.reviewNote && result && typeof result === 'object') result.reviewNote = call.reviewNote;
       return withoutGoogle(withoutLink(result));
     } catch (error) {
+      if (error.pendingApproval) return { skipped:true, pendingApproval:true, approvalId:call.approvalId, note:error.message };
       explainFailure(error, standing(call), action, input, reviewReads.get(call));
       if (context.batch && error.ends === 'needs-user' && error.code !== 'SEND_UNKNOWN') {
         // Technical review failures stay recoverable. Only a real missing

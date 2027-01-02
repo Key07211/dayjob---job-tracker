@@ -377,3 +377,32 @@ test('Claude Code: a message is known by the uuid written with it, and a reply d
   assert.equal(stopped, 1, 'the process goes, and what was written to it with it');
   engine.closeAll();
 });
+
+test('an ordinary message does not dismiss the pending browser action even when the model only answers the question', async t => {
+  const shown = [];
+  const sent = [];
+  const browser = fakeBrowser({ click: async (input,ctx) => {
+    const id = ctx.returnToCard || 'only-card';
+    shown.push(id);
+    const answer = await new Promise(resolve => {
+      const off = ctx.heed(Object.assign(reply => { off(); resolve(reply); }, { cardId: id }));
+      ctx.signal.addEventListener('abort',()=>resolve('stop'),{once:true});
+    });
+    if (answer === 'message') return { pendingApproval:true, approvalId:id, skipped:true, note:'still waiting' };
+    if (answer === 'approve') sent.push(id);
+    return {clicked:{name:'Submit application'},allowed:answer==='approve'?'user':null};
+  }});
+  const { app, open, idOf, tell, until } = await start({ browser, respond: (body,{index}) =>
+    index === 1 ? use('toolu_1','browser_click',{ref:'e9'}) : say('I am waiting for your decision.') });
+  t.after(()=>app.close());
+  const chat = open('Submit this form.');
+  const id = await idOf(chat);
+  await until(()=>shown.length===1);
+  await tell(id,'Are you still there?');
+  await until(()=>shown.length===2,'the same card still waiting after chat');
+  assert.deepEqual(sent,[]);
+  await tell(id,'继续');
+  await chat.ended;
+  assert.deepEqual(shown,['only-card','only-card']);
+  assert.deepEqual(sent,['only-card']);
+});

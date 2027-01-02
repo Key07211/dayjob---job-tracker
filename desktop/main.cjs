@@ -4644,7 +4644,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     await haltBusy;
     await new Promise(resolve => setTimeout(resolve, 800));
     steps.stoppedPageStill = /stopped the reply/.test(haltSaid) && (await haltPage()) === haltBefore || JSON.stringify({ haltSaid, before: haltBefore, after: await haltPage() });
-    // A card that waits for the user: the stop closes it as not allowed; so does a message from the user, as "not yet";
+    // A card that waits for the user: stop dismisses it, while an edit leaves the same card pending;
     // and with a message unread nothing is sent, full takeover too.
     const cardStop = new AbortController();
     const cardStopped = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', signal: cardStop.signal }).then(() => 'sent', error => error.message);
@@ -4654,14 +4654,17 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
     const cardGone = await until(() => !browser.state().approval, 2000);
     let cardWrite = null;
     const cardHeard = browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', heed: listener => { cardWrite = listener; return () => { cardWrite = null; }; }, unread: () => false })
-      .then(() => 'sent', error => error.message);
+      .then(result => result.pendingApproval, error => error.message);
     const cardAskedAgain = await until(() => Boolean(browser.state().approval) && Boolean(cardWrite), 5000);
-    cardWrite?.();
+    const beforeSay = browser.state().approval?.id;
+    cardWrite?.('message');
     const cardHeardSaid = await cardHeard;
+    const keptCard = browser.state().approval?.id === beforeSay;
+    browser.answer(beforeSay, false);
     const cardUnread = await browser.agent('click', { ref: haltRef('Submit application') }, { by: 'assistant', takeover: true, unread: () => true }).then(() => 'sent', error => error.message);
     const cardStill = (await haltPage()).endsWith('/jobs/7');
     steps.cardClosesOnStop = cardAsked && /declined/.test(cardStopSaid) && cardGone || JSON.stringify({ cardAsked, cardStopSaid, cardGone });
-    steps.cardClosesOnSay = cardAskedAgain && /^Not done yet: the user wrote to you/.test(cardHeardSaid) && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
+    steps.cardStaysOnSay = cardAskedAgain && keptCard && cardHeardSaid === true && !browser.state().approval || JSON.stringify({ cardAskedAgain, cardHeardSaid });
     steps.unreadNotSent = /have not read it yet/.test(cardUnread) && cardStill || JSON.stringify({ cardUnread, cardStill });
 
     // 助手的状态, 一键恢复 and 工作已不在, with the stand-in engine ("State <Kind> Analyst" in smokeAssistantEngines) and

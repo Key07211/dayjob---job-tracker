@@ -1213,3 +1213,28 @@ test('one local answer capture precedes simultaneous Continue and chat requests'
   engine.open('accepted');
   await over(job);
 });
+
+test('a repeated tool parse error ends a single scheduled attempt as technical', async t => {
+  const { AssistantError } = await import('../server/assistant/prompt.mjs');
+  const {app,add,engine} = await start(t,{site:200});
+  const job=add('parse-error');
+  app.repo.setPostingStatus(job.id,'saved');
+  let requests=0;
+  engine.send=async ({onStep,onRound})=>{
+    requests++;
+    onRound();
+    onStep({model:'fixture',usage:step(12,2)});
+    throw new AssistantError('tool-parse','RAW_TOOL_FIXTURE');
+  };
+  const rule = batchRule(app);
+  app.schedules.runNow(rule.id);
+  await app.schedules.wait();
+  const result=app.schedules.get(rule.id).lastResult;
+  assert.equal(requests,2);
+  assert.equal(result.tried,0);
+  assert.equal(result.failed,1);
+  const rows=app.db.prepare('SELECT * FROM batch_tries').all();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].did,'technical');
+  assert.doesNotMatch(rows[0].reason,/RAW_TOOL_FIXTURE/);
+});

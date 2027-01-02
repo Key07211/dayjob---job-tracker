@@ -64,9 +64,9 @@ const NOT_SAVED = {
   wrote: 'Not saved yet: the user wrote to you while the card waited. Read their message; ask again only if it still fits.',
   stopped: 'The user stopped the reply, so nothing was saved.',
 };
-async function confirmed(context, card) {
+async function confirmed(context, card, target) {
   if (typeof context?.ask !== 'function') throw new HttpError(409, 'Schedules can be changed only in a conversation in the Dayjob window, where the user answers a card.');
-  const answer = await context.ask(card);
+  const answer = await context.ask(card, target);
   if (answer === 'save') return;
   if (answer === null) throw new HttpError(408, `The user did not answer the card within ${ASK_MINUTES} minutes, so nothing was saved. Ask them in the chat before trying again.`);
   throw new HttpError(409, NOT_SAVED[answer] || NOT_SAVED.cancel);
@@ -152,7 +152,7 @@ export function scheduleTools({ schedules }) {
         if (before.kind === 'assistant_task' ? input.task !== undefined : before.kind === 'apply_batch' ? batchGiven : Object.keys(options).length) patch.options = options;
         if (!Object.keys(patch).length) throw new HttpError(400, 'Say what to change: rule, name, task, scope, limit, enabled, or for apply_batch count, min_score, per_company, per_application, budget, sign_up and access.');
         const after = center().update(before.id, patch, { dry: true });
-        await confirmed(context, { action: 'change', before: shown(before), after: shown({ ...after, usesAllowance: before.usesAllowance }) });
+        await confirmed(context, { action: 'change', before: shown(before), after: shown({ ...after, usesAllowance: before.usesAllowance }) }, before.id);
         // Changed on the 定时 page while the card was up: what the card showed is not what would be saved.
         const kept = center().raw(before.id);
         if (!kept) throw new HttpError(404, 'Schedule not found.');
@@ -170,7 +170,7 @@ export function scheduleTools({ schedules }) {
       async run(input, context) {
         const before = one(input.id);
         center().remove(before.id, { dry: true });
-        await confirmed(context, { action: 'remove', before: shown(before) });
+        await confirmed(context, { action: 'remove', before: shown(before) }, before.id);
         const kept = center().raw(before.id);
         if (!kept) throw new HttpError(404, 'Schedule not found.');
         center().remove(before.id);
@@ -184,7 +184,7 @@ export function scheduleTools({ schedules }) {
       label: (input, result) => [`立即运行定时：${nameOf(result)[0]}`, `Ran a schedule now: ${nameOf(result)[1]}`],
       async run(input, context) {
         const schedule = one(input.id);
-        if (schedule.usesAllowance || schedule.kind === 'apply_batch') await confirmed(context, { action: 'run', before: shown(schedule) });
+        if (schedule.usesAllowance || schedule.kind === 'apply_batch') await confirmed(context, { action: 'run', before: shown(schedule) }, schedule.id);
         const queued = center().runNow(schedule.id);
         return { result: { ...brief(queued), note: 'It runs in the background; get_schedule tells how it went once it is over.' }, ui: { schedules: true } };
       },
