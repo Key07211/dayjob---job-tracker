@@ -6,6 +6,9 @@ const turns = new Map();
 const gmail = 'connector_2128aebfecb84f64a069897515042a44';
 const outlook = 'connector_4aaab2856305417b993eca9a216aaf6e';
 const flag = name => process.argv.includes(name);
+if (flag('no-subcommand')) {
+  process.stderr.write("error: unrecognized subcommand 'app-server'\n", () => process.exit(2));
+}
 let owner = 'first';
 function catalogue(cursor) {
   const tool = (name, connector_id, readOnlyHint = true) => ({ name, _meta: { connector_id }, annotations: { readOnlyHint } });
@@ -65,6 +68,13 @@ createInterface({ input: process.stdin }).on('line', async line => {
       return ok(catalogue(params.cursor));
     case 'thread/start': {
       if (process.argv.includes('old')) return send({ id, error: { code: -32601 } });
+      if (flag('unknown-option')) return send({ id, error: { message: 'unknown option' } });
+      if (flag('no-thread')) return ok({});
+      if (flag('timeout')) return;
+      if (flag('exit')) return process.exit(1);
+      if (flag('signed-out')) return send({ id, error: { data: { codexErrorInfo: 'unauthorized' } } });
+      if (flag('limit')) return send({ id, error: { data: { codexErrorInfo: 'usageLimitExceeded' } } });
+      if (flag('broken-mcp')) return send({ id, error: { message: 'MCP connection failed: outdated private-token' } });
       const key = 'thread-' + ++serial;
       threads.set(key, params);
       if (params.config.mcp_servers.dayjob_app?.url?.startsWith('http:')) {

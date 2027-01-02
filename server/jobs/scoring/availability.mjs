@@ -1,7 +1,7 @@
 // Only stable, public categories cross the status boundary. Never include
 // probe errors, command lines, account details or server response bodies.
 const reasons = new Set(['not-installed', 'cli-missing', 'signed-out', 'update', 'managed',
-  'no-key', 'unsafe-tools', 'no-tool-calls', 'other']);
+  'no-key', 'unsafe-tools', 'no-tool-calls', 'rate-limit', 'unavailable', 'other']);
 
 export function reasonFor(state) {
   if (reasons.has(state?.reason)) return state.reason;

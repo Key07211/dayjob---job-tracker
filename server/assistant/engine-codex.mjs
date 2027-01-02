@@ -22,9 +22,10 @@ const failure = (code, message, reason = code) => Object.assign(new AssistantErr
 const exited = () => failure('cli-exit', 'Codex stopped unexpectedly. Your progress was kept.');
 const quiet = () => failure('quiet', 'Codex stopped responding.');
 const old = () => failure('old-cli', update, 'update');
+const unsupported = /\b(?:unknown|unrecognized|unexpected) (?:feature|option|argument)\b|\b(?:unknown|unrecognized|no such) (?:sub)?command\W+app-server\b/i;
 
 // Only the category crosses the protocol boundary. Errors can quote inputs and headers.
-function problem(error) {
+function problem(error, method) {
   const info = error?.codexErrorInfo ?? error?.data?.codexErrorInfo;
   const status = typeof info === 'object' && info && Object.values(info)[0]?.httpStatusCode;
   const message = error?.message || '';
@@ -34,7 +35,8 @@ function problem(error) {
     return failure('rate-limit', usageLimitMessage('Codex'));
   if (info === 'contextWindowExceeded' || /context window|context length|input too long/i.test(message))
     return failure('context-full', 'This conversation grew too long for Codex. Send the message again to continue from a summary.');
-  if (error?.code === -32601 || /unknown feature|unexpected argument|unknown option|update codex|outdated|too old/i.test(message)) return old();
+  if (error?.code === -32601 || unsupported.test(message)) return old();
+  if (method !== 'initialize' && method !== 'thread/start' && /update codex|outdated|too old/i.test(message)) return old();
   return failure('agent-cli', 'Codex could not complete the request. Check its installation and sign-in.');
 }
 
@@ -60,7 +62,7 @@ function connect(child, notify, disconnect, timeoutMs) {
     const id = ++next;
     const { promise, resolve, reject } = Promise.withResolvers();
     const timer = setTimeout(() => { requests.delete(id); reject(quiet()); }, timeoutMs);
-    requests.set(id, { resolve, reject, timer });
+    requests.set(id, { resolve, reject, timer, method });
     write({ id, method, params });
     return promise;
   }
@@ -68,12 +70,14 @@ function connect(child, notify, disconnect, timeoutMs) {
   function end() {
     if (closed) return;
     closed = true;
-    const error = exited();
+    const error = startup && unsupported.test(startup) ? old() : exited();
     for (const call of requests.values()) { clearTimeout(call.timer); call.reject(error); }
     requests.clear();
     disconnect(error);
   }
-  child.stderr.resume();
+  // A CLI without the subcommand reports it on stderr before it can speak the protocol.
+  let startup = '';
+  child.stderr.on('data', chunk => { if (startup !== null) startup = (startup + chunk).slice(-2048); });
   child.stdin.on('error', end);
   child.on('error', end);
   child.on('close', () => { end(); done.resolve(); });
@@ -91,7 +95,7 @@ function connect(child, notify, disconnect, timeoutMs) {
     if (!call) return;
     requests.delete(id);
     clearTimeout(call.timer);
-    if (error) call.reject(problem(error));
+    if (error) call.reject(problem(error, call.method));
     else call.resolve(result);
   }
   // Let a response (especially a steer acknowledgement) settle before the next
@@ -101,7 +105,10 @@ function connect(child, notify, disconnect, timeoutMs) {
   }
   listen().catch(end);
   const ready = request('initialize', { clientInfo: { name: 'dayjob', title: 'Dayjob', version },
-    capabilities: { experimentalApi: true, requestAttestation: false } }).then(() => write({ method: 'initialized' }));
+    capabilities: { experimentalApi: true, requestAttestation: false } }).then(() => {
+    startup = null;
+    write({ method: 'initialized' });
+  });
   return { request, ready, end, closed: done.promise };
 }
 
@@ -239,7 +246,7 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
     const options = { cwd, env: environment(env), windowsHide: true, shell: needsShell(command) };
     let child;
     try { child = spawn(executable(command), ['app-server'], options); }
-    catch { fs.rmdirSync(cwd); throw old(); }
+    catch { fs.rmdirSync(cwd); throw exited(); }
     const server = connect(child, (method, params) => {
       const session = threads.get(params?.threadId);
       try { handle(session, method, params, log); }
@@ -323,9 +330,12 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
         close(CODEX_PROBE);
       });
       return true;
-    } catch {
+    } catch (error) {
       if (!active) shutdown();
-      return false;
+      if (error.code === 'old-cli') return false;
+      // A rejected lookup is retried. Only a definitive answer belongs to this binary.
+      if (checked?.key === found.key) checked = null;
+      throw error;
     }
   }
   const lookup = createCliLookup(async (configured, signal) => {
@@ -343,7 +353,15 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
   cliUpdates?.onRefresh(service, () => { checked = null; catalogues.clear(); lookup.reset(); });
   // The updater already tracks send(). A capability or mailbox check also uses the executable.
   const during = work => cliUpdates?.during ? cliUpdates.during(service, work) : work();
-  const info = (refresh, signal) => lookup.get(getSettings().ai.codexCommand || '', { refresh, signal });
+  async function info(refresh, signal) {
+    try { return await lookup.get(getSettings().ai.codexCommand || '', { refresh, signal }); }
+    catch (error) {
+      signal?.throwIfAborted();
+      const reason = ['signed-out', 'rate-limit'].includes(error.code) ? error.code : 'unavailable';
+      return { available: false, service, reason, ...(reason === 'signed-out' ? { signedOut: true } : {}),
+        detail: error instanceof AssistantError ? error.message : 'Codex is temporarily unavailable.' };
+    }
+  }
 
   async function readerTools(server, mailbox) {
     const owner = await server.request('account/read', { refreshToken: false }).catch(() => null);

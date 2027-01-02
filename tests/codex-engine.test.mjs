@@ -3,6 +3,7 @@ import test from 'node:test';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { standIn } from './codex-stand-in.mjs';
+import { serviceStatus } from '../server/jobs/scoring/availability.mjs';
 
 const options = { id: 'chat', text: 'Read the posting.', system: 'Help.' };
 const one = { inputTokens: 80, cachedInputTokens: 12, outputTokens: 8, totalTokens: 88 };
@@ -118,6 +119,36 @@ test('status probes once per installation, refreshes after an update, and never 
   const out = standIn(t, { signedIn: false });
   assert.equal((await out.engine.status()).reason, 'signed-out');
   assert.equal(out.children.length, 0);
+});
+
+for (const [flag, reason] of [
+  ['timeout', 'unavailable'], ['exit', 'unavailable'], ['broken-mcp', 'unavailable'],
+  ['signed-out', 'signed-out'], ['limit', 'rate-limit'],
+]) test('a temporary probe failure is retried on the next status: ' + flag, async t => {
+  const flags = [flag];
+  const h = standIn(t, { flags, timeoutMs: 1000 });
+  const status = await serviceStatus(h.engine);
+  assert.equal(status.available, false);
+  assert.equal(status.reason, reason);
+  assert.equal(status.service, 'codex-cli');
+  assert.equal(Boolean(status.signedOut), reason === 'signed-out');
+  assert.ok(!status.update && status.detail);
+  assert.doesNotMatch(JSON.stringify(status), /private-token|update codex/i);
+  flags.pop();
+  assert.equal((await h.engine.status()).available, true);
+  assert.equal(h.children.length, 2);
+  assert.equal(h.prompts().length, 0);
+});
+
+for (const flag of ['unknown-option', 'no-thread', 'no-subcommand']) test('unsupported probe is cached: ' + flag, async t => {
+  const flags = [flag];
+  const h = standIn(t, { flags });
+  const status = await h.engine.status();
+  assert.equal(status.reason, 'update');
+  assert.equal(status.update, true);
+  flags.pop();
+  assert.deepEqual(await h.engine.status(true), status);
+  assert.equal(h.children.length, 1);
 });
 
 test('Codex errors are public categories, with no protocol payload', async t => {
