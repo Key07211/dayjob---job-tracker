@@ -97,7 +97,7 @@ export function createJobspyBridge({ command = 'python', builtIn = false, spawn 
       : `JobSpy is not available (${detail}). Install Python and run: pip install python-jobspy`);
   return {
     // A stopped run (signal) ends the Python process at once.
-    async search(site, input, { log = () => {}, signal } = {}) {
+    async search(site, input, { log = () => {}, signal, onPosting } = {}) {
       return new Promise((resolve, reject) => {
         if (signal?.aborted) { reject(signal.reason); return; }
         let stdout = '';
@@ -110,18 +110,36 @@ export function createJobspyBridge({ command = 'python', builtIn = false, spawn 
         const stop = () => { child.kill(); };
         signal?.addEventListener('abort', stop, { once: true });
         child.on('close', () => signal?.removeEventListener('abort', stop));
-        child.stdout.on('data', chunk => { stdout += chunk; if (stdout.length > 50 * 1024 * 1024) child.kill(); });
+        const postings = [];
+        let length = 0;
+        function record(line) {
+          if (!line.trim()) return;
+          try {
+            const item = fromRecord(JSON.parse(line));
+            postings.push(item);
+            onPosting?.(item);
+          } catch (error) { log(`jobspy ${site}: skipped a record (${error.message})`); }
+        }
+        child.stdout.setEncoding?.('utf8');
+        child.stdout.on('data', chunk => {
+          length += chunk.length;
+          if (length > 50 * 1024 * 1024) { child.kill(); return; }
+          const lines = (stdout + chunk).split(/\r?\n/);
+          stdout = lines.pop();
+          for (const line of lines) record(line);
+        });
         child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
         child.on('error', error => { clearTimeout(timer); reject(new ScrapeError(missing(error.message))); });
         child.on('close', code => {
           clearTimeout(timer);
           if (signal?.aborted) { reject(signal.reason); return; }
-          const postings = [];
-          for (const line of stdout.split(/\r?\n/)) {
-            if (!line.trim()) continue;
-            try { postings.push(fromRecord(JSON.parse(line))); } catch (error) { log(`jobspy ${site}: skipped a record (${error.message})`); }
-          }
-          if (code !== 0 && !postings.length) reject(new ScrapeError(searchFailure(site, stderr, code, missing)));
+          record(stdout);
+          const status = /\b429\b/.test(stderr) ? 429 : site === 'glassdoor' && /\b403\b/.test(stderr) ? 403 : null;
+          if (status) {
+            const limited = new ScrapeError(`HTTP ${status} (the site declined the request)`, { status, blocked: true });
+            if (postings.length) resolve({ postings, warnings: [], limited });
+            else reject(limited);
+          } else if (code !== 0 && !postings.length) reject(new ScrapeError(searchFailure(site, stderr, code, missing)));
           else resolve({ postings, warnings: stderr.trim() ? [lastLine(stderr)] : [] });
         });
       });

@@ -216,6 +216,16 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
     }).catch(() => {});
     return () => controller.abort();
   }, [version, id]);
+  // A LinkedIn job comes into the list before its description does. Opening one reads that job's page now.
+  const [reading, setReading] = useState(null);
+  const bare = loaded === id && posting?.id === id && posting.site === 'linkedin' && !posting.description && !posting.closedAt;
+  useEffect(() => {
+    if (!bare) return;
+    setReading(id);
+    api(`/api/postings/${encodeURIComponent(id)}/description`, { method: 'POST', body: {} })
+      .then(updated => { if (shown.current === id && updated?.description) setPosting(updated); })
+      .catch(() => {}).finally(() => setReading(current => (current === id ? null : current)));
+  }, [bare, id]);
   useEffect(() => {
     if (applyAsk?.id !== id) return;
     if (loaded === id) setApplying(true); else wanted.current = id;
@@ -342,7 +352,7 @@ export function PostingDetail({ id, onChanged, setView, hasResume, mode, scoreMo
       <ResumeMatch match={posting.resumeMatch} onChoose={chooseResume} busy={Boolean(busy)} />
       <section className="description">
         <h3>{t('职位描述', 'Job description')}</h3>
-        {posting.description ? <Markdown text={posting.description} /> : <p className="hint">{t('这个来源没有提供完整描述。打开原帖查看。', 'This source does not include the full description. Open the posting to read it.')}</p>}
+        {posting.description ? <Markdown text={posting.description} /> : reading === posting.id ? <p className="hint">{t('正在读取描述…', 'Reading the description…')}</p> : <p className="hint">{t('这个来源没有提供完整描述。打开原帖查看。', 'This source does not include the full description. Open the posting to read it.')}</p>}
         {posting.emails?.length ? <p className="hint">{t('描述中的邮箱：', 'Emails in the description: ')}{posting.emails.join(t('，', ', '))}</p> : null}
       </section>
     </article>

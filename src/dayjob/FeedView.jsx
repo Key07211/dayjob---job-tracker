@@ -5,6 +5,7 @@ import { Bookmark, BookmarkMinus, CircleCheck, EyeOff, Globe, Inbox, RefreshCw, 
 import { api, query } from '../api.js';
 import { label, recentTime, relativeDay, salaryText } from './format.js';
 import { feedNote } from './run-outcome.js';
+import { SourceNotes } from './SourceNotes.jsx';
 import { lowScoreBatch, matchOptions } from './low-score.js';
 import { scoreBatchFor } from './score-batch.js';
 import { useI18n } from '../i18n.jsx';
@@ -41,7 +42,7 @@ function useDebounced(value, delay) {
 }
 
 // browser: the Dayjob browser's state, for the questions the assistant's applications wait on.
-export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focus = null, lastRun = null, browser = null }) {
+export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focus = null, lastRun = null, browser = null, sourceStates = null, searchReport = null }) {
   const { t } = useI18n();
   // Today says where the jobs of the newest search went when not all of them were new (most often: Dayjob had them
   // already), so a search that "found 32" and added none is explained where the user looks for them.
@@ -294,6 +295,7 @@ export function FeedView({ mode, boot, dataVersion, setView, refreshStatus, focu
       {scoringMessage ? <p className="notice">{scoringMessage}</p> : null}
       {runNote ? <p className="notice run-note">{runNote}<button className="link" onClick={() => setView('searches')}>{t('看抓取记录', 'See the run')}</button>
         <button className="link" onClick={closeRunNote}>{t('知道了', 'OK')}</button></p> : null}
+      {mode === 'active' ? <SourceNotes states={sourceStates} searches={boot.searches} report={searchReport} /> : null}
       {noneLow && noneLow === lowScore ? <p className="notice">{t(`没有低于 ${lowScore} 分的新岗位。`, `No new jobs score under ${lowScore}.`)}<button className="link" onClick={() => setNoneLow(null)}>{t('知道了', 'OK')}</button></p> : null}
       {/* The page is a container (for its own layout), so the bar is placed on the window itself to sit at its bottom. */}
       {undo ? createPortal(

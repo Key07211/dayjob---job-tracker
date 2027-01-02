@@ -272,6 +272,41 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   function upsertPostingWithSearches(item, searchIds) {
     return transaction(db, () => storePosting(item, searchIds));
   }
+  // The card and the obligation to read its page commit together. A later
+  // sighting in another search still needs only one page.
+  function storeCard(item, searchId) {
+    return transaction(db, () => {
+      const stored = storePosting(item, [searchId]);
+      if (!holdsPosting(item.site, item.externalId)) {
+        q('INSERT OR IGNORE INTO search_details (posting_id, search_id) VALUES (?, ?)').run(stored.id, searchId);
+      }
+      return stored;
+    });
+  }
+  function pendingDetails() {
+    return q('SELECT posting_id AS id, search_id AS searchId FROM search_details ORDER BY rowid').all();
+  }
+  function detailCount() { return q('SELECT count(*) AS n FROM search_details').get().n; }
+  function finishDetail(id) { q('DELETE FROM search_details WHERE posting_id=?').run(id); }
+  // Filling a card isn't a new sighting. Keep its last-seen time, application
+  // and open/closed state, even if they changed while the page was in flight.
+  function storeDetail(id, page) {
+    return transaction(db, () => {
+      const pay = page.salary;
+      q(`UPDATE postings SET description=COALESCE(?,description), apply_url=COALESCE(?,apply_url),
+        emails=COALESCE(?,emails), company_logo=COALESCE(?,company_logo), job_level=COALESCE(?,job_level),
+        job_type=COALESCE(?,job_type), job_function=COALESCE(?,job_function), department=COALESCE(?,department),
+        salary_min=COALESCE(?,salary_min), salary_max=COALESCE(?,salary_max), salary_interval=COALESCE(?,salary_interval),
+        salary_currency=COALESCE(?,salary_currency), salary_source=COALESCE(?,salary_source) WHERE id=?`)
+        .run(page.description ?? null, page.applyUrl ?? null, page.description ? JSON.stringify(page.emails || []) : null,
+          page.companyLogo ?? null, page.jobLevel ?? null, page.jobType ?? null, page.jobFunction ?? null, page.industry ?? null,
+          pay?.min ?? null, pay?.max ?? null, pay?.interval ?? null, pay?.currency ?? null, pay?.source ?? null, id);
+      if (page.description) {
+        matchPosting(id);
+        finishDetail(id);
+      }
+    });
+  }
   function storePosting(item, searchIds) {
     const id = postingId(item);
     const at = iso();
@@ -324,6 +359,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
       const associate = q('INSERT OR IGNORE INTO posting_searches (posting_id, search_id, matched_at) VALUES (?, ?, ?)');
       for (const searchId of new Set(searchIds)) associate.run(id, searchId, at);
     }
+    if (existing && item.site === 'linkedin' && item.description) finishDetail(id);
     if (!existing || existing.title !== item.title || (item.description ?? existing.description) !== existing.description) matchPosting(id);
     // was: the visible posting state before this sighting, or null for a new job.
     // duplicate: the same job as one from another site, so it is kept out of the lists.
@@ -565,6 +601,14 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     return (before ? q('SELECT * FROM runs WHERE started_at < ? ORDER BY started_at DESC LIMIT ?').all(before, limit)
       : q('SELECT * FROM runs ORDER BY started_at DESC LIMIT ?').all(limit)).map(runRow);
   }
+  function runsOn(date) {
+    const first = new Date(date);
+    first.setHours(0, 0, 0, 0);
+    const next = new Date(first);
+    next.setDate(next.getDate() + 1);
+    return q("SELECT * FROM runs WHERE kind='search' AND started_at >= ? AND started_at < ? ORDER BY started_at, rowid")
+      .all(first.toISOString(), next.toISOString()).map(runRow);
+  }
   function abandonRunningRuns() {
     q("UPDATE runs SET status = 'failed', finished_at = ?, detail = ? WHERE status = 'running'")
       .run(iso(), JSON.stringify([{ source: 'dayjob', error: 'Dayjob closed before this run finished.' }]));
@@ -754,10 +798,13 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     return changed;
   }
   function getScore(postingIdValue, resumeId) { return scoreRow(q('SELECT * FROM scores WHERE posting_id = ? AND resume_id = ?').get(postingIdValue, resumeId)) ?? null; }
-  function unscoredPostingIds(limit, { savedOnly = false } = {}) {
+  // described: leaves out jobs whose description is still to be read.
+  function unscoredPostingIds(limit, { savedOnly = false, described = false, ids } = {}) {
     return q(`SELECT p.id FROM postings p WHERE p.status IN (${savedOnly ? "'saved'" : "'new', 'saved'"}) AND p.duplicate_of IS NULL AND p.closed_at IS NULL
+      ${described ? 'AND NOT EXISTS (SELECT 1 FROM search_details d WHERE d.posting_id = p.id)' : ''}
+      ${ids ? 'AND p.id IN (SELECT value FROM json_each(?))' : ''}
       AND p.resume_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM scores s WHERE s.posting_id = p.id AND s.resume_id = p.resume_id)
-      ORDER BY p.first_seen_at DESC LIMIT ?`).all(limit === 0 ? -1 : limit).map(row => row.id);
+      ORDER BY p.first_seen_at DESC LIMIT ?`).all(...(ids ? [JSON.stringify(ids)] : []), limit === 0 ? -1 : limit).map(row => row.id);
   }
 
   // ---------- AI usage ----------
@@ -1035,6 +1082,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   }
 
   return {
+    databaseFile: q('PRAGMA database_list').get().file,
     getSettings, updateSettings, saveSettings, languageChosen, getMeta, setMeta, getApiKey, addApiKey, updateApiKey, deleteApiKey,
     reviewAllowance: service => {
       const active = inUse(getSettings().apiKeys, service);
@@ -1043,7 +1091,8 @@ export function createRepository(db, { now = () => new Date() } = {}) {
     listSearches, getSearch, saveSearch, deleteSearch, touchSearch,
     listCompanies, addCompany, setCompanyEnabled, deleteCompany,
     upsertPosting, upsertPostingWithSearches, holdsPosting, listPostings, getPosting, findPostingByUrl, findSameJob, removePosting, postingForScoring, setPostingStatus, ...postingBatches(db), duePostingPage, stillCurrent, markChecked, ...sourceChecks, markUnseenCompanyJobsClosed, purgeOldPostings,
-    startRun, finishRun, updateRunScoring, listRuns, abandonRunningRuns,
+    storeCard, storeDetail, pendingDetails, detailCount, finishDetail,
+    startRun, finishRun, updateRunScoring, listRuns, runsOn, abandonRunningRuns,
     addResume, changeResume, listResumes, getResume, getResumeFile, setResumeFile, pickResumeFile, countResumes, deleteResume, rematchPostings, setPostingResume,
     saveScore, onScore, getScore, reweighScores, unscoredPostingIds, logUsage, logStep, listSteps, priceUsage, usageSummary, usageSpend,
     createApplication, confirmApplication, getApplication, applicationForPosting, listApplications, updateApplication, setApplicationFlags, deleteApplication, addEvent,

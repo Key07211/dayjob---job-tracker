@@ -110,7 +110,7 @@ export async function createApp(options = {}) {
   const distDir = path.resolve(options.distDir || path.join(root, 'dist'));
   const csrfToken = randomBytes(32).toString('hex');
   const log = options.log || console.warn;
-  const httpClient = options.http || createHttp({ fetch: options.fetch, shutdown: shutdown.signal });
+  const httpClient = options.http || createHttp({ fetch: options.fetch, now: () => +now(), shutdown: shutdown.signal });
   const notify = createNotifier({ repo, desktop: options.notify || nativeNotification });
   repo.priceUsage();
   // Every AI call goes through repo.logUsage. When one takes an API key's allowance under the line, or uses the
@@ -166,7 +166,7 @@ export async function createApp(options = {}) {
   const skillReader = createSkillReader({ db, repo, scorer, ask: options.skillsAsk || (request => scorer.ask(request)), now, log,
     helper: () => claudeReader(repo.getMeta('assistant')) });
   repo.onScore(postingId => { skillReader.afterScore(postingId); });
-  const tracker = createTracker({ repo, http: httpClient, now, notify, log });
+  const tracker = createTracker({ repo, http: httpClient, now, notify, log, sources: runner.sources });
   const scheduler = createScheduler({ repo, runner, scorer, tracker, notify, now, log });
   // 定时 (jobs/schedules.mjs): made once the assistant is, since the status check is one of its jobs.
   let schedules = null;
@@ -189,9 +189,10 @@ export async function createApp(options = {}) {
     return { tracking: scheduler.tracking, busy: scheduler.running || scheduler.tracking.running, running: scheduler.running, stopping: scheduler.stopping, phase: scheduler.phase, nextRunAt: schedules?.builtin('search')?.nextRunAt ?? null, lastDailyRun: repo.getMeta('lastDailyRun'),
       lastTracking: repo.getMeta('lastTracking'), scoringBatch: Boolean(scoringBatch), scoringPending: scorer.pending, searchProgress: runner.progress };
   }
+  const searchState = () => ({ sourceStates: runner.sources.all(), searchReport: runner.report.latest() });
   async function status() {
     return { version: VERSION, serverTime: now().toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      stats: repo.stats(), scheduler: schedulerState(), scoring: await scorer.status(), claude: signIn.view(), runs: repo.listRuns(5) };
+      ...searchState(), stats: repo.stats(), scheduler: schedulerState(), scoring: await scorer.status(), claude: signIn.view(), runs: repo.listRuns(5) };
   }
   // 技能需求, read by the model, for one group (resume, state, days, minScore): on, the model, the unread count, the
   // estimate for them and for one posting of average length, and the run. ids stay on the server.
@@ -224,12 +225,22 @@ export async function createApp(options = {}) {
   // A detail pane may wait on the save it just made. Its follow-up
   // request is read-only, even when the provider failed or scoring paused.
   const savedScores = new Map();
+  async function ensureDescription(posting) {
+    if (posting?.site === 'linkedin' && !posting.description) {
+      try { await runner.description(posting); }
+      catch (error) { throw new HttpError(502, error.message); }
+    }
+  }
+  async function scoreOne(posting, options) {
+    if (!posting.description) await ensureDescription(posting);
+    return scorer.score(posting.id, options);
+  }
   function scoreIfSaved(postingId, posting = null) {
     if (repo.getSettings().ai.scoreMode !== 'saved') return;
     posting ??= repo.getPosting(postingId);
     if (posting?.status !== 'saved' || !posting.resumeId || posting.score) return;
     const ticket = randomBytes(12).toString('hex');
-    const result = scorer.score(postingId).then(() => null, error => {
+    const result = scoreOne(posting).then(() => null, error => {
       log(`[dayjob] scoring ${postingId}: ${error.message}`);
       return { status: error.status || 502, message: error.message };
     });
@@ -324,7 +335,7 @@ export async function createApp(options = {}) {
     const params = url.searchParams;
     if (pathname === '/api/bootstrap') {
       return { csrfToken, profileRevision:protection.facts.revision(), version: VERSION, dataFile: filename, serverTime: now().toISOString(), settings: publicSettings(repo.getSettings()), languageChosen: repo.languageChosen(),
-        stats: repo.stats(), searches: repo.listSearches(), companies: repo.listCompanies(), sites: await sites(), resumes: repo.listResumes(),
+        ...searchState(), stats: repo.stats(), searches: repo.listSearches(), companies: repo.listCompanies(), sites: await sites(), resumes: repo.listResumes(),
         transcripts: transcripts.list().map(item => ({ id: item.id, name: item.name, note: item.note, isDefault: item.isDefault })),
         scoring: await scorer.status(), claude: signIn.view(), scheduler: schedulerState(), runs: repo.listRuns(10), applicationStatuses: APPLICATION_STATUSES,
         countries: Object.keys(COUNTRIES) };
@@ -573,7 +584,7 @@ export async function createApp(options = {}) {
       }
       const already = scheduler.running;
       scheduler.runNow({ searchIds, companyIds }).catch(error => log(`[dayjob] run: ${error.message}`));
-      return [202, { started: !already, scheduler: schedulerState() }];
+      return [202, { started: !already, queued: already, scheduler: schedulerState() }];
     }
     // Stops the running search and waits a little for it to wind down, so the
     // answer can say what it kept.
@@ -627,6 +638,7 @@ export async function createApp(options = {}) {
       if (!repo.countResumes()) throw new HttpError(409, 'Upload a resume first.');
       const { ids, limit } = scoringInput(input);
       const already = Boolean(scoringBatch);
+      if (!already && !scorer.paused && ids?.length === 1) await ensureDescription(repo.postingForScoring(ids[0]));
       // The user's own press while signed out: one call goes through unless Claude Code itself says it is signed out
       // (then none, and the popup comes back); if that call fails the popup comes back too.
       if (signIn.signedOut && (repo.getSettings().ai.provider || 'claude-cli') === 'claude-cli') signIn.tried();
@@ -642,9 +654,13 @@ export async function createApp(options = {}) {
       }
       return [201, repo.getPosting(stored.id)];
     }
-    match = pathname.match(/^\/api\/postings\/([^/]+)(\/score|\/apply|\/resume)?$/);
+    match = pathname.match(/^\/api\/postings\/([^/]+)(\/score|\/apply|\/resume|\/description)?$/);
     if (match) {
       const posting = need(repo.getPosting(match[1]), 'Posting');
+      if (match[2] === '/description' && method === 'POST') {
+        try { return await runner.description(posting); }
+        catch (error) { throw new HttpError(502, error.message); }
+      }
       // 手动换简历: the resume this job is scored against and applied with, chosen by hand ({ resumeId }), or
       // Dayjob's own choice again ({ resumeId: null }). Scoring it is a request of its own (/score).
       if (match[2] === '/resume' && method === 'POST') {
@@ -672,7 +688,7 @@ export async function createApp(options = {}) {
         const choice = { provider: input.provider, model: input.model, effort: input.effort };
         // Said at once, not after the scores that are waiting their turn.
         try { scoringChoice(repo.getSettings().ai, choice); } catch (error) { throw new HttpError(400, error.message); }
-        try { await scorer.score(posting.id, { force: input.force === true, choice, user: true }); }
+        try { await scoreOne(posting, { force: input.force === true, choice, user: true }); }
         catch (error) { throw new HttpError(error.status || 502, error.message, error.reason ? { reason: error.reason } : undefined); }
         return repo.getPosting(posting.id);
       }
@@ -843,8 +859,9 @@ export async function createApp(options = {}) {
     baseUrl: () => `http://127.0.0.1:${server.address().port}` });
 
   schedules = createSchedules({ db, repo, now, log,
+    onTick: () => scheduler.retry()?.catch(error => log('[dayjob] search continuation: ' + error.message)),
     kinds: {
-      search: { run: ({ signal }) => scheduler.daily({ signal }) },
+      search: { run: ({ signal, trigger }) => scheduler.daily({ signal, trigger }), pause: scheduler.pause },
       // No model: the sites are asked, and only their own answer changes a posting.
       posting_check: {
         async run({ schedule, signal }) {
@@ -1070,7 +1087,7 @@ export async function createApp(options = {}) {
     const scoring = scorer.close?.();
     // A search still going is stopped, as "click again to stop" does: what it found stays, and the Python that
     // JobSpy runs in ends now instead of minutes later (it would keep an update from replacing Dayjob's files).
-    scheduler.cancel();
+    scheduler.close();
     scheduler.cancelTracking();
     const conversations = assistant.close();
     // A request still running (a fetch or a scoring call can take minutes) or stuck halfway would hold the close

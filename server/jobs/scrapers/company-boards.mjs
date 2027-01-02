@@ -70,16 +70,22 @@ export function parseBoardSnapshot(company, body) {
       || (part.total != null && Number(part.total) !== rows.length)) invalid();
   }
   const ids = new Set();
+  const postings = [];
+  let skipped = 0;
   for (const job of rows) {
     const id = job?.id;
     const title = ats === 'lever' ? job?.text : job?.title;
     const link = ats === 'lever' ? job?.hostedUrl : ats === 'ashby' ? job?.jobUrl : job?.absolute_url;
     if (!['number', 'string'].includes(typeof id) || (typeof id === 'number' && !Number.isSafeInteger(id))
       || splitCompanyId(ats, 'board-' + id)?.slug !== 'board' || ids.has(String(id))
-      || typeof title !== 'string' || !title.trim() || !/^https?:\/\//i.test(link) || !URL.canParse(link)) invalid();
+      || typeof title !== 'string' || !title.trim() || !/^https?:\/\//i.test(link) || !URL.canParse(link)) { skipped++; continue; }
     ids.add(String(id));
+    try { postings.push(...BOARDS[ats].parse(company, ats === 'lever' ? [job] : { jobs: [job] })); }
+    catch { skipped++; }
   }
-  return BOARDS[ats].parse(company, body);
+  if (skipped === rows.length && skipped) invalid();
+  if (skipped) postings.incomplete = true;
+  return postings;
 }
 
 export async function fetchCompanyBoard(company, { http, log = () => {}, signal }) {
@@ -138,6 +144,7 @@ export async function checkCompanyJob(item, { http, cache = new Map(), signal })
     if (!cache.has(slug)) {
       try {
         const jobs = await fetchCompanyBoard({ ats: 'ashby', slug }, { http, signal });
+        if (jobs.incomplete) return null;
         cache.set(slug, new Set(jobs.map(job => job.externalId.slice(slug.length + 1))));
       } catch (error) {
         if (error.code === 'INCOMPLETE_BOARD') return null;

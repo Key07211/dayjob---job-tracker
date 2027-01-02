@@ -252,6 +252,13 @@ Nothing is added until you click **Add** or **Follow**; you can also edit a sear
 - When a run ends, the bottom left says how many jobs it found and how many of them are new. When not all are new, **Today** says where the others stand, such as “12 already in Today, 2 in Not interested” (close the note with **OK**; it returns after the next run), and every run under **Searches → Recent searches** carries the same line. A job you moved to Not interested does not come back when it is found again.
 - Followed company boards are not counted: every open job on them is read each time.
 
+### When there is a lot to fetch from LinkedIn
+
+- **In batches.** One run sends LinkedIn about 80 requests at most; what is left goes on in batches, 3 hours apart, while Dayjob is open. The lists come first and the descriptions after them. A job whose description is still to come is not scored yet, and opening it reads the description at once. The searches of a run you start yourself are not held to the 80 and do not wait.
+- **When it refuses.** Once LinkedIn refuses a request, its batch stops there and the other sources go on. Dayjob tries again after 3 hours and, if it is refused again, once more at the sixth hour; after that it waits for the next daily search. A search that was missed is not lost: it goes first the next time, and looks back to its last success, 30 days at most.
+- **Where it stands.** While a source is not done, the top of Today says how much is left and when it goes on. Stopping the daily search or switching it off cancels what is left of that day.
+- **Daily report.** One file a day with each source's requests, new jobs and problems: **Open the report** under **Searches → Recent searches**. The files are in `search-reports` in the data folder, kept for 30 days, with no passwords or personal details.
+
 ## Schedules
 
 <picture>

@@ -458,6 +458,12 @@ const migrations = [
   UPDATE applications SET status = 'unconfirmed', next_follow_up_at = NULL
     WHERE to_check_at IS NOT NULL AND status = 'applied';
   `,
+  `
+  CREATE TABLE IF NOT EXISTS search_details (
+    posting_id TEXT PRIMARY KEY REFERENCES postings(id) ON DELETE CASCADE,
+    search_id TEXT
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

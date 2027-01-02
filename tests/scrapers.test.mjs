@@ -198,3 +198,23 @@ test('JobSpy bridge arguments and records', async () => {
   assert.equal(result.postings.length, 1);
   assert.equal(result.postings[0].site, 'google');
 });
+
+test('Glassdoor 403 is structured without proxy advice, even on exit zero or partial output', async () => {
+  for (const partial of [true, false]) {
+    const spawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => {
+        if (partial) child.stdout.emit('data', '{"site":"glassdoor","job_url":"https://example.test/job","title":"Analyst"}');
+        child.stderr.emit('data', 'ERROR: jobspy.glassdoor: HTTP 403, use a proxy');
+        child.emit('close', 0);
+      });
+      return child;
+    };
+    const result = await createJobspyBridge({ spawn }).search('glassdoor', {}).catch(error => ({ limited: error }));
+    assert.equal(result.limited.status, 403);
+    assert.doesNotMatch(result.limited.message, /proxy/);
+    if (partial) assert.equal(result.postings.length, 1);
+  }
+});

@@ -1,3 +1,4 @@
+import { createSourceState } from './source-state.mjs';
 import { humanFrame } from '../../desktop/stop-signs.cjs';
 import { parseHtml } from './normalize.mjs';
 import { message } from '../messages.mjs';
@@ -22,7 +23,9 @@ const REOPEN_DAYS = 14;
 // Keeps applied jobs current without the user re-entering anything: checks
 // whether each posting is still open, schedules follow-ups and flags
 // applications that have gone quiet. It never changes a status by itself.
-export function createTracker({ repo, http, now = () => new Date(), notify = () => {}, log = console.warn }) {
+export function createTracker({ repo, http: sharedHttp, now = () => new Date(), sources = createSourceState({ repo, now }), notify = () => {}, log = console.warn }) {
+  const http = sources.guard(sharedHttp);
+  const skip = posting => posting.site === 'linkedin' && (sources.full() || sources.state('linkedin').status === 'limited');
   const settings = () => repo.getSettings().tracking;
   const text = (key, params) => message(repo.getSettings().language, key, params);
 
@@ -171,7 +174,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       if (posting.status !== 'applied' && ['closed', 'unknown'].includes(repo.postingCache(posting.id))) continue;
       // A job board refuses as one; other sites go by their address.
       const asker = BOARD_SCRAPERS[posting.site] || COMPANY_SITES.includes(posting.site) ? posting.site : hostOf(posting.jobUrl) || posting.site;
-      if (refused.has(asker)) continue;
+      if (refused.has(asker) || skip(posting)) continue;
       if (report.tried) {
         try { await http.sleep(jitter(CHECK_DELAY), signal); } catch (error) { if (signal?.aborted) break; throw error; }
       }
@@ -181,11 +184,12 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       try { verdict = await check(posting, cache, signal); }
       catch (error) {
         if (signal?.aborted) break;
+        if (error.skipped) { report.tried--; continue; }
         log(`[dayjob] check ${posting.id}: ${error.message}`);
         report.errors += 1;
         if (error.blocked) {
           refused.add(asker);
-          if (error.status === 429) repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs, reason: 'rate-limited' });
+          if (error.status === 429 && asker !== 'linkedin') repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs, reason: 'rate-limited' });
           report.unknown += 1;
           report.warnings.push(`${asker} limited requests; the rest are checked next time.`);
           continue;
@@ -261,7 +265,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
     // found open within freshDays. A closed one is put down as the posting check does. -> true (open), false
     // (closed), null (not asked, or the site said nothing).
     async checkOne(posting, { freshDays = 3, signal, preflight = false } = {}) {
-      if (signal?.aborted || !posting || !repo.stillCurrent(posting)) return null;
+      if (signal?.aborted || !posting || skip(posting) || !repo.stillCurrent(posting)) return null;
       const cached = repo.postingCache(posting.id);
       // With a dedicated browser preflight, never hide a login gate, miss
       // an alternate URL, or fetch a second, unauthenticated copy first.
@@ -272,6 +276,7 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
       let verdict;
       try { verdict = await check(posting, new Map(), signal); }
       catch (error) {
+        if (error.skipped || skip(posting)) return null;
         if (!signal?.aborted) repo.cachePosting(posting.id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs,
           reason: error.status === 429 ? 'rate-limited' : null });
         return null;
@@ -286,10 +291,11 @@ export function createTracker({ repo, http, now = () => new Date(), notify = () 
     // this search. A network error, login wall, or generic 200 is not proof.
     async recheckSource(id, signal) {
       const posting = repo.getPosting(id);
-      if (!posting?.closedAt || signal?.aborted || repo.postingCache(id) || closeCheck(posting) === 'none') return;
+      if (!posting?.closedAt || signal?.aborted || skip(posting) || repo.postingCache(id) || closeCheck(posting) === 'none') return;
       let verdict = { open: null };
       try { verdict = await check(posting, new Map(), signal, { retry: false }); }
       catch (error) {
+        if (error.skipped || skip(posting)) return;
         if (!signal?.aborted) repo.cachePosting(id, 'unknown', { expected: posting, retryAfterMs: error.retryAfterMs });
         return;
       }
