@@ -234,6 +234,8 @@ async function start({ browser = fakeBrowser(), servers, now, checkTimes, holdMs
   const api = staged('anthropic-api');
   const notes = [];
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: item => notes.push(item), log: () => {}, ...(now ? { now } : {}),
+    // The daily posting check goes before the status check: a slow answer from a real site would hold the queue.
+    fetch: async () => new Response('{}', { status: 404 }),
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
     mailbox, assistantEngines: { 'claude-cli': engine, 'anthropic-api': api, ...(agent ? { [agent.id]: agent } : {}) }, ...(browser ? { browser } : {}), ...(holdMs ? { statusCheckHoldMs: holdMs } : {}) });
