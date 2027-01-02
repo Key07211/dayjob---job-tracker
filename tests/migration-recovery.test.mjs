@@ -10,7 +10,14 @@ test('a failed index upgrade leaves a usable v20 snapshot, clean upgrade is repe
   const dir = mkdtempSync(path.join(tmpdir(), 'dayjob-v20-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { db, filename } = openDatabase(dir);
-  db.exec("DROP INDEX postings_duplicate_of; PRAGMA user_version=20; INSERT INTO settings VALUES('fixture','42')");
+  // Recreate v20 before exercising the real v21–v23 upgrades. A fresh
+  // database already has the new columns and index.
+  db.exec(`DROP INDEX batch_tries_conversation;
+    ALTER TABLE assistant_runs DROP COLUMN batch_context;
+    ALTER TABLE assistant_runs DROP COLUMN parked;
+    ALTER TABLE batch_tries DROP COLUMN parked;
+    ALTER TABLE batch_tries DROP COLUMN ready;
+    DROP INDEX postings_duplicate_of; PRAGMA user_version=20; INSERT INTO settings VALUES('fixture','42')`);
   db.close();
   const backup = path.join(dir, 'offline.sqlite');
   copyFileSync(filename, backup);

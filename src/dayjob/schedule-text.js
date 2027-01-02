@@ -1,6 +1,6 @@
 // 定时 in words: a rule, a schedule's name, and how its last run went, for the 定时 page. lang: 'zh' | 'en'.
 
-import { BATCH_LIMITS, TASK_LIMITS } from '../../server/jobs/schedule-rules.mjs';
+import { BATCH_DEFAULTS, BATCH_LIMITS, TASK_LIMITS } from '../../server/jobs/schedule-rules.mjs';
 
 const DAYS = { zh: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'], en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] };
 const pick = (lang, zh, en) => (lang === 'en' ? en : zh);
@@ -23,36 +23,38 @@ export const SCOPE_NAMES = {
 // 定时投递: which postings a batch may pick (server/jobs/batch-pick.mjs).
 export const BATCH_SCOPE_NAMES = { saved: ['已收藏的', 'Saved'], new: ['新抓到的', 'New'] };
 
-// 定时投递: what a batch does, in a line. options: { count, scope, minScore, perCompany, budget, signUp, access }
+// 定时投递: what a batch does, in a line. options: { count, scope, minScore, perCompany, budget,
+// perApplication, signUp, access }
 // (a kept one without access is limited).
 export const batchText = (options = {}, lang = 'zh') => {
   const scope = (options.scope || []).map(item => pick(lang, ...(BATCH_SCOPE_NAMES[item] || [item, item]))).join(pick(lang, '、', ', '));
   const full = options.access === 'full';
+  const each = options.perApplication ?? BATCH_DEFAULTS.perApplication;
   return pick(lang,
-    `每次投出 ${options.count} 个 · ${scope}（新岗位匹配度 ≥ ${options.minScore}）· 每家公司最多 ${options.perCompany} 个 · 预算 $${options.budget} · ${full ? '全部权限' : `限制权限 · ${options.signUp ? '可以注册账号' : '不注册账号'}`}`,
-    `Sends ${options.count} a run · ${scope} (new ones scoring ${options.minScore} or more) · at most ${options.perCompany} per company · budget $${options.budget} · ${full ? 'full access' : `limited access · ${options.signUp ? 'may create accounts' : 'creates no account'}`}`);
+    `每次投出 ${options.count} 个 · ${scope}（新岗位匹配度 ≥ ${options.minScore}）· 每家公司最多 ${options.perCompany} 个 · 预算 $${options.budget}（每个岗位 $${each}）· ${full ? '全部权限' : `限制权限 · ${options.signUp ? '可以注册账号' : '不注册账号'}`}`,
+    `Sends ${options.count} a run · ${scope} (new ones scoring ${options.minScore} or more) · at most ${options.perCompany} per company · budget $${options.budget} ($${each} each) · ${full ? 'full access' : `limited access · ${options.signUp ? 'may create accounts' : 'creates no account'}`}`);
 };
 // 定时投递 with full access: what it does beyond a limited one, for the confirmation in the page and the card in the chat.
 export const batchFullText = (lang = 'zh') => pick(lang,
-  '全部权限：网站不接受保存的登录时，它还会去重设这个账号的密码（新密码存进密码保管，每个网站每天最多一次）；即使设置里“邮箱验证码”关着，也会读邮箱里的验证码和验证链接；会在网站要求时注册账号；可以打开任何网址。下面这些照样停下留给你。',
-  'Full access: where a site refuses the saved sign-in, it also resets that account\'s password (the new one is kept in the password vault, at most once a site a day); it reads verification codes and links from your mailbox even when Codes by mail is off in Settings; it creates accounts where a site asks for one; and it may open any address. What follows still stops it and is left for you.');
+  '全部权限：网站不接受保存的登录时，它还会去重设这个账号的密码（新密码存进密码保管，每个网站每天最多一次）；即使设置里“邮箱验证码”关着，也会读邮箱里的验证码和验证链接；会在网站要求时注册账号；可以打开任何网址。下面这些照样留给你。',
+  'Full access: where a site refuses the saved sign-in, it also resets that account\'s password (the new one is kept in the password vault, at most once a site a day); it reads verification codes and links from your mailbox even when Codes by mail is off in Settings; it creates accounts where a site asks for one; and it may open any address. What follows is still left for you.');
 // 定时投递: what a try did beyond filling in (server/assistant/batch.mjs DID), as the run's list shows it.
 export const BATCH_DID_WORDS = { account: ['注册了账号', 'Made an account'], reset: ['重设了登录', 'Reset a sign-in'], code: ['读了邮件验证码', 'Read a mailed code'],
   link: ['用了邮件链接', 'Followed a mailed link'], opened: ['打开了别的网站', 'Opened another site'] };
 
 // 定时投递: the limits every batch keeps (BATCH_LIMITS), in a line.
 export const batchLimitsText = (lang = 'zh') => pick(lang,
-  `每个申请最多 ${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟、${BATCH_LIMITS.cost} 美元；每次运行最多 ${BATCH_LIMITS.runHours} 小时；所有定时投递加起来每天最多投出 ${BATCH_LIMITS.sentPerDay} 个；每个定时每天最多运行 ${BATCH_LIMITS.perDay} 次。Claude Code 按 API 价格计入预算。预算无法限制价格未知的调用。`,
-  `Each application: at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and ${BATCH_LIMITS.cost} dollars; each run at most ${BATCH_LIMITS.runHours} hours; at most ${BATCH_LIMITS.sentPerDay} sent a day by every scheduled applying together; each schedule runs at most ${BATCH_LIMITS.perDay} times a day. With the Claude Code engine the cost counts against the budget the same way, at API prices. The budget cannot limit calls with unknown prices.`);
+  `每个申请最多工作 ${BATCH_LIMITS.minutes} 分钟（等你处理的时间不算）；每次运行最多 ${BATCH_LIMITS.runHours} 小时；每个定时每天最多运行 ${BATCH_LIMITS.perDay} 次；每天最多投出的数量在“设置 → 助手与投递”里改。Claude Code 按 API 价格计入预算。预算无法限制价格未知的调用。`,
+  `Each application: at most ${BATCH_LIMITS.minutes} minutes of work (waiting for you does not count); each run at most ${BATCH_LIMITS.runHours} hours; each schedule runs at most ${BATCH_LIMITS.perDay} times a day; how many are sent a day is set under Settings → Assistant & applications. With the Claude Code engine the cost counts against the budget the same way, at API prices. The budget cannot limit calls with unknown prices.`);
 
 // 定时投递: how a run came out, "投出 14 · 待核实 1 · 需要你 4 · 没成 2 · $6.10".
 export const batchCounts = (result, lang = 'zh') => pick(lang,
-  `投出 ${result.sent || 0} · 待核实 ${result.unconfirmed || 0} · 需要你 ${result.needsUser || 0} · 没成 ${result.failed || 0}${result.closed ? ` · 已关闭 ${result.closed}` : ''} · ${result.cost == null ? '费用未知' : '$' + Number(result.cost).toFixed(2)}`,
-  `Sent ${result.sent || 0} · to check ${result.unconfirmed || 0} · needs you ${result.needsUser || 0} · did not go through ${result.failed || 0}${result.closed ? ` · closed ${result.closed}` : ''} · ${result.cost == null ? 'Cost unknown' : '$' + Number(result.cost).toFixed(2)}`);
+  `投出 ${result.sent || 0} · 待核实 ${result.unconfirmed || 0}${result.needsUser || !result.parked ? ` · 需要你 ${result.needsUser || 0}` : ''}${result.parked ? ` · 等待处理 ${result.parked}` : ''} · 没成 ${result.failed || 0}${result.closed ? ` · 已关闭 ${result.closed}` : ''} · ${result.cost == null ? '费用未知' : '$' + Number(result.cost).toFixed(2)}`,
+  `Sent ${result.sent || 0} · to check ${result.unconfirmed || 0}${result.needsUser || !result.parked ? ` · needs you ${result.needsUser || 0}` : ''}${result.parked ? ` · waiting for you ${result.parked}` : ''} · did not go through ${result.failed || 0}${result.closed ? ` · closed ${result.closed}` : ''} · ${result.cost == null ? 'Cost unknown' : '$' + Number(result.cost).toFixed(2)}`);
 // Why a batch ended, in words; '' for the usual (it sent its count) and for a stop.
 const BATCH_ENDED = { budget: ['预算用完', 'budget used up'], hours: [`到了 ${BATCH_LIMITS.runHours} 小时上限`, `hit the ${BATCH_LIMITS.runHours}-hour limit`],
-  day: [`今天的 ${BATCH_LIMITS.sentPerDay} 个已投满`, `today's ${BATCH_LIMITS.sentPerDay} are sent`], tries: ['尝试次数到了上限', 'hit its number of tries'], none: ['没有更多可投的岗位', 'no more jobs to apply to'],
-  browser: [`连续 ${BATCH_LIMITS.silentTries} 个申请卡在没有响应的网页上`, `${BATCH_LIMITS.silentTries} applications in a row held up by a page that did not answer`],
+  day: ['今天的数量已投满', 'today\'s number is sent'], tries: ['尝试次数到了上限', 'hit its number of tries'], none: ['没有更多可投的岗位', 'no more jobs to apply to'],
+  browser: ['浏览器没有响应', 'the browser stopped answering'],
   room: ['浏览器没有空位了', 'no room left in the browser'] };
 
 // 定时任务: what one run may use and how many a day, in a line (TASK_LIMITS, server/jobs/schedule-rules.mjs).

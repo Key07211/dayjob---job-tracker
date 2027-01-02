@@ -6,11 +6,28 @@ import { jobKeys } from './posting-url.mjs';
 // permits one later automatic retry. An explicit retry releases older tries (again_at).
 // Order: saved first, then new; inside each by score, highest first (unscored last), then the newest posted.
 
-const hostOf = address => { try { return new URL(address).hostname.toLowerCase(); } catch { return ''; } };
-// The company a posting is of, as one batch counts it (perCompany).
-export const companyKey = posting => String(posting.company || '').replace(/\s+/g, ' ').trim().toLowerCase() || `host:${hostOf(posting.apply_url || posting.job_url)}`;
-// The site an application is made on: the host of the link it opens.
-export const siteOf = posting => hostOf(posting.apply_url || posting.job_url);
+// Shared boards have tenants on a path (or in a query). An unknown tenant
+// cannot pause every employer on that host. Use the posting itself as fallback.
+function address(posting) {
+  try { return new URL(posting.apply_url || posting.job_url); } catch { return null; }
+}
+export const siteOf = posting => address(posting)?.hostname.toLowerCase() || '';
+function employerSite(posting) {
+  const url = address(posting);
+  const host = url?.hostname.toLowerCase() || '';
+  if (!host) return 'posting:' + posting.id;
+  const board = url.searchParams.get('for') || url.searchParams.get('company') || url.searchParams.get('tenant');
+  if (board) return 'board:' + host + '/' + board.toLowerCase();
+  const first = url.pathname.split('/')[1];
+  if (first && !/^(?:jobs?|embed|apply|careers?|view|jobdetail|en(?:-us)?|\d+)$/i.test(first)
+      && /(?:greenhouse\.io|lever\.co|ashbyhq\.com|smartrecruiters\.com|jobvite\.com|workable\.com)$/.test(host)) return 'board:' + host + '/' + first.toLowerCase();
+  return posting.id ? 'posting:' + posting.id : 'host:' + host;
+}
+export function companyKey(posting) {
+  const company = String(posting.company || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return company && company !== 'unknown company' ? company : employerSite(posting);
+}
+export const failureSite = posting => siteOf(posting) + '/' + companyKey(posting);
 
 export function batchCandidates(db, { scope = ['saved', 'new'], minScore = 70, busy = new Set(), runId = null } = {}) {
   const statuses = scope.filter(item => item === 'saved' || item === 'new');

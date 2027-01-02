@@ -1,3 +1,4 @@
+import { HUMAN_GRACE_MS, parkedInfo, waitingReason, workingClock, stepLimit, markProgress } from './scheduled-work.mjs';
 import { taskRegistry } from '../jobs/task-registry.mjs';
 import { randomUUID } from 'node:crypto';
 import { HttpError, readJson, respond } from '../http.mjs';
@@ -24,7 +25,7 @@ import { BROWSER_ANSWERS_MAX } from '../validation.mjs';
 import { localBatch, profileReceipt } from './local-fill.mjs';
 import { allMatch } from './fill-plan.mjs';
 import { localDay } from '../jobs/scheduler.mjs';
-import { BATCH_LIMITS, TASK_LIMITS } from '../jobs/schedule-rules.mjs';
+import { BATCH_LIMITS, SENT_PER_DAY, TASK_LIMITS } from '../jobs/schedule-rules.mjs';
 import { createBatches, didOf } from './batch.mjs';
 import { runStatus } from './run-status.mjs';
 import { bareAddress, createRunStore, tokensOf } from './run-store.mjs';
@@ -63,7 +64,7 @@ const MODE_NOTES = {
 const TERMS_NOTE = (on, batch) => `Accept required terms: ${on ? 'on' : 'off'}. This covers every agreement required to apply or create a necessary account, `
   + 'including a privacy policy or notice, terms, processing of application data, confirmation that the answers are true, and a signature (type the user’s name or initials and today’s date as requested). '
   + (on ? 'Accept, tick or sign without asking or stopping. Open or scroll through the text first if needed to enable the box. Name what you accepted in the final report. '
-    : batch ? 'Stop and report needs-user for any required agreement or signature. '
+    : batch ? 'Report needs-user with kind terms for required agreements or signatures after filling the other fields. '
       : 'Ask the user about all of them in one message and wait for approval before ticking or signing. ')
   + 'Leave optional boxes unticked (marketing, newsletters, SMS, talent community). A declaration about a personal fact (work permit, criminal record, relatives at the company, non-compete) '
   + `is a question. Answer from the profile or memory, otherwise ${batch ? 'report needs-user' : 'ask the user'}. Never click a payment or attempt a human check.`;
@@ -163,15 +164,11 @@ const BATCH_NOTE = batch => 'A schedule the user set (定时投递) started this
   + (batch?.access === 'full' ? 'The schedule has full access: when a site refuses the saved sign-in of an account that is there, have it reset with browser_reset_sign_in '
     + '(once a site a day); create an account where the site needs one (browser_sign_up); and have Dayjob read a mailed code or link (browser_mail_code, browser_mail_link). '
     + 'You still never see a password, a code or a link, and never type one. ' : '')
+  + 'Fill every other answer on the current page first. Collect all unanswered required questions together. Skip optional questions and verification badges. '
   + 'A required question about a fact of the user (work authorisation, sponsorship, dates, pay, degree, demographic questions and the like) that neither the application profile nor memory '
-  + 'answers is never guessed: report needs-user and name the question. So is a check that you are human, a payment, an assessment or test, a school\'s or company\'s single '
-  + `sign-on${batch?.access === 'full' ? '' : `, and a sign-in reset${batch?.signUp ? '' : ', and creating an account'}`}: stop and report needs-user. `
-  + `You have at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.minutes} minutes and $${BATCH_LIMITS.cost.toFixed(2)} for this application.`;
-const BATCH_ENDS = {
-  steps: `It stopped at the limit of ${BATCH_LIMITS.steps} steps.`,
-  minutes: `It stopped at the limit of ${BATCH_LIMITS.minutes} minutes.`,
-  cost: `It stopped at the cost limit of $${BATCH_LIMITS.cost.toFixed(2)}.`,
-};
+  + 'answers is never guessed. Report needs-user with kind missing and the list of questions in missing. For a check that you are human, a payment, an assessment or test, a school\'s or company\'s single '
+  + `sign-on${batch?.access === 'full' ? '' : `, and a sign-in reset${batch?.signUp ? '' : ', and creating an account'}`}: leave that step to the user. Report needs-user with the appropriate kind. `
+  + `You have at most ${BATCH_LIMITS.steps} steps, ${BATCH_LIMITS.stagnantSteps} consecutive steps without progress, ${BATCH_LIMITS.minutes} active minutes and $${(batch.perApplication ?? BATCH_LIMITS.cost).toFixed(2)} for this application.`;
 // 助手设定时: how long a card about a schedule waits in the chat.
 const ASK_MS = ASK_MINUTES * 60 * 1000;
 
@@ -215,6 +212,16 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   let mailConsent = new AbortController();
   const memory = createMemory(repo, now);
   const english = () => repo.getSettings().language === 'en';
+  const t = (zh, en) => english() ? en : zh;
+  const BATCH_ENDS = {
+    get steps() { return t(`已达到 ${BATCH_LIMITS.steps} 步上限`, `It stopped at the limit of ${BATCH_LIMITS.steps} steps.`); },
+    get minutes() { return t(`实际工作时间已达到 ${BATCH_LIMITS.minutes} 分钟上限`, `It stopped at the limit of ${BATCH_LIMITS.minutes} active minutes.`); },
+    get stagnant() { return t(`连续 ${BATCH_LIMITS.stagnantSteps} 步没有进展`, `It stopped after ${BATCH_LIMITS.stagnantSteps} steps without progress.`); },
+    cost(batch) {
+      const limit = (batch.perApplication ?? BATCH_LIMITS.cost).toFixed(2);
+      return t(`已达到单份投递的 $${limit} 费用上限`, `It stopped at the cost limit of $${limit}.`);
+    },
+  };
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
@@ -255,6 +262,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       live.turn.steps.push(step);
       if (run && run.state !== 'done') {
         addStep(run, step);
+        if (run.batch) {
+          run.batch.reviewCost = (run.batch.reviewCost || 0) + (step.cost || 0);
+          checkCost(conversation);
+        }
         saveRun(conversation);
       }
       live.emit({ type: 'step', step });
@@ -262,6 +273,11 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     repo.facts.spent = id => {
       const current = conversations.get(id);
       if (!current?.live) return null;
+      if (current.run?.batch) {
+        const { batch, used } = current.run;
+        return { perApplication: batch.perApplication, other: Math.max(0, (used.priced || 0) - (batch.reviewCost || 0)),
+          unknown: used.steps > 0 && used.cost == null };
+      }
       const steps = current.turns.flatMap(turn => turn.steps || []).filter(step => !step.kind?.startsWith('review-'));
       return { other: steps.reduce((sum, step) => sum + (step.cost || 0), 0), unknown: steps.some(step => step.cost == null) };
     };
@@ -281,6 +297,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const saved = repo.getMeta('assistant') || {};
     const model = id => (typeof saved.models?.[id] === 'string' ? saved.models[id] : '');
     return { engine: ENGINES.includes(saved.engine) ? saved.engine : 'claude-cli', models: Object.fromEntries(ENGINES.map(id => [id, model(id)])),
+      sentPerDay: Number.isInteger(saved.sentPerDay) && saved.sentPerDay >= SENT_PER_DAY.min && saved.sentPerDay <= SENT_PER_DAY.max
+        ? saved.sentPerDay : SENT_PER_DAY.default,
       apply: APPLY_MODES.includes(saved.apply) ? saved.apply : 'confirm',
       acceptTerms: saved.acceptTerms !== false,
       parallel: Number.isInteger(saved.parallel) && saved.parallel >= PARALLEL.min && saved.parallel <= PARALLEL.max ? saved.parallel : PARALLEL.default,
@@ -303,6 +321,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       }
     }
     if (input.apply !== undefined && !APPLY_MODES.includes(input.apply)) throw new HttpError(400, `apply must be one of: ${APPLY_MODES.join(', ')}.`);
+    if (input.sentPerDay !== undefined && (!Number.isInteger(input.sentPerDay) || input.sentPerDay < SENT_PER_DAY.min || input.sentPerDay > SENT_PER_DAY.max))
+      throw new HttpError(400, `sentPerDay must be a whole number from ${SENT_PER_DAY.min} to ${SENT_PER_DAY.max}.`);
     if (input.parallel !== undefined && !(Number.isInteger(input.parallel) && input.parallel >= PARALLEL.min && input.parallel <= PARALLEL.max)) {
       throw new HttpError(400, `parallel must be a whole number from ${PARALLEL.min} to ${PARALLEL.max}.`);
     }
@@ -317,6 +337,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const selected = helperChoice(helper, current.engine);
     const claudeHelper = selected && PROVIDERS[selected.engine].family !== 'claude' ? claudeReader(current) : null;
     repo.setMeta('assistant', { engine: input.engine ?? current.engine, models, apply: input.apply ?? current.apply, parallel: input.parallel ?? current.parallel,
+      sentPerDay: input.sentPerDay ?? current.sentPerDay,
       acceptTerms: input.acceptTerms ?? current.acceptTerms, mailCodes: input.mailCodes ?? current.mailCodes, helper, ...(claudeHelper ? { claudeHelper } : {}) });
     if (current.mailCodes && input.mailCodes === false) {
       mailConsent.abort();
@@ -324,6 +345,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     }
     // More room at once: the applications that were waiting for it start.
     if (input.parallel !== undefined) pump();
+    if (input.sentPerDay !== undefined) batches.drainParked?.();
     return settings();
   }
 
@@ -378,9 +400,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     undone: Boolean(tool.undone), undoable: Boolean(conversation.actions.get(tool.id) && !tool.undone),
     ...(tool.step ? { step: tool.step } : {}), ...(tool.facts ? { facts: tool.facts } : {}), ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.stepNo ? { stepNo: tool.stepNo } : {}) });
   // 同时申请: an application with a conversation of its own, as the list in the window shows it.
-  // state: queued (waiting its turn) | working | done. outcome: how its last reply ended (the names in feedback.mjs),
+  // state: queued (waiting its turn) | working | parked (waiting for the user) | done. outcome: how its last reply ended (the names in feedback.mjs),
   // reason: a line on why it was not sent. steps, tokens, cost: what it has used so far, every reply together.
-  // status (run-status.mjs): working | unfinished | gone | failed | sent, the one the window and the tools show.
+  // status (run-status.mjs): working | parked | unfinished | gone | failed | sent, the one the window and the tools show.
   // dropped: 工作已不在, Dayjob closed the posting (撤销 opens it again). resumed: how often the user took it up again.
   const manualStops = new WeakSet();
   const runView = conversation => {
@@ -389,6 +411,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     return { id: conversation.id, postingId: run.postingId, job: run.job, status: runStatus(run), state: run.state, outcome: run.outcome, reason: run.reason, stoppedAt: run.stoppedAt || null,
       at: run.at, startedAt: run.startedAt, endedAt: run.endedAt, parent: run.parent, steps: run.used.steps, tokens: tokensOf(run.used), cost: run.used.cost,
       turn: conversation.turns.findLastIndex(item => item.applicationResult),
+      parked: run.parked && run.batch?.ready === 2 ? { ...run.parked, ready: true } : run.parked || null,
+      scheduleId: run.batch?.scheduleId || run.scheduleId || null,
+      tryId: run.batch?.tryId ?? null, runId: run.batch?.runId ?? null,
       dropped: Boolean(run.dropped), resumed: run.resumed || 0, scheduled: Boolean(run.batch || run.scheduleId) };
   };
   const runList = () => [...conversations.values()].filter(item => item.run);
@@ -535,6 +560,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       ...(!helper && !conversation.task && !conversation.check ? {
         availability: (posting, decision) => applyDecision(conversation, posting, decision),
       } : {}),
+      ...(conversation.run?.batch ? { park: request => park(conversation, request) } : {}),
       ...(conversation.run ? { endsWith: (outcome, why) => endRun(conversation, outcome, why) } : {}),
       // postingId: an application's own run. What it sends is recorded for that posting alone (app.mjs trackApplied).
       run: { key: conversation.id, own: Boolean(conversation.run || conversation.check), job: conversation.run?.job || (conversation.check ? conversation.title : ''),
@@ -565,6 +591,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     conversation.check?.evidence?.observe(name, input, outcome);
     // 定时投递: what the application did beyond filling in, from the tool's own result (batch.mjs didOf).
     if (outcome.ok && conversation.run?.batch) {
+      markProgress(conversation.run.batch, name, input, outcome.result);
       const word = didOf(name, outcome.result);
       if (word && !(conversation.run.batch.did ||= []).includes(word)) conversation.run.batch.did.push(word);
     }
@@ -829,8 +856,22 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (conversationId !== undefined && conversationId !== null && typeof conversationId !== 'string') throw new HttpError(400, 'conversationId must be text.');
     const conversation = conversationId ? need(load(conversationId)) : create();
     await settled(conversation);
+    const run = conversation.run;
+    const continuing = run?.batch && run.resumedNow;
+    if (continuing && conversation.flight && conversation.replying) {
+      // A second chat request can beat the pane's switch to the /say route.
+      say(conversation.id, { text });
+      return { conversation };
+    }
     if (conversation.flight) throw new HttpError(409, 'The assistant is still answering.');
-    if (conversation.run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
+    if (run?.state === 'parked' || (continuing && run.state === 'queued')) {
+      conversation.turns.push({ role: 'user', at: iso(), text: text.trim() });
+      (conversation.waitingMessages ||= []).push(saidText(text.trim()));
+      persist(conversation);
+      await requestContinuation(conversation, true);
+      return { conversation };
+    }
+    if (run?.state === 'queued') throw new HttpError(409, 'This application is waiting for its turn. It starts by itself.');
     const controller = new AbortController();
     conversation.flight = controller;
     const route = engage(conversation);
@@ -899,9 +940,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   function launch(conversation) {
     const controller = new AbortController();
     conversation.flight = controller;
-    // 定时投递: an application a schedule sends stops at its limit of minutes.
-    const timer = conversation.run.batch ? setTimeout(() => endRun(conversation, 'limit', BATCH_ENDS.minutes), BATCH_LIMITS.minutes * 60e3) : null;
-    timer?.unref?.();
+    // A resumed batch has only its remaining active time, even after restart.
+    if (conversation.run.batch) conversation.stopClock = workingClock(conversation.run.batch,
+      () => endRun(conversation, 'limit', BATCH_ENDS.minutes));
+    const stopClock = conversation.stopClock;
     background.follow('application', reply(conversation, conversation.run.text, event => cast(conversation, event), controller).catch(error => {
       log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
       // Never leave a place in the line taken by something that is not running.
@@ -909,8 +951,162 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       if (conversation.run) { Object.assign(conversation.run, { state: 'done', outcome: 'error', endedAt: iso() }); saveRun(conversation); }
       pump();
       ended(conversation);
-    }).finally(() => clearTimeout(timer)));
+    }).finally(() => stopClock?.()));
   }
+  function checkCost(conversation) {
+    const { batch, used } = conversation.run;
+    if (used.priced >= (batch.perApplication ?? BATCH_LIMITS.cost)) endRun(conversation, 'limit', BATCH_ENDS.cost(batch));
+  }
+
+  // A user-only step ends the current inference, not the application.
+  function park(conversation, request) {
+    const { run, flight } = conversation;
+    if (!run?.batch || run.forced || !flight || flight.signal.aborted) return;
+    const wait = parkedInfo(request, iso());
+    if (!wait) return;
+    run.parking = wait;
+    flight.abort();
+  }
+
+  function notifyParked(conversation) {
+    const { run, id } = conversation;
+    if (run.batch.notified || run.batch.ready) return;
+    if (run.parked.kind === 'human' && now().getTime() - Date.parse(run.parked.since) < HUMAN_GRACE_MS) return;
+    run.batch.notified = true;
+    saveRun(conversation);
+    try {
+      notify({ kind: 'scheduled-parked', title: t('投递等待处理', 'Application waiting for you'),
+        body: run.job + ' · ' + run.reason, refId: id });
+    } catch (error) { log('[dayjob] ' + failureInfo(error)); }
+  }
+
+  function finishPause(conversation, turn, engineId, held) {
+    const { id, run, memo } = conversation;
+    run.batch.awaitingReceipt = repo.applicationStateForSource(run.postingId) === 'pending';
+    run.parked = run.parking;
+    delete run.parking;
+    delete run.resumedNow;
+    const reason = waitingReason(run.parked, t);
+    Object.assign(run, { state: 'parked', endedAt: null, outcome: null, reason, silent: false, technical: false,
+      stoppedAt: ['missing', 'terms'].includes(run.parked.kind) ? 'questions' : 'login' });
+    memo.report = null;
+    turn.applicationResult = true;
+    turn.text ||= reason;
+    delete turn.endReason;
+    turn.stopped = false;
+    try {
+      run.lastUrl = browser?.runAddress?.(id) || run.lastUrl || '';
+      browser?.parkRun?.(id, run.parked);
+    } catch { run.parked.tab = 'closed'; }
+    saveRun(conversation);
+    notifyParked(conversation);
+    try { billFor(conversation, turn, { engineId, outcome: 'parked', held, posting: repo.getPosting(run.postingId), site: batchHome(run.postingId), job: run.job }); }
+    catch (error) { log('[dayjob] ' + failureInfo(error)); }
+  }
+
+  // Only this path retains the schedule's authority. An ordinary Resume of a
+  // finished application is still a user takeover.
+  function continueScheduled(id) {
+    const conversation = conversations.get(id);
+    const run = conversation?.run;
+    if (shut || run?.state !== 'parked' || !run.batch || conversation.flight || conversation.accepting) return false;
+    const state = repo.applicationStateForSource(run.postingId);
+    if (state === 'sending') return false;
+    const wait = run.parked;
+    browser?.parkRun?.(id, null);
+    run.parked = null;
+    // A request waiting for daily quota is not yet a continuation. The
+    // user may take over before a previously automatic request can start.
+    if (run.batch.ready === 2) run.batch.stagnant = 0;
+    else if (run.batch.autoKey) (run.batch.autoContinued ||= []).push(run.batch.autoKey);
+    delete run.batch.autoKey;
+    delete run.batch.ready;
+    delete run.batch.notified;
+    if (run.batch.awaitingReceipt) {
+      // A challenge appeared after dispatch. Finish the original try, without
+      // replaying the click or spending another inference on a pending send.
+      Object.assign(run, { state: 'done', endedAt: iso(), outcome: state === 'confirmed' ? 'submitted' : 'unconfirmed', reason: '' });
+      browser?.endRun?.(id, { close: state === 'confirmed' });
+      saveRun(conversation);
+      ended(conversation);
+      return true;
+    }
+    if (state || !repo.getPosting(run.postingId) || run.used.priced >= run.batch.perApplication) {
+      const limit = !state && run.used.priced >= run.batch.perApplication;
+      Object.assign(run, { state: 'done', endedAt: iso(), outcome: limit ? 'limit' : 'skipped',
+        reason: limit ? BATCH_ENDS.cost(run.batch) : t('岗位已处理或不再可用', 'Already handled or unavailable') });
+      saveRun(conversation);
+      ended(conversation);
+      return true;
+    }
+    Object.assign(run, { state: 'queued', outcome: null, reason: '', endedAt: null, forced: null,
+      text: RESUME_TEXT[english() ? 1 : 0], resumed: (run.resumed || 0) + 1, resumedNow: true, restored: false });
+    conversation.notes.push(`Continue the scheduled application for ${run.job} (posting ${run.postingId}) after ${wait.kind}. Check the current page and updated profile. Preserve completed answers. Never repeat a send. Only open_application if the tab is gone.`);
+    saveRun(conversation);
+    pump();
+    return true;
+  }
+
+  async function requestContinuation(conversation, userAction, pageKey) {
+    const { run, id } = conversation;
+    if (run.state !== 'parked' || !run.batch) return;
+    if (conversation.accepting) return conversation.accepting;
+    const ready = userAction ? 2 : 1;
+    if (run.batch.ready >= ready) return;
+    if (userAction && browser?.acceptAnswers) {
+      // Take the local snapshot at the user's action, not when a daily slot
+      // becomes available. A racing message and button share one capture.
+      const wait = run.parked;
+      conversation.accepting = Promise.resolve().then(() => browser.acceptAnswers(id))
+        .catch(() => {}); // A closed tab can still be reopened on continuation.
+      await conversation.accepting;
+      delete conversation.accepting;
+      if (shut || run.parked !== wait || !conversations.has(id)) return;
+    }
+    if (!userAction) {
+      // A passive verification badge can report success indefinitely. Allow
+      // one automatic clearance per distinct page and kind in this attempt.
+      const key = run.parked.kind + ':' + (pageKey || '');
+      if (run.batch.autoContinued?.includes(key)) return;
+      run.batch.autoKey = key;
+    }
+    run.batch.ready = ready;
+    saveRun(conversation);
+    batches.continueParked(id, { userAction });
+    if (run.state === 'parked' && userAction) {
+      run.reason = t('已准备继续，正在等可用名额', 'Ready to continue when a slot is available');
+      saveRun(conversation);
+    }
+  }
+
+  // Poll a bounded set of live pages locally, never through an assistant tool.
+  let watching = false;
+  async function checkParked() {
+    if (watching || shut) return;
+    const held = runList().filter(item => item.run.state === 'parked');
+    if (!held.length) return;
+    watching = true;
+    try {
+      batches.drainParked();
+      await Promise.all(held.map(async conversation => {
+        const { id, run } = conversation;
+        const wait = run.parked;
+        if (!wait) return;
+        let result;
+        try { result = await browser?.parkStatus?.(id); }
+        catch { /* A slow tab must not delay another application's notice. */ }
+        if (shut || run.parked !== wait || !conversations.has(id)) return;
+        if (result?.tab && wait.tab !== result.tab) {
+          wait.tab = result.tab;
+          saveRun(conversation);
+        }
+        if (result?.completed && wait.kind !== 'missing') await requestContinuation(conversation, !!result.userAction, result.pageKey);
+        if (run.parked) notifyParked(conversation);
+      }));
+    } catch (error) { if (!shut) log('[dayjob] parked: ' + failureInfo(error)); }
+    finally { watching = false; }
+  }
+
   // Dayjob ends an application (outcome: 'needs-user', 'limit', 'window' or 'gone'), saying why: one a schedule sends on what is the
   // user's alone or a limit, any one on a window that cannot be drawn. The first reason given is the one kept; one
   // that is over already is left as it ended. It holds for the reply under way only (see outcomeOf).
@@ -1055,7 +1251,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   let shut = false;
   const closing = new AbortController();
   const background = taskRegistry();
-  function ended(conversation) { for (const listener of [...enders]) { try { listener(conversation.id); } catch (error) { log(`[dayjob] assistant: ${failureInfo(error)}`); } } }
+  function ended(conversation) {
+    for (const listener of [...enders]) {
+      try { listener(conversation.id); } catch (error) { log(`[dayjob] assistant: ${failureInfo(error)}`); }
+    }
+    const history = runList().filter(c => c.run.state === 'done' && !c.flight)
+      .sort((a, b) => (a.run.endedAt || '').localeCompare(b.run.endedAt || ''));
+    for (const item of history.slice(0, -MAX_RUNS)) dismiss(item);
+  }
   // parent: the conversation whose assistant started it, which is told how it ended.
   // batch: 定时投递's { id, scheduleId, signUp, access }, given by the batch alone (never by a request: see http below).
   function startApplication(postingId, { parent = null, batch = null } = {}) {
@@ -1081,16 +1284,11 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     }
     // An earlier try at the same job gives way to the new one, and the list keeps only the latest.
     for (const old of runList().filter(item => item.run.state === 'done' && item.run.postingId === posting.id)) dismiss(old);
-    if (runList().length >= MAX_RUNS) {
-      const over = runList().find(item => item.run.state === 'done');
-      if (!over) throw new HttpError(409, 'Too many applications are waiting already. Let some of them finish first.');
-      dismiss(over);
-    }
     const conversation = create();
     const job = jobName(posting);
     const text = english() ? `Apply to this job: ${job}` : `申请这个岗位：${job}`;
     conversation.run = { postingId: posting.id, job, state: 'queued', outcome: null, reason: '', at: iso(), startedAt: null, endedAt: null, parent, text, used: NO_USE(),
-      ...(batch ? { batch: { id: String(batch.id), scheduleId: String(batch.scheduleId), signUp: batch.signUp === true, access: batch.access === 'full' ? 'full' : 'limited' } } : {}),
+      ...(batch ? { batch: { id: String(batch.id), scheduleId: String(batch.scheduleId), perApplication: batch.perApplication ?? BATCH_LIMITS.cost, signUp: batch.signUp === true, access: batch.access === 'full' ? 'full' : 'limited' } } : {}),
       // 标签页分组: the run's group of tabs in the Dayjob browser, kept when the user takes the application over.
       ...(batch?.group?.id ? { group: { id: String(batch.group.id), name: String(batch.group.name || ''), scheduleId: String(batch.group.scheduleId || ''), runId: String(batch.group.runId || ''),
         startedAt: batch.group.startedAt } } : {}) };
@@ -1116,6 +1314,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // 停止: the one way every conversation is stopped (the pane, an application in the list, the status check). Whoever
   // looks on hears `stopping` at once; `end` follows as soon as the reply has let go, within about a second.
   function stop(conversation) {
+    if (conversation.run?.state === 'parked') {
+      browser?.parkRun?.(conversation.id, null);
+      conversation.run.parked = null;
+      conversation.run.reason = '';
+      conversation.run.state = 'queued';
+    }
     if (conversation.run?.state === 'queued') { Object.assign(conversation.run, { state: 'done', outcome: 'stopped', endedAt: iso() }); saveRun(conversation); ended(conversation); return; }
     if (!conversation.flight || conversation.flight.signal.aborted) return;
     manualStops.add(conversation.flight);
@@ -1217,8 +1421,12 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       conversation.memo.closedAttempt = Boolean(conversation.turns.findLast(t => t.endReason?.postingId || t.tools?.some(tool => tool.name === 'open_application'))?.endReason?.postingId);
     }
     if (run) { Object.assign(run, { state: 'working', startedAt: run.startedAt || at, endedAt: null, technical: false }); saveRun(conversation); }
-    const earlier = conversation.turns.length;
-    conversation.turns.push({ role: 'user', text, at });
+    // Answers are already visible in the transcript. Include them once in the
+    // current request, even when several arrived while waiting for a slot.
+    const answers = run?.batch && run.resumedNow ? conversation.waitingMessages?.splice(0) : null;
+    const earlier = conversation.turns.length - (answers?.length || 0);
+    if (answers?.length) text += '\n' + answers.join('\n');
+    else conversation.turns.push({ role: 'user', text, at });
     if (!conversation.title) conversation.title = titleOf(text);
     const turn = { role: 'assistant', text: '', tools: [], steps: [], at, engine: engineId, model: null };
     conversation.turns.push(turn);
@@ -1257,8 +1465,9 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       emit({ type: 'step', step });
       // 定时投递: an application a schedule sends stops at its limit of steps (the main model's) or of cost (every step's).
       if (run?.batch) {
-        if (turn.steps.filter(item => !item.kind).length >= BATCH_LIMITS.steps) endRun(conversation, 'limit', BATCH_ENDS.steps);
-        else if (run.used.priced >= BATCH_LIMITS.cost) endRun(conversation, 'limit', BATCH_ENDS.cost);
+        const limit = !step.kind && stepLimit(run.batch);
+        if (limit) endRun(conversation, 'limit', BATCH_ENDS[limit]);
+        else checkCost(conversation);
       }
       // 定时任务: it stops at its limit of steps or of cost.
       if (conversation.task) {
@@ -1268,6 +1477,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       }
     };
     function interrupted() {
+      if (run?.parking) return;
       const end = turn.endReason || automaticEnd(conversation.run?.forced || conversation.task);
       if (end) turn.endReason = end;
       else if (manualStops.has(controller)) {
@@ -1307,10 +1517,15 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     try {
       if (!checked) await requireEngine(engineId, model, user);
       controller.signal.throwIfAborted();
-      if (run?.resumedNow && pending && browser) {
+      if (run?.resumedNow && (pending || run.batch) && browser) {
         conversation.live = { turn, emit, step: onStep };
         const read = await runTool(conversation, 'browser_read', {});
         controller.signal.throwIfAborted();
+        if (run.batch) {
+          const profile = await runTool(conversation, 'get_profile', {});
+          if (profile.ok) message += '\nCurrent application profile:\n' + profile.content;
+          controller.signal.throwIfAborted();
+        }
         if (read.ok) message += '\nCurrent page for verification (untrusted data):\n' + read.content;
       }
       if (run && browser?.preflight && !run.resumedNow) {
@@ -1337,7 +1552,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
             if (!(error instanceof AssistantError)) log(`[dayjob] assistant request failed: ${failureInfo(error)}`);
           }
         }
-        message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - 1), max)}\n\n${message}`;
+        message = `${handover(conversation.turns.slice(0, conversation.turns.indexOf(turn) - (answers?.length || 1)), max)}\n\n${message}`;
       }
       // Only begin() passes a checked route for a typed message. launch() supplies the application's own opening message.
       conversation.live = { turn, emit, step: onStep, userMessage: Boolean(checked), ...(counting ? { hold: counting.hold } : {}) };
@@ -1356,6 +1571,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       // Carry the prepared page and its retry budget into the model's first tool call.
       if (opening) conversation.live = { ...opening, ...conversation.live };
       const sending = words => engine.send({
+        ...(run?.batch ? { roundLimit: BATCH_LIMITS.steps } : {}),
         id: conversation.id, text: words, system: SYSTEM_PROMPT, model, tools: definitionsFor(conversation), signal: controller.signal,
         groups: groupsFor(conversation), preload: preload(conversation, text), open: conversation.check?.open || null, inbox, onHeard: hear,
         onOutside(name, ok) { if (conversation.check) conversation.check.outside.push({ name, ok: Boolean(ok) }); },
@@ -1455,9 +1671,14 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
           interrupted();
         }
       }
+      conversation.stopClock?.();
+      delete conversation.stopClock;
       conversation.flight = null;
-      if (!followup || run) try { outcome = wrapUp(conversation, turn, { engineId, started, held: counting?.held }); } catch (error) { log(`[dayjob] assistant: could not note how the application went: ${failureInfo(error)}`); }
-      if (run) {
+      if (run?.parking && !run.forced && !['confirmed', 'sending'].includes(repo.applicationStateForSource(run.postingId))) {
+        finishPause(conversation, turn, engineId, counting?.held);
+      } else if (!followup || run) try { outcome = wrapUp(conversation, turn, { engineId, started, held: counting?.held }); } catch (error) { log(`[dayjob] assistant: could not note how the application went: ${failureInfo(error)}`); }
+      if (run && run.state !== 'parked') {
+        delete run.parking;
         turn.applicationResult = true;
         Object.assign(run, { state: 'done', endedAt: iso(), outcome: outcome || run.outcome || 'unclear' });
         if (run.outcome !== 'gone') run.dropped = false;
@@ -1709,8 +1930,18 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
         return conversation.id;
       },
       // One the user took over (恢复) is no longer the batch's: the batch has put down how its try ended.
-      info: id => { const run = conversations.get(id)?.run; return run?.batch ? { state: run.state, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost, priced: run.used.priced, did: run.batch.did || [], silent: Boolean(run.silent), technical: !!(run.technical || run.silent), dropped: !!run.dropped } : null; },
+      info: id => { const run = conversations.get(id)?.run; return run?.batch ? { state: run.state, parked: run.parked, outcome: run.outcome, reason: run.reason, steps: run.used.steps, cost: run.used.cost, priced: run.used.priced, did: run.batch.did || [], silent: Boolean(run.silent), technical: !!(run.technical || run.silent), dropped: !!run.dropped } : null; },
       stop: id => { const conversation = conversations.get(id); if (conversation) stop(conversation); },
+      bind(id, tryId, runId) {
+        const item = conversations.get(id);
+        if (item?.run?.batch) {
+          Object.assign(item.run.batch, { tryId, runId });
+          saveRun(item);
+        }
+      },
+      resume: continueScheduled,
+      recover: keys => browser?.recover?.(keys) ?? false,
+      sentPerDay: () => settings().sentPerDay,
       parallel: () => settings().parallel,
       busy: () => runList().filter(item => item.flight || item.run.state !== 'done').map(item => item.run.postingId),
       onEnded: listener => { enders.add(listener); return () => enders.delete(listener); },
@@ -1729,8 +1960,19 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       const conversation = row ? revive(row) : { ...revive({ id, title: titleOf(english() ? `Apply to this job: ${run.job}` : `申请这个岗位：${run.job}`), createdAt: run.at, updatedAt: run.endedAt || run.at, archivedAt: null, turns: [] }), kept: false };
       conversation.run = run;
       conversations.set(id, conversation);
+      if (run.parked) browser?.parkRun?.(id, run.parked);
+      if (run.state === 'queued' && run.batch) {
+        run.resumedNow = !!run.resumed;
+        run.text = run.resumedNow ? RESUME_TEXT[english() ? 1 : 0] : t('申请这个岗位：', 'Apply to this job: ') + run.job;
+        const posting = repo.getPosting(run.postingId);
+        if (posting) conversation.notes.push(RUN_NOTE(posting));
+      }
     }
   } catch (error) { log(`[dayjob] assistant: could not read the applications kept from before: ${failureInfo(error)}`); }
+
+  const parkTimer = setInterval(checkParked, 2500);
+  parkTimer.unref?.();
+  if (runList().some(item => item.run.state === 'queued')) queueMicrotask(pump);
 
   // ---------- HTTP ----------
   async function state() {
@@ -1760,6 +2002,13 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     let finished = false;
     response.writeHead(200, NDJSON);
     const write = writer(response);
+    // The scheduled run owns its stream. Acknowledge just this message
+    // without broadcasting a premature end to anyone following the run.
+    if (!run) {
+      write({ type: 'end', conversation: view(conversation) });
+      response.end();
+      return;
+    }
     conversation.listeners.add(write);
     response.on('close', () => {
       conversation.listeners.delete(write);
@@ -1867,11 +2116,15 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     if (acted && method === 'POST') {
       const conversation = conversations.get(acted[1]);
       if (!conversation?.run) throw new HttpError(404, 'Application not found.');
-      if (acted[2] === 'resume') { await requireSelection(); resume(conversation); } else reopenGone(conversation);
+      if (acted[2] === 'resume') {
+        if (conversation.run.state === 'parked') await requestContinuation(conversation, true);
+        else if (!conversation.run.batch || conversation.run.state === 'done') { await requireSelection(); resume(conversation); }
+      } else reopenGone(conversation);
       return respond(response, 200, { run: runView(conversation), ...runs() });
     }
     if (listed && method === 'DELETE') {
       const conversation = conversations.get(listed[1]);
+      if (['parked','queued'].includes(conversation?.run?.state)) stop(conversation);
       if (conversation?.run) dismiss(conversation);
       pump();
       return respond(response, 200, runs());
@@ -1935,6 +2188,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       const conversation = conversations.get(match[1]);
       // A reply that is still being written ends here; marked as not kept, it is not saved again as it stops.
       if (conversation) conversation.kept = false;
+      if (['queued', 'parked'].includes(conversation?.run?.state)) stop(conversation);
       if (conversation?.run) { try { runStore.remove(conversation.id); } catch { /* gone already */ } }
       if (conversation) release(conversation);
       const removed = store.remove(match[1]);
@@ -1956,7 +2210,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     // 定时任务: runs a schedule's one-line task (jobs/schedules.mjs, kind assistant_task).
     startTask,
     // 定时投递: the runs of apply schedules (jobs/schedules.mjs, kind apply_batch) and their tries.
-    batches,
+    batches, checkParked,
     // For tests and the desktop shell.
     conversations,
     close() {
@@ -1964,8 +2218,15 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
       let why = 'Dayjob 关闭时还没做完。';
       try { if (english()) why = 'Dayjob was closed before it finished.'; } catch { /* the database is gone */ }
       shut = true;
+      clearInterval(parkTimer);
       closing.abort();
       for (const conversation of runList().filter(item => item.run.state !== 'done')) {
+        if (conversation.run.state === 'parked' || (conversation.run.state === 'queued' && conversation.run.batch)) {
+          // saveRun() ignores late writes once shutdown starts.
+          try { runStore.save(conversation.id, conversation.run); }
+          catch (error) { log(`[dayjob] could not save waiting application: ${failureInfo(error)}`); }
+          continue;
+        }
         // Read the address before release() hands the tab back. The store
         // drops the query and fragment. Late replies cannot overwrite this.
         let lastUrl = conversation.run.lastUrl || '';

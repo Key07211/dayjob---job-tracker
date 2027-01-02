@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, CircleCheck, CircleSlash, FolderOpen, Globe, Hourglass, RotateCcw, ShieldAlert, Square, TriangleAlert, Undo2, X } from 'lucide-react';
+import { ChevronRight, CircleCheck, CircleSlash, FolderOpen, Globe, Hand, Hourglass, Play, RotateCcw, ShieldAlert, Square, TriangleAlert, Undo2, X } from 'lucide-react';
 import { api } from '../../api.js';
 import { useI18n } from '../../i18n.jsx';
-import { LinkRow, Row, Segments } from '../settings/controls.jsx';
-import { useFlashSaved } from '../settings/autosave.js';
+import { LinkRow, Row, Segments, StepRow } from '../settings/controls.jsx';
+import { useAutoSave, useFlashSaved } from '../settings/autosave.js';
 import { assistant, useAssistant } from './store.js';
 import { pageOf } from './pages.js';
 import { Gramophone } from './Gramophone.jsx';
 import { billLine, estimatedBill } from './bill.js';
 import { endText } from './end-reason.js';
+import { isParked, missingLabels, parkedText } from './parked.js';
 import { RUN_STATUSES, STATUS_WORDS, runStatus as statusOf } from '../../../server/assistant/run-status.mjs';
+import { SENT_PER_DAY } from '../../../server/jobs/schedule-rules.mjs';
 
 // 同时申请: the applications that have a conversation of their own, as the window shows them. A button at the top of
 // a job's details starts one; the pane lists them and looks in on any of them; a reply shows what each of its steps
@@ -17,8 +19,8 @@ import { RUN_STATUSES, STATUS_WORDS, runStatus as statusOf } from '../../../serv
 
 const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : undefined;
 
-// 助手的状态 (server/assistant/run-status.mjs, the one place it is decided): 工作中, 未完成, 工作已不在, 申请失败 or
-// 已投递. Under 工作中 the small print says which: waiting its turn (排队中), at work (申请中), or waiting for the user's
+// 助手的状态 (server/assistant/run-status.mjs, the one place it is decided): 工作中, 等待处理, 未完成, 工作已不在,
+// 申请失败 or 已投递. Under 工作中 the small print says which: waiting its turn (排队中), at work (申请中), or waiting for the user's
 // answer before something is sent (等你确认, which stands out). Under the others, the reason is the title.
 // approvals: the questions the Dayjob browser has open, each with the conversation (run) it belongs to.
 export function runStatus(run) {
@@ -39,13 +41,13 @@ export function runLook(run, approvals = []) {
 }
 export const RUN_STATUS = { ...STATUS_WORDS, ...PHASES };
 // The reason, as the title of what shows the status: how it ended, and why, in the words the conversation uses too.
-const whyOf = (run, t) => (run.state === 'done' && run.outcome !== 'submitted' ? endText(run, t) : '');
+const whyOf = (run, t) => (isParked(run) ? parkedText(run.parked, t) : run.state === 'done' && run.outcome !== 'submitted' ? endText(run, t) : '');
 // Which unfinished (or skipped) it is, after the status in a row's small print, as the schedule's rows say it.
 const SHORT = { unconfirmed: ['待核实', 'To check'], 'needs-user': ['需要你处理', 'Needs you'], stopped: ['已停止', 'Stopped'], interrupted: ['被关闭打断', 'Interrupted'],
   window: ['窗口没显示', 'Window not shown'], limit: ['到了上限', 'Hit a limit'], error: ['出错', 'Error'], unclear: ['没投出去', 'Not sent'], skipped: ['已跳过', 'Skipped'] };
 const shortOf = (run, status) => (run.state === 'done' && (status === 'unfinished' || (status === 'failed' && run.outcome === 'skipped')) ? SHORT[run.outcome] || SHORT.unclear : null);
 const StatusIcon = ({ look, size = 13 }) => (look === 'queued' ? <Hourglass size={size} /> : look === 'working' ? <i className="asst-dots" aria-hidden="true"><b /><b /><b /></i>
-  : look === 'asking' || look === 'unfinished' ? <ShieldAlert size={size} /> : look === 'sent' ? <CircleCheck size={size} /> : look === 'gone' ? <CircleSlash size={size} /> : <TriangleAlert size={size} />);
+  : look === 'parked' ? <Hand size={size} /> : look === 'asking' || look === 'unfinished' ? <ShieldAlert size={size} /> : look === 'sent' ? <CircleCheck size={size} /> : look === 'gone' ? <CircleSlash size={size} /> : <TriangleAlert size={size} />);
 
 export const compact = tokens => (tokens >= 1e6 ? `${(tokens / 1e6).toFixed(tokens >= 1e7 ? 0 : 1)}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}K` : String(tokens || 0));
 const grouped = value => Math.round(value || 0).toLocaleString('en-US');
@@ -54,14 +56,19 @@ export const dollars = cost => (typeof cost === 'number' ? `$${cost >= 0.995 ? c
 // The gramophone on the button plays while its application is at work, and takes no notes from other conversations.
 const silent = () => () => {};
 
-// 恢复: takes an unfinished application up again. small: the round button of a row.
+// 恢复: takes an unfinished application up again; 继续: one that waited for a step of the user's. small: the round
+// button of a row.
 export function ResumeButton({ run, small = false }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const press = async event => { event.stopPropagation(); setBusy(true); try { await assistant.resumeRun(run.id); } finally { setBusy(false); } };
+  const waits = isParked(run);
+  const Icon = waits ? Play : RotateCcw;
+  const word = waits ? t('继续', 'Continue') : t('恢复', 'Resume');
+  const said = `${word}${t('：', ': ')}`;
   return small
-    ? <button type="button" className="icon-button run-resume" disabled={busy} title={t('恢复：让助手接着申请', 'Resume: have the assistant go on applying')} aria-label={t(`恢复：${run.job}`, `Resume: ${run.job}`)} onClick={press}><RotateCcw size={13} /></button>
-    : <button type="button" className="button run-resume" disabled={busy} onClick={press} aria-label={t(`恢复：${run.job}`, `Resume: ${run.job}`)}><RotateCcw size={14} />{t('恢复', 'Resume')}</button>;
+    ? <button type="button" className="icon-button run-resume" disabled={busy} title={`${said}${t('让助手接着申请', 'have the assistant go on applying')}`} aria-label={`${said}${run.job}`} onClick={press}><Icon size={13} /></button>
+    : <button type="button" className="button run-resume" disabled={busy} onClick={press} aria-label={`${said}${run.job}`}><Icon size={14} />{word}</button>;
 }
 
 // At the top of a job's details, beside its title: has the assistant apply to it. Once started it says how the
@@ -90,7 +97,7 @@ export function ApplyButton({ item, approvals = [], onError = () => {} }) {
           <Gramophone phase={look === 'working' ? 'thinking' : 'idle'} scale={1} live={look === 'working'} voice={silent} />
           <span className="detail-apply-text"><small>{status === 'working' ? t('助手 · 工作中', 'Assistant · Working') : t('助手', 'Assistant')}</small><strong><StatusIcon look={look} size={14} />{t(...words)}</strong></span>
         </button>
-        {status === 'unfinished' ? <ResumeButton run={run} /> : null}
+        {status === 'unfinished' || status === 'parked' ? <ResumeButton run={run} /> : null}
         {status === 'gone' ? <button type="button" className="button run-resume" disabled={starting} onClick={start} aria-label={`${again}${t('：', ': ')}${job}`}><RotateCcw size={14} />{again}</button> : null}
       </span>
     );
@@ -121,9 +128,22 @@ export function RunChip({ item, approvals = [] }) {
   );
 }
 
-// In the conversation of an unfinished application, over the box to write in: why it stopped, and 恢复.
-export function ResumeLine({ run }) {
+// In the conversation of an unfinished application, over the box to write in: why it stopped, and 恢复. One that
+// waits for the user says what for, with the page it waits on and 继续. onPage: brings that page up, null without one.
+export function ResumeLine({ run, onPage = null }) {
   const { t } = useI18n();
+  if (isParked(run)) {
+    const missing = missingLabels(run.parked);
+    return (
+      <div className="asst-resume-line parked" role="status">
+        <Hand size={14} />
+        <span title={parkedText(run.parked, t)}>{t('等待处理：', 'Waiting for you: ')}{parkedText(run.parked, t)}</span>
+        {onPage ? <button type="button" className="button run-page" onClick={onPage}><Globe size={14} />{t('打开网页', 'Open the page')}</button> : null}
+        <ResumeButton run={run} />
+        {missing.length ? <ul aria-label={t('需要你回答的问题', 'Questions for you')}>{missing.map(label => <li key={label}>{label}</li>)}</ul> : null}
+      </div>
+    );
+  }
   if (!run || runStatus(run) !== 'unfinished' || run.state !== 'done') return null;
   const why = whyOf(run, t);
   return (
@@ -163,7 +183,7 @@ export function RunsStrip({ browser, showPages, approvals = [], currentId = null
             const used = run.steps ? t(`${run.steps} 步 · ${compact(run.tokens)}`, `${run.steps} ${run.steps === 1 ? 'step' : 'steps'} · ${compact(run.tokens)}`) + (' · ' + (dollars(run.cost) || t('费用未知', 'Cost unknown'))) : '';
             const over = run.state === 'done';
             const short = shortOf(run, status);
-            const small = status === 'working' ? `${t(...STATUS_WORDS.working)} · ${t(...words)}` : short ? `${t(...words)} · ${t(...short)}` : t(...words);
+            const small = status === 'parked' ? `${t(...words)} · ${parkedText(run.parked, t)}` : status === 'working' ? `${t(...STATUS_WORDS.working)} · ${t(...words)}` : short ? `${t(...words)} · ${t(...short)}` : t(...words);
             return (
               <li key={run.id} className={`${look}${run.id === currentId ? ' current' : ''}`} data-status={status}>
                 <button type="button" className="asst-run-open" onClick={() => assistant.openRun(run.id)} title={whyOf(run, t) || run.job}>
@@ -173,7 +193,7 @@ export function RunsStrip({ browser, showPages, approvals = [], currentId = null
                 </button>
                 {pageOf(browser, run.id) ? <button type="button" className="icon-button" title={t('在浏览器里看', 'Show in the browser')} data-run-pages={run.id}
                   onClick={() => showPages(run.id)}><Globe size={14} /></button> : null}
-                {status === 'unfinished' && over ? <ResumeButton run={run} small /> : null}
+                {status === 'parked' || (status === 'unfinished' && over) ? <ResumeButton run={run} small /> : null}
                 {status === 'gone' && run.dropped ? <button type="button" className="icon-button run-reopen" title={t('撤销：把这个岗位重新打开', 'Undo: open this job again')} aria-label={t(`撤销：${run.job}`, `Undo: ${run.job}`)} onClick={() => assistant.reopenRun(run.id)}><Undo2 size={13} /></button> : null}
                 {over ? <button type="button" className="icon-button" title={t('从列表里拿掉', 'Take off the list')} aria-label={t(`从列表里拿掉：${run.job}`, `Take off the list: ${run.job}`)} onClick={() => assistant.dismissRun(run.id)}><X size={14} /></button>
                   : <button type="button" className="icon-button" title={t('停止这个申请', 'Stop this application')} aria-label={t(`停止：${run.job}`, `Stop: ${run.job}`)} onClick={() => assistant.stopRun(run.id)}><Square size={12} /></button>}
@@ -243,6 +263,22 @@ function BillLine({ bill }) {
   );
 }
 
+// 每天最多投出: of all 定时投递 together. Typed or stepped, and saved by itself like the other numbers in Settings.
+function SentPerDay({ stored }) {
+  const { t } = useI18n();
+  const [value, setValue] = useState(stored);
+  useEffect(() => { setValue(stored); }, [stored]);
+  const number = Number(value);
+  const auto = useAutoSave({ dirty: number !== stored, stamp: String(value), valid: Number.isInteger(number) && number >= SENT_PER_DAY.min && number <= SENT_PER_DAY.max,
+    save: () => assistant.saveSettings({ sentPerDay: number }) });
+  return (
+    <div {...auto}>
+      <StepRow name="sentPerDay" label={t('定时投递每天最多', 'Scheduled applying per day')} unit={t('个', 'jobs')} min={SENT_PER_DAY.min} max={SENT_PER_DAY.max} by={5} required value={value} onChange={setValue}
+        tip={t('所有定时投递加起来，一天最多投出这么多个。', 'The most all scheduled applying together sends in a day.')} />
+    </div>
+  );
+}
+
 // Settings → Assistant: how many applications run at once, and the feedback file Dayjob keeps about them.
 export function ApplyingSettings() {
   const { t } = useI18n();
@@ -263,6 +299,7 @@ export function ApplyingSettings() {
         <Segments label={t('助手同时进行几个申请', 'How many applications the assistant works on at once')} value={info.settings.parallel}
           onChange={parallel => void Promise.resolve(assistant.saveSettings({ parallel })).then(ok => { if (ok !== false) flashSaved(); })} options={choices.map(count => [count, String(count)])} />
       </Row>
+      <SentPerDay stored={info.settings.sentPerDay ?? SENT_PER_DAY.default} />
       {desktop?.openDataFolder && info.usage?.folder ? <LinkRow label={t('申请账单', 'Token bills')} tip={t('助手每做完一次申请，Dayjob 自动记一份 token 账单（CSV，Excel 可以打开）：applications.csv 是总表，一行一次申请，有公司、总花费和最费的三个工具；runs 文件夹里每次申请一个文件夹，steps.csv 是每一步，tools.csv 是每个工具。工具的花费是估算。',
             'After each application the assistant works on, Dayjob writes a token bill (CSV files that Excel opens): applications.csv is the summary, one row per application with the company, the total and the three dearest tools; in runs, each application has a folder with steps.csv (each step) and tools.csv (each tool). What a tool cost is an estimate.')} data-fx="folder" onClick={() => desktop.openDataFolder('usage').catch(failure => setError(failure.message))} /> : null}
       <LinkRow className="feedback-row" label={t('问题反馈', 'Feedback')} value={feedback ? t(`${feedback.entries} 条`, `${feedback.entries} ${feedback.entries === 1 ? 'entry' : 'entries'}`) : null} aria-expanded={reading} tip={t('助手每做完一次申请，Dayjob 自动在这个文件里记一条：结果、停在哪一步、为什么没投成、过程中遇到的问题、用了多少 token。不记密码，也不记表单里填的内容。',

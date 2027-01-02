@@ -96,10 +96,14 @@ export function createLedger(db, now = () => new Date()) {
     let added;
     const intent = transaction(db, () => {
       const keys = aliases(target);
-      if (recorded(target) === 'confirmed') refuse('ALREADY_SENT');
+      const existing = recorded(target);
+      if (existing === 'confirmed') refuse('ALREADY_SENT');
       const match = previous(target);
       if (match?.state === 'confirmed') refuse('ALREADY_SENT');
       if (sending.has(match?.id) || overlap.some(other => aliases(other).some(key => keys.includes(key)))) refuse('SEND_UNKNOWN');
+      // A manual Basic retry is allowed. A scheduled send must also notice
+      // pending evidence recorded since it last looked at the page.
+      if (target.batch && (existing === 'pending' || match?.state === 'pending')) refuse('SEND_UNKNOWN');
       if (local && match) {
         // Keep the old receipt. Only the links newly observed on this send
         // are temporary until a confirmation comes back.
@@ -129,11 +133,11 @@ export function createLedger(db, now = () => new Date()) {
     sending.set(intent, { local, added });
     return intent;
   }
-  function unconfirmed(id) {
+  function unconfirmed(id, awaitingReceipt = false) {
     const send = sending.get(id);
     // A local click may just be Next or a validation error. Do not leave a
     // new unresolved receipt or erase an older one for that same job.
-    if (send?.local) transaction(db, () => {
+    if (send?.local && !awaitingReceipt) transaction(db, () => {
       if (send.added) {
         for (const alias of send.added) q('DELETE FROM submission_aliases WHERE alias=? AND intent=?').run(alias, id);
       } else {

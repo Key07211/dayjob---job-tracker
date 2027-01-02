@@ -13,6 +13,7 @@ import { guide } from '../guide/store.js';
 import { pageOf, pagesOf } from './pages.js';
 import { endText, resultTurn } from './end-reason.js';
 import { ResumeLine, RunsStrip, StepUsage, runStatus } from './Runs.jsx';
+import { isParked, parkedText } from './parked.js';
 import { ScheduleCard } from './ScheduleCard.jsx';
 import { assistant, useAssistant } from './store.js';
 import { ClaudeSignInButton } from '../ClaudeSignIn.jsx';
@@ -528,6 +529,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
               <Gramophone key={short ? 'short' : 'tall'} scale={short ? 2 : 3} label={t('助手留声机', 'Assistant gramophone')} />
               <p><strong>{conversation.run.job}</strong></p>
               <p>{queued ? t('这个申请在排队。前面的做完一个，它就自己开始。', 'This application is waiting in line. It starts by itself when one before it is done.')
+                : isParked(result) ? parkedText(result.parked, t)
                 : result.state !== 'done' ? t('马上开始…', 'Starting…')
                   : result.outcome === 'submitted' ? t('助手已投递这个申请。', 'The assistant sent this application.')
                     : result.outcome === 'interrupted' && resumable ? t('Dayjob 关闭时这个申请还没做完。按“恢复”，助手接着申请。', 'Dayjob was closed before this application was done. Press Resume and the assistant goes on with it.')
@@ -574,7 +576,7 @@ export function AssistantPane({ form = 'side', arrival = 0, onForm, onClose, ope
           </p>
         ) : null}
         {/* 一键恢复: the application this conversation is, as the list has it now, when it is unfinished. */}
-        {!busy ? <ResumeLine run={listed} /> : null}
+        {!busy ? <ResumeLine run={listed} onPage={listed && pageOf(browser, listed.id) ? () => showPages(listed.id) : null} /> : null}
         {info?.browser ? <ApplySwitch mode={info.settings.apply} /> : null}
         <form className="asst-compose" onSubmit={event => { event.preventDefault(); send(); }}>
           <textarea ref={field} rows={1} value={draft} maxLength={8000} disabled={queued} placeholder={queued ? t('轮到这个申请后才能说话', 'You can write once this application has started') : t('问点什么，或让它帮你做', 'Ask something, or hand it a job')} title={t('输入 /compact 可以压缩上文', 'Type /compact to compact the conversation')} aria-label={t('给助手的消息', 'Message to the assistant')}

@@ -1277,7 +1277,7 @@ button.skill-row:hover { background: var(--soft); }
 .schedule-list .batch-tries small { flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; }
 .schedule-list .batch-try-outcome { font-style: normal; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--line); }
 .schedule-list .batch-try-outcome.submitted { background: var(--green-soft); color: var(--green); }
-.schedule-list .batch-try-outcome.needs-user, .schedule-list .batch-try-outcome.unconfirmed { background: var(--amber-soft); }
+.schedule-list .batch-try-outcome.needs-user, .schedule-list .batch-try-outcome.parked, .schedule-list .batch-try-outcome.unconfirmed { background: var(--amber-soft); }
 .schedule-list .batch-try-actions { display: inline-flex; gap: 2px; margin-left: auto; }
 .schedule-form .day-picks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; grid-column: 1 / -1; }
 .schedule-form .day-pick { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; cursor: pointer; }

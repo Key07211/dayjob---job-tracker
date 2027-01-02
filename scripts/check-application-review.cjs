@@ -280,7 +280,8 @@ async function main() {
   await assert.rejects(browser.autofill({ resume: 'none', submit: true }));
   assert.equal(sent, 1);
   assert.equal(await inactive.executeJavaScript('document.querySelector("input").value'), '');
-  assert.equal(await inactive.executeJavaScript('document.querySelector("select").value'), '');
+  // A scheduled application corrects a known fact from the saved profile by itself, which needs no reviewer.
+  assert.equal(await inactive.executeJavaScript('document.querySelector("select").value'), 'Yes');
   assert.equal(cards.length, 2);
   console.log('Takeover, batch, helper, MCP, pointer, keyboard and automatic submit stay closed during a reviewer outage');
   await availability(false);

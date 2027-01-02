@@ -16,10 +16,10 @@ export const TASK_LIMITS = { steps: 30, minutes: 60, cost: 1, perDay: 4 };
 // how many applications all such schedules together may send in one local day; how many runs one may have a day.
 // The cost counts only where a step has a price (a model Dayjob knows the price of); the tries and the hours bound
 // a run that has none. Here, with no Node in it, so that the 定时 page and the card can say them.
-// silentTries: tries in a row that ended on a browser that did not answer (Dayjob's own word, page-answers) end the run.
-// roomPerTry (标签页分组): free places in the Dayjob browser (50 tabs, sleeping ones too) an application needs to start;
-// a run starts only with roomPerTry x 同时申请 free (T7).
-export const BATCH_LIMITS = { steps: 60, minutes: 25, cost: 2, runHours: 4, sentPerDay: 30, perDay: 2, sitePause: 2, silentTries: 3, roomPerTry: 3 };
+// When several applications encounter stalled pages, test the browser before ending the run.
+// One available or reclaimable tab is enough to start the first application.
+export const SENT_PER_DAY = { min: 1, max: 200, default: 30 };
+export const BATCH_LIMITS = { steps: 300, stagnantSteps: 25, minutes: 25, cost: 2, runHours: 4, sentPerDay: SENT_PER_DAY.default, perDay: 2, sitePause: 2, silentTries: 3, roomPerTry: 1 };
 // The Dayjob browser's most tabs, and how many days a 定时投递 run's group of tabs stays after the run (desktop/browser.cjs
 // keeps its own copy; tests/tab-groups.test.mjs holds them equal).
 export const BROWSER_TABS = { max: 50, groupDays: 7 };
@@ -41,9 +41,10 @@ export const BATCH_OPTIONS = {
   count: { least: 1, most: 30, usual: 20 },
   minScore: { least: 0, most: 100, usual: 70 },
   perCompany: { least: 1, most: 5, usual: 2 },
+  perApplication: { least: 0.5, most: 20, usual: 2 },
   budget: { least: 1, most: 50, usual: 10 },
 };
-export const BATCH_DEFAULTS = { count: 20, scope: ['saved', 'new'], minScore: 70, perCompany: 2, budget: 10, signUp: true, access: 'limited' };
+export const BATCH_DEFAULTS = { count: 20, scope: ['saved', 'new'], minScore: 70, perCompany: 2, budget: 10, perApplication: 2, signUp: true, access: 'limited' };
 // The rules a batch may have: it runs at a time of day, on chosen days or once, never every few hours.
 export const BATCH_RULE_KINDS = ['daily', 'weekdays', 'once'];
 // Whether a batch's change lets it do more than before, so that the user is asked once more: more applications,
@@ -52,7 +53,7 @@ export const BATCH_RULE_KINDS = ['daily', 'weekdays', 'once'];
 export function batchWidens(before, after) {
   if (!before) return true;
   const scope = new Set(before.scope || []);
-  return after.count > before.count || after.budget > before.budget || after.minScore < before.minScore
+  return after.perApplication > (before.perApplication ?? BATCH_DEFAULTS.perApplication) || after.count > before.count || after.budget > before.budget || after.minScore < before.minScore
     || (after.scope || []).some(item => !scope.has(item)) || (after.signUp === true && before.signUp !== true)
     || (batchAccess(after) === 'full' && batchAccess(before) !== 'full');
 }

@@ -17,19 +17,22 @@ export function bareAddress(address) {
 export function createRunStore(db) {
   const q = sql => db.prepare(sql);
   function save(id, run) {
-    q(`INSERT INTO assistant_runs (id, posting_id, job, state, outcome, reason, stopped_at, created_at, started_at, ended_at, schedule_id, batch_id, last_url, steps, tokens, cost, dropped, resumed)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    q(`INSERT INTO assistant_runs (id, posting_id, job, state, outcome, reason, stopped_at, created_at, started_at, ended_at, schedule_id, batch_id, last_url, steps, tokens, cost, dropped, resumed, batch_context, parked)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET posting_id = excluded.posting_id, job = excluded.job, state = excluded.state, outcome = excluded.outcome, reason = excluded.reason,
         stopped_at = excluded.stopped_at, started_at = excluded.started_at, ended_at = excluded.ended_at, schedule_id = excluded.schedule_id, batch_id = excluded.batch_id,
-        last_url = excluded.last_url, steps = excluded.steps, tokens = excluded.tokens, cost = excluded.cost, dropped = excluded.dropped, resumed = excluded.resumed`)
+        last_url = excluded.last_url, steps = excluded.steps, tokens = excluded.tokens, cost = excluded.cost, dropped = excluded.dropped, resumed = excluded.resumed,
+        batch_context = excluded.batch_context, parked = excluded.parked`)
       .run(id, run.postingId, run.job || '', run.state, run.outcome || null, run.reason || '', run.stoppedAt || null, run.at, run.startedAt || null, run.endedAt || null,
         run.batch?.scheduleId || run.scheduleId || null, run.batch?.id || null, bareAddress(run.lastUrl) || null, run.used?.steps || 0, tokensOf(run.used || {}),
-        typeof run.used?.cost === 'number' ? run.used.cost : null, run.dropped ? 1 : 0, run.resumed || 0);
+        typeof run.used?.cost === 'number' ? run.used.cost : null, run.dropped ? 1 : 0, run.resumed || 0,
+        run.batch && run.state !== 'done' ? JSON.stringify({ batch: run.batch, group: run.group, priced: run.used.priced }) : null,
+        run.parked ? JSON.stringify(run.parked) : null);
   }
   const remove = id => q('DELETE FROM assistant_runs WHERE id = ?').run(id);
-  // Dayjob was closed while these waited or were at work: they are unfinished now, and say so.
+  // Keep waiting scheduled jobs intact. In-flight work cannot be replayed blindly.
   function interrupt(reason, at) {
-    q("UPDATE assistant_runs SET state = 'done', outcome = 'interrupted', reason = ?, ended_at = COALESCE(ended_at, ?) WHERE state IN ('queued', 'working')").run(reason, at);
+    q("UPDATE assistant_runs SET state = 'done', outcome = 'interrupted', batch_context = NULL, reason = ?, ended_at = COALESCE(ended_at, ?) WHERE state = 'working' OR (state = 'queued' AND batch_context IS NULL)").run(reason, at);
   }
   // Legacy versions could replace a closure with the result of a later reply.
   // Derive the display from Dayjob's own evidence. Never rewrite old messages,
@@ -51,9 +54,9 @@ export function createRunStore(db) {
   }
 
   // The rows as runs (index.mjs conversation.run), oldest first.
-  // At most `limit`, the newest: older ones than those are deleted.
+  // Keep every pending application and at most `limit` completed entries.
   function list(limit) {
-    q('DELETE FROM assistant_runs WHERE id NOT IN (SELECT id FROM assistant_runs ORDER BY created_at DESC, rowid DESC LIMIT ?)').run(limit);
+    q("DELETE FROM assistant_runs WHERE state='done' AND id NOT IN (SELECT id FROM assistant_runs WHERE state='done' ORDER BY COALESCE(ended_at,created_at) DESC, rowid DESC LIMIT ?)").run(limit);
     // Undo only belongs to the closure caused by this attempt. A later
     // closure or a manual reopen invalidates the old button on restart.
     return q(`SELECT r.*, p.closed_at, p.status AS posting_status,
@@ -64,14 +67,19 @@ export function createRunStore(db) {
                     WHERE d.duplicate_of = p.id AND (a.id IS NOT NULL OR d.status = 'applied')) AS uncontested
               FROM assistant_runs r LEFT JOIN postings p ON p.id = r.posting_id
                 AND r.dropped = 1 AND julianday(p.closed_at) BETWEEN julianday(r.started_at) AND julianday(r.ended_at)
-              ORDER BY r.created_at, r.rowid`).all().map(restore).map(row => ({
-      id: row.id,
-      run: { postingId: row.posting_id, job: row.job, state: row.state, outcome: row.outcome, reason: row.reason, stoppedAt: row.stopped_at, at: row.created_at,
-        startedAt: row.started_at, endedAt: row.ended_at, parent: null, text: '', scheduleId: row.schedule_id || null, lastUrl: row.last_url || '', dropped: Boolean(row.closed_at && row.posting_status !== 'dismissed' && row.outcome === 'gone'),
-        ...(row.closed_at ? { closedAt: row.closed_at } : {}),
-        resumed: row.resumed || 0, restored: true,
-        used: { steps: row.steps, inputTokens: row.tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: row.cost } },
-    }));
+              ORDER BY r.created_at, r.rowid`).all().map(restore).map(row => {
+      const context = row.batch_context ? JSON.parse(row.batch_context) : {};
+      return {
+        id: row.id,
+        run: { ...(context.batch ? { batch: context.batch, group: context.group } : {}),
+          ...(row.parked ? { parked: JSON.parse(row.parked) } : {}),
+          postingId: row.posting_id, job: row.job, state: row.state, outcome: row.outcome, reason: row.reason, stoppedAt: row.stopped_at, at: row.created_at,
+          startedAt: row.started_at, endedAt: row.ended_at, parent: null, text: '', scheduleId: row.schedule_id || null, lastUrl: row.last_url || '', dropped: Boolean(row.closed_at && row.posting_status !== 'dismissed' && row.outcome === 'gone'),
+          ...(row.closed_at ? { closedAt: row.closed_at } : {}),
+          resumed: row.resumed || 0, restored: true,
+          used: { priced: context.priced ?? row.cost, steps: row.steps, inputTokens: row.tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: row.cost } },
+      };
+    });
   }
   return { save, remove, interrupt, list };
 }

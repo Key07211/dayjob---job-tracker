@@ -491,3 +491,17 @@ test('a pending receipt must also cover a new landing address during a basic sen
   await guard.outcome(await guard.reserve(tab, {}, { ...original, url }), { confirmed: true });
   assert.equal(ledger.state(other), 'confirmed');
 });
+
+test('a scheduled dispatch still awaiting a receipt is preserved, a failed validation is not', async t => {
+  const { guard, db, tab } = setup(t);
+  const ledger = createLedger(db);
+  const data = { postingId: 'held', url:'https://example.test/jobs/held', batch:true };
+  const beforeSend = await guard.reserve(tab, { batch:{} }, data);
+  await guard.outcome(beforeSend, { validation:true, awaitingReceipt:true });
+  assert.equal(ledger.state(data), null);
+  const sent = await guard.reserve(tab, { batch:{} }, data);
+  await guard.outcome(sent, { awaitingReceipt:true });
+  assert.equal(ledger.state(data), 'pending');
+  await guard.outcome(sent, {});
+  assert.equal(ledger.state(data), 'pending');
+});

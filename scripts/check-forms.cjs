@@ -512,12 +512,13 @@ async function start() {
     const contents = webContents.getAllWebContents().find(c => c.getURL() === url);
     await contents.executeJavaScriptInIsolatedWorld(1077, [{ code: 'dayjobPage.answers=()=>{throw new Error("fixture")};true' }]);
     const scheduled = { by: 'assistant', run: { own: true, key: 'test', job: 'Fixture' }, batch: { home: site } };
-    const unreadable = e => e.status === 409 && e.ends === 'needs-user' && /could not read/i.test(e.message);
+    // Nothing is sent, and the application goes on: the model reads the page again.
+    const unreadable = e => !e.ends && !e.parked && /could not (?:be )?read/i.test(e.message);
     await assert.rejects(browser.agent('click', { ref: submit.ref }, scheduled), unreadable);
     await assert.rejects(browser.agent('type', { ref: input.ref, text: 'Example', pressEnter: true }, scheduled), unreadable);
     await assert.rejects(browser.agent('key', { key: 'Enter' }, scheduled), unreadable);
     assert.equal(await main.executeJavaScript('window.sent'), false);
-    console.log('a scheduled send stops when the fields cannot be read');
+    console.log('a scheduled form is not sent while its fields cannot be read, and the application goes on');
   }
   const { compare, allMatch, checkResult } = await import('../server/assistant/fill-plan.mjs');
   const long = 'I built reliable testing systems, and measured outcomes. '.repeat(37) + 'Distinct ending.';

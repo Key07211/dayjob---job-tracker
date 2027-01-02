@@ -441,6 +441,14 @@ const migrations = [
     PRIMARY KEY(source,model)
   );
   `,
+  // Keep an unfinished scheduled application and its original attempt across restarts.
+  `
+  ALTER TABLE assistant_runs ADD COLUMN batch_context TEXT;
+  ALTER TABLE assistant_runs ADD COLUMN parked TEXT;
+  ALTER TABLE batch_tries ADD COLUMN parked TEXT;
+  ALTER TABLE batch_tries ADD COLUMN ready INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX batch_tries_conversation ON batch_tries(conversation_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

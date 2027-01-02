@@ -24,7 +24,7 @@ const hearers = new Set();
 let flight = null;
 let poll = 0;
 let checkPoll = 0;
-const RUNS_EVERY = 2500;
+const RUNS_EVERY = 2500, WAITING_EVERY = 15000;
 // 停止: how long the pane waits for a stopped reply to end before it lets go of it and says so.
 export const STOP_MS = 5000;
 let stopTimer = 0;
@@ -78,8 +78,10 @@ function takeRuns(runs) {
     else if (was && was.state !== open.state) api(`/api/assistant/conversations/${open.id}`).then(conversation => { if (!state.busy && state.conversation?.id === open.id) set({ conversation }); }).catch(() => {});
   }
   clearTimeout(poll);
-  // Asked again only while something is waiting or at work; a quiet list is left alone.
-  if (runs.some(run => run.state !== 'done')) poll = setTimeout(() => void assistant.refreshRuns(), RUNS_EVERY);
+  // Asked again only while something is waiting or at work, and now and then while one waits for the user (it goes on
+  // by itself once the step is done); a quiet list is left alone.
+  const live = runs.filter(run => run.state !== 'done');
+  if (live.length) poll = setTimeout(() => void assistant.refreshRuns(), live.every(run => run.state === 'parked') ? WAITING_EVERY : RUNS_EVERY);
 }
 // 申请状态检查 as the server has it. While one runs it is asked about again; when it ends, the lists catch up.
 function takeCheck(check) {

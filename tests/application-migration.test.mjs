@@ -18,6 +18,10 @@ function sample(t) {
     CREATE TABLE postings(id TEXT PRIMARY KEY, title TEXT, company TEXT);
     INSERT INTO postings VALUES('role-41','Sample role','Sample company');
     CREATE TABLE applications(id TEXT PRIMARY KEY);
+    CREATE TABLE assistant_runs(id TEXT PRIMARY KEY, state TEXT);
+    CREATE TABLE batch_tries(id INTEGER PRIMARY KEY, conversation_id TEXT);
+    INSERT INTO assistant_runs VALUES('past','done');
+    INSERT INTO batch_tries VALUES(1,'past');
     INSERT INTO applications VALUES('previous-record');`);
   db.close();
   return { dir, filename, backup: filename + '.before-22-v21' };
@@ -40,6 +44,8 @@ test('before upgrading from v21 take a consistent new snapshot even after an old
   const { db } = openDatabase(dir);
   let intent;
   try {
+    assert.equal(db.prepare("SELECT state FROM assistant_runs WHERE id='past' AND parked IS NULL AND batch_context IS NULL").get().state, 'done');
+    assert.equal(db.prepare("SELECT ready FROM batch_tries WHERE conversation_id='past' AND parked IS NULL").get().ready, 0);
     intent = createLedger(db).reserve({ postingId: 'role-41' });
   } finally {
     db.close();

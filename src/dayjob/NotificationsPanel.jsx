@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, BellRing, CalendarClock, CalendarX, CircleDollarSign, Ghost, KeyRound, Newspaper, Sparkles, TriangleAlert, X } from 'lucide-react';
+import { Bell, BellRing, CalendarClock, CalendarX, CircleDollarSign, Ghost, Hand, KeyRound, Newspaper, Sparkles, TriangleAlert, X } from 'lucide-react';
 import { assistant } from './assistant/store.js';
 import { api } from '../api.js';
 import { formatTime } from './format.js';
@@ -10,7 +10,7 @@ import { BeatLoader } from './groove/BrandMark.jsx';
 import { ClaudeSignInButton, askClaudeSignIn } from './ClaudeSignIn.jsx';
 
 const ICONS = { daily: Sparkles, scored: Sparkles, 'follow-up': BellRing, ghost: Ghost, 'posting-closed': CalendarX, error: TriangleAlert, spend: CircleDollarSign,
-  'assistant-task': CalendarClock, 'scheduled-applying': CalendarClock, digest: Newspaper, 'claude-signed-out': KeyRound };
+  'assistant-task': CalendarClock, 'scheduled-applying': CalendarClock, 'scheduled-parked': Hand, digest: Newspaper, 'claude-signed-out': KeyRound };
 const TARGET = { daily: 'feed', scored: 'feed', 'follow-up': 'applications', ghost: 'applications', 'posting-closed': 'applications', digest: 'home', 'scheduled-applying': 'schedules' };
 
 // signedOut: Claude Code is signed out now, so its notice has the 去终端登录 button.
@@ -49,6 +49,8 @@ export function NotificationsPanel({ onClose, onChanged, setView, openItem, sign
       if (item.kind === 'spend') openItem('settings', 'api-spend');
       // A task a schedule had the assistant do: its conversation opens in the side chat.
       else if (item.kind === 'assistant-task' && item.refId) { assistant.setOpen(true); void assistant.openKept(item.refId); }
+      // 等待处理: the application that waits, in the side chat.
+      else if (item.kind === 'scheduled-parked' && item.refId) { assistant.setOpen(true); void assistant.refreshRuns().then(() => assistant.openRun(item.refId)); }
       // Claude Code 登录过期: its popup.
       else if (item.kind === 'claude-signed-out') {
         if (signedOut) askClaudeSignIn();

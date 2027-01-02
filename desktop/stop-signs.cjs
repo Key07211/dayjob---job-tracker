@@ -1,7 +1,7 @@
 // The signs of a page or a control that is the user's alone, each kept in one place: a check that the visitor is a
 // person, a single sign-on of a school or a company, an assessment, and a payment. 申请页面记录 never records such a
 // page (form-records.cjs); the Dayjob browser never looks into a human check's frame (browser.cjs); and an
-// application a schedule sends (定时投递) ends as "needs you" the moment it meets one of them (browser.cjs, agent).
+// application a schedule sends (定时投递) waits for the user if it cannot continue past one of them (browser.cjs, agent).
 // A site's own sign-in page (Workday and the like) is none of them: it is the site's, not a school's or a company's.
 
 // A page of another site inside the page that is such a check.

@@ -28,7 +28,7 @@ function staged(id) {
     open(name) { waits.get(name)?.(); waits.delete(name); },
     status: async () => ({ available: true, detail: 'test' }),
     live: () => false, close() {}, closeAll() {}, conversationFor: () => null,
-    async send({ id: conversation, text, callTool, onStep = () => {}, onText, onRound, signal }) {
+    async send({ id: conversation, text, callTool, onStep = () => {}, onText, onRound, signal, inbox, onHeard }) {
       const said = text.split(/<\/earlier_conversation>|<\/dayjob_note>/).at(-1).trim();
       seen.push({ conversation, text, said });
       onRound();
@@ -41,6 +41,12 @@ function staged(id) {
             waits.set(act.wait, resolve);
             signal?.addEventListener('abort', () => { waits.delete(act.wait); reject(signal.reason || new Error('Stopped.')); }, { once: true });
           });
+        }
+        if (act.readInbox) {
+          for (const item of inbox.take()) {
+            act.readInbox.push(item.text);
+            onHeard(item.id);
+          }
         }
         if (act.say) onText(act.say);
       }
@@ -67,12 +73,12 @@ function fakeBrowser({ answers = {}, pages = () => [], address = () => 'https://
     runAddress: key => address(key) };
 }
 
-async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', site = 404, language } = {}) {
+async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', site = 404, language, now, notify = () => {} } = {}) {
   const engine = staged('claude-cli');
   const asked = [];
   // The job's site, as tracker.checkOne asks it (a page that is gone answers 404).
   const http = { request: async (url, options) => { asked.push(url); if (site === 'hang') return new Promise(() => {}); return { status: site, url, text: async () => '' }; } };
-  const app = await createApp({ dataDir, startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {}, http,
+  const app = await createApp({ dataDir, startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify, now, log: () => {}, http,
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
     assistantEngines: { 'claude-cli': engine, 'anthropic-api': staged('anthropic-api') }, browser });
@@ -103,13 +109,21 @@ async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', site = 
     assert.ok(response.ok);
     return JSON.parse((await response.text()).trim().split('\n').at(-1)).conversation;
   };
-  return { app, call, add, apply, runs, runOf, until, over, engine, browser, asked, talk };
+  const live = async id => {
+    const response = await fetch(`${url}/api/assistant/conversations/${id}/live`, {
+      method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(2000),
+    });
+    assert.equal(response.status, 200);
+    return (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+  };
+  return { app, call, add, apply, runs, runOf, until, over, engine, browser, asked, talk, live };
 }
 
 // ---------- K1: one status for every application ----------
 test('every way an application can end has one status, with its words in both languages', () => {
-  assert.deepEqual(RUN_STATUSES, ['working', 'unfinished', 'gone', 'failed', 'sent']);
-  assert.deepEqual(STATUS_WORDS, { working: ['工作中', 'Working'], unfinished: ['未完成', 'Unfinished'], gone: ['工作已不在', 'Job gone'], failed: ['申请失败', 'Failed'], sent: ['已投递', 'Sent'] });
+  assert.deepEqual(RUN_STATUSES, ['working', 'parked', 'unfinished', 'gone', 'failed', 'sent']);
+  assert.deepEqual(STATUS_WORDS, { parked: ['等待处理', 'Waiting for you'], working: ['工作中', 'Working'], unfinished: ['未完成', 'Unfinished'], gone: ['工作已不在', 'Job gone'], failed: ['申请失败', 'Failed'], sent: ['已投递', 'Sent'] });
+  assert.equal(runStatus({ state: 'parked', outcome: null }), 'parked');
   assert.equal(runStatus({ state: 'queued', outcome: null }), 'working');
   assert.equal(runStatus({ state: 'working', outcome: 'stopped' }), 'working');
   const expected = { submitted: 'sent', stopped: 'unfinished', 'needs-user': 'unfinished', unconfirmed: 'unfinished', error: 'unfinished', unclear: 'unfinished', limit: 'unfinished',
@@ -170,10 +184,10 @@ test('a headline that says the job is gone is a sign; a description that names a
 });
 
 // ---------- K3: the list outlives a restart, with no conversation text ----------
-test('the applications table is the last migration and holds no word of a conversation; an address is kept without its query', () => {
+test('the application history migration holds no conversation text; an address is kept without its query', () => {
   const { db } = openDatabase(':memory:');
   const columns = db.prepare('PRAGMA table_info(assistant_runs)').all().map(row => row.name);
-  assert.deepEqual(columns, ['id', 'posting_id', 'job', 'state', 'outcome', 'reason', 'stopped_at', 'created_at', 'started_at', 'ended_at', 'schedule_id', 'batch_id', 'last_url', 'steps', 'tokens', 'cost', 'dropped', 'resumed']);
+  assert.deepEqual(columns, ['id', 'posting_id', 'job', 'state', 'outcome', 'reason', 'stopped_at', 'created_at', 'started_at', 'ended_at', 'schedule_id', 'batch_id', 'last_url', 'steps', 'tokens', 'cost', 'dropped', 'resumed', 'batch_context', 'parked']);
   assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
   db.exec('DROP TABLE assistant_runs');
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1}`);
@@ -710,7 +724,8 @@ test('a schedule counts an application found gone as closed, and its rows carry 
   app.db.prepare(`INSERT INTO batch_tries (schedule_id, run_id, posting_id, site, started_at) VALUES ('s1', 1, ?, 'jobs.example.com', ?)`).run(job.id, at);
   assert.deepEqual(app.assistant.batches.tries('s1').map(item => item.status), ['working', 'unfinished', 'gone', 'gone']);
   const source = fs.readFileSync(new URL('../server/assistant/batch.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(source, /else if \(outcome === 'gone' \|\| outcome === 'closed'\) tally\.closed \+= 1;/);
+  assert.match(source, /case 'closed': case 'gone': return 'closed';/);
+  assert.match(source, /if \(key\) tally\[key\]\+\+/);
 });
 
 // ---------- K3: the refusals of 恢复 and 撤销 in a Chinese window ----------
@@ -747,4 +762,454 @@ test('close drains an application still settling after cancellation before relea
     assert.ok(app.db.isOpen, 'DB must remain available until the application has settled');
   } finally { finish.resolve(); await closing; }
   assert.equal(app.db.isOpen, false);
+});
+
+
+const batchRule = (app, options = {}) => app.schedules.create({ kind: 'apply_batch', name: 'Test',
+  rule: {kind:'daily',time:'09:00'}, options:{ count:1, ...options } });
+
+test('daily and per-application settings round trip with validation and old schedules gain a default', async t => {
+  const { app, call } = await start(t);
+  const set = body => call('/api/assistant/settings', {method:'PATCH',body});
+  assert.equal((await call('/api/assistant')).body.settings.sentPerDay, 30);
+  for (const value of [0, 200.1, 201, 1.5, null, '10']) assert.equal((await set({sentPerDay:value})).status,400);
+  for (const value of [1,200]) assert.equal((await set({sentPerDay:value})).body.sentPerDay,value);
+  assert.equal((await set({parallel:2})).body.sentPerDay,200);
+  const made = batchRule(app);
+  app.db.prepare("UPDATE schedules SET options=? WHERE id=?").run(JSON.stringify({...made.options,perApplication:undefined}),made.id);
+  const path = '/api/schedules/' + made.id;
+  assert.equal((await call(path)).body.options.perApplication,2);
+  for (const price of [0.49,20.01,'1']) assert.equal((await call(path, {method:'PATCH',body:{options:{perApplication:price}}})).status,400);
+  const body = {options:{perApplication:3.5}};
+  assert.equal((await call(path, {method:'PATCH',body})).status,409);
+  assert.equal((await call(path, {method:'PATCH',body:{...body,confirm:true}})).status,200);
+  assert.equal((await call(path)).body.options.perApplication,3.5);
+});
+
+test('a parked job releases the only slot, survives restart, then continues on the original try and permission', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(),'dayjob-hold-'));
+  const first = await start(t,{dataDir, site:200});
+  await first.call('/api/assistant/settings',{method:'PATCH',body:{parallel:1,sentPerDay:1}});
+  for (const name of ['a','b']) first.app.repo.setPostingStatus(first.add(name).id,'saved');
+  const rule = batchRule(first.app,{access:'limited',signUp:false,perApplication:3.5});
+  const missing = [{label:'Annual salary?',kind:'number'}, {label:'Travel?',kind:'radio'}];
+  first.engine.plan = () => [{step:step(10,2)}, {call:['report_application', first.engine.seen.length === 1 ?
+    {outcome:'needs-user',kind:'missing',missing} : {outcome:'submitted'}]}];
+  first.app.schedules.runNow(rule.id);
+  await first.app.schedules.wait();
+  const attempts = first.app.assistant.batches.tries(rule.id);
+  assert.equal(attempts.length,2);
+  const paused = attempts.find(row => row.state === 'parked');
+  assert.equal(paused.status,'parked');
+  assert.equal(paused.outcome,null);
+  assert.equal(paused.endedAt,null);
+  assert.deepEqual(paused.parked.missing.map(x => x.label), missing.map(x=>x.label));
+  const id = paused.conversationId;
+  assert.equal((await first.runs()).find(r=>r.id===id).tryId,paused.id);
+  assert.equal(first.app.assistant.batches.sentToday(),1);
+  assert.equal(first.app.schedules.get(rule.id).lastResult.parked,1);
+  await first.app.close();
+  const second = await start(t,{dataDir, site:200});
+  t.after(() => fs.rmSync(dataDir,{recursive:true,force:true}));
+  const { app, engine, browser, runs, call, until } = second;
+  engine.plan = () => [{step:step(5,1)}, {wait:'back'}, {call:['report_application',{outcome:'submitted'}]}];
+  const held = (await runs()).find(item => item.id === id);
+  assert.equal(held.state,'parked');
+  assert.equal(held.parked.missing.length,2);
+  assert.equal(held.runId,paused.runId);
+  assert.equal(engine.seen.length,0);
+  const resume = () => call('/api/assistant/runs/'+id+'/resume',{method:'POST'});
+  assert.equal((await resume()).body.run.state,'parked','daily limit still applies');
+  assert.equal(engine.seen.length,0);
+  await call('/api/assistant/settings',{method:'PATCH',body:{sentPerDay:2}});
+  await until(()=>engine.waiting('back'),'continued beyond original target');
+  assert.equal((await resume()).status,200);
+  const job = app.assistant.conversations.get(id).run;
+  assert.equal(job.batch.access,'limited');
+  assert.equal(job.batch.signUp,false);
+  assert.equal(job.batch.perApplication,3.5);
+  assert.equal(engine.seen.length,1);
+  assert.equal(browser.calls[0].action,'read');
+  assert.equal(browser.calls[0].context.batch.access,'limited');
+  assert.match(engine.seen[0].text,/Current application profile/);
+  engine.open('back');
+  await until(()=>app.assistant.batches.sentToday()===2,'unconfirmed counted once after continuing');
+  const rows = app.assistant.batches.tries(rule.id);
+  assert.equal(rows.length,2);
+  assert.equal(rows.find(x=>x.id===paused.id).steps,2);
+  assert.equal(app.schedules.get(rule.id).lastResult.parked,0);
+});
+
+test('a blocking human check uses local observations only, with a quiet grace period and one notification', async t => {
+  let elapsed = Date.now(), completed = false;
+  const notes = [];
+  const browser = fakeBrowser({answers:{click(){throw Object.assign(new Error('Human check'), {status:409,parked:{kind:'human'}});}}});
+  browser.parkStatus = async () => ({tab:'live',completed,userAction:true});
+  const {app,engine,add,runs,until} = await start(t,{browser,site:200,now:()=>new Date(elapsed),notify:item=>notes.push(item)});
+  app.repo.setPostingStatus(add('human').id,'saved');
+  engine.plan=()=>[{step:step(1,2)},{call:['browser_click',{ref:'e1'}]}];
+  app.schedules.runNow(batchRule(app).id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  assert.equal(held.parked.kind,'human');
+  assert.equal(held.state, 'parked');
+  assert.equal(browser.ended.length,0);
+  const notices = () => notes.filter(n=>n.kind==='scheduled-parked').length;
+  elapsed += 29000;
+  await app.assistant.checkParked();
+  assert.equal(notices(),0);
+  elapsed += 1001;
+  await app.assistant.checkParked();
+  await app.assistant.checkParked();
+  assert.equal(notices(),1);
+  assert.equal(engine.seen.length,1);
+  completed = true;
+  engine.plan=()=>[{step:step(2,3)},{call:['report_application',{outcome:'submitted'}]}];
+  await app.assistant.checkParked();
+  await until(()=>app.assistant.batches.sentToday()===1);
+  assert.equal(engine.seen.length,2);
+  assert.equal(engine.seen[1].conversation,held.id);
+  assert.equal(engine.seen[1].conversation, engine.seen[0].conversation);
+});
+
+test('a technical review refusal does not park a scheduled application', async t => {
+  const browser = fakeBrowser({answers:{click(){throw Object.assign(new Error('FRAME_CHANGED'), {status:409,ends:'needs-user',code:'FRAME_CHANGED'});}}});
+  const {app,engine,add,runs} = await start(t,{browser,site:200});
+  app.repo.setPostingStatus(add('reread').id,'saved');
+  engine.plan=()=>[{call:['browser_click',{ref:'e1'}]},{call:['browser_read',{}]},{call:['report_application',{outcome:'failed'}]}];
+  app.schedules.runNow(batchRule(app).id);
+  await app.schedules.wait();
+  assert.deepEqual(browser.calls.map(c=>c.action),['click','read']);
+  assert.equal((await runs())[0].outcome,'failed');
+});
+
+test('a challenge appearing after dispatch cannot send a second request or consume two slots', async t => {
+  const { createLedger } = await import('../server/review/ledger.mjs');
+  const browser = fakeBrowser();
+  const {app,engine,add,runs,call} = await start(t,{browser,site:200});
+  const item = add('dispatched');
+  app.repo.setPostingStatus(item.id,'saved');
+  const ledger = createLedger(app.db);
+  let sends = 0;
+  browser.answers.click = () => {
+    const intent = ledger.reserve({postingId:item.id,batch:true},undefined,{local:true});
+    sends++;
+    ledger.unconfirmed(intent,true);
+    throw Object.assign(new Error('Human verification'),{status:409,parked:{kind:'human'}});
+  };
+  engine.plan = () => [{step:step(10,2)}, {call:['browser_click',{ref:'e12'}]}];
+  const rule = batchRule(app);
+  app.schedules.runNow(rule.id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  assert.equal(held.state,'parked');
+  assert.equal(sends,1);
+  assert.equal((await call('/api/assistant/runs/'+held.id+'/resume',{method:'POST'})).body.run.outcome,'unconfirmed');
+  assert.equal(app.assistant.batches.sentToday(),1);
+  assert.equal(app.assistant.batches.tries(rule.id).length,1);
+  assert.equal(engine.seen.length,1);
+  assert.equal(sends,1);
+});
+
+test('a scheduled job makes progress past 80 steps and hits the 300 step fallback', async t => {
+  let page = 0;
+  const browser = fakeBrowser({answers:{read:()=>({page:{url:'https://example.test/application/'+(++page)}})}});
+  const {app,add,runs,engine} = await start(t,{browser,site:200,language:'en'});
+  app.repo.setPostingStatus(add('long-form').id,'saved');
+  engine.plan = () => Array.from({length:305},()=>({step:step(1,1),call:['browser_read',{}]}));
+  app.schedules.runNow(batchRule(app).id);
+  await app.schedules.wait();
+  const [done] = await runs();
+  assert.equal(done.steps,300);
+  assert.equal(done.outcome,'limit');
+  assert.equal(done.reason,'It stopped at the limit of 300 steps.');
+  assert.equal(page,299);
+});
+
+test('the per-application price, unlike the run budget, follows the paused job across turns', async t => {
+  const {app,add,call,runs,engine,until} = await start(t,{site:200,language:'en'});
+  app.repo.setPostingStatus(add('small-budget').id,'saved');
+  const rule = batchRule(app,{perApplication:0.5,budget:10});
+  engine.plan = () => [{step:step(100,10)},{call:['report_application',{outcome:'needs-user',kind:'sso'}]}];
+  app.schedules.runNow(rule.id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  assert.equal(held.state,'parked');
+  engine.plan = () => [{step:step(2000000,10)},{call:['browser_click',{ref:'e12'}]}];
+  await call('/api/assistant/runs/'+held.id+'/resume',{method:'POST'});
+  await until(async () => (await runs())[0].state==='done');
+  const [done] = await runs();
+  assert.equal(done.steps,2);
+  assert.equal(done.outcome,'limit');
+  assert.equal(done.reason,'It stopped at the cost limit of $0.50.');
+  assert.equal(app.assistant.batches.tries(rule.id).length,1);
+  assert.equal(app.assistant.batches.sentToday(),0);
+});
+
+
+async function parkedApplication(t) {
+  // Simulate extra local properties on a desktop field. None belong in waiting metadata.
+  const missing = [{ id: 'q1', label: 'Available to travel?', kind: 'radio', required: true,
+    value: 'private-manual-value', answer: 'private-manual-answer' }];
+  const browser = fakeBrowser({ answers: {
+    click() { throw Object.assign(new Error('Required question'), { status: 409, parked: { kind: 'missing', missing } }); },
+    read: { text: 'Current fixture form', elements: [] },
+  } });
+  const fixture = await start(t, { browser, site: 200, language: 'zh' });
+  const { app, engine, add, runs } = fixture;
+  const job = add('answer');
+  app.repo.setPostingStatus(job.id, 'saved');
+  const rule = batchRule(app, { access: 'limited', signUp: false, perApplication: 1.75 });
+  engine.plan = () => [{ step: step(10, 2) }, { call: ['browser_click', { ref: 'e1' }] }];
+  app.schedules.runNow(rule.id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  assert.equal(held.state, 'parked');
+  return { ...fixture, job, held, rule };
+}
+
+test('GET and live expose the same parked run, without an active stream or private field values', async t => {
+  const { app, held, live, call, rule, engine } = await parkedApplication(t);
+  const conversation = app.assistant.conversations.get(held.id);
+  assert.equal(conversation.flight, null);
+  const get = await call('/api/assistant/conversations/' + held.id);
+  assert.equal(get.status, 200);
+  const events = await live(held.id);
+  assert.deepEqual(events.map(event => event.type), ['snapshot']);
+  const [attempt] = (await call('/api/schedules/' + rule.id + '/tries')).body.tries;
+  for (const chat of [get.body, events[0].conversation]) {
+    assert.equal(chat.busy, false);
+    assert.equal(chat.stopping, false);
+    assert.equal(chat.run.state, 'parked');
+    assert.deepEqual(chat.run.parked, held.parked);
+  }
+  assert.deepEqual(attempt.parked, held.parked);
+  assert.equal(held.parked.kind, 'missing');
+  const [field] = held.parked.missing;
+  assert.equal(held.parked.missing.length, 1);
+  assert.deepEqual(Object.keys(field).sort(), ['id', 'kind', 'label', 'required']);
+  assert.equal(field.label, 'Available to travel?');
+  assert.doesNotMatch(JSON.stringify([get.body, events, attempt]), /private-manual/);
+  assert.equal(conversation.listeners.size, 0);
+  assert.equal(engine.seen.length, 1);
+});
+
+test('answering a parked application resumes the same scheduled try once, even with a Continue click', async t => {
+  const { app, held, engine, talk, until, call, browser, rule, over, job } = await parkedApplication(t);
+  const message = 'Please preserve my edits. I can travel on Fridays.';
+  engine.plan = () => [{ wait: 'reading-answer' }, { call: ['report_application', { outcome: 'submitted' }] }];
+  const chat = await talk(message, held.id);
+  assert.equal(chat.run.state, 'working');
+  await until(() => engine.waiting('reading-answer'));
+  const again = await call('/api/assistant/runs/' + held.id + '/resume', { method: 'POST' });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.run.resumed, 1);
+  const { run } = app.assistant.conversations.get(held.id);
+  assert.equal(run.batch.scheduleId, rule.id);
+  assert.equal(run.batch.tryId, held.tryId);
+  assert.equal(run.batch.access, 'limited');
+  assert.equal(run.batch.signUp, false);
+  assert.equal(run.batch.perApplication, 1.75);
+  assert.equal(engine.seen.length, 2);
+  const resumed = engine.seen[1];
+  assert.equal(resumed.conversation, held.id);
+  assert.equal(resumed.text.split(message).length - 1, 1);
+  assert.ok(resumed.text.indexOf(message) < resumed.text.indexOf('Current application profile:'));
+  assert.match(resumed.text, /Current fixture form/);
+  assert.doesNotMatch(resumed.text, /private-manual/);
+  assert.deepEqual(browser.calls.map(c => c.action), ['click', 'read']);
+  assert.equal(browser.calls[1].context.batch.access, 'limited');
+  engine.open('reading-answer');
+  await over(job);
+  assert.equal(app.assistant.batches.tries(rule.id).length, 1);
+  assert.equal(app.assistant.batches.sentToday(), 1);
+  assert.equal(engine.seen.length, 2);
+  const saved = (await call('/api/assistant/conversations/' + held.id)).body;
+  assert.deepEqual(saved.turns.filter(x => x.role === 'user' && x.text.includes(message)).map(x => x.text), [message]);
+});
+
+test('a second chat request during the continuation joins its inbox and does not end live followers', async t => {
+  const { app, held, engine, talk, live, until, over, job } = await parkedApplication(t);
+  const received = [];
+  engine.plan = () => [{ wait: 'first-answer' }, { readInbox: received }, { call: ['report_application', { outcome: 'submitted' }] }];
+  await talk('I can travel.', held.id);
+  await until(() => engine.waiting('first-answer'));
+  const following = live(held.id);
+  await until(() => app.assistant.conversations.get(held.id).listeners.size === 1);
+  await talk('Up to two days a week.', held.id);
+  engine.open('first-answer');
+  const events = await following;
+  await over(job);
+  assert.equal(events.at(-1).conversation.run.state, 'done');
+  assert.deepEqual(received, ['Up to two days a week.']);
+  assert.equal(engine.seen.length, 2);
+  assert.equal(app.assistant.batches.sentToday(), 1);
+});
+
+test('answers queued behind another application are delivered together without taking another slot', async t => {
+  const { app, held, engine, talk, call, add, apply, until, over, job, rule } = await parkedApplication(t);
+  await call('/api/assistant/settings', { method: 'PATCH', body: { parallel: 1 } });
+  engine.plan = ({conversation}) => conversation === held.id
+    ? [{call: ['report_application', {outcome:'submitted'}]}]
+    : [{wait: 'other-job'}];
+  await apply(add('other'));
+  await until(() => engine.waiting('other-job'));
+  for (const text of ['Travel is fine.', 'Please use the new address.']) {
+    const chat = await talk(text, held.id);
+    assert.equal(chat.run.state, 'queued');
+    assert.equal(chat.run.resumed, 1);
+  }
+  assert.equal(engine.seen.length, 2);
+  engine.open('other-job');
+  await over(job);
+  const requests = engine.seen.filter(turn => turn.conversation === held.id);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].text, /Travel is fine\.[^]*Please use the new address\./);
+  assert.equal(app.assistant.batches.tries(rule.id).length, 1);
+});
+
+test('two answers while the daily limit is full wait and reach one continuation in order', async t => {
+  const { app, held, engine, talk, call, until, job, over, rule, browser } = await parkedApplication(t);
+  const setLimit = sentPerDay => call('/api/assistant/settings', { method: 'PATCH', body: { sentPerDay } });
+  await setLimit(1);
+  const at = new Date().toISOString();
+  app.db.prepare(`INSERT INTO batch_tries (schedule_id, posting_id, outcome, started_at, ended_at)
+    VALUES ('other', 'other-job', 'submitted', ?, ?)`).run(at, at);
+  const accepted = [];
+  browser.acceptAnswers = async id => { accepted.push(id); };
+  const first = 'Available on Fridays.';
+  const second = 'Also on Tuesdays.';
+  for (const answer of [first, second]) {
+    const { run, busy } = await talk(answer, held.id);
+    assert.equal(run.state, 'parked');
+    assert.equal(run.reason, '已准备继续，正在等可用名额');
+    assert.equal(run.parked.ready, true);
+    assert.equal(app.assistant.batches.tries(rule.id)[0].parked.ready, true);
+    assert.deepEqual(accepted, [held.id]);
+    assert.equal(busy, false);
+  }
+  assert.equal(engine.seen.length, 1);
+  engine.plan = () => [{ call: ['report_application', { outcome: 'submitted' }] }];
+  await setLimit(2);
+  await until(() => engine.seen.length === 2);
+  await over(job);
+  const text = engine.seen[1].text;
+  assert.ok(text.includes(first) && text.indexOf(first) < text.indexOf(second));
+  assert.deepEqual(accepted, [held.id], 'releasing quota must not capture a later version of the form');
+  assert.equal(engine.seen.length, 2);
+  assert.equal(app.assistant.batches.tries(rule.id).length, 1);
+  assert.equal(app.assistant.batches.sentToday(), 2);
+});
+
+
+test('a repeated background clearance on the same page waits instead of launching more model calls', async t => {
+  const browser = fakeBrowser();
+  let pageKey = 'first', kind = 'human', userAction = false;
+  browser.parkStatus = async () => ({ tab: 'live', completed: true, userAction, pageKey });
+  const { app, add, engine, runs, until } = await start(t, { browser, site: 200 });
+  app.repo.setPostingStatus(add('repeated-check').id, 'saved');
+  engine.plan = () => [{ step: step(2, 1) }, { call: ['report_application', { outcome: 'needs-user', kind }] }];
+  app.schedules.runNow(batchRule(app).id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  const run = app.assistant.conversations.get(held.id).run;
+  const progress = async expected => {
+    await app.assistant.checkParked();
+    await until(() => run.state === 'parked' && engine.seen.length === expected);
+    assert.ok(!run.parked.ready);
+  };
+  await progress(2);
+  await app.assistant.checkParked();
+  await app.assistant.checkParked();
+  assert.equal(run.resumed, 1, 'a passive token is not a second user action');
+  assert.equal(engine.seen.length, 2);
+  pageKey = 'next';
+  kind = 'assessment';
+  await progress(3);
+  await progress(4);
+  await app.assistant.checkParked();
+  assert.equal(run.resumed, 3);
+  userAction = true;
+  await progress(5);
+});
+
+test('a single automatic continuation preserves the no-progress count', async t => {
+  const browser = fakeBrowser();
+  browser.parkStatus = async () => ({ tab:'live', completed:true, userAction:false, pageKey:'same' });
+  const { app, add, engine, runs, until } = await start(t, { browser, site: 200 });
+  app.repo.setPostingStatus(add('stagnant').id, 'saved');
+  engine.plan = () => [{ call: ['browser_read', {}] }, ...Array.from({length: 4}, () => ({step: step(2,1)})),
+    { call:['report_application',{outcome:'needs-user',kind:'human'}] }];
+  app.schedules.runNow(batchRule(app).id);
+  await app.schedules.wait();
+  const [held] = await runs();
+  const run = app.assistant.conversations.get(held.id).run;
+  const before = run.batch.stagnant;
+  assert.ok(before > 0);
+  await app.assistant.checkParked();
+  await until(() => run.state === 'parked' && engine.seen.length === 2);
+  assert.equal(run.batch.stagnant, before + 4);
+});
+
+test('automatic clearance delayed by quota does not announce user readiness', async t => {
+  const { app, add, engine, runs, call, browser, until } = await start(t, { site:200 });
+  app.repo.setPostingStatus(add('auto-wait').id, 'saved');
+  browser.parkStatus = async () => ({ tab:'live', completed:true, userAction:false, pageKey:'one' });
+  engine.plan = () => [{call:['report_application',{outcome:'needs-user',kind:'human'}]}];
+  const rule = batchRule(app);
+  app.schedules.runNow(rule.id);
+  await app.schedules.wait();
+  await call('/api/assistant/settings', { method:'PATCH', body:{sentPerDay:1} });
+  const at = new Date().toISOString();
+  app.db.prepare(`INSERT INTO batch_tries (schedule_id, posting_id, outcome, started_at, ended_at)
+    VALUES ('other', 'other-job', 'submitted', ?, ?)`).run(at, at);
+  await app.assistant.checkParked();
+  const [run] = await runs();
+  const read = () => app.assistant.batches.tries(rule.id)[0].parked;
+  assert.ok(!run.parked.ready && !read().ready);
+  const resumed = await call('/api/assistant/runs/' + run.id + '/resume', {method:'POST'});
+  assert.equal(resumed.body.run.parked.ready, true);
+  assert.equal(read().ready, true);
+  assert.equal(engine.seen.length, 1);
+  // No automatic continuation actually ran before the user took over.
+  await call('/api/assistant/settings', { method:'PATCH', body:{sentPerDay:2} });
+  const current = app.assistant.conversations.get(run.id).run;
+  await until(() => current.state === 'parked' && engine.seen.length === 2);
+  assert.ok(!read().ready);
+  await app.assistant.checkParked();
+  assert.equal(current.resumed, 2);
+  await until(() => current.state === 'parked' && engine.seen.length === 3);
+  await app.assistant.checkParked();
+  assert.equal(current.resumed, 2);
+});
+
+test('one local answer capture precedes simultaneous Continue and chat requests', async t => {
+  const { app, held, engine, talk, call, until, browser, over, job } = await parkedApplication(t);
+  let captures = 0;
+  const release = Promise.withResolvers();
+  browser.acceptAnswers = async id => {
+    assert.equal(id, held.id);
+    captures++;
+    await release.promise;
+  };
+  engine.plan = () => [{wait:'accepted'}, {call:['report_application',{outcome:'submitted'}]}];
+  const resume = call('/api/assistant/runs/' + held.id + '/resume', {method:'POST'});
+  await until(() => captures || engine.waiting('accepted'));
+  const reply = talk('Please use my answer.', held.id);
+  try {
+    assert.equal(captures, 1);
+    const conversation = app.assistant.conversations.get(held.id);
+    await until(() => conversation.waitingMessages?.length === 1);
+    await app.assistant.checkParked();
+    assert.equal(engine.seen.length, 1);
+  } finally {
+    release.resolve();
+    await Promise.all([resume, reply]);
+  }
+  await until(() => engine.waiting('accepted'));
+  assert.equal(captures, 1);
+  assert.equal(engine.seen.length, 2);
+  assert.match(engine.seen[1].text, /Please use my answer/);
+  engine.open('accepted');
+  await over(job);
 });

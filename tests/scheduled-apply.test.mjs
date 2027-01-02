@@ -254,8 +254,8 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
 
   const tries = await run({ options: { count: 4 }, decide: failed });
   assert.equal(tries.result.ended, 'tries');
-  assert.equal(tries.result.tried, 4 + Math.ceil(4 / 2));
-  assert.equal(tries.result.failed, 6);
+  assert.equal(tries.result.tried, 4 * 3);
+  assert.equal(tries.result.failed, 12);
 
   const none = await run({ options: { count: 10 }, decide: sent, shelfSize: 3 });
   assert.deepEqual([none.result.ended, none.result.sent], ['none', 3]);
@@ -284,7 +284,7 @@ test('a run ends at its count, its tries, its budget, its hours, the day\'s limi
   assert.deepEqual([stopped.result.state, stopped.result.ended, stopped.result.sent], ['stopped', 'stopped', 1]);
 });
 
-test('a site that needs the user twice gets no more tries in the run, and a company gets at most its share', async () => {
+test('one employer cannot pause a shared site, and each company gets at most its share', async () => {
   const place = shelf();
   const site = 'https://jobs.same-site.test/apply/';
   const ids = ['a', 'b', 'c', 'd'].map(key => place.add(key, { status: 'saved', url: `${site}${key}` }).id);
@@ -292,11 +292,251 @@ test('a site that needs the user twice gets no more tries in the run, and a comp
   const own = ['f', 'g', 'h'].map(key => place.add(key, { status: 'saved', company: 'Contoso Data' }).id);
   const { apps, started } = fakeApps({ parallel: 1, decide: postingId => (ids.includes(postingId) ? { outcome: 'needs-user', reason: 'A check that the visitor is a person.', steps: 3, cost: 0.1 } : { outcome: 'submitted', steps: 9, cost: 0.2 }) });
   const result = await batchesOn(place, { apps }).run({ schedule: schedule({ count: 10, perCompany: 2 }), runId: 1 });
-  assert.deepEqual(started.filter(id => ids.includes(id)), ids.slice(0, 2), 'the same site twice, then no more');
+  assert.deepEqual(started.filter(id => ids.includes(id)), ids, 'different employers on a shared site stay eligible');
   assert.ok(started.includes(other));
   assert.equal(started.filter(id => own.includes(id)).length, 2);
-  assert.equal(result.needsUser, 2);
+  assert.equal(result.needsUser, 4);
   assert.equal(result.ended, 'none');
+});
+
+function pausableApps(dayLimit = () => 30) {
+  const fake = fakeApps({ manual: true, parallel: 1 });
+  const resumed = [], bound = [];
+  fake.apps.resume = id => {
+    const run = fake.runs.get(id);
+    assert.equal(run.state, 'parked');
+    Object.assign(run, {state: 'queued', parked: null, outcome: null});
+    resumed.push(id);
+    return true;
+  };
+  fake.apps.bind = (id, tryId, runId) => bound.push({id, tryId, runId});
+  fake.apps.sentPerDay = dayLimit;
+  const park = (id, kind = 'human') => fake.finish(id, { state: 'parked', outcome: null, cost: 0.2, steps: 3,
+    parked: { kind, since: '2026-12-07T17:00:00.000Z', tab: 'live', missing: [] } });
+  return { ...fake, park, resumed, bound };
+}
+
+test('a parked try releases its slot and resumes after the target once, with daily quota and the same history row', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  place.add('a', {status:'saved'});
+  place.add('b', {status:'saved'});
+  let limit = 1;
+  const fake = pausableApps(() => limit);
+  const batches = batchesOn(place, { apps: fake.apps });
+  const work = batches.run({ schedule: schedule({ count: 1, perCompany: 1, perApplication: 1.75 }), runId: 1 });
+  await delay(10);
+  assert.equal(fake.runs.get('c1').batch.perApplication, 1.75);
+  fake.park('c1', 'missing');
+  await delay(10);
+  assert.equal(fake.started.length, 2);
+  assert.equal(batches.sentToday(), 0);
+  assert.deepEqual(fake.rested, []);
+  const paused = batches.tries('batch-1').find(a => a.conversationId === 'c1');
+  assert.deepEqual([paused.status, paused.state, paused.outcome, paused.endedAt, paused.cost, paused.parked.kind], ['parked','parked',null,null,0.2,'missing']);
+  assert.deepEqual(fake.bound[0], {id:'c1',tryId:paused.id,runId:1});
+  fake.finish('c2');
+  const result = await work;
+  assert.deepEqual([result.sent, result.parked, result.tried, result.cost, result.ended], [1, 1, 2, 0.7, 'count']);
+  assert.deepEqual(fake.rested, []);
+  assert.equal(batches.continueParked('c1', {userAction:true}), false, 'daily limit is shared');
+  limit = 2;
+  batches.drainParked();
+  batches.continueParked('c1', {userAction:true});
+  assert.deepEqual(fake.resumed, ['c1']);
+  assert.equal(batches.sentToday(), 1);
+  fake.finish('c1', {outcome: 'unconfirmed', cost: 0.8});
+  assert.equal(batches.sentToday(), 2);
+  assert.equal(batches.tries('batch-1').length, 2);
+  const done = batches.tries('batch-1').find(a => a.id === paused.id);
+  assert.deepEqual([done.state, done.outcome, done.parked, done.cost, done.application.toCheck], ['done','unconfirmed',null,0.8,true]);
+});
+
+test('automatic clearance cannot overfill a target and takes priority in the next run of that rule', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  for (const key of ['a','b','c']) place.add(key, {status:'saved'});
+  const fake = pausableApps();
+  const batches = batchesOn(place, { apps: fake.apps });
+  const options = schedule({count:1});
+  const work = batches.run({ schedule: options, runId: 11 });
+  await delay(10);
+  fake.park('c1');
+  await delay(10);
+  assert.equal(batches.continueParked('c1',{userAction:false}), false);
+  fake.finish('c2');
+  const old = await work;
+  const at = place.now().toISOString();
+  assert.equal(old.parked, 1);
+  place.db.prepare(`INSERT INTO schedules (id,kind,name,rule,options,created_by,created_at,updated_at,last_result)
+    VALUES (?, 'apply_batch',?,'{}',?,'user',?,?,?)`).run(options.id, options.name, JSON.stringify(options.options), at, at, JSON.stringify(old));
+  place.db.prepare(`INSERT INTO schedule_runs (id,schedule_id,trigger,started_at,finished_at,state,result)
+    VALUES (11,?,'manual',?,?,'done',?)`).run(options.id,at,at,JSON.stringify(old));
+  batches.drainParked();
+  assert.deepEqual(fake.resumed, []);
+  const next = batches.run({ schedule: options, runId: 12 });
+  await delay(10);
+  assert.deepEqual(fake.resumed, ['c1']);
+  assert.equal(fake.started.length, 2, 'no new posting started');
+  const prior = JSON.parse(place.db.prepare('SELECT result FROM schedule_runs WHERE id = 11').get().result);
+  assert.deepEqual([prior.parked,prior.sent,prior.tried], [0,1,2]);
+  fake.finish('c1', {cost:0.7});
+  const end = await next;
+  assert.deepEqual([end.sent, end.tried, end.cost, end.ended], [1, 0, 0.5, 'count']);
+  assert.equal(batches.sentToday(), 2);
+  assert.equal(batches.tries('batch-1').length, 2);
+});
+
+test('same-company pauses use their reason, unrelated tenants stay eligible', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const site = 'https://boards.greenhouse.io/';
+  for (const key of ['a','b','c','d']) place.add(key, {status:'saved', company:'Tenant A', url:site+'a/jobs/'+key});
+  place.add('e',{status:'saved',company:'Tenant B',url:site+'b/jobs/e'});
+  assert.notEqual(companyKey({id:'1', company:'', job_url: site+'a/jobs/11'}),companyKey({id:'2', company:'', job_url: site+'b/jobs/12'}));
+  const fake = pausableApps();
+  const work = batchesOn(place,{apps:fake.apps}).run({ schedule:schedule({count:5, perCompany:5}),runId:5 });
+  for (const [id,kind] of [['c1','sso'],['c2','human'],['c3','human']]) { await delay(10); fake.park(id,kind); }
+  await delay(10);
+  fake.finish('c4');
+  const end = await work;
+  assert.equal(fake.started.length, 4);
+  assert.equal(place.repo.getPosting(fake.started.at(-1)).company, 'Tenant B');
+  assert.deepEqual([end.parked,end.sent,end.failed,end.tried],[3,1,0,4]);
+});
+
+test('technical errors, skipped, window and gone jobs never spend attempts; recover a silent browser and continue', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const jobs = ['a','b','c','d','e','f','g','h','i'].map((key,index) => place.add(key, {status:'saved',
+    company: index < 4 ? 'Same tenant' : 'Tenant ' + key,
+    url:index < 5 ? 'https://example.test/job/'+key : 'https://other.test/job/'+key}).id);
+  const {apps, started} = fakeApps({ parallel:1, decide: postingId => {
+    const i = jobs.indexOf(postingId);
+    if (i < 4) return { outcome:'failed', silent:true, technical:true, cost:0.01, steps:1 };
+    return { outcome:['window','skipped','gone','error','submitted'][i-4], technical:i===7, cost:0.01, steps:2 };
+  } });
+  const probes=[];
+  apps.recover = async keys => { probes.push(keys); return true; };
+  const result = await batchesOn(place,{apps}).run({schedule:schedule({count:1}), runId:2});
+  assert.deepEqual(probes,[['c1','c2','c3']]);
+  assert.deepEqual(started, jobs.filter((_,i)=>i!==3));
+  assert.deepEqual([result.sent,result.tried,result.ended,result.cost], [1,1,'count',0.08]);
+});
+
+test('a self-clearing page can use spare target after the run ends, and its original try and summary settle once', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  place.add('only', { status:'saved' });
+  const fake = pausableApps();
+  const batches = batchesOn(place, { apps: fake.apps });
+  const rule = schedule({count:1});
+  const work = batches.run({ schedule: rule, runId: 31 });
+  await delay(10);
+  fake.park('c1');
+  const summary = await work;
+  assert.deepEqual([summary.ended, summary.tried, summary.parked], ['none', 1, 1]);
+  const at = place.now().toISOString();
+  const saved = JSON.stringify(summary);
+  place.db.prepare(`INSERT INTO schedules (id,kind,name,rule,options,created_by,created_at,updated_at,last_result)
+    VALUES (?, 'apply_batch',?,'{}',?,'user',?,?,?)`).run(rule.id, rule.name, JSON.stringify(rule.options), at, at, saved);
+  place.db.prepare(`INSERT INTO schedule_runs (id,schedule_id,trigger,started_at,finished_at,state,result)
+    VALUES (31,?,'manual',?,?,'done',?)`).run(rule.id,at,at,saved);
+  place.db.prepare('UPDATE schedules SET enabled=0 WHERE id=?').run(rule.id);
+  assert.equal(batches.continueParked('c1',{userAction:false}), false, 'a disabled schedule does not resume itself');
+  assert.deepEqual(fake.resumed, []);
+  place.db.prepare('UPDATE schedules SET enabled=1 WHERE id=?').run(rule.id);
+  assert.equal(batches.continueParked('c1',{userAction:false}), true);
+  fake.finish('c1',{cost:0.34});
+  assert.equal(batches.sentToday(), 1);
+  const last = JSON.parse(place.db.prepare('SELECT last_result FROM schedules WHERE id=?').get(rule.id).last_result);
+  assert.deepEqual([last.sent,last.parked,last.cost,last.tried],[1,0,0.34,1]);
+  assert.equal(batches.tries(rule.id, { runId:31 }).length, 1);
+  assert.equal(batches.continueParked('c1',{userAction:true}),false);
+});
+
+test('parked and queued scheduled applications keep one try through startup and settle on the new connection', t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const fake = pausableApps();
+  const at = place.now().toISOString();
+  const waiting = { kind:'missing', since:at, tab:'live', missing:[{id:'q',label:'Salary',kind:'text',required:true}] };
+  const rule = schedule();
+  for (const state of ['queued','parked']) {
+    const postingId = place.add(state,{status:'saved'}).id;
+    const parked = state === 'parked' ? waiting : null;
+    fake.runs.set(state,{ postingId, state, parked, outcome:null, reason:'', steps:3, cost:0.1 });
+    place.db.prepare(`INSERT INTO assistant_runs (id,posting_id,job,state,created_at,schedule_id,batch_context,parked)
+      VALUES(?,?,?,?,?,?,'{}',?)`).run(state,postingId,state,state,at,rule.id,parked ? JSON.stringify(parked) : null);
+    // A crash between writing the run and its try can leave the old parking status in either direction.
+    place.db.prepare(`INSERT INTO batch_tries(schedule_id,posting_id,conversation_id,started_at,parked,ready)
+      VALUES(?,?,?,?,?,?)`).run(rule.id,postingId,state,at,parked ? null : JSON.stringify(waiting), parked ? 0 : 2);
+  }
+  const batches = batchesOn(place,{ apps:fake.apps });
+  waiting.tab = 'sleeping';
+  const rows = batches.tries(rule.id);
+  assert.deepEqual(rows.map(r=>[r.state,r.endedAt,r.outcome]), [['parked',null,null],['queued',null,null]]);
+  assert.deepEqual(rows[0].parked,waiting);
+  assert.equal(batches.again(rows[0].id), false);
+  fake.finish('queued');
+  assert.equal(batches.continueParked('parked',{userAction:true}), true);
+  fake.finish('parked');
+  assert.equal(batches.sentToday(), 2);
+  assert.deepEqual(batches.tries(rule.id).map(row=>row.outcome), ['submitted','submitted']);
+});
+
+test('concurrent user continuations share the last available daily send across rules and roll over at midnight', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const fake = pausableApps(() => 1);
+  const batches = batchesOn(place,{apps:fake.apps});
+  for (const id of [1,2]) {
+    place.add('job'+id, {status:'saved'});
+    const work = batches.run({schedule:schedule({count:1},'rule'+id), runId:id});
+    await delay(10);
+    fake.park('c'+id);
+    await work;
+  }
+  assert.equal(batches.continueParked('c1',{userAction:true}), true);
+  assert.equal(batches.continueParked('c2',{userAction:true}), false);
+  assert.equal(batches.sentToday(), 0);
+  fake.finish('c1');
+  batches.drainParked();
+  assert.deepEqual(fake.resumed,['c1']);
+  place.now.advance(86400000);
+  batches.drainParked();
+  assert.deepEqual(fake.resumed,['c1','c2']);
+  fake.finish('c2');
+  assert.equal(batches.sentToday(), 1);
+  for (const lang of ['zh','en']) {
+    const msg = message(lang, 'batchDone', { name:'Morning', sent:0,unconfirmed:1,needsUser:0,failed:0,parked:2,cost:0,ended:'day',sentPerDay:47 });
+    assert.match(msg.body,/47/);
+    assert.match(msg.body,lang === 'zh' ? /等待处理 2/ : /waiting for you 2/);
+  }
+});
+
+test('a batch waiting on the last daily slot continues if a resumed try fails before sending', async t => {
+  const place = shelf();
+  t.after(() => place.db.close());
+  const notes = [];
+  place.add('first',{status:'saved'});
+  const fake = pausableApps(() => 1);
+  const batches = batchesOn(place,{apps:fake.apps, notes});
+  const first = batches.run({schedule:schedule({count:1}),runId:71});
+  await delay(10);
+  fake.park('c1');
+  await first;
+  assert.deepEqual(notes, [], 'no duplicate notification for a run with only a waiting application');
+  assert.equal(batches.continueParked('c1',{userAction:true}), true);
+  place.add('second',{status:'saved'});
+  const next = batches.run({schedule:schedule({count:1},'second'),runId:72});
+  await delay(10);
+  assert.equal(fake.started.length, 1, 'the last slot is temporarily reserved');
+  fake.finish('c1',{outcome:'failed',technical:true});
+  await delay(10);
+  assert.equal(fake.started.length, 2);
+  fake.finish('c2');
+  assert.deepEqual([(await next).sent, batches.sentToday()],[1,1]);
 });
 
 // ---------- 7. the list of applications, one batch at a time ----------
@@ -335,7 +575,7 @@ test('a try\'s row keeps the outcome and a cleaned reason: no value, password, c
   const notes = [];
   await batchesOn(place, { apps, notes }).run({ schedule: schedule({ count: 1 }), runId: 7 });
   const [row] = rowsOf(place.db);
-  assert.deepEqual(Object.keys(row).sort(), ['again_at', 'conversation_id', 'cost', 'did', 'ended_at', 'id', 'outcome', 'posting_id', 'reason', 'run_id', 'schedule_id', 'site', 'started_at', 'steps'].sort());
+  assert.deepEqual(Object.keys(row).sort(), ['again_at', 'conversation_id', 'cost', 'did', 'ended_at', 'id', 'outcome', 'parked', 'posting_id', 'ready', 'reason', 'run_id', 'schedule_id', 'site', 'started_at', 'steps'].sort());
   for (const secret of ['Tr0ub4dor', 'Jordan_Lee', '.pdf', 'jordan@example.test', '4155550123', '829113']) assert.ok(!JSON.stringify(row).includes(secret), secret);
   assert.equal(row.outcome, 'failed');
   assert.equal(row.run_id, 7);
@@ -361,7 +601,7 @@ test('a try that never ended (Dayjob was closed) is put down as stopped, and the
   assert.match(resultText({ state: 'skipped', reason: 'still-running' }, 'zh'), /上一次还在运行/);
   assert.match(message('zh', 'batchDone', { ...result, name: '每日投递' }).body, /^投出 14 · 待核实 1 · 需要你 4 · 没成 2 · \$6\.10/);
   // The limits, said as the rules keep them, with the cost under Claude Code too.
-  assert.match(batchLimitsText('zh'), new RegExp(`${BATCH_LIMITS.steps} 步、${BATCH_LIMITS.minutes} 分钟`));
+  assert.match(batchLimitsText('zh'), new RegExp(`最多工作 ${BATCH_LIMITS.minutes} 分钟（等你处理的时间不算）`));
   assert.match(batchLimitsText('en'), /Claude Code engine the cost counts/);
 });
 
@@ -399,28 +639,28 @@ gate('the stop signs: single sign-on, an assessment, a payment and a human check
   for (const words of ['Submit application', 'Verify your email', 'Verify', 'Next', 'I consent to a background security check', 'Holding company']) assert.ok(!humanWords(words), words);
 });
 
-gate('the desktop browser ends a batch\'s application at a stop sign, a human check, a sign-in reset or an account it may not make', () => {
+gate('the desktop browser parks a batch\'s application at a stop sign, a human check, a sign-in reset or an account it may not make', () => {
   const approve = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function approve('), BROWSER_SOURCE.indexOf('function answer(id, allowed)'));
   const batch = approve.indexOf('if (context.batch) {');
   assert.ok(batch > 0 && batch < approve.indexOf('if (!context.scheduled && (autoSubmit || context.takeover)) return true;'), 'the batch is decided before takeover or auto-submit');
   assert.ok(approve.indexOf("if (context.unread?.()) fail(409") < batch, 'a message the user wrote first is read first, in a batch too');
   // A sign-in reset only with full access (batch-access.test.mjs), at most once a site a day.
-  assert.match(approve, /if \(action === 'reset' && context\.batch\.access !== 'full'\) endsHere\(/);
-  assert.match(approve, /if \(action === 'account' && !context\.batch\.signUp\) \{\s*endsHere\(/);
+  assert.match(approve, /if \(action === 'reset' && context\.batch\.access !== 'full'\) park\('reset',/);
+  assert.match(approve, /if \(action === 'account' && !context\.batch\.signUp\) \{\s*park\('signup',/);
   // A batch shows no card: a code from the mail is read as the user allowed in Settings (off: the tool ends it).
-  assert.match(approve, /endsHere\('Nothing happened: this schedule may not create accounts[^\n]*\n\s*\}\n\s*return true;\n\s*\}/);
-  assert.match(TOOLS_SOURCE, /if \(!mailAllowed\(context\) && context\?\.batch\) context\.endsWith\?\.\('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings\.'\);/);
+  assert.match(approve, /park\('signup', 'The site wants a new account[^\n]*\n\s*\}\n\s*return true;\n\s*\}/);
+  assert.match(TOOLS_SOURCE, /if \(!mailAllowed\(context\) && context\?\.batch\) context\.park \? context\.park\(\{ kind: 'mail' \}\) : context\.endsWith\?\.\('needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings\.'\);/);
   // Before and after every action, the page is looked at; a control that is a human check is never touched.
   const agent = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function agent('));
   assert.equal((agent.match(/if \(context\.batch\) await stopSigns\(standing\(call\)\);/g) || []).length, 2);
   const click = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async click('), BROWSER_SOURCE.indexOf('async click(') + 6000);
   assert.ok(click.indexOf('noHuman(target, context);') > 0 && click.indexOf('noHuman(target, context);') < click.indexOf('await approve('), 'checked before anything is approved or clicked');
-  assert.match(BROWSER_SOURCE, /if \(context\.batch && tracked\.sending\?\.still && tracked\.sending\.humanCheck\) \{\s*endsHere\(/);
+  assert.match(BROWSER_SOURCE, /if \(context\.batch && tracked\.sending\?\.still && tracked\.sending\.humanCheck\) \{\s*park\('human',/);
   // A point of a picture is never clicked: it is the way into a human check's frame, which no ref names.
   assert.match(click, /if \(context\.batch && input\.x != null\) fail\(409/);
   assert.ok(click.indexOf('input.x != null) fail(409') < click.indexOf('await aim(tab, input)'));
   // What ends it is never taken for one field's error in a list of answers.
-  assert.match(BROWSER_SOURCE, /if \(!\(error instanceof BrowserError\) \|\| error\.ends \|\|/);
+  assert.match(BROWSER_SOURCE, /if \(!\(error instanceof BrowserError\) \|\| error\.ends \|\| error\.parked \|\|/);
   // The page that sends a batch's application says so, and nothing in the HTTP API can make a call a batch's.
   assert.match(BROWSER_SOURCE, /const autoNote = context => \(context\?\.batch \? BATCH_NOTE/);
   const app = fs.readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -431,12 +671,12 @@ gate('the desktop browser ends a batch\'s application at a stop sign, a human ch
 });
 
 // ---------- 5. a fact of the user is never guessed ----------
-gate('a field that asks a fact of the user takes only the profile\'s answer; none is "needs you" when required (D1)', () => {
+gate('a field that asks a fact of the user takes only the profile\'s answer; missing ones wait together at the forward action (D1)', () => {
   const profile = { workAuthorized: 'yes', education: [{ school: 'State University', degree: "Master's" }], salary: '' };
   const authorized = { label: 'Are you legally authorized to work in the United States?', type: 'radio', options: ['Yes', 'No'], required: true };
   assert.deepEqual(factVerdict(authorized, 'Yes', profile), { key: 'workAuthorized', ok: true, missing: false, expected: 'Yes' });
   assert.equal(factVerdict(authorized, 'No', profile).ok, false);
-  // Sponsorship: the profile says nothing, so nothing may go in (the browser ends a required one as needs-user).
+  // Sponsorship: the profile says nothing, so nothing may go in (the browser collects required ones for the user).
   const sponsor = { label: 'Will you now or in the future require sponsorship for employment visa status?', type: 'radio', options: ['Yes', 'No'], required: true };
   assert.deepEqual(factVerdict(sponsor, 'No', profile), { key: 'needsSponsorship', ok: false, missing: true });
   // Self-identification: never chosen for the user, "prefer not to say" included, unless the profile says decline.
@@ -451,12 +691,14 @@ gate('a field that asks a fact of the user takes only the profile\'s answer; non
   assert.equal(factVerdict({ label: 'Why do you want to work here?', type: 'textarea' }, 'Because…', profile), null);
   // The known limit: a fact question autofill cannot tell is not held by the gate (the prompt holds it).
   assert.equal(factVerdict({ label: 'Do you hold an active government security clearance?', type: 'radio', options: ['Yes', 'No'], required: true }, 'Yes', profile), null);
-  // The gate itself: a required one ends the application, an optional one is left empty, a wrong one is refused.
+  // The gate itself: missing edits leave others fillable, and the whole page is checked before continuing.
   const gate = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function factGate('), BROWSER_SOURCE.indexOf('// Resolves true when auto-submit'));
   assert.match(gate, /if \(!context\.batch\) return;/);
-  assert.match(gate, /if \(verdict\.missing && field\.required\) \{\s*endsHere\(/);
-  assert.match(gate, /if \(verdict\.missing\) fail\(409, `[^`]*leave it empty/);
-  assert.ok(!/value/.test(gate.slice(gate.indexOf('endsHere('), gate.indexOf('endsHere(') + 400).replace(/no value|value\)/g, '')), 'what ends it names the question, not a value');
+  assert.match(gate, /const \{ missing, changes \} = inspectFacts\(fields, batchProfile\(\), accepted\.forRun\(tab\.conversation\)\);/);
+  assert.match(gate, /if \(missing\.length\) park\('missing', .*missing\.map\(q => q\.label\)/);
+  assert.match(gate, /if \(verdict\.missing\) throw Object\.assign\(new BrowserError\(409, `[^`]*Leave it empty and fill the other fields.*deferred: true/);
+  const wait = gate.split('\n').find(line => line.includes("park('missing'"));
+  assert.doesNotMatch(wait, /field\.answer|value|expected/, 'what waits names the question, never a value');
 });
 
 // ---------- 6. the rules a batch keeps ----------
@@ -470,7 +712,7 @@ gate('a batch runs daily, on weekdays or once, at most twice a day, and its opti
   assert.deepEqual(made.options, BATCH_DEFAULTS);
   assert.equal(made.usesAllowance, true);
   assert.throws(() => app.schedules.update(made.id, { rule: { kind: 'every', hours: 2 } }), /never every few hours/);
-  for (const [options, pattern] of [[{ count: 31 }, /count must be a whole number from 1 to 30/], [{ count: 0 }, /count/], [{ budget: 51 }, /budget/], [{ minScore: -1 }, /minScore/],
+  for (const [options, pattern] of [[{ perApplication: 0.499 }, /perApplication/], [{ perApplication: 20.01 }, /perApplication/], [{ count: 31 }, /count must be a whole number from 1 to 30/], [{ count: 0 }, /count/], [{ budget: 51 }, /budget/], [{ minScore: -1 }, /minScore/],
     [{ perCompany: 6 }, /perCompany/], [{ scope: ['applied'] }, /saved, new/], [{ scope: [] }, /saved, new/], [{ signUp: 'yes' }, /signUp/]]) {
     assert.throws(() => app.schedules.create({ kind: 'apply_batch', rule: { kind: 'daily', time: '09:00' }, options }), pattern);
   }
@@ -684,7 +926,7 @@ gate('a schedule can send but must report needs-user for required terms when swi
   await app.schedules.wait();
   const { text } = engine.seen.at(-1);
   assert.match(text, /nobody is watching it/);
-  assert.match(text, /Accept required terms: off.*report needs-user for any required agreement or signature/);
+  assert.match(text, /Accept required terms: off.*needs-user with kind terms for required agreements or signatures after filling the other fields/);
   assert.doesNotMatch(text, /Ask the user about all of them/);
 });
 
@@ -781,8 +1023,9 @@ gate('the assistant proposes a batch on a card with its lines, and running one n
     await reply.ended;
     return view;
   };
-  const proposed = await answerCard(`call:propose_schedule ${JSON.stringify({ kind: 'apply_batch', rule: { kind: 'daily', time: '08:30' }, count: 15, min_score: 75, budget: 6 })}`, true);
+  const proposed = await answerCard(`call:propose_schedule ${JSON.stringify({ kind: 'apply_batch', rule: { kind: 'daily', time: '08:30' }, count: 15, min_score: 75, per_application: 1.75, budget: 6 })}`, true);
   assert.equal(proposed.action, 'create');
+  assert.equal(proposed.after.options.perApplication, 1.75);
   assert.deepEqual({ kind: proposed.after.kind, usesAllowance: proposed.after.usesAllowance, count: proposed.after.options.count, minScore: proposed.after.options.minScore, budget: proposed.after.options.budget, signUp: proposed.after.options.signUp },
     { kind: 'apply_batch', usesAllowance: true, count: 15, minScore: 75, budget: 6, signUp: true });
   const made = app.schedules.list().find(item => item.kind === 'apply_batch');
@@ -878,8 +1121,9 @@ gate('a batch\'s application stops at its limit of steps or of cost, and its row
   const tries = (await call(`/api/schedules/${made.id}/tries`)).body.tries;
   const byJob = Object.fromEntries(tries.map(item => [item.job.split(' · ')[0], item]));
   assert.equal(byJob['Mike Data'].outcome, 'limit');
-  assert.equal(byJob['Mike Data'].reason, `It stopped at the limit of ${BATCH_LIMITS.steps} steps.`);
-  assert.equal(byJob['Mike Data'].steps, BATCH_LIMITS.steps);
+  assert.equal(byJob['Mike Data'].reason, app.repo.getSettings().language === 'en'
+    ? `It stopped after ${BATCH_LIMITS.stagnantSteps} steps without progress.` : `连续 ${BATCH_LIMITS.stagnantSteps} 步没有进展`);
+  assert.equal(byJob['Mike Data'].steps, BATCH_LIMITS.stagnantSteps);
   if (engineId === 'compatible-api' || engineId === 'antigravity-cli') {
     const unknown = tries.find(item => item.steps === 2);
     assert.equal(unknown.cost, null);
@@ -887,23 +1131,24 @@ gate('a batch\'s application stops at its limit of steps or of cost, and its row
     assert.equal(app.schedules.get(made.id).lastResult.cost, null);
   } else {
   assert.equal(byJob['November Data'].outcome, 'limit');
-  assert.match(byJob['November Data'].reason, /cost limit of \$2\.00/);
+  assert.equal(byJob['November Data'].reason, app.repo.getSettings().language === 'en' ? 'It stopped at the cost limit of $2.00.' : '已达到单份投递的 $2.00 费用上限');
   assert.ok(byJob['November Data'].cost >= BATCH_LIMITS.cost);
   // The run's budget counted what they spent.
   assert.ok(app.schedules.get(made.id).lastResult.cost >= BATCH_LIMITS.cost);
   }
   // The limit of minutes is a timer on each application's flight, cleared when it ends.
   const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(index, /conversation\.run\.batch \? setTimeout\(\(\) => endRun\(conversation, 'limit', BATCH_ENDS\.minutes\), BATCH_LIMITS\.minutes \* 60e3\)/);
-  assert.match(index, /\.finally\(\(\) => clearTimeout\(timer\)\)/);
+  assert.match(index, /conversation\.stopClock = workingClock\(conversation\.run\.batch,/);
+  assert.match(index, /\.finally\(\(\) => stopClock\?\.\(\)\)/);
 });
 
 // ---------- 8. the tabs left for the user (B13; since tab-groups: asleep in the run's group, nothing closed) ----------
-gate('the tabs of a batch\'s applications not sent and recorded sleep in the run\'s group; one on show or waiting sleeps once left; none is closed for room', () => {
+gate('ended applications sleep in the group, waiting tabs stay live and room is reclaimed separately', () => {
   assert.equal(BATCH_LIMITS.keptTabs, undefined);
   const rest = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('function restRuns('), BROWSER_SOURCE.indexOf('  function fresh(tab) {'));
   assert.match(rest, /if \(tab === active \|\| waitingOn\(tab\)\) \{ tab\.sleepy = true; continue; \}/);
   assert.match(rest, /sleep\(tab\);/);
+  assert.match(rest, /if \(!key \|\| parked\.has\(key\)\) continue;/);
   assert.doesNotMatch(rest, /closeTab/);
   const index = fs.readFileSync(new URL('../server/assistant/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(index, /rest: \(ids, options = \{\}\) => \{ try \{ browser\?\.restRuns\?\.\(ids, options\); \}/);
@@ -936,7 +1181,7 @@ gate('before a start the site is asked whether the job is open where it can say;
 });
 
 // ---------- the first review of PR #95 ----------
-gate('pausing a scheduled applying that is running stops the run; a code in the mail with reading mail off ends the application', async t => {
+gate('pausing a scheduled applying that is running stops the run; a mailed code parks the job when reading mail is off', async t => {
   const { app, call, engine, add, until } = await start(t, { batchHoldMs: 30 });
   add('mike', 'Mike Data', { datePosted: '2026-12-01' });
   add('november', 'November Data', { datePosted: '2026-12-05' });
@@ -960,7 +1205,8 @@ gate('pausing a scheduled applying that is running stops the run; a code in the 
   // type it. Mike was at work when the schedule was paused.
   const tries = (await call(`/api/schedules/${made.id}/tries`)).body.tries;
   assert.deepEqual(tries.map(item => [item.job.split(' · ')[0], item.outcome, item.reason]).sort(), [
-    ['Mike Data', 'stopped', ''], ['November Data', 'needs-user', 'The site mailed a code, and reading codes from the mail is off in Settings.']]);
+    ['Mike Data', 'stopped', ''], ['November Data', null, app.repo.getSettings().language === 'en' ? 'Waiting for email verification' : '等你完成邮件验证']]);
+  assert.equal(tries.find(item => item.job.startsWith('November')).parked.kind, 'mail');
 });
 
 gate('the browser holds a fact however the answer would go in: a row of buttons, the keys, and its own look before a send or a next (review of PR #95)', () => {
@@ -990,7 +1236,8 @@ gate('the browser holds a fact however the answer would go in: a row of buttons,
   // Its own look: the legal and personal facts, never the degree or the years (a site fills those from the resume).
   assert.deepEqual(SEND_FACT_KEYS, ['needsSponsorship', 'workAuthorized', 'willingToRelocate', 'authorizedWithoutSponsorship', 'salary', 'startDate', 'eeoGender', 'eeoRace', 'eeoVeteran', 'eeoDisability']);
   const check = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('async function factCheck('), BROWSER_SOURCE.indexOf('// Resolves true when auto-submit'));
-  assert.match(check, /holds an answer that is not from the profile: look at it before sending/);
+  assert.match(check, /await page\(tab, 'correctFact',/);
+  assert.match(check, /if \(changes\.length\) fail\(409, .*did not keep the profile answer/);
   assert.doesNotMatch(check, /field\.answer[^)]*\)\s*[,`]/, 'what a field holds is never said');
   // An address the model gives opens only on a site this application has been on.
   const open = BROWSER_SOURCE.slice(BROWSER_SOURCE.indexOf('    async open({ url, newTab }, context) {'), BROWSER_SOURCE.indexOf('    async read({ query, maxChars }'));

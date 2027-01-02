@@ -1,5 +1,5 @@
 import { BATCH_LIMITS, batchAccess } from '../jobs/schedule-rules.mjs';
-import { batchCandidates, companyKey, siteOf } from '../jobs/batch-pick.mjs';
+import { batchCandidates, companyKey, failureSite, siteOf } from '../jobs/batch-pick.mjs';
 import { scrub } from './feedback.mjs';
 import { runStatus } from './run-status.mjs';
 
@@ -14,15 +14,13 @@ import { runStatus } from './run-status.mjs';
 //   the user starts meanwhile goes next (index.mjs pump runs it before the batch feeds its next).
 // - Before a posting whose site can say whether it is still open (and that was not found open in the last three
 //   days) is started, its site is asked, with no model; a closed one is put down and costs no step.
-// - It ends when `count` were sent (submitted and unconfirmed both count), when the tries reach count + half, when
-//   nothing is left to pick, when the run's hours or budget are used up, or when it is stopped. Applications at work
-//   then finish under their own limits (60 steps, 25 minutes, 2 dollars); a stop stops them.
-// - A site that ended twice in a run as "needs you" gets no more tries in that run (its postings stay pickable).
-// - All apply schedules together send at most BATCH_LIMITS.sentPerDay in a local day.
-// - Each try is a row in batch_tries; the user is told once, when the run ends.
+// - At most three counted attempts per target. Technical failures and
+//   expired jobs release their attempt. Parked jobs release their lane.
+// - A parked job can resume with its original conversation and try, even
+//   after the batch ends. It is never selected as a fresh application.
 //
 // applications (index.mjs): start(postingId, batch) -> conversation id; info(id) -> { state, outcome, reason, steps,
-// cost, did } or null (gone, or taken over by the user with 恢复); stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) -> unsubscribe;
+// cost, did } or null (gone, or taken over by the user with 恢复); stop(id); parallel(); busy() -> posting ids under way; onEnded(listener) for pauses and terminal results;
 // rest(ids, { endGroup }) (the tabs of the ones that were not sent and recorded are put to sleep in the run's group;
 // endGroup: the run is over); room() -> { max, open, free } of the Dayjob browser, or null when there is none.
 // checkOne(posting) -> true | false | null (tracker.mjs). notify({ kind, title, body, refId }). say(key, params).
@@ -58,8 +56,136 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
 
   const startOfDay = () => { const day = new Date(now()); day.setHours(0, 0, 0, 0); return day.toISOString(); };
   // Sent today by every apply schedule together (local day).
-  const sentToday = () => q(`SELECT COUNT(*) AS n FROM batch_tries WHERE ended_at >= ? AND outcome IN ('submitted', 'unconfirmed')`).get(startOfDay()).n;
+  const sentToday = () => q("SELECT COUNT(*) AS n FROM batch_tries WHERE ended_at >= ? AND outcome IN ('submitted','unconfirmed')").get(startOfDay()).n;
+  const dailyLimit = () => applications.sentPerDay?.() ?? limits.sentPerDay;
+  // A working or queued send reserves one daily slot until its outcome is
+  // recorded. A parked one holds none, even while waiting for the next day.
+  const pending = () => q('SELECT COUNT(*) AS n FROM batch_tries WHERE outcome IS NULL AND parked IS NULL').get().n;
+  const hasDailyRoom = () => sentToday() + pending() < dailyLimit();
+  const rest = (ids, options) => {
+    try { applications.rest(ids, options); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+  };
 
+  // A pause and its continuation always update the original row. A real
+  // submission (including a fresh unconfirmed one) is counted just once.
+  function record(id, item, info) {
+    const parked = info?.state === 'parked' ? info.parked : null;
+    const closed = applications.preflight && !info?.steps && info?.outcome === 'gone';
+    const outcome = parked ? null : closed ? 'closed' : info?.outcome || 'stopped';
+    const technical = (info?.technical || info?.silent) && ['failed','error','unclear'].includes(outcome);
+    const free = technical || ['closed','gone','skipped','window'].includes(outcome);
+    const cost = typeof info?.cost === 'number' ? info.cost : null;
+    const did = DID.filter(word => info?.did?.includes(word));
+    if (technical) did.push('technical');
+    q('UPDATE batch_tries SET parked=?, ready=0, outcome=?, reason=?, steps=?, cost=?, ended_at=?, did=? WHERE id=?')
+      .run(parked ? JSON.stringify(parked) : null, outcome, cleanReason(info?.reason), info?.steps || 0, cost,
+        parked ? null : iso(), did.join(','), item.tryId);
+    if (!parked && outcome !== 'submitted') rest([id]);
+    if (outcome === 'unconfirmed') toCheck(item.postingId);
+    return { outcome, parked, free, cost, did };
+  }
+
+  const detached = new Map();
+  // Unlike the batch, this listener outlives an individual schedule run. A
+  // resumed application may finish or be stopped hours after its batch closed.
+  applications.onEnded(id => {
+    if (active?.mine.has(id)) active.settle();
+    else {
+      const detachedTry = detached.get(id);
+      const info = applications.info(id);
+      if (detachedTry || info?.state === 'done') {
+        const row = detachedTry || q('SELECT * FROM batch_tries WHERE conversation_id=? AND outcome IS NULL').get(id);
+        if (row && (!info || ['done', 'parked'].includes(info.state))) {
+          detached.delete(id);
+          const end = record(id, { tryId: row.id, postingId: row.posting_id }, info);
+          updateHistory(row, end);
+        }
+      }
+    }
+    active?.nudge();
+    drainParked();
+  });
+
+  // Keep the matching historic summary current, never replacing the latest
+  // result of an unrelated batch. Per-application billing is cumulative.
+  function updateHistory(row, end) {
+    if (row.run_id == null) return;
+    const stored = q('SELECT result FROM schedule_runs WHERE id=? AND schedule_id=?').get(row.run_id, row.schedule_id);
+    if (!stored?.result) return;
+    const result = JSON.parse(stored.result);
+    if (result.cost != null) result.cost = end.cost == null ? null : Math.round((result.cost + end.cost - (row.cost || 0)) * 100) / 100;
+    if (end.outcome) {
+      if (row.parked) result.parked = Math.max(0, (result.parked || 0) - 1);
+      if (end.free && row.parked) result.tried = Math.max(0, (result.tried || 0) - 1);
+      const key = outcomeCount(end.outcome);
+      if (key) result[key] = (result[key] || 0) + 1;
+    }
+    q('UPDATE schedule_runs SET result=? WHERE id=?').run(JSON.stringify(result), row.run_id);
+    const recent = q('SELECT last_result FROM schedules WHERE id=?').get(row.schedule_id);
+    const last = JSON.parse(recent?.last_result || 'null');
+    if (last?.runId === row.run_id) q('UPDATE schedules SET last_result=? WHERE id=?').run(JSON.stringify({ ...last, ...result }), row.schedule_id);
+  }
+  function outcomeCount(outcome) {
+    switch (outcome) {
+      case 'submitted': return 'sent';
+      case 'unconfirmed': return 'unconfirmed';
+      case 'closed': case 'gone': return 'closed';
+      case 'window': case 'needs-user': return 'needsUser';
+      case 'skipped': return null;
+      default: return 'failed';
+    }
+  }
+
+  // A page that cleared by itself can still finish an otherwise empty batch
+  // within its remaining target and hours. A full batch leaves it ready for
+  // the next run of this rule. User action has only the global daily limit
+  // and the job's own saved allowance, never the old count or company cap.
+  function spareCapacity(row) {
+    const past = q(`SELECT r.result, r.started_at, s.options FROM schedule_runs r JOIN schedules s ON s.id=r.schedule_id
+      WHERE r.id=? AND s.id=? AND s.enabled=1`).get(row.run_id, row.schedule_id);
+    if (!past?.result || +now() >= Date.parse(past.started_at) + limits.runHours * 3600e3) return false;
+    const { ended, sent, unconfirmed, cost } = JSON.parse(past.result);
+    const { count, budget } = JSON.parse(past.options);
+    const working = [...detached.values()].filter(item => item.run_id === row.run_id);
+    return ended === 'none' && sent + unconfirmed + working.length < count && cost < budget;
+  }
+
+  // ready: 0 waiting for input, 1 page cleared, 2 user completed the step.
+  // Database selection and claiming are synchronous through applications.resume.
+  function continueParked(id, { userAction }) {
+    const changed = q(`UPDATE batch_tries SET ready=MAX(ready,?) WHERE conversation_id=? AND parked IS NOT NULL AND outcome IS NULL`)
+      .run(userAction ? 2 : 1, id);
+    if (!changed.changes) return false;
+    drainParked();
+    return applications.info(id)?.state !== 'parked';
+  }
+  let draining = false;
+  function drainParked() {
+    if (draining || !applications.resume) return;
+    draining = true;
+    try {
+      const waiting = q(`SELECT * FROM batch_tries WHERE ready>0 AND parked IS NOT NULL AND outcome IS NULL ORDER BY ready DESC, id`).all();
+      for (const row of waiting) {
+        if (!hasDailyRoom()) break;
+        const id = row.conversation_id;
+        const info = applications.info(id);
+        if (info?.state !== 'parked') continue;
+        const own = active?.mine.has(id);
+        const user = row.ready === 2;
+        const join = !user && active?.scheduleId === row.schedule_id;
+        const posting = repo.getPosting(row.posting_id);
+        const target = { company: posting?.company, id: row.posting_id, job_url: posting?.jobUrl, apply_url: posting?.applyUrl };
+        if (!user && !(join ? active.admits(id, target) : spareCapacity(row))) continue;
+        // resume can decline a dispatch already in progress, or finish the
+        // attempt synchronously (e.g. a receipt arrived while it waited).
+        if (!applications.resume(id) || applications.info(id)?.state === 'done') continue;
+        q('UPDATE batch_tries SET parked=NULL, ready=0 WHERE id=? AND outcome IS NULL').run(row.id);
+        if (own || join) active.rejoin(row, target, info);
+        else detached.set(id, row);
+        active?.nudge();
+      }
+    } finally { draining = false; }
+  }
   // A run of a schedule. -> its result, for the schedule's row: counts and the cost.
   function run({ schedule, runId = null, signal = null }) {
     const go = line.then(() => runOne({ schedule, runId, signal }));
@@ -71,187 +197,226 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     const options = schedule.options;
     const started = now().getTime();
     const deadline = started + limits.runHours * 3600e3;
-    const cap = options.count + Math.ceil(options.count / 2);
-    const tally = { sent: 0, unconfirmed: 0, needsUser: 0, failed: 0, closed: 0, tried: 0, cost: 0, resets: 0 };
-    const mine = new Map();   // conversation id -> { tryId, postingId, site }
+    const cap = options.count * 3;
+    const tally = { sent: 0, unconfirmed: 0, parked: 0, needsUser: 0, failed: 0, closed: 0, tried: 0, cost: 0, resets: 0 };
+    const mine = new Map();
     const perCompany = new Map();
-    const siteNeeds = new Map();
-    const pausedSites = new Set();
+    const obstacles = new Map();
+    const broken = new Set();
     const seen = new Set();
-    let why = '';
-    let wake = null;
+    let silent = [], recovery = null, browserFailed = false;
+    let wake = null, why = '';
     const nudge = () => { const fn = wake; wake = null; fn?.(); };
-    // Put down the moment it ends, before the list could let it go (index.mjs dismisses old ones to make room).
-    const unsubscribe = applications.onEnded(id => { if (mine.has(id)) { settle(); nudge(); } });
-    const onAbort = () => nudge();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    active = { scheduleId: schedule.id, mine };
-    // Windows is asked not to suspend Dayjob while the run goes on, and let go of that however it ends.
+    signal?.addEventListener('abort', nudge, { once: true });
+    active = { scheduleId: schedule.id, mine, nudge, settle, admits, rejoin };
     let letGo = () => {};
     try { letGo = keepAwake() || (() => {}); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
-    const unfinished = () => [...mine.keys()].filter(id => { const info = applications.info(id); return info && info.state !== 'done'; });
+    const unfinished = () => [...mine.keys()].filter(id => !mine.get(id).settled);
     const sentSoFar = () => tally.sent + tally.unconfirmed;
-    // 标签页分组 (T2): the run's group of tabs in the Dayjob browser, named for the schedule and when the run began.
     const began = now();
     const two = value => String(value).padStart(2, '0');
     const group = { id: `run-${schedule.id}-${runId ?? began.getTime()}`, name: `${String(schedule.name || '').slice(0, 80)} · ${two(began.getMonth() + 1)}-${two(began.getDate())} ${two(began.getHours())}:${two(began.getMinutes())}`,
       scheduleId: String(schedule.id), runId: String(runId ?? ''), startedAt: began.getTime() };
-    const roomLeft = () => { try { const room = applications.room?.(); return room ? room.free : Infinity; } catch { return Infinity; } };
+    const taken = company => perCompany.get(company) || 0;
 
-    // The tries that ended since last looked at: their rows, the counts, and the sites paused.
-    function settle() {
-      for (const [id, item] of mine) {
-        if (item.settled) continue;
-        const info = applications.info(id);
-        if (info && info.state !== 'done') continue;
-        item.settled = true;
-        const local = applications.preflight && !info?.steps;
-        const outcome = local && info?.outcome === 'gone' ? 'closed' : info?.outcome || 'stopped';
-        const skip = local && outcome === 'skipped';
-        if (outcome === 'closed' || skip) {
-          tally.tried--;
-          perCompany.set(item.company, (perCompany.get(item.company) || 1) - 1);
+    function admits(id, posting) {
+      if (schedule.enabled === false || stopReason(true) || sentSoFar() + unfinished().length >= options.count) return false;
+      return mine.has(id) || taken(companyKey(posting)) < options.perCompany;
+    }
+    function rejoin(row, posting, info) {
+      const id = row.conversation_id;
+      const item = mine.get(id);
+      if (item) {
+        if (item.parked) tally.parked--;
+        item.parked = false;
+        item.settled = false;
+      } else {
+        // This attempt now belongs to the new run's target. Remove just the
+        // old waiting count, without crediting either the send or cost twice.
+        if (row.run_id != null) {
+          q(`UPDATE schedule_runs SET result=json_set(result,'$.parked',
+              MAX(0,COALESCE(json_extract(result,'$.parked'),0)-1))
+            WHERE id=? AND schedule_id=? AND result IS NOT NULL`).run(row.run_id, row.schedule_id);
         }
-        // 标签页分组: its tabs, unless it was sent and recorded (those are closed), sleep in the run's group at once,
-        // 待核实 too: the next ones need the room, and the user finds them there.
-        if (outcome !== 'submitted') { item.rested = true; try { applications.rest([id]); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); } }
-        const cost = typeof info?.cost === 'number' ? info.cost : null;
-        const did = DID.filter(word => (info?.did || []).includes(word));
-        // Only a Dayjob signal can allow an automatic retry. Never infer one from model text.
-        if (info?.technical && ['failed', 'error', 'unclear'].includes(outcome)) did.push('technical');
-        q('UPDATE batch_tries SET outcome = ?, reason = ?, steps = ?, cost = ?, ended_at = ?, did = ? WHERE id = ?')
-          .run(outcome, cleanReason(info?.reason), info?.steps || 0, cost, iso(), did.join(','), item.tryId);
-        if (cost == null && info?.steps) tally.unpriced = true;
-        tally.cost += info?.priced ?? cost ?? 0;
-        // 页面不应答: tries in a row that ended on a browser that did not answer.
-        tally.silentRow = SENT.includes(outcome) || !info?.silent ? 0 : (tally.silentRow || 0) + 1;
-        if (did.includes('reset')) tally.resets += 1;
-        if (skip) continue;
-        if (outcome === 'submitted') tally.sent += 1;
-        else if (outcome === 'unconfirmed') { tally.unconfirmed += 1; toCheck(item.postingId); }
-        // 工作已不在: the job was found gone on the way (its posting is closed now), as one found closed before it started.
-        else if (outcome === 'gone' || outcome === 'closed') tally.closed += 1;
-        // A window that could not be drawn is no fault of the site's: no pause for it.
-        else if (outcome === 'window') tally.needsUser += 1;
-        else if (outcome === 'needs-user') {
-          tally.needsUser += 1;
-          const count = (siteNeeds.get(item.site) || 0) + 1;
-          siteNeeds.set(item.site, count);
-          if (item.site && count >= limits.sitePause) pausedSites.add(item.site);
-        } else tally.failed += 1;
+        // This is the same attempt, charged for its additional work only.
+        const company = companyKey(posting);
+        mine.set(id, { tryId: row.id, company, postingId: row.posting_id, site: failureSite(posting),
+          carried: true, spent: info.priced ?? row.cost ?? 0 });
+        perCompany.set(company, taken(company) + 1);
       }
     }
-    // Why no more applications may start, or ''.
-    function stopReason() {
+
+    function settle() {
+      for (const [id, item] of mine) {
+        if (item.settled && !item.parked) continue;
+        const info = applications.info(id);
+        // Shutdown clears in-memory conversations before the scheduler
+        // drains. Do not overwrite a saved waiting job with "stopped".
+        if (!info && signal?.aborted && (item.parked || q(`SELECT 1 FROM assistant_runs
+            WHERE id=? AND state IN ('queued','parked') AND batch_context IS NOT NULL`).get(id))) {
+          item.settled = true;
+          continue;
+        }
+        if (info && !['parked', 'done'].includes(info.state)) continue;
+        if (item.parked && info?.state === 'parked') continue;
+        if (item.parked) tally.parked--;
+        item.settled = true;
+        const { outcome, parked, free, cost, did } = record(id, item, info);
+        item.parked = !!parked;
+        if (free) {
+          if (!item.carried) tally.tried--;
+          perCompany.set(item.company, taken(item.company) - 1);
+        }
+        if (cost == null && info?.steps) tally.unpriced = true;
+        const spent = info?.priced ?? cost ?? 0;
+        tally.cost += Math.max(0, spent - (item.spent || 0));
+        item.spent = spent;
+        if (did.includes('reset') && !item.reset) { tally.resets++; item.reset = true; }
+        if (parked) tally.parked++;
+        else {
+          const key = outcomeCount(outcome);
+          if (key) tally[key]++;
+        }
+        const kind = parked?.kind || (outcome === 'needs-user' ? cleanReason(info.reason) : '');
+        const previous = obstacles.get(item.company);
+        if (!kind) obstacles.delete(item.company);
+        else obstacles.set(item.company, { kind, count: previous?.kind === kind ? previous.count + 1 : 1 });
+        if (SENT.includes(outcome) || !info?.silent) silent = [];
+        else {
+          silent.push(id);
+          if (silent.length >= limits.silentTries) {
+            recovery = silent;
+            if (item.site) broken.add(item.site);
+            silent = [];
+          }
+        }
+      }
+    }
+
+    async function recover() {
+      const ids = recovery;
+      recovery = null;
+      try { browserFailed = !await applications.recover?.(ids); }
+      catch (error) { browserFailed = true; log(`[dayjob] browser recovery: ${error.message}`); }
+    }
+
+    function stopReason(resuming = false) {
       if (signal?.aborted) return 'stopped';
-      if ((tally.silentRow || 0) >= limits.silentTries) return 'browser';
+      if (browserFailed) return 'browser';
       if (sentSoFar() >= options.count) return 'count';
-      if (tally.tried >= cap) return 'tries';
-      // What the ones still at work have spent so far counts too.
-      const spending = unfinished().reduce((sum, id) => sum + (applications.info(id)?.priced ?? applications.info(id)?.cost ?? 0), 0);
+      if (!resuming && tally.tried >= cap) return 'tries';
+      const spending = unfinished().reduce((sum, id) => {
+        const info = applications.info(id);
+        return sum + Math.max(0, (info?.priced ?? info?.cost ?? 0) - (mine.get(id).spent || 0));
+      }, 0);
       if (tally.cost + spending >= options.budget) return 'budget';
       if (now().getTime() >= deadline) return 'hours';
-      if (sentToday() >= limits.sentPerDay) return 'day';
-      // 标签页分组: no room in the Dayjob browser for one more application's tabs (after the ends that hold anyway).
-      if (roomLeft() < limits.roomPerTry) return 'room';
+      if (sentToday() >= dailyLimit()) return 'day';
+      if (!resuming && roomToStart()) return 'room';
       return '';
     }
-    // The next posting to start, or null when none is left. A closed one found on the way is put down.
+
     async function next() {
       const busy = new Set(applications.busy());
       for (const posting of batchCandidates(db, { scope: options.scope, minScore: options.minScore, busy, runId })) {
         if (seen.has(posting.id)) continue;
         const company = companyKey(posting);
-        if ((perCompany.get(company) || 0) >= options.perCompany) continue;
-        const site = siteOf(posting);
-        if (pausedSites.has(site)) continue;
-        seen.add(posting.id);
+        if (taken(company) >= options.perCompany || obstacles.get(company)?.count >= limits.sitePause) continue;
+        if (broken.has(failureSite(posting))) continue;
         if (repo.applicationStateForSource(posting.id)) continue;
         const full = repo.getPosting(posting.id);
         const open = await checkOne(full, { signal, preflight: Boolean(applications.preflight) });
-        if (signal?.aborted) return null;
+        if (signal?.aborted || recovery || stopReason()) return null;
         if (repo.applicationStateForSource(posting.id)) continue;
         if (open === false) {
-          tally.closed += 1;
+          tally.closed++;
           const at = iso();
           q(`INSERT INTO batch_tries (schedule_id, run_id, posting_id, site, outcome, reason, steps, started_at, ended_at) VALUES (?, ?, ?, ?, 'closed', ?, 0, ?, ?)`)
-            .run(schedule.id, runId, posting.id, site, 'The site says the job is closed.', at, at);
+            .run(schedule.id, runId, posting.id, siteOf(posting), 'The site says the job is closed.', at, at);
           continue;
         }
-        return { posting, company, site };
+        return { posting, company };
       }
       return null;
     }
 
+    const canFeed = () => unfinished().length < applications.parallel() && sentSoFar() + unfinished().length < options.count && hasDailyRoom();
     try {
       for (;;) {
         settle();
+        if (recovery && !signal?.aborted) await recover();
+        drainParked();
         why = stopReason();
-        // Feed the list while there is room for one more of its own, and one more could still be needed.
-        let fed = false;
-        while (!why && unfinished().length < applications.parallel() && sentSoFar() + unfinished().length < options.count
-          && sentToday() + unfinished().length < limits.sentPerDay && tally.tried < cap) {
+        // A remote browser's next capacity snapshot can lag its open.
+        // Count launches against the initial free slots until the next wake.
+        const room = browserRoom();
+        let slots = room ? room.free + (room.reclaimable || 0) : Infinity;
+        while (!why && slots > 0 && !recovery && canFeed()) {
           const pick = await next();
-          if (signal?.aborted) { why = 'stopped'; break; }
-          if (!pick) { why = unfinished().length ? '' : 'none'; break; }
+          // While checkOne was waiting, an already parked job may have
+          // reclaimed a free slot. Recheck before launching anything else.
+          why = stopReason();
+          if (why || recovery || !canFeed()) break;
+          if (!pick) { why = 'none'; break; }
+          const { posting, company } = pick;
+          seen.add(posting.id);
           let id;
-          // access: from the schedule's options alone (a kept one without it is limited); full includes creating accounts.
           const access = batchAccess(options);
-          try { id = applications.start(pick.posting.id, { id: `${schedule.id}:${runId}`, scheduleId: schedule.id, signUp: options.signUp === true || access === 'full', access, group }); }
-          catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); continue; }
+          try {
+            id = applications.start(posting.id, { id: `${schedule.id}:${runId}`, scheduleId: schedule.id, signUp: options.signUp === true || access === 'full',
+              access, group, perApplication: options.perApplication ?? limits.cost });
+          } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); continue; }
           const tryId = q('INSERT INTO batch_tries (schedule_id, run_id, posting_id, conversation_id, site, started_at) VALUES (?, ?, ?, ?, ?, ?)')
-            .run(schedule.id, runId, pick.posting.id, id, pick.site, iso()).lastInsertRowid;
-          mine.set(id, { tryId, postingId: pick.posting.id, site: pick.site, company: pick.company });
-          perCompany.set(pick.company, (perCompany.get(pick.company) || 0) + 1);
-          tally.tried += 1;
-          fed = true;
+            .run(schedule.id, runId, posting.id, id, siteOf(posting), iso()).lastInsertRowid;
+          mine.set(id, { tryId, postingId: posting.id, site: failureSite(posting), company });
+          slots--;
+          applications.bind?.(id, tryId, runId);
+          perCompany.set(company, taken(company) + 1);
+          tally.tried++;
+          settle();
           why = stopReason();
         }
-        if (!unfinished().length && (why || !fed)) {
-          if (!why) why = 'none';
-          break;
+        if (recovery && !signal?.aborted) continue;
+        // A prior rule's user-resumed job can temporarily hold the last
+        // daily slot. Wait for the outcome before declaring the day full.
+        if (!unfinished().length && (why || hasDailyRoom())) break;
+        if (signal?.aborted) {
+          for (const id of unfinished()) applications.stop(id);
+          if (!unfinished().length) break;
         }
-        if (signal?.aborted) for (const id of unfinished()) applications.stop(id);
-        // Wait for one of its own to end, the stop, or the run's hours.
         await new Promise(resolve => {
-          wake = resolve;
           const timer = setTimeout(resolve, Math.max(1000, Math.min(60e3, deadline - now().getTime())));
           timer.unref?.();
+          wake = () => { clearTimeout(timer); resolve(); };
         });
       }
       settle();
     } finally {
-      unsubscribe();
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', nudge);
       active = null;
       try { letGo(); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     }
-    // The tabs of the ones not sent and recorded stay for the user, asleep in the run's group (those that ended in the
-    // run already are); the group's days start (it goes by itself after them). One the user took over (info: null)
-    // is theirs, and its tabs stay awake.
-    const left = [...mine.keys()].filter(id => { const info = applications.info(id); return info && !mine.get(id).rested && info.outcome !== 'submitted'; });
-    try { applications.rest(left, { endGroup: group.id }); } catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
+    rest([], { endGroup: group.id });
     const cost = tally.unpriced ? null : Math.round(tally.cost * 100) / 100;
     const result = { state: signal?.aborted ? 'stopped' : 'done', ended: why || 'none', group: group.id, sent: tally.sent, unconfirmed: tally.unconfirmed, needsUser: tally.needsUser,
-      failed: tally.failed, closed: tally.closed, tried: tally.tried, resets: tally.resets, cost, ...(runId !== null ? { runId } : {}) };
-    // One notification for the whole run, with its numbers.
-    if (!signal?.aborted && (tally.tried || tally.closed)) {
-      try { notify({ kind: 'scheduled-applying', ...say('batchDone', { ...result, name: schedule.name }), refId: schedule.id }); }
+      parked: tally.parked, failed: tally.failed, closed: tally.closed, tried: tally.tried, resets: tally.resets, cost, ...(runId !== null ? { runId } : {}) };
+    // A waiting application already has its own one-time notification.
+    // Do not announce a human check before the silent grace period ends.
+    if (!signal?.aborted && (tally.tried > tally.parked || tally.closed || tally.failed || sentSoFar())) {
+      try { notify({ kind: 'scheduled-applying', ...say('batchDone', { ...result, name: schedule.name, sentPerDay: dailyLimit() }), refId: schedule.id }); }
       catch (error) { log(`[dayjob] scheduled applying: ${error.message}`); }
     }
     return result;
   }
 
-  // 标签页分组 (T7): null when a run may start (room for roomPerTry tabs for each of 同时申请's places, or no Dayjob
-  // browser to ask), else { open, max, free, needed }.
-  function roomToStart() {
-    let room = null;
-    try { room = applications.room?.() || null; } catch { room = null; }
-    if (!room) return null;
-    const needed = limits.roomPerTry * Math.max(1, Number(applications.parallel()) || 1);
-    return room.free >= needed ? null : { open: room.open, max: room.max, free: room.free, needed };
+  function browserRoom() {
+    try { return applications.room?.(); } catch { return null; }
   }
-
+  function roomToStart() {
+    const room = browserRoom();
+    if (!room || room.free > 0 || room.reclaimable > 0) return null;
+    return { open: room.open, max: room.max, free: room.free, needed: 1 };
+  }
   // 待核实: the assistant said it sent the application and no confirmation was seen. It goes into the applications
   // list all the same, marked to be checked (已核实 takes the mark away, 没投出 removes it and lets a batch try the
   // posting again); its follow-up reminder waits for 已核实.
@@ -271,27 +436,40 @@ export function createBatches({ db, repo, applications, checkOne = async () => n
     const rows = q(`SELECT t.*, p.title, p.company, a.id AS application_id, a.to_check_at FROM batch_tries t LEFT JOIN postings p ON p.id = t.posting_id
       LEFT JOIN applications a ON a.posting_id = t.posting_id
       WHERE t.schedule_id = ? ${runId !== null ? 'AND t.run_id = ?' : ''} ORDER BY t.id DESC LIMIT ?`).all(...[scheduleId, ...(runId !== null ? [runId] : []), limit]);
-    return rows.map(row => ({ id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
-      // status (run-status.mjs): one found closed before it started is gone too.
-      status: row.outcome === 'closed' ? 'gone' : row.outcome ? runStatus({ state: 'done', outcome: row.outcome }) : 'working',
-      site: row.site, outcome: row.outcome, reason: row.reason, steps: row.steps, cost: row.cost, startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at),
-      did: String(row.did || '').split(',').filter(word => DID.includes(word)),
-      // The application its posting has now, if any (toCheck: 待核实).
-      application: row.application_id ? { id: row.application_id, toCheck: Boolean(row.to_check_at) } : null }));
+    return rows.map(row => {
+      const current = !row.outcome && row.conversation_id ? applications.info(row.conversation_id) : null;
+      const parked = row.parked ? current?.parked ?? JSON.parse(row.parked) : null;
+      const state = parked ? 'parked' : row.outcome ? 'done' : current?.state || 'working';
+      return { id: row.id, runId: row.run_id, postingId: row.posting_id, conversationId: row.conversation_id, job: [row.company, row.title].filter(Boolean).join(' · '),
+        state, parked: parked && row.ready === 2 ? { ...parked, ready: true } : parked,
+        status: row.outcome === 'closed' ? 'gone' : parked ? 'parked' : runStatus({ state, outcome: row.outcome }),
+        site: row.site, outcome: row.outcome, reason: parked && current ? current.reason : row.reason, steps: current?.steps ?? row.steps, cost: current ? current.cost : row.cost,
+        startedAt: row.started_at, endedAt: row.ended_at, again: Boolean(row.again_at),
+        did: String(row.did || '').split(',').filter(word => DID.includes(word)),
+        application: row.application_id ? { id: row.application_id, toCheck: Boolean(row.to_check_at) } : null };
+    });
   }
   // The user lets a batch try that posting again (the button on a run's list).
   function again(tryId) {
-    const row = q('SELECT posting_id FROM batch_tries WHERE id = ?').get(tryId);
+    const row = q('SELECT posting_id FROM batch_tries WHERE id = ? AND outcome IS NOT NULL').get(tryId);
     if (!row) return false;
     againPosting(row.posting_id);
     return true;
   }
   // The same by posting (没投出 on an application 待核实).
   function againPosting(postingId) {
-    q('UPDATE batch_tries SET again_at = ? WHERE posting_id = ? AND again_at IS NULL').run(iso(), postingId);
+    q('UPDATE batch_tries SET again_at = ? WHERE posting_id = ? AND again_at IS NULL AND outcome IS NOT NULL').run(iso(), postingId);
   }
-  // A try that never ended (Dayjob was closed during it) is put down as stopped.
-  q("UPDATE batch_tries SET outcome = 'stopped', ended_at = started_at WHERE outcome IS NULL").run();
+  // A restored queued application retains its schedule authority. A
+  // parked one retains its bookmark, even across an unclean shutdown.
+  q(`UPDATE batch_tries SET parked=NULL, ready=0 WHERE outcome IS NULL AND parked IS NOT NULL
+      AND EXISTS (SELECT 1 FROM assistant_runs WHERE id=conversation_id AND state='queued' AND batch_context IS NOT NULL)`).run();
+  q(`UPDATE batch_tries SET parked=(SELECT parked FROM assistant_runs WHERE id=conversation_id)
+      WHERE outcome IS NULL AND parked IS NULL AND EXISTS
+      (SELECT 1 FROM assistant_runs WHERE id=conversation_id AND state='parked' AND parked IS NOT NULL)`).run();
+  q(`UPDATE batch_tries SET outcome='stopped', ended_at=started_at
+      WHERE outcome IS NULL AND parked IS NULL AND NOT EXISTS
+      (SELECT 1 FROM assistant_runs WHERE id=conversation_id AND state='queued' AND batch_context IS NOT NULL)`).run();
 
-  return { run, tries, again, againPosting, sentToday, roomToStart, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
+  return { run, tries, continueParked, drainParked, again, againPosting, sentToday, roomToStart, get active() { return active ? { scheduleId: active.scheduleId, applications: [...active.mine.keys()] } : null; } };
 }

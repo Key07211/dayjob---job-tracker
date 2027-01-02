@@ -73,14 +73,17 @@ export function validateOptions(kind, input = {}) {
     const out = {};
     for (const [key, range] of Object.entries(BATCH_OPTIONS)) {
       const value = given[key];
-      if (!Number.isInteger(value) || value < range.least || value > range.most) throw new HttpError(400, `${key} must be a whole number from ${range.least} to ${range.most}.`);
+      if (key === 'perApplication') {
+        if (!Number.isFinite(value) || value < range.least || value > range.most)
+          throw new HttpError(400, `perApplication must be a number from ${range.least} to ${range.most}.`);
+      } else if (!Number.isInteger(value) || value < range.least || value > range.most) throw new HttpError(400, `${key} must be a whole number from ${range.least} to ${range.most}.`);
       out[key] = value;
     }
     if (!Array.isArray(given.scope) || !given.scope.length || given.scope.some(item => !BATCH_SCOPES.includes(item))) throw new HttpError(400, `The scope must be a list of: ${BATCH_SCOPES.join(', ')}.`);
     if (typeof given.signUp !== 'boolean') throw new HttpError(400, 'signUp must be true or false.');
     if (!BATCH_ACCESS.includes(given.access)) throw new HttpError(400, 'access must be limited or full.');
     // Full access includes creating accounts.
-    return { count: out.count, scope: BATCH_SCOPES.filter(item => given.scope.includes(item)), minScore: out.minScore, perCompany: out.perCompany, budget: out.budget,
+    return { count: out.count, scope: BATCH_SCOPES.filter(item => given.scope.includes(item)), minScore: out.minScore, perCompany: out.perCompany, budget: out.budget, perApplication: out.perApplication,
       signUp: given.access === 'full' ? true : given.signUp, access: given.access };
   }
   if (kind === 'assistant_task') {
@@ -114,7 +117,8 @@ export function createSchedules({ db, repo, kinds = {}, mirror = {}, now = () =>
   const startHandled = new Set();
 
   const view = row => row && ({
-    id: row.id, kind: row.kind, name: row.name, rule: json(row.rule, null), options: json(row.options, {}), enabled: Boolean(row.enabled),
+    id: row.id, kind: row.kind, name: row.name, rule: json(row.rule, null),
+    options: row.kind === 'apply_batch' ? { perApplication: BATCH_DEFAULTS.perApplication, ...json(row.options, {}) } : json(row.options, {}), enabled: Boolean(row.enabled),
     createdBy: row.created_by, changedBy: row.changed_by || null, builtin: row.builtin || null, lastRunAt: row.last_run_at, lastResult: json(row.last_result, null),
     nextRunAt: row.enabled ? row.next_run_at : null, createdAt: row.created_at, updatedAt: row.updated_at,
     running: current?.id === row.id || going.has(row.id), queued: queue.some(item => item.id === row.id),
