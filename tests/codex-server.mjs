@@ -3,6 +3,8 @@ import { createInterface } from 'node:readline';
 // Commands from the test driver use IPC. The engine sees only the stdio protocol.
 const threads = new Map();
 const turns = new Map();
+const gmail = 'connector_2128aebfecb84f64a069897515042a44';
+const outlook = 'connector_4aaab2856305417b993eca9a216aaf6e';
 const send = event => process.stdout.write(JSON.stringify(event) + '\n');
 let serial = 0;
 async function mcp(threadId, method, params) {
@@ -21,6 +23,20 @@ createInterface({ input: process.stdin }).on('line', async line => {
   switch (method) {
     case 'initialize': return ok({ userAgent: 'fixture' });
     case 'initialized': break;
+    case 'app/installed':
+      return ok({ apps: [{ id: gmail, callable: process.argv.includes('gmail') }, { id: outlook, callable: process.argv.includes('outlook') }] });
+    case 'app/read':
+      return ok({ apps: [{ id: gmail, installUrl: 'https://chatgpt.com/apps/fixture' },
+        { id: outlook, installUrl: 'https://chatgpt.com.invalid/apps/redirect' }] });
+    case 'mcpServerStatus/list': {
+      const apps = threads.get(threadId).config.apps;
+      const id = apps[gmail] ? gmail : outlook;
+      const reads = id === gmail ? ['search_emails', 'read_email', 'read_email_thread'] : ['search_messages', 'fetch_message'];
+      const extra = process.argv.includes('extra');
+      const names = params.cursor ? ['send_message'] : reads;
+      const tools = Object.fromEntries(names.map(name => ['app__' + name, { name: 'app__' + name, _meta: { connector_id: id } }]));
+      return ok({ data: [{ name: 'apps', tools }], nextCursor: extra && !params.cursor ? 'other' : null });
+    }
     case 'thread/start': {
       if (process.argv.includes('old')) return send({ id, error: { code: -32601 } });
       const key = 'thread-' + ++serial;
@@ -40,6 +56,10 @@ createInterface({ input: process.stdin }).on('line', async line => {
       break;
     }
     case 'turn/steer': {
+      if (process.argv.includes('last')) {
+        const end = { method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } };
+        return process.stdout.write(JSON.stringify({ id, result: { turnId } }) + '\n' + JSON.stringify(end) + '\n');
+      }
       if (process.argv.includes('late')) {
         send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
         return send({ id, error: { message: 'Turn ended' } });

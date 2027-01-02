@@ -20,7 +20,7 @@ const packages = {
 
 // Only resolve the name that already answered --version. In particular, a
 // PATH hit must not be mistaken for a different install in a default folder.
-function location(command, paths, env, io) {
+export function location(command, paths, env, io) {
   if (paths.isAbsolute(command)) return paths.normalize(command);
   if (paths.basename(command) !== command) return paths.resolve(command);
   const windows = paths === path.win32;

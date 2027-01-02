@@ -19,7 +19,7 @@ import { createFeedback, scrub, sumSteps } from './feedback.mjs';
 import { createBills, holder, runIdOf, sizeOf } from './bill.mjs';
 import { APPLY_STEPS, createTools } from './tools.mjs';
 import { ASK_MINUTES, SCHEDULE_CHANGERS } from './schedule-tools.mjs';
-import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, checkMailbox, mailSince, pageEvidence, pagesFor } from './check.mjs';
+import { CHECK_STATUSES, CHECK_TOOLS, PAGE_TOOLS, checkNote, createCheckStore, checkMailbox, createMailStatus, mailSince, pageEvidence, pagesFor } from './check.mjs';
 import { createMailCodes } from './mail-code.mjs';
 import { HELPER_TOOLS, fillWithHelper } from './helper.mjs';
 import { BROWSER_ANSWERS_MAX } from '../validation.mjs';
@@ -235,7 +235,8 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   const feedback = createFeedback({ dir: feedbackDir, english, now, log });
   const tools = createTools({ db, repo, scheduler, goals, dashboard, status, scoreIfSaved, scoreAdded, now, browser, companies, letters, transcripts, onSettings, memory, applyMode: () => settings().apply,
     applications: { start: (ids, context) => startMany(ids, context), list: () => runList().map(runView) },
-    mailCodes: { permission: () => mailConsent.signal, enabled: () => settings().mailCodes, fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
+    mailCodes: { permission: () => mailConsent.signal, enabled: () => settings().mailCodes, service: () => mailCodes.service(),
+      fetch: input => mailCodes.fetch(input), fetchLink: input => mailCodes.fetchLink(input), fetchVerify: input => mailCodes.fetchVerify(input) },
     planner: { enabled: () => settings().helper !== 'off', fill: (plan, context) => fillPlan(plan, context) }, schedules });
   const store = createConversationStore(db);
   const runStore = createRunStore(db);
@@ -300,7 +301,10 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // helper model's conversation, offered its few tools ({ tools, callTool }). A capability probe can
   // initialize MCP before a chat exists and never starts a turn.
   const helpers = new Map([[CODEX_PROBE, null]]);
-  const mailCodes = createMailCodes({ mailbox, engine: available['claude-cli'], hold: id => helpers.set(id, null), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
+  const selected = () => settings().engine;
+  const mailStatus = createMailStatus({ selected, engines: available });
+  const mailCodes = createMailCodes({ mailbox, selected, engine: available['claude-cli'], codex: available['codex-cli'],
+    hold: id => helpers.set(id, null), release: id => helpers.delete(id), logUsage: entry => repo.logUsage?.(entry), now, log });
   const need = (value, label = 'Conversation') => {
     if (!value) throw new HttpError(404, `${label} not found.`);
     return value;
@@ -410,6 +414,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
   // also says which step of the application it was (step), a few plain facts for the card that asks before sending
   // (facts: the job, the resume's name, how many fields), and, for a cover letter, the letter itself (detail).
   const toolView = (conversation, tool) => ({ id: tool.id, name: tool.name, tier: tool.tier, view: tool.view, ok: tool.ok, label: tool.label, error: tool.error, offset: tool.offset,
+    ...(tool.mail ? { mail: tool.mail } : {}),
     undone: Boolean(tool.undone), undoable: Boolean(conversation.actions.get(tool.id) && !tool.undone),
     ...(tool.step ? { step: tool.step } : {}), ...(tool.facts ? { facts: tool.facts } : {}), ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.stepNo ? { stepNo: tool.stepNo } : {}) });
   // 同时申请: an application with a conversation of its own, as the list in the window shows it.
@@ -520,6 +525,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     value.replace(/([?&#](?:password|passwd|passcode|otp|one_time_code|verification_?code)=)[^&#\s]*/gi, '$1[hidden]'));
   const resultText = outcome => clip(serialize(outcome.ok ? outcome.result : { error: outcome.error }), RESULT_CAP);
   const recordOf = (outcome, content, stale) => ({ tier: outcome.tier, view: outcome.view, ok: outcome.ok, label: outcome.label || null, error: outcome.ok ? null : outcome.error, ...(outcome.silent ? { silent: true } : {}),
+    ...(outcome.result?.mail ? { mail: outcome.result.mail } : {}),
     summary: stale || clip(content, SUMMARY_CAP), ...sizeOf(content),
     ...(outcome.ok && outcome.step ? { step: outcome.step } : {}), ...(outcome.ok && outcome.facts ? { facts: outcome.facts } : {}), ...(outcome.ok && outcome.detail ? { detail: outcome.detail } : {}) });
   function groupFor(conversation) {
@@ -2218,6 +2224,7 @@ export function createAssistant({ schedules = null, checkOne = async () => null,
     const runs = () => ({ runs: runList().map(runView), parallel: settings().parallel });
     if (method === 'GET') {
       if (pathname === '/api/assistant') return respond(response, 200, await state());
+      if (pathname === '/api/assistant/mail') return respond(response, 200, await mailStatus(new URL(request.url, baseUrl()).searchParams.get('fresh') === '1'));
       if (pathname === '/api/assistant/check') return respond(response, 200, checkView());
       if (pathname === '/api/assistant/runs') return respond(response, 200, runs());
       if (pathname === '/api/assistant/feedback') return respond(response, 200, feedback.read());

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
+import { location as cliLocation } from '../cli-updates.mjs';
 import { createCliLookup, executable, needsShell, runOnce, stopProcess, usageLimitMessage } from '../jobs/scoring/cli-process.mjs';
 import { openAiUsage } from '../jobs/scoring/usage.mjs';
 import { environment } from './agent-common.mjs';
@@ -75,7 +76,7 @@ function connect(child, notify, disconnect, timeoutMs) {
   child.stdin.on('error', end);
   child.on('error', end);
   child.on('close', () => { end(); done.resolve(); });
-  createInterface({ input: child.stdout }).on('line', line => {
+  function receive(line) {
     if (closed) return;
     let event;
     try { event = JSON.parse(line); } catch { return; }
@@ -91,24 +92,53 @@ function connect(child, notify, disconnect, timeoutMs) {
     clearTimeout(call.timer);
     if (error) call.reject(problem(error));
     else call.resolve(result);
-  });
+  }
+  // Let a response (especially a steer acknowledgement) settle before the next
+  // notification, even when both lines came in the same stdout chunk.
+  async function listen() {
+    for await (const line of createInterface({ input: child.stdout })) receive(line);
+  }
+  listen().catch(end);
   const ready = request('initialize', { clientInfo: { name: 'dayjob', title: 'Dayjob', version },
     capabilities: { experimentalApi: true, requestAttestation: false } }).then(() => write({ method: 'initialized' }));
   return { request, ready, end, closed: done.promise };
 }
 
-function threadConfig(names, url, token) {
+function threadConfig(names, url, token, mail) {
   const servers = Object.fromEntries(names.map(name => [name, { enabled: false }]));
-  servers[MCP_SERVER_NAME] = { url, http_headers: { Authorization: `Bearer ${token}` },
+  if (!mail) servers[MCP_SERVER_NAME] = { url, http_headers: { Authorization: `Bearer ${token}` },
     default_tools_approval_mode: 'approve', required: true, tool_timeout_sec: 4000 };
+  const apps = mail && { _default: { enabled: false }, [mail.id]: {
+    enabled: true, default_tools_enabled: false, destructive_enabled: false, default_tools_approval_mode: 'approve',
+    tools: Object.fromEntries(mail.reads.map(name => [name, { enabled: true }])),
+  } };
   return {
     model_provider: 'openai', web_search: 'disabled', developer_instructions: '', notify: [], project_doc_max_bytes: 0,
     model_auto_compact_token_limit: compactAt, agents: { enabled: false }, include_environment_context: false,
     include_permissions_instructions: false, skills: { include_instructions: false }, mcp_servers: servers,
-    features: { shell_tool: false, view_image: false, hooks: false, plugins: false, apps: false, browser_use: false,
+    ...(mail ? { apps } : {}),
+    features: { shell_tool: false, view_image: false, hooks: false, plugins: false, apps: Boolean(mail), browser_use: false,
       computer_use: false, image_generation: false, multi_agent: false, shell_snapshot: false, goals: false,
-      code_mode: { direct_only_tool_namespaces: [`mcp__${MCP_SERVER_NAME}`] } },
+      ...(mail ? {} : { code_mode: { direct_only_tool_namespaces: [`mcp__${MCP_SERVER_NAME}`] } }) },
   };
+}
+
+// Runtime names may be qualified by the connector or its namespace.
+const mailTool = (mail, name) => mail.reads.find(read => name === read || name.endsWith('_' + read) || name.endsWith('.' + read));
+async function checkMailTools({ server, threadId, mail }) {
+  let cursor, search = false;
+  const failed = () => failure('mail-failed', 'Codex could not offer just the mailbox reading tools.');
+  do {
+    const page = await server.request('mcpServerStatus/list', { threadId, cursor });
+    for (const entry of page.data) for (const [name, tool] of Object.entries(entry.tools)) {
+      const connector = tool._meta?.connector_id ?? tool._meta?.connectorId;
+      const read = mailTool(mail, tool.name || name);
+      if (!read || (connector && connector !== mail.id)) throw failed();
+      if (read === mail.reads[0]) search = true;
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  if (!search) throw failed();
 }
 
 const input = text => [{ type: 'text', text, text_elements: [] }];
@@ -139,7 +169,8 @@ function step(session, turn, last) {
 
 function handle(session, method, params, log) {
   const turn = session?.turn;
-  if (!turn || (turn.id && (params.turnId || params.turn?.id) && (params.turnId || params.turn.id) !== turn.id)) return;
+  const turnId = params?.turnId || params?.turn?.id;
+  if (!turn || (turn.id && turnId && turnId !== turn.id)) return;
   turn.watch();
   if (method === 'error' && !params.willRetry) return turn.reject(problem(params.error));
   if (method === 'turn/completed') {
@@ -170,6 +201,10 @@ function handle(session, method, params, log) {
     }
     case 'mcpToolCall':
       // The HTTP handler already ran the tool. Its arguments and result stay there.
+      if (done && session.mail) {
+        const read = mailTool(session.mail, item.tool);
+        if (read) turn.onOutside?.(read, item.status === 'completed' && !item.error);
+      }
       if (done) turn.onRound?.();
       break;
     case 'contextCompaction':
@@ -252,12 +287,12 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
     session.turn?.interrupt();
     if (session.threadId) session.server.request('thread/unsubscribe', { threadId: session.threadId }).catch(() => {});
   }
-  async function open(server, { id, system, model, signal }) {
-    const token = randomBytes(24).toString('hex');
-    const config = threadConfig(await server.names(), mcpUrl(), token);
+  async function open(server, { id, system, model, signal, mail }) {
+    const token = mail ? null : randomBytes(24).toString('hex');
+    const config = threadConfig(await server.names(), mail ? null : mcpUrl(), token, mail);
     signal?.throwIfAborted();
     // MCP initializes during thread/start, before the thread id is known.
-    const session = { server, token, holds: 0 };
+    const session = { server, token, holds: 0, mail };
     sessions.set(id, session);
     try {
       const result = await server.request('thread/start', { ...(model ? { model } : {}), cwd: server.cwd,
@@ -266,6 +301,7 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
       session.threadId = result.thread.id;
       session.model = result.model || model || null;
       threads.set(session.threadId, session);
+      if (mail) await checkMailTools(session);
       return session;
     } catch (error) { close(id); throw error; }
   }
@@ -286,13 +322,17 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
     const found = await findCodex(configured, { env, fsImpl, platform,
       run: (cmd, args, opts, cb) => run(cmd, args, { ...opts, env: environment(env), signal }, cb) });
     if (!found.available) return found;
-    const stamp = fsImpl.statSync?.(found.command, { throwIfNoEntry: false })?.mtimeMs;
-    found.key = JSON.stringify([found.command, found.version, stamp]);
-    if (checked?.key !== found.key) checked = { key: found.key, result: probe(found) };
+    const file = cliLocation(found.command, platform === 'win32' ? path.win32 : path.posix, env, fsImpl) || found.command;
+    let stamp;
+    try { stamp = fsImpl.statSync(file, { throwIfNoEntry: false })?.mtimeMs; } catch { /* some aliases hide the target */ }
+    found.key = JSON.stringify([file, found.version, stamp]);
+    if (checked?.key !== found.key) checked = { key: found.key, result: during(() => probe(found)) };
     if (!await checked.result) return { available: false, command: found.command, reason: 'update', update: true, detail: update };
     return found;
   }, { exists: fsImpl.existsSync, platform, clock });
   cliUpdates?.onRefresh(service, () => { checked = null; lookup.reset(); });
+  // The updater already tracks send(). A capability or mailbox check also uses the executable.
+  const during = work => cliUpdates?.during ? cliUpdates.during(service, work) : work();
   const info = (refresh, signal) => lookup.get(getSettings().ai.codexCommand || '', { refresh, signal });
 
   function ask(session, options) {
@@ -335,9 +375,18 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
       const { command, key, version, ...state } = await info(refresh);
       return state;
     },
+    async apps({ appIds, fresh = false, signal } = {}) {
+      const found = await info(fresh, signal);
+      if (!found.available) return null;
+      return during(() => using(found, async server => {
+        const { apps } = await server.request('app/installed', { forceRefresh: fresh });
+        const metadata = appIds && await server.request('app/read', { appIds }).catch(() => null);
+        return { callable: apps.filter(app => app.callable).map(app => app.id), links: metadata?.apps };
+      }));
+    },
     live: id => sessions.has(id),
     conversationFor(token) {
-      for (const [id, session] of sessions) if (session.token === token) return id;
+      for (const [id, session] of sessions) if (session.token && session.token === token) return id;
       return null;
     },
     nudge: id => deliver(sessions.get(id)),
@@ -371,6 +420,7 @@ export function createCodexEngine({ getSettings, mcpUrl, cliUpdates, run = execF
       } catch (error) {
         close(id);
         if (error.code === 'signed-out') lookup.markUnavailable(found, { reason: error.reason, signedOut: true, detail: error.message });
+        if (error.code === 'old-cli') lookup.markUnavailable(found, { reason: 'update', update: true, detail: update });
         throw error;
       }
     },

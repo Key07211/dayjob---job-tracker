@@ -67,7 +67,7 @@ test('one process and one thread per chat, incremental usage, compaction and ref
   assert.equal(existsSync(thread.cwd), false);
 });
 
-for (const flag of ['ack', 'echo', 'both', 'late']) test('steering and Stop stay on the active turn: ' + flag, async t => {
+for (const flag of ['ack', 'echo', 'both', 'late', 'last']) test('steering and Stop stay on the active turn: ' + flag, async t => {
   const h = standIn(t, { flags: [flag] });
   const stop = new AbortController(), heard = [], queue = [];
   const sent = h.engine.send({ ...options, signal: stop.signal, inbox: { take: () => queue.splice(0) }, onHeard: id => heard.push(id) });
@@ -75,6 +75,7 @@ for (const flag of ['ack', 'echo', 'both', 'late']) test('steering and Stop stay
   queue.push({ id: 'extra', text: 'New message' });
   h.engine.nudge('chat');
   if (flag === 'late') { await sent; assert.deepEqual(heard, []); return; }
+  if (flag === 'last') { await sent; assert.deepEqual(heard, ['extra']); return; }
   await until(() => heard.length);
   assert.deepEqual(heard, ['extra']);
   stop.abort(Error('Stopped by user'));
@@ -126,6 +127,19 @@ test('Codex errors are public categories, with no protocol payload', async t => 
     error.code === code && error.service === 'codex-cli' && !error.message.includes('private-error'));
   assert.equal((await h.engine.status()).reason, 'signed-out');
   assert.equal(h.prompts().length, cases.length);
+});
+
+test('a changed binary is probed again even at the same version, and an unreadable server list does not block a chat', async t => {
+  let mtimeMs = 1;
+  const h = standIn(t, { names: null, turns: [['Done']], fsImpl: { existsSync: () => false, statSync: () => ({ mtimeMs }) } });
+  assert.ok((await h.engine.status()).available);
+  assert.ok((await h.engine.status(true)).available);
+  assert.equal(h.starts().length, 1);
+  mtimeMs++;
+  assert.ok((await h.engine.status(true)).available);
+  assert.equal(h.starts().length, 2);
+  await h.engine.send(options);
+  assert.deepEqual(Object.keys(h.starts().at(-1).config.mcp_servers), ['dayjob_app']);
 });
 
 test('a tool hold pauses the quiet watch and unused threads expire together', async t => {

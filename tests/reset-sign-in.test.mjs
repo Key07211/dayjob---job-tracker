@@ -183,12 +183,12 @@ function scripted(id, mail = {}) {
       return { usage: USAGE, model: 'test-model', rounds: 2 };
     } };
 }
-async function start({ browser, mail } = {}) {
+async function start({ browser, mail, mailbox } = {}) {
   const engines = Object.fromEntries(ASSISTANT_ENGINES.map(id => [id, scripted(id, id === 'claude-cli' ? mail : {})]));
   const app = await createApp({ dataDir: ':memory:', startScheduler: false, distDir: fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-dist-')), notify: () => {}, log: () => {},
     detectJobspy: async () => ({ available: false }),
     providers: { 'claude-cli': { id: 'claude-cli', status: async () => ({ available: true, detail: 'test' }), score: async () => { throw new Error('No scoring in these tests.'); } } },
-    assistantEngines: engines, ...(browser ? { browser } : {}) });
+    assistantEngines: engines, mailbox, ...(browser ? { browser } : {}) });
   const url = await app.listen(0);
   const boot = await (await fetch(`${url}/api/bootstrap`)).json();
   const writeHeaders = { 'content-type': 'application/json', 'x-dayjob-token': boot.csrfToken };
@@ -228,7 +228,9 @@ for (const engineId of ASSISTANT_ENGINES) test(engineId + ' the assistant has Da
     resetopen: input => ({ status: 'opened', site: SITE, got: input.url.length }),
     resetset: input => ({ status: 'set', site: SITE, boxes: 2, length: input.length || 20, symbols: true }),
   });
-  const { app, call, chat, engines } = await start({ browser, mail: { answer: `LINK ${LINK}\nFROM mail.northwind.example.com` } });
+  const agent = ['claude-cli', 'anthropic-api'].includes(engineId);
+  const mailbox = agent ? undefined : async () => ({ source: 'gmail', status: 'found', link: LINK, from: 'mail.northwind.example.com' });
+  const { app, call, chat, engines } = await start({ browser, mailbox, mail: { answer: `LINK ${LINK}\nFROM mail.northwind.example.com` } });
   t.after(() => app.close());
   await call('/api/assistant/settings', { method: 'PATCH', body: { mailCodes: true, engine: engineId } });
   const told = () => engines[engineId].results.at(-1);
@@ -239,17 +241,19 @@ for (const engineId of ASSISTANT_ENGINES) test(engineId + ' the assistant has Da
   assert.equal(browser.calls.at(-1).action, 'resetask');
   assert.equal(browser.calls.at(-1).context.by, 'assistant');
 
-  // The chat runs on the Claude API here; the mail is read on Claude Code all the same.
   const second = await chat('call:browser_reset_sign_in {"step":"link"}', first.id);
   assert.equal(told().value.status, 'opened');
   assert.equal(told().value.from, 'mail.northwind.example.com');
   assert.match(told().value.what, /step "set"/);
   assert.deepEqual(browser.calls.slice(-2).map(item => item.action), ['resetwait', 'resetopen']);
   assert.equal(browser.calls.at(-1).input.url, LINK);
-  const [helper] = engines['claude-cli'].helper;
-  assert.equal(helper.system, LINK_SYSTEM);
-  assert.equal(helper.model, MAIL_MODEL);
-  assert.ok(helper.text.includes(SITE) && helper.text.includes(new Date(since - 60000).toISOString()));
+  assert.deepEqual(told().value.mail, { service: agent ? 'claude-cli' : null, state: 'connected' });
+  if (agent) {
+    const [helper] = engines['claude-cli'].helper;
+    assert.equal(helper.system, LINK_SYSTEM);
+    assert.equal(helper.model, MAIL_MODEL);
+    assert.ok(helper.text.includes(SITE) && helper.text.includes(new Date(since - 60000).toISOString()));
+  } else assert.ok(Object.values(engines).every(engine => engine.helper.length === 0));
   // Neither the link nor its secret reaches the assistant, the chat or the conversation that is kept.
   for (const secret of ['Tok-4815162342', 'accounts.northwind.example.com/reset']) {
     assert.equal(told().content.includes(secret), false);

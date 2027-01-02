@@ -71,6 +71,63 @@ export function mailRules(servers, { read = true } = {}) {
   return { mail, allow, deny };
 }
 
+// The stored "claude" mailbox follows the assistant for codes and links only.
+// Application status checks below continue to use the existing Gmail route.
+export function mailService(engine) {
+  if (engine === 'codex-cli') return engine;
+  if (engine === 'claude-cli' || engine === 'anthropic-api') return 'claude-cli';
+  return null;
+}
+
+// The first read in each list is the search that must complete in the reader's own thread.
+const connectors = [
+  { account: 'gmail', slug: 'gmail', id: 'connector_2128aebfecb84f64a069897515042a44', reads: ['search_emails', 'read_email', 'read_email_thread'] },
+  { account: 'outlook', slug: 'microsoft-outlook-email', id: 'connector_4aaab2856305417b993eca9a216aaf6e', reads: ['search_messages', 'fetch_message'] },
+];
+export function codexMailbox(apps) {
+  return connectors.find(item => apps?.callable.includes(item.id));
+}
+function connectLinks(service, links) {
+  if (!service) return [];
+  if (service === 'claude-cli') return [{ id: 'gmail', url: 'https://claude.ai/customize/connectors' }];
+  return connectors.map(({ id, slug, account }) => {
+    const address = links?.find(app => app.id === id)?.installUrl;
+    if (URL.canParse(address)) {
+      const url = new URL(address);
+      if (url.protocol === 'https:' && url.hostname === 'chatgpt.com') return { id: account, url: url.href };
+    }
+    return { id: account, url: `https://chatgpt.com/apps/${slug}/${id}` };
+  });
+}
+
+export function createMailStatus({ selected, engines }) {
+  let cached;
+  async function check(engine, fresh) {
+    const service = mailService(engine);
+    const reader = engines[service];
+    const result = (state, account = null, links) => ({ engine, service, state, account, connect: connectLinks(service, links) });
+    if (!service) return result('unsupported');
+    if (!reader) return result('unavailable');
+    try {
+      if (service === 'codex-cli') {
+        const apps = await reader.apps({ appIds: connectors.map(item => item.id), fresh });
+        if (!apps) return result('unavailable');
+        const connected = codexMailbox(apps);
+        return result(connected ? 'connected' : 'missing', connected?.account, apps.links);
+      }
+      if (!(await reader.status(fresh)).available) return result('unavailable');
+      const { mail } = mailRules(await reader.servers());
+      return mail === 'ready' ? result('connected', 'gmail') : result(mail === 'unknown' ? 'failed' : mail);
+    } catch { return result('failed'); }
+  }
+  return (fresh = false) => {
+    const engine = selected();
+    if (fresh || cached?.engine !== engine || Date.now() - cached.at >= 15000)
+      cached = { engine, at: Date.now(), result: check(engine, fresh) };
+    return cached.result;
+  };
+}
+
 const host = url => { try { return new URL(url).host.replace(/^www\./, ''); } catch { return ''; } };
 // Company boards that have no page where an applicant can see how an application stands: news from them comes by mail only.
 const NO_PORTAL = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com)$/i;
