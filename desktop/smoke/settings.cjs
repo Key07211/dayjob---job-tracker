@@ -145,6 +145,34 @@ async function checkScreens(narrow) {
         [...box.querySelectorAll('.set-action')].find(item => /^(返回|Back)$/.test(item.textContent.trim()))?.click();
         if (!await wait(() => !box.querySelector('input'))) missed.push('mailbox-back');
       }
+      // The mailbox of the assistant in use, with made-up answers: one click opens its connect page, and coming back to
+      // the window looks again. Nothing is opened and no agent is asked.
+      const realFetch = window.fetch;
+      const realOpen = window.open;
+      const opened = [];
+      const page = 'https://example.com/connect';
+      let mail = { engine: 'codex-cli', service: 'codex-cli', state: 'missing', account: '', connect: [{ id: 'gmail', url: page }, { id: 'outlook', url: page }] };
+      const row = state => box.querySelector('[data-agent-mail="' + state + '"]');
+      const links = () => box.querySelectorAll('[data-mail-connect]');
+      window.fetch = (path, options) => (String(path).startsWith('/api/assistant/mail')
+        ? Promise.resolve(new Response(JSON.stringify(mail), { headers: { 'content-type': 'application/json' } })) : realFetch(path, options));
+      window.open = url => { opened.push(url); return null; };
+      try {
+        window.dispatchEvent(new Event('focus'));
+        if (!await wait(() => row('missing') && links().length === 2)) missed.push('agent-mail-missing');
+        else {
+          if (!row('missing').textContent.includes('Codex')) missed.push('agent-mail-name');
+          links()[0].click();
+          if (opened.join() !== page) missed.push('agent-mail-open');
+        }
+        if (box.scrollWidth > box.clientWidth + 1) missed.push('agent-mail-wide');
+        mail = { ...mail, state: 'connected', account: 'gmail', connect: [] };
+        window.dispatchEvent(new Event('focus'));
+        if (!await wait(() => row('connected') && !links().length)) missed.push('agent-mail-connected');
+      } finally {
+        window.fetch = realFetch;
+        window.open = realOpen;
+      }
     }
     if (id === 'tracking' && !await wait(() => all('#screen-tracking .status-check-options input').length === 3)) missed.push('status');
     if (id === 'browser') {
