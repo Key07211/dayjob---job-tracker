@@ -122,7 +122,7 @@ async function start(t, { browser = fakeBrowser(), dataDir = ':memory:', site = 
 // ---------- K1: one status for every application ----------
 test('every way an application can end has one status, with its words in both languages', () => {
   assert.deepEqual(RUN_STATUSES, ['working', 'parked', 'unconfirmed', 'unfinished', 'gone', 'failed', 'sent']);
-  assert.deepEqual(STATUS_WORDS, { unconfirmed: ['待核实', 'Unconfirmed'], parked: ['等待处理', 'Waiting for you'], working: ['工作中', 'Working'], unfinished: ['未完成', 'Unfinished'], gone: ['工作已不在', 'Job gone'], failed: ['申请失败', 'Failed'], sent: ['已投递', 'Sent'] });
+  assert.deepEqual(STATUS_WORDS, { unconfirmed: ['待核实', 'To check'], parked: ['等待处理', 'Waiting for you'], working: ['工作中', 'Working'], unfinished: ['未完成', 'Unfinished'], gone: ['工作已不在', 'Job gone'], failed: ['申请失败', 'Failed'], sent: ['已投递', 'Sent'] });
   assert.equal(runStatus({ state: 'parked', outcome: null }), 'parked');
   assert.equal(runStatus({ state: 'queued', outcome: null }), 'working');
   assert.equal(runStatus({ state: 'working', outcome: 'stopped' }), 'working');

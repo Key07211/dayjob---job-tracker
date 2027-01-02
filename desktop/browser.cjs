@@ -3261,7 +3261,8 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
       return attachmentCheck.send(tab, kind, ref, spot.name, files.map(f => ({ name:f.name, size:f.data.length })), write, true, retry);
     });
   }
-  async function attachField(upload, tab, root, name, args, kind) {
+  // held: the field had a file before. One Dayjob did not put there stays ('already').
+  async function attachField(upload, tab, root, name, args, kind, held = false) {
     const files = [args, ...(args.more || [])].map(f => ({ name:f.name, data: Buffer.from(f.data, 'base64') }));
     return handoff(tab, kind, files, async retry => {
       // Install the isolated reader before asking autofill for the live ref.
@@ -3272,7 +3273,10 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
         files, kind, ref, session: root.doc?.session,
         receipt: probe => inFrame(tab, root, name, 'fileKept', { index: args.index, probe }),
       });
-      if (!guarded) return write();
+      if (!guarded) {
+        const done = await write();
+        return held && done?.error === 'missing' ? { attached: false, reason: 'already' } : done;
+      }
       return attachmentCheck.send(tab, kind, ref, null, files.map(f => ({ name:f.name, size:f.data.length })), write, false, retry);
     });
   }
@@ -3310,7 +3314,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const refused = files.find(file => !acceptsFile(target.accept, file));
     if (refused) return { attached: false, reason: 'type', field, accept: target.accept, transcript: { id: refused.id, name: refused.name } };
     const [first, ...more] = files.map(file => ({ name: file.name, mime: file.mime, data: file.data.toString('base64') }));
-    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, ...first, more }, 'transcript');
+    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, ...first, more }, 'transcript', target.filled);
     if (!done.attached && !done.attachmentStatus) return { ...done, field };
     return { ...done, field, transcripts: picked.transcripts, by: picked.reason, others: picked.others || [] };
   }
@@ -3346,7 +3350,7 @@ function createBrowser({ window, appOrigin, settingsFile, copy, onView, fileVers
     const file = await resumes.file(picked.resume.id);
     if (!file) return { attached: false, reason: 'no-file', field };
     if (!acceptsFile(target.accept, file)) return { attached: false, reason: 'type', field, accept: target.accept, resume: { id: file.id, name: file.name } };
-    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, name: file.name, mime: file.mime.split(';')[0], data: file.data.toString('base64') }, 'resume');
+    const done = await attachField(upload, tab, roots[target.frame], name, { index: target.index, name: file.name, mime: file.mime.split(';')[0], data: file.data.toString('base64') }, 'resume', target.filled);
     if (!done.attached && !done.attachmentStatus) return { ...done, field };
     return { ...done, field, resume: { id: file.id, name: file.name }, by: picked.reason, ...(picked.posting ? { posting: picked.posting } : {}),
       ...(picked.better ? { better: picked.better } : {}) };

@@ -392,8 +392,11 @@ test('an ordinary message does not dismiss the pending browser action even when 
     if (answer === 'approve') sent.push(id);
     return {clicked:{name:'Submit application'},allowed:answer==='approve'?'user':null};
   }});
-  const { app, open, idOf, tell, until } = await start({ browser, respond: (body,{index}) =>
-    index === 1 ? use('toolu_1','browser_click',{ref:'e9'}) : say('I am waiting for your decision.') });
+  const heard = [];
+  const { app, open, idOf, tell, until } = await start({ browser, respond: (body,{index}) => {
+    heard.push(JSON.stringify(body.messages.at(-1)));
+    return index === 1 ? use('toolu_1','browser_click',{ref:'e9'}) : say('I am waiting for your decision.');
+  } });
   t.after(()=>app.close());
   const chat = open('Submit this form.');
   const id = await idOf(chat);
@@ -405,4 +408,9 @@ test('an ordinary message does not dismiss the pending browser action even when 
   await chat.ended;
   assert.deepEqual(shown,['only-card','only-card']);
   assert.deepEqual(sent,['only-card']);
+  // What the press brought goes to the model, once, so that it can go on from there.
+  const told = heard.filter(text => text.includes('confirmation card that stayed open'));
+  assert.equal(told.length, 1);
+  assert.match(told[0], /Submit application/);
+  assert.equal(heard.at(-1), told[0]);
 });

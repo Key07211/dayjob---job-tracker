@@ -13,8 +13,8 @@ const COMPANY_DELAY_MS = 800;
 export const lookPast = wanted => Math.min(200, Math.max(50, wanted * 3));
 
 // Where the jobs a run found went, each job once however many searches found it.
-const OUTCOME = { new: 'listed', saved: 'saved', dismissed: 'removed', applied: 'applied', unconfirmed: 'listed' };
-const emptyTotals = () => ({ seen: new Set(), outcome: { new: 0, listed: 0, saved: 0, removed: 0, applied: 0, duplicates: 0 } });
+const OUTCOME = { new: 'listed', saved: 'saved', dismissed: 'removed', applied: 'applied', unconfirmed: 'unconfirmed' };
+const emptyTotals = () => ({ seen: new Set(), outcome: { new: 0, listed: 0, saved: 0, removed: 0, applied: 0, unconfirmed: 0, duplicates: 0 } });
 function tally(totals, stored) {
   if (totals.seen.has(stored.id)) return;
   totals.seen.add(stored.id);

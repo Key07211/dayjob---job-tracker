@@ -34,7 +34,7 @@ async function run() {
   const win = new BrowserWindow({show:false,opacity:0,focusable:false,skipTaskbar:true,width:1100,height:800});
   const browser = require('../desktop/browser.cjs').createBrowser({
     window:win, appOrigin:'http://127.0.0.1:4318', settingsFile:path.join(dir,'prefs.json'),
-    copy:()=>({}), getProfile:service.profile,review:service.review,resumes:{pick:()=>({resume:file}),file:()=>file},
+    copy:()=>({}), getProfile:()=>({...service.profile(),firstName:'Pat'}),review:service.review,resumes:{pick:()=>({resume:file}),file:()=>file},
   });
   browser.setBounds({x:0,y:0,width:1024,height:700});
   browser.setAutoTrack(false);
@@ -68,6 +68,21 @@ async function run() {
     }
     console.log('PASS',mode,key,expected);
   };
+  // A file the user chose stays, and the form around it is still filled in.
+  const own = async () => {
+    const mode = service.profile().reviewMode, url = host + '/job/' + mode + '-own';
+    pages.set(url, `<form><label>Resume<input type="file" id="resume" accept=".txt,.pdf"></label>
+      <label>First name<input id="name" autocomplete="given-name"></label><button>Submit application</button></form>`);
+    await agent('own','open',{url});
+    const tab = webContents.getAllWebContents().find(c => c.getURL() === url);
+    await tab.executeJavaScript("const dt=new DataTransfer();dt.items.add(new File(['mine'],'Own-File-Chosen.pdf'));resume.files=dt.files;true");
+    const result = await agent('own','autofill',{});
+    assert.equal(result.resume.reason, 'already');
+    assert.equal(result.filled.length, 1);
+    await assert.rejects(agent('own','upload',{resumeId:file.id}), /already has a file/);
+    assert.equal(await tab.executeJavaScript("resume.files[0].name + '|' + document.getElementById('name').value"), 'Own-File-Chosen.pdf|Pat');
+    console.log('PASS', mode, 'own file kept');
+  };
   try {
     await test('post', "e.target.value='';await fetch('/upload',{method:'POST',body:file});", 'confirmed');
     await test('multipart', "e.target.value='';const form=new FormData();form.append('resume',file);await fetch('/upload',{method:'POST',body:form});", 'confirmed');
@@ -79,10 +94,12 @@ async function run() {
     await test('existing', '', 'confirmed',0);
     await test('manual', '', 'confirmed',0);
     await test('late', "e.target.value=''; if(changes===2) receipt.innerText=file.name;", 'uncertain');
+    await own();
     const state=await service.manage({type:'view'});
     await service.manage({type:'policy',nonce:state.nonce,baseRevision:state.profile.revision,settings:{...state.review,mode:'smart'}});
     await test('post', "e.target.value='';await fetch('/upload',{method:'POST',body:file});", 'confirmed');
     await test('retry', "receipt.innerText=changes===1?'Resume upload failed':file.name;", 'confirmed',2);
+    await own();
     await test('failed', "e.target.value='';receipt.innerText='Resume upload failed';", 'failed',2);
   } finally { browser.dispose(); win.destroy(); await service.close(); db.close(); }
 }

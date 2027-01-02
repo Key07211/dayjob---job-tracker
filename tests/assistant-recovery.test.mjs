@@ -5,15 +5,17 @@ import { AssistantError } from '../server/assistant/prompt.mjs';
 
 const failure = () => new AssistantError('tool-parse', "The model's tool call could not be parsed (retry also failed): RAW_FIXTURE");
 const ok = { usage: { inputTokens: 12, outputTokens: 2 }, model:'fixture', rounds:1 };
-for (const stage of ['before','after','quiet-submit','enter','normal-read','twice']) test('one parse recovery: '+stage, async t => {
+for (const stage of ['before','after','quiet-submit','enter','opened','normal-read','twice']) test('one parse recovery: '+stage, async t => {
   const cli = cliLike(), attempts = [], closed = [];
-  const browser = fakeBrowser({click:{clicked:{name:'Submit application'},allowed:'user',...(stage==='after'?{sending:{still:true}}:{})},key:{pressed:'Enter',allowed:'user'},read:{text:'checking-current-page'}});
+  const browser = fakeBrowser({click:{clicked:{name:'Submit application'},allowed:'user',...(stage==='after'?{sending:{still:true}}:{})},key:{pressed:'Enter',allowed:'user'},type:{typed:{ref:'e2'}},read:{text:'checking-current-page'}});
   cli.close = id => closed.push(id);
   cli.send = async options => {
     attempts.push(options);
     options.onRound();
     if (attempts.length === 1) {
       if (stage === 'after' || stage === 'quiet-submit') await options.callTool('browser_click',{ref:'e1'});
+      // An opening press, with a form filled in after it, is no send to verify.
+      if (stage === 'opened') { await options.callTool('browser_click',{ref:'e1'}); await options.callTool('browser_type',{ref:'e2',text:'Boston'}); }
       if (stage === 'enter') await options.callTool('browser_press_key',{key:'Enter'});
       if (stage === 'normal-read') await options.callTool('browser_read',{});
     }
@@ -35,7 +37,7 @@ for (const stage of ['before','after','quiet-submit','enter','normal-read','twic
   assert.doesNotMatch(JSON.stringify(events),/RAW_FIXTURE/);
   if (!['before','twice'].includes(stage)) {
     assert.match(attempts[1].text,/checking-current-page/);
-    assert.deepEqual(browser.calls.map(c=>c.action),stage==='normal-read'?['read','read','click']: [stage==='enter'?'key':'click','read']);
+    assert.deepEqual(browser.calls.map(c=>c.action),stage==='normal-read'?['read','read','click']: stage==='opened'?['click','type','read','click']: [stage==='enter'?'key':'click','read']);
   } else assert.equal(attempts[1].text,attempts[0].text);
   if (stage === 'twice') assert.equal(turn.errorCode,'tool-parse');
   else assert.equal(turn.text,'Recovered.');

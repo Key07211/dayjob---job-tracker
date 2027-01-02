@@ -276,7 +276,7 @@ export function createTools({ db, repo, scheduler, goals, dashboard, status, sco
       description: 'Read Dayjob\'s state: the computer\'s local time and time zone, how many postings are new or saved, applications by status, '
         + 'whether a search or scoring is running, when the next daily search is, the scoring mode, and the latest search runs. A run\'s outcome '
         + 'says where the jobs it found went: new (added to Today), listed (already in Today), saved, removed (the user had moved them to Not interested, '
-        + 'where they stay), applied, duplicates (the same job from another site).',
+        + 'where they stay), applied, unconfirmed (may have been sent, not verified), duplicates (the same job from another site).',
       shape: {},
       label: () => ['看了一下现在的状态', 'Checked how things stand'],
       async run() {

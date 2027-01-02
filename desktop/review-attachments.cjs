@@ -87,7 +87,8 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
     if (!ref || data?.unreadable || !input?.label || !labelFor[kind].test(input.label)) {
       // The basic handoff still checks the document, empty picker and file
       // receipt. Never authorize a replacement without its previous proof.
-      if (input?.value || previous?.stage === 'kept') stop(question);
+      if (input?.value) return { attached: false, reason: 'already' };
+      if (previous?.stage === 'kept') stop(question);
       noteFallback(ctx);
       return write();
     }
@@ -95,7 +96,8 @@ function reviewAttachments({ guard, fileVersion, formVersion, fileShown, fail, c
     const samePicker = previous?.ref === ref && previous.input.identity === input.identity;
     if (!retry && samePicker && previous.stage === 'kept' && previous.version === fileVersion() &&
         same(previous.names, names) && !input.invalid) stop(question);
-    if (input.value && (!samePicker || !previous.files?.length || !same(previous.files, input.files))) stop(question);
+    // A file the user or the site put there stays, and the rest of the form goes on.
+    if (input.value && (!samePicker || !previous.files?.length || !same(previous.files, input.files))) return { attached: false, reason: 'already' };
     if (!retry && virtual && previous && await fileShown(tab, previous.names)) stop(question);
     const proof = {
       document: doc,
