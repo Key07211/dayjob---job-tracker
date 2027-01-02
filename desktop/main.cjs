@@ -6134,7 +6134,7 @@ ${hold ? `new MutationObserver((changes, watching) => { if (!document.querySelec
         const allRows = await until(() => ui("Boolean(document.querySelector('.applications .tabs [data-tab=all]'))"), 8000);
         const pendingExcluded = allRows && await ui(`!Boolean(${row})`);
         if (allRows) await ui("document.querySelector('.applications .tabs [data-tab=all]').click(); true");
-        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.tag-flag.to-check'))`), 8000);
+        const listed = await until(() => ui(`Boolean(${row}?.querySelector('.status-pill.unconfirmed'))`), 8000);
         steps.batchToCheckListed = pendingExcluded && listed && checkApp?.status === 'unconfirmed' && checkApp.appliedAt === null
           && of('check').status === 'unconfirmed' && of('check').application?.status === 'unconfirmed'
           && of('check').outcome === 'unconfirmed' && of('drop').outcome === 'unconfirmed' && Boolean(checkApp?.toCheckAt) && Boolean(dropApp?.toCheckAt)

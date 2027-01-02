@@ -232,11 +232,11 @@ test('a schedule\'s unconfirmed application is listed as to be checked, its remi
 
 test('the list, the application\'s page and the run\'s tries show 待核实 with 已核实 and 没投出, in both languages', () => {
   const view = source('src/dayjob/ApplicationsView.jsx');
-  assert.match(view, /item\.toCheckAt \? \(\s*<div className="banner to-check">/);
+  assert.match(view, /isUnconfirmed\(item\) \? \(\s*<div className="banner to-check">/);
   assert.match(view, /data-check="confirm" onClick=\{\(\) => checked\('confirm'\)\}[^]*?\{t\('已核实', 'Confirmed'\)\}/);
   assert.match(view, /data-check="not-sent" onClick=\{\(\) => checked\('not-sent'\)\}[^]*?\{t\('没投出', 'Not sent'\)\}/);
-  assert.match(view, /<span className="tag-flag to-check">\{t\('待核实', 'To check'\)\}<\/span>/);
-  assert.match(view, /item\.flags\.length > 0 \|\| Boolean\(item\.toCheckAt\)/);
+  assert.match(source('src/dayjob/format.js'), /zh: \{ unconfirmed: '待核实', applied:/);
+  assert.match(source('src/dayjob/format.js'), /en: \{ unconfirmed: 'To check', applied:/);
   const schedules = source('src/dayjob/SchedulesView.jsx');
   assert.match(schedules, /item\.outcome === 'unconfirmed' && item\.application\?\.toCheck \? \(/);
   // After either button the try says how it was settled (R3), and a try that ended without sending but whose job

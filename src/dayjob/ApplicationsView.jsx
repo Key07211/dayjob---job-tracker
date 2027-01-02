@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, BriefcaseBusiness, CircleHelp, ExternalLink, FolderOpen, Ghost, Globe, Hourglass, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
-import { OPEN_STATUSES, dateInputToIso, daysSince, formatDay, formatTime, label, labels, localDateInput, relativeDay } from './format.js';
+import { OPEN_STATUSES, dateInputToIso, daysSince, formatDay, formatTime, isUnconfirmed, label, labels, localDateInput, relativeDay } from './format.js';
 import { useI18n } from '../i18n.jsx';
 import { hasBrowser, openInBrowser } from './BrowserView.jsx';
 import { ViewDate } from './ViewDate.jsx';
@@ -18,12 +18,13 @@ import { SLOW_MS, usePageHold } from './detail-swap.js';
 // 投递留档: the desktop app keeps the pages of an application sent in its browser as PDFs, in a folder of its own.
 const desktop = typeof window !== 'undefined' ? window.dayjobDesktop : undefined;
 
-const TABS = [
+export const TABS = [
   { id: 'open', label: ['进行中', 'Active'], match: item => OPEN_STATUSES.includes(item.status) },
-  { id: 'attention', label: ['需要处理', 'Needs action'], match: item => OPEN_STATUSES.includes(item.status) && (item.flags.length > 0 || Boolean(item.toCheckAt)) },
-  { id: 'closed', label: ['已结束', 'Closed'], match: item => !OPEN_STATUSES.includes(item.status) },
+  { id: 'attention', label: ['需要处理', 'Needs action'], match: item => isUnconfirmed(item) || (OPEN_STATUSES.includes(item.status) && item.flags.length > 0) },
+  { id: 'closed', label: ['已结束', 'Closed'], match: item => !OPEN_STATUSES.includes(item.status) && !isUnconfirmed(item) },
   { id: 'all', label: ['全部', 'All'], match: () => true },
 ];
+export const tabOf = item => TABS.find(entry => entry.match(item)).id;
 const FUNNEL = ['applied', 'oa', 'interview', 'offer'];
 // Reaching a later stage implies the earlier ones. A closed application counts
 // at the stage it closed from, which the list does not know, so only as applied.
@@ -41,8 +42,10 @@ const STATUS_FX = {
 };
 const CUE_OF = { applied: 'stApplied', oa: 'stOA', interview: 'stInterview', offer: 'stOffer', accepted: 'stAccepted', rejected: 'stRejected', withdrawn: 'stWithdrawn', ghosted: 'stGhosted' };
 
-function Funnel({ items }) {
+// One that is not confirmed is no application yet.
+export function Funnel({ items: all }) {
   const { t } = useI18n();
+  const items = all.filter(item => !isUnconfirmed(item));
   const reached = FUNNEL.map((_, index) => items.filter(item => (REACHED[item.status] ?? 0) >= index).length);
   const total = items.length;
   return (
@@ -230,7 +233,7 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
       <header>
         <h2>{item.title}</h2>
         <p className="detail-company"><span>{item.company}</span>{item.location ? <span>{item.location}</span> : null}{item.site ? <span>{label('site', item.site)}</span> : null}</p>
-        <p className="hint">{t(`投递于 ${formatDay(item.appliedAt)}（${relativeDay(item.appliedAt)}）· 当前状态已持续 ${quiet} 天`,
+        <p className="hint">{isUnconfirmed(item) ? t(`${formatTime(item.toCheckAt)} 尝试投出`, `Tried to send ${formatTime(item.toCheckAt)}`) : t(`投递于 ${formatDay(item.appliedAt)}（${relativeDay(item.appliedAt)}）· 当前状态已持续 ${quiet} 天`,
           `Applied ${formatDay(item.appliedAt)} (${relativeDay(item.appliedAt)}) · in this stage for ${quiet} ${quiet === 1 ? 'day' : 'days'}`)}
           {item.score !== undefined && item.score !== null ? t(` · 匹配度 ${item.score}`, ` · match ${item.score}`) : ''}</p>
         {item.jobUrl && hasBrowser ? <button className="button" data-fx="open" onClick={() => openInBrowser(item.jobUrl, setView)}><Globe size={15} />{t('打开岗位页面', 'Open posting')}</button> : null}
@@ -238,9 +241,9 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
         {record ? <button className="button" data-fx="folder" title={t('提交前和提交后的页面，各存成一个 PDF', 'The page before and after sending, each kept as a PDF')}
           onClick={() => desktop.openRecord(id).catch(failure => setError(failure.message))}><FolderOpen size={15} />{t('打开投递留档', 'Open the saved pages')}</button> : null}
       </header>
-      {item.toCheckAt ? (
-        <div className="banner to-check"><CircleHelp size={16} /><span>{t('待核实：定时投递的助手说已经投出，但 Dayjob 没看到网站的确认。到网站上看一下（确认页、确认邮件或网站的申请列表）。',
-          'To check: the assistant of a scheduled applying said it sent this, but Dayjob saw no confirmation from the site. Look on the site (a confirmation page or mail, or its list of applications).')}</span>
+      {isUnconfirmed(item) ? (
+        <div className="banner to-check"><CircleHelp size={16} /><span>{t('助手已提交，但没看到网站的确认。到网站上看一下（确认页、确认邮件或申请列表）。',
+          'The assistant sent this, but no confirmation from the site was seen. Look on the site (a confirmation page or mail, or its list of applications).')}</span>
           <button className="button small" data-check="confirm" onClick={() => checked('confirm')} disabled={busy}>{t('已核实', 'Confirmed')}</button>
           <button className="button small" data-check="not-sent" onClick={() => checked('not-sent')} disabled={busy}>{t('没投出', 'Not sent')}</button></div>
       ) : null}
@@ -254,10 +257,10 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
           <button className="button small" data-fx="hourglass" onClick={keepWaiting} disabled={busy}><Hourglass size={14} />{t('继续等待', 'Keep waiting')}</button></div>
       ) : null}
       {item.postingClosedAt ? <p className="banner closed">{t(`招聘页面在 ${formatDay(item.postingClosedAt)} 下线，申请仍会继续追踪。`, `The posting was taken down on ${formatDay(item.postingClosedAt)}. Dayjob keeps tracking the application.`)}</p> : null}
-      <section className="status-editor">
+      {isUnconfirmed(item) ? null : <section className="status-editor">
         <h3>{t('更新状态', 'Update status')}</h3>
         <div className="status-buttons">
-          {Object.entries(labels('status')).map(([status, name]) => (
+          {Object.entries(labels('status')).filter(([status]) => status !== 'unconfirmed').map(([status, name]) => (
             <button key={status} className={`status-chip ${status}${item.status === status ? ' active' : ''}`} onClick={() => changeStatus(status)} disabled={busy}>{name}</button>
           ))}
         </div>
@@ -268,12 +271,12 @@ function ApplicationDetail({ id, initial, swapped = false, waiting = false, onCh
         <div className="form-actions">
           <button className="button" disabled={!note.trim() || busy} onClick={addNote}>{t('只添加备注', 'Add note only')}</button>
         </div>
-      </section>
+      </section>}
       <section className="follow-up">
-        <label>{t('下次跟进', 'Next follow-up')}
+        {isUnconfirmed(item) ? null : <label>{t('下次跟进', 'Next follow-up')}
           <DateField ref={followInput} value={item.nextFollowUpAt ? localDateInput(item.nextFollowUpAt) : ''}
             onChange={event => { void patch({ nextFollowUpAt: event.target.value ? dateInputToIso(event.target.value) : null }); }} />
-        </label>
+        </label>}
         <label className="grow">{t('联系人', 'Contact')}<input defaultValue={item.contact} key={`contact-${item.id}`} maxLength={500} placeholder={t('招聘人员姓名或邮箱', 'Recruiter name or email')}
           onBlur={event => { if (event.target.value !== item.contact) void patch({ contact: event.target.value }); }} /></label>
       </section>
@@ -327,9 +330,11 @@ export function ApplicationsView({ boot, reload, dataVersion, refreshStatus, set
   const focused = useRef(focus);
   useEffect(() => {
     if (!items || !focused.current) return;
+    // Home points at 需要处理 as a whole, too.
+    if (focused.current === 'attention') { focused.current = null; setTab('attention'); return; }
     const item = items.find(entry => entry.id === focused.current);
     focused.current = null;
-    if (item) { setTab(OPEN_STATUSES.includes(item.status) ? 'open' : 'closed'); setSelected(item.id); }
+    if (item) { setTab(tabOf(item)); setSelected(item.id); }
   }, [items]);
 
   function changed(updated) {
@@ -383,10 +388,10 @@ export function ApplicationsView({ boot, reload, dataVersion, refreshStatus, set
                 <strong>{item.company}</strong>
                 <span className="row-company">{item.title}</span>
                 <span className="row-meta">
-                  <span>{t(`投递 ${daysSince(item.appliedAt)} 天`, `Applied ${daysSince(item.appliedAt)}d ago`)}</span>
-                  {item.status !== 'applied' ? <span>{t(`${relativeDay(item.statusChangedAt)}更新`, `Updated ${relativeDay(item.statusChangedAt)}`)}</span> : null}
+                  {isUnconfirmed(item) ? <span>{t(`${relativeDay(item.toCheckAt)}尝试`, `Tried ${relativeDay(item.toCheckAt)}`)}</span>
+                    : <span>{t(`投递 ${daysSince(item.appliedAt)} 天`, `Applied ${daysSince(item.appliedAt)}d ago`)}</span>}
+                  {item.status !== 'applied' && !isUnconfirmed(item) ? <span>{t(`${relativeDay(item.statusChangedAt)}更新`, `Updated ${relativeDay(item.statusChangedAt)}`)}</span> : null}
                   {item.nextFollowUpAt && OPEN_STATUSES.includes(item.status) ? <span>{t(`跟进 ${formatDay(item.nextFollowUpAt)}`, `Follow up ${formatDay(item.nextFollowUpAt)}`)}</span> : null}
-                  {item.toCheckAt ? <span className="tag-flag to-check">{t('待核实', 'To check')}</span> : null}
                   {item.flags.map(flag => <span key={flag} className={`tag-flag ${flag}`}>{label('flag', flag)}</span>)}
                   {item.postingClosedAt ? <span className="tag-closed">{t('岗位已下线', 'Posting closed')}</span> : null}
                 </span>
