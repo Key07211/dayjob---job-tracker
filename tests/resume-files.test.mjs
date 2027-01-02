@@ -112,6 +112,7 @@ test('a database from before files were kept gains the column and keeps its resu
     const first = openDatabase(directory);
     // As an older Dayjob left it: no file column (and nothing that came after it), and the schema thirteen steps back.
     const version = first.db.prepare('PRAGMA user_version').get().user_version;
+    first.db.exec('DROP TABLE company_checks; ALTER TABLE companies DROP COLUMN added_by');
     first.db.exec('ALTER TABLE resumes DROP COLUMN file');
     first.db.exec('DROP TABLE assistant_steps');
     first.db.exec('DROP TABLE cover_letters');
