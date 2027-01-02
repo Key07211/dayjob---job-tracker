@@ -72,11 +72,11 @@ test('the numbers are validated and kept with the settings', () => {
   }
 });
 
-// Three JobSpy boards, so one stand-in answers for all of them and notes what it was asked.
+// Three browser boards, so one stand-in answers for all of them and notes what it was asked.
 function runnerFor(repo) {
   const asked = [];
-  const bridge = () => ({ search: async (site, input) => { asked.push(`${input.keywords} ${site} ${input.resultsWanted}`); return { postings: [], warnings: [] }; } });
-  return { asked, runner: createSearchRunner({ repo, http: { request: async () => { throw new Error('no network in this test'); }, sleep: async () => {} }, bridge, log: () => {} }) };
+  const browserSearch = async (site, input) => { asked.push(`${input.keywords} ${site} ${input.resultsWanted}`); return { postings: [], warnings: [] }; };
+  return { asked, runner: createSearchRunner({ repo, http: { request: async () => { throw new Error('no network in this test'); }, sleep: async () => {} }, browserSearch, log: () => {} }) };
 }
 
 test('a run asks each board for the numbers in Settings, and leaves out a board set to 0', async () => {

@@ -17,15 +17,15 @@ test('stopping a search keeps what it found and skips the rest of the run', asyn
     ['seeMoreJobPostings', url => ({ body: new URL(url).searchParams.get('start') === '0' ? fixture('linkedin-search.html') : '' })],
     ['/jobs/view/', { body: fixture('linkedin-job.html') }],
   ]);
-  // Glassdoor goes through JobSpy, which runs until the search is stopped.
+  // The Glassdoor tab is still loading when the search stops.
   let started;
-  const inJobspy = new Promise(resolve => { started = resolve; });
+  const inBrowser = new Promise(resolve => { started = resolve; });
   let killed = false;
-  const bridge = () => ({ search: (_site, _input, { signal }) => new Promise((_resolve, reject) => {
+  const browserSearch = (_site, _input, { signal }) => new Promise((_resolve, reject) => {
     started();
     signal.addEventListener('abort', () => { killed = true; reject(signal.reason); });
-  }) });
-  const runner = createSearchRunner({ repo, http, bridge, log: () => {} });
+  });
+  const runner = createSearchRunner({ repo, http, browserSearch, log: () => {} });
   const scored = [];
   const tracked = [];
   const scorer = { pending: 0, scoreBatch: async ids => { scored.push(ids); return { scored: 0, results: [] }; } };
@@ -33,13 +33,13 @@ test('stopping a search keeps what it found and skips the rest of the run', asyn
 
   assert.equal(scheduler.cancel(), false, 'nothing to stop yet');
   const flight = scheduler.runNow();
-  await inJobspy;
+  await inBrowser;
   assert.equal(scheduler.cancel(), true);
   assert.equal(scheduler.stopping, true);
   assert.equal(scheduler.cancel(), false, 'already stopping');
   const result = await flight;
 
-  assert.equal(killed, true, 'JobSpy is ended');
+  assert.equal(killed, true, 'The browser request is ended');
   assert.equal(result.cancelled, true);
   assert.equal(result.run.status, 'partial');
   assert.ok(result.run.newCount > 0, 'the LinkedIn jobs found first are kept');

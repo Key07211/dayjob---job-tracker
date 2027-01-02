@@ -17,6 +17,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
   let closing = false;
   let phase = null;
   let flight = null;
+  let probing = null;
   let stopper = null;
   let manual = false;
   let tracking = null, sequence = 0;
@@ -153,9 +154,17 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     },
     daily,
     retry() {
-      if (flight || closing) return;
+      if (flight || closing || probing) return;
       const due = runner.due?.();
       if (due) return start(due);
+      const controller = new AbortController();
+      const check = runner.checkPages?.(controller.signal);
+      if (check) {
+        probing = controller;
+        return check.then(ready => {
+          if (ready && !flight && !closing && !controller.signal.aborted) return start(ready);
+        }).finally(() => { probing = null; });
+      }
     },
     // The last search schedule was switched off. A run the user started goes on.
     pause() {
@@ -164,6 +173,7 @@ export function createScheduler({ repo, runner, scorer, tracker, notify, now = (
     },
     close() {
       closing = true;
+      probing?.abort();
       stopper?.abort(Object.assign(new Error('Dayjob is closing.'), { closing: true }));
     },
     // searchIds, companyIds: only those searches and followed companies; such a part run leaves the applications alone,

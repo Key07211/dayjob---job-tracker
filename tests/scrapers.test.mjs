@@ -1,12 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
 import { fixture, fakeHttp } from './helpers.mjs';
 import { linkedin, parseCards, parseDetail, parseLocation, parseSalary, searchParams } from '../server/jobs/scrapers/linkedin.mjs';
 import { buildFilters, buildQuery, indeed } from '../server/jobs/scrapers/indeed.mjs';
 import { BOARDS, checkCompanyJob, fetchCompanyBoard, parseCompanyBoard, splitCompanyId } from '../server/jobs/scrapers/company-boards.mjs';
-import { bridgeArgs, createJobspyBridge, fromRecord } from '../server/jobs/scrapers/jobspy-bridge.mjs';
 
 test('LinkedIn search parameters follow JobSpy', () => {
   const params = searchParams({ keywords: 'data scientist', location: 'New York, NY', distance: 25, hoursOld: 72, jobType: 'internship', isRemote: true });
@@ -174,47 +171,37 @@ test('company job ids split even when slugs contain dashes', async () => {
   assert.equal(await checkCompanyJob({ site: 'ashby', externalId: 'rampish-00000000-0000-4000-8000-000000000001' }, { http, cache }), false);
 });
 
-test('JobSpy bridge arguments and records', async () => {
-  const args = bridgeArgs('glassdoor', { keywords: 'data scientist', location: 'Austin, TX', hoursOld: 48, isRemote: true, resultsWanted: 15, country: 'usa' });
-  assert.deepEqual(args.slice(0, 5), ['-X', 'utf8', '-m', 'jobspy', 'data scientist'], 'Python prints UTF-8 whatever the Windows code page');
-  assert.ok(args.includes('--remote') && args.includes('--hours-old') && args.includes('glassdoor'));
-  const item = fromRecord({ site: 'glassdoor', id: 'gd-123', title: 'Data Scientist', company: 'Initech', job_url: 'https://www.glassdoor.com/job-listing/123',
-    location: 'Austin, TX', min_amount: 100000, max_amount: 130000, interval: 'yearly', currency: 'USD', date_posted: '2026-10-19', is_remote: false, job_type: 'fulltime' });
-  assert.equal(item.externalId, '123');
-  assert.equal(item.salary.max, 130000);
-
-  const spawn = () => {
-    const child = new EventEmitter();
-    child.stdout = new PassThrough();
-    child.stderr = new PassThrough();
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.end(`${JSON.stringify({ site: 'google', id: 'go-9', title: 'Analyst', company: 'Hooli', job_url: 'https://example.com/9' })}\nnot json\n`);
-      child.emit('close', 0);
-    });
-    return child;
-  };
-  const result = await createJobspyBridge({ command: 'python', spawn }).search('google', { keywords: 'analyst' });
+test('Glassdoor browser parameters and records, including incomplete output', async () => {
+  const { boardUrl } = await import('../desktop/board-search.cjs');
+  const { createBrowserSearch } = await import('../server/jobs/scrapers/browser-search.mjs');
+  const params = new URL(boardUrl({ site: 'glassdoor', keywords: 'data scientist', location: 'Austin, TX', hoursOld: 48, isRemote: true }));
+  assert.equal(params.host, 'www.glassdoor.com');
+  assert.equal(params.pathname, '/Job/jobs.htm');
+  assert.equal(params.searchParams.get('sc.keyword'), 'data scientist remote');
+  assert.equal(params.searchParams.get('locKeyword'), 'Austin, TX');
+  assert.equal(params.searchParams.get('fromAge'), '2');
+  const search = createBrowserSearch({ run: async () => ({ cards: [null, { externalId: 'gd-123', title: 'Data Scientist',
+    company: 'Example', jobUrl: 'https://www.glassdoor.com/job-listing/123', location: 'Austin, TX',
+    baseSalary: { value: { minValue: 100000, maxValue: 130000, unitText: 'YEAR' } }, datePosted: '2026-10-19' }] }) });
+  const result = await search('glassdoor', { resultsWanted: 15 });
   assert.equal(result.postings.length, 1);
-  assert.equal(result.postings[0].site, 'google');
+  assert.equal(result.postings[0].site, 'glassdoor');
+  assert.equal(result.postings[0].externalId, '123');
+  assert.equal(result.postings[0].salary.max, 130000);
+  assert.equal(result.warnings.length, 1);
 });
 
-test('Glassdoor 403 is structured without proxy advice, even on exit zero or partial output', async () => {
+test('Glassdoor refusal pages without a challenge are unavailable, partial output survives', async () => {
+  const { readBoard } = await import('../desktop/board-search.cjs');
+  const { parse } = await import('node-html-parser');
   for (const partial of [true, false]) {
-    const spawn = () => {
-      const child = new EventEmitter();
-      child.stdout = new EventEmitter();
-      child.stderr = new EventEmitter();
-      setImmediate(() => {
-        if (partial) child.stdout.emit('data', '{"site":"glassdoor","job_url":"https://example.test/job","title":"Analyst"}');
-        child.stderr.emit('data', 'ERROR: jobspy.glassdoor: HTTP 403, use a proxy');
-        child.emit('close', 0);
-      });
-      return child;
-    };
-    const result = await createJobspyBridge({ spawn }).search('glassdoor', {}).catch(error => ({ limited: error }));
-    assert.equal(result.limited.status, 403);
-    assert.doesNotMatch(result.limited.message, /proxy/);
-    if (partial) assert.equal(result.postings.length, 1);
+    const html = '<p>HTTP 403, use a proxy</p>' + (partial ? fixture('glassdoor-jobs.html') : '');
+    const result = readBoard(parse(html), 'https://www.glassdoor.com/Job/jobs.htm', 'glassdoor', 1);
+    if (partial) assert.equal(result.cards.length, 1);
+    else {
+      assert.equal(result.status, 'unavailable');
+      assert.doesNotMatch(result.reason, /proxy/);
+      assert.match(result.html, /403/);
+    }
   }
 });

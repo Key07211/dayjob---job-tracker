@@ -1,4 +1,5 @@
-import { BOARD_SCRAPERS, JOBSPY_SITES, SITE_IDS } from './scrapers/index.mjs';
+import { DESKTOP_ONLY } from './scrapers/browser-search.mjs';
+import { BOARD_SCRAPERS, BROWSER_SITES, SITE_IDS } from './scrapers/index.mjs';
 import { fetchCompanyBoard } from './scrapers/company-boards.mjs';
 import { COMPANY_DELAY_MS, followLinks, followNames, noteBoardRefusal } from './company-follow.mjs';
 import { boardQuery, companyJobMatches, passesFilters } from './matching.mjs';
@@ -43,6 +44,7 @@ const LI = 'linkedin';
 function entryFor({ site, search, company, asked }, now) {
   const name = search?.name || company?.name;
   return {
+    ...(BROWSER_SITES.includes(site) ? { engine: 'browser' } : {}),
     source: name ? name + ' · ' + site : site, site, searchId: search?.id ?? null, searchName: search?.name ?? null,
     companyId: company?.id ?? null, ...(asked ? { asked } : {}), status: 'ok', at: now().toISOString(),
     requests: 0, raw: 0, filtered: 0, known: 0, new: 0, found: 0, hours: null, retryAt: null, reason: null, warnings: [],
@@ -59,12 +61,37 @@ function counted(http, entry) {
   } };
 }
 
-export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () => new Date(),
+export function createSearchRunner({ repo, http: sharedHttp, browserSearch, now = () => new Date(),
   sources = createSourceState({ repo, now }), log = console.warn }) {
   const tracker = createTracker({ repo, http: sharedHttp, now, log, sources });
   const report = createSearchReport({ repo, sources, log });
   let active = null;
   let progress = null;
+
+  // No run record for a tick that only looked. A solved page starts a normal
+  // continuation, including scoring, with just the remaining work on that site.
+  async function checkPages(signal) {
+    for (const site of BROWSER_SITES) {
+      if (signal.aborted) return;
+      const check = sources.waiting(site);
+      if (!check) continue;
+      const { pending, tabId, pages } = check;
+      try {
+        if (check.obsolete) {
+          sources.clearWait(site);
+          await browserSearch.discard(site, tabId);
+          continue;
+        }
+        const result = await browserSearch.probe(site, tabId, signal);
+        if (signal.aborted) return;
+        if (result.gone) sources.clearWait(site);
+        if (result.ready) {
+          pending[0] = { ...pending[0], resume: tabId, pages };
+          return { trigger: 'retry', only: { [site]: pending } };
+        }
+      } catch { /* the page may still be loading */ }
+    }
+  }
 
   async function description(item, http = sources.guard(sharedHttp, 'explicit')) {
     if (item.site !== LI) return item;
@@ -92,12 +119,14 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
       const saved = only?.[site]?.find(item => item.id === search.id);
       if (only && !saved) return [];
       const asked = saved?.asked ?? plan.forSearch(search.id)[site];
-      return asked ? [{ site, search, asked, cursor: saved?.cursor, wide: saved?.wide }] : [];
+      return asked ? [{ site, search, asked, cursor: saved?.cursor, wide: saved?.wide, resume: saved?.resume, pagesLeft: saved?.pages }] : [];
     }));
     // A manual request can target a search whose share rounded down to zero.
     if (trigger === 'manual' && !tasks.length && !boards.length && searches[0]?.sites.length) {
       tasks.push({ site: searches[0].sites[0], search: searches[0], asked: 1 });
     }
+    // The interrupted search owns the page even if a later run added earlier searches.
+    if (only) tasks.sort((a, b) => Boolean(b.resume) - Boolean(a.resume));
     const linked = tasks.filter(task => task.site === LI);
     const others = tasks.filter(task => task.site !== LI);
     const useLinked = trigger === 'schedule' || linked.length > 0 || Boolean(only?.[LI]);
@@ -134,15 +163,85 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
       }
     }
 
+    let browserDeferred = null;
+    async function searchBoard(task, remaining, input, store) {
+      const { site, entry } = task;
+      const pages = task.pagesLeft || [];
+      let resume = task.resume;
+      const prior = sources.waiting(site);
+      if (prior?.obsolete) {
+        sources.clearWait(site);
+        await browserSearch.discard(site, prior.tabId);
+      }
+      if (resume) sources.clearWait(site);
+      function held(result) {
+        entry.warnings.push(...(result.warnings || []));
+        if (!result.status) return false;
+        entry.status = result.status;
+        entry.reason = result.reason || null;
+        if (result.status === 'waiting') {
+          entry.tabId = result.tabId;
+          sources.waitFor(site, result.tabId, remaining.filter(other => other.site === site), pages);
+          stopped.add(site);
+        } else {
+          if (result.status === 'deferred') browserDeferred = result;
+          sources.complete(site, task, entry, trigger);
+        }
+        return true;
+      }
+      if (!browserSearch) return held({ status: 'unavailable', reason: DESKTOP_ONLY });
+      if (browserDeferred) return held(browserDeferred);
+      if (!pages.length) {
+        const result = await browserSearch(site, input, { signal, resume });
+        if (prior && !resume && result.tabId !== prior.tabId) sources.clearWait(site);
+        if (!resume && (!prior || prior.obsolete) && result.status !== 'deferred') entry.requests++;
+        resume = undefined;
+        if (held(result)) return true;
+        for (const item of result.postings) {
+          entry.raw++;
+          const stored = store(item);
+          if (stored?.isNew) pages.push(stored.id);
+        }
+      }
+      entry.listDone = true;
+      while (pages.length) {
+        signal?.throwIfAborted();
+        const id = pages[0];
+        try {
+          const item = repo.postingForScoring(id);
+          if (item) {
+            const result = await browserSearch.detail(item, { signal, resume });
+            if (!resume) entry.requests++;
+            if (result.status === 'waiting' || result.status === 'deferred') return held(result);
+            if (result.detail) {
+              repo.storeDetail(id, result.detail);
+              if (result.detail.description) filled.add(id);
+            } else entry.warnings.push(result.reason || 'Could not read a job page.');
+          }
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          entry.warnings.push('Could not read a job page.');
+        }
+        resume = undefined;
+        pages.shift();
+      }
+      return false;
+    }
+
     async function searchOne(task, remaining) {
       const { search, site, asked } = task;
       const entry = task.entry = entryFor(task, now);
       const store = item => {
         try {
           if (!passesFilters(item, search)) { entry.filtered++; return; }
+          // A list snippet must not replace a full description on a later sighting.
+          if (BROWSER_SITES.includes(site) && item.description && repo.holdsPosting(site, item.externalId)) {
+            item = { ...item, description: null };
+          }
           const stored = site === LI ? repo.storeCard(item, search.id) : repo.upsertPosting(item, search.id);
           if (site === LI) listed.add(stored.id);
           record(entry, stored);
+          return stored;
         } catch { entry.warnings.push('Skipped an unreadable posting.'); }
       };
       entry.hours = sources.hoursOld(search, site, task.wide);
@@ -159,11 +258,12 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
           result = await BOARD_SCRAPERS[site].search({ ...input, fetchDescription: false,
             cursor: task.cursor, onPage: cursor => sources.page(task, cursor), onPosting: store,
             onRaw: () => entry.raw++, onFiltered: () => entry.filtered++ }, { http: counted(http, entry), ...options });
-        } else if (JOBSPY_SITES.includes(site)) {
-          entry.requests++;
-          const onPosting = item => { entry.raw++; store(item); };
-          result = await bridge().search(site, input, { ...options, onPosting });
-          if (!entry.raw) result.postings.forEach(onPosting);
+        } else if (BROWSER_SITES.includes(site)) {
+          if (await searchBoard(task, remaining, input, store)) {
+            repo.touchSearch(search.id);
+            return;
+          }
+          result = {};
         } else throw new Error('Unknown site ' + site);
         entry.warnings.push(...(result.warnings || []));
         if (result.limited) throw result.limited;
@@ -222,10 +322,14 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
     }
 
     async function otherSites() {
+      const lastBoard = others.findLast(task => BROWSER_SITES.includes(task.site));
       for (const [index, task] of others.entries()) {
         if (signal?.aborted) return;
         if (stopped.has(task.site)) defer(task);
         else await searchOne(task, others.slice(index));
+        if (task === lastBoard || (lastBoard && signal?.aborted)) {
+          try { await browserSearch?.finish?.(); } catch { /* desktop closed */ }
+        }
         progress.done++;
       }
       for (const [index, task] of companies.entries()) {
@@ -352,6 +456,7 @@ export function createSearchRunner({ repo, http: sharedHttp, bridge, now = () =>
 
   return {
     sources, report, due: sources.due, description,
+    checkPages: signal => BROWSER_SITES.some(site => sources.waiting(site)) ? checkPages(signal) : null,
     get active() { return Boolean(active); },
     get progress() { return active && progress ? { ...progress } : null; },
     run(options = {}) {

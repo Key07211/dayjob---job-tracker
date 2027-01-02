@@ -41,8 +41,6 @@ export const DEFAULT_SETTINGS = {
     scoreWeights: { ...DEFAULT_WEIGHTS }, blockerCap: DEFAULT_BLOCKER_CAP, scoreAdjust: DEFAULT_ADJUST_MAX },
   tracking: { followUpDays: 7, ghostDays: 21, checkClosed: true },
   notifications: { desktop: true, minScore: 75 },
-  // runner 'builtin': the JobSpy inside the app when there is one; 'own': always the user's Python (pythonCommand).
-  jobspy: { runner: 'builtin', pythonCommand: process.platform === 'win32' ? 'python' : 'python3' },
   updates: { autoCheck: true },
   // openAtLogin: Dayjob starts with the computer, in the tray (the desktop app registers itself with the system).
   desktop: { closeToTray: true, openAtLogin: false },
@@ -100,6 +98,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   const languageChosen = () => typeof storedSettings().language === 'string';
   function getSettings() {
     const stored = storedSettings();
+    delete stored.jobspy;
     // Up to 0.2.0 scoring was an on/off switch; off now means "only when I ask".
     if (stored.ai && typeof stored.ai === 'object') {
       if (stored.ai.scoreMode === undefined && stored.ai.autoScore === false) stored.ai.scoreMode = 'manual';
@@ -131,7 +130,7 @@ export function createRepository(db, { now = () => new Date() } = {}) {
   // Only apiKeys stores the credentials and the endpoint paired with each key.
   function saveSettings(settings, { keepLanguage = true } = {}) {
     const { apiKey, openaiApiKey, geminiApiKey, compatibleApiKey, compatibleBaseUrl, compatibleModel, compatibleContextSize, workspace, ...ai } = settings.ai || {};
-    const { language, ...rest } = settings;
+    const { language, jobspy, ...rest } = settings;
     q("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
       .run(JSON.stringify({ ...(keepLanguage ? { language } : {}), ...rest, ai }));
     return getSettings();
@@ -359,10 +358,12 @@ export function createRepository(db, { now = () => new Date() } = {}) {
         emails=COALESCE(?,emails), company_logo=COALESCE(?,company_logo), job_level=COALESCE(?,job_level),
         job_type=COALESCE(?,job_type), job_function=COALESCE(?,job_function), department=COALESCE(?,department),
         salary_min=COALESCE(?,salary_min), salary_max=COALESCE(?,salary_max), salary_interval=COALESCE(?,salary_interval),
-        salary_currency=COALESCE(?,salary_currency), salary_source=COALESCE(?,salary_source) WHERE id=?`)
+        salary_currency=COALESCE(?,salary_currency), salary_source=COALESCE(?,salary_source),
+        company_url=COALESCE(?,company_url), date_posted=COALESCE(?,date_posted) WHERE id=?`)
         .run(page.description ?? null, page.applyUrl ?? null, page.description ? JSON.stringify(page.emails || []) : null,
           page.companyLogo ?? null, page.jobLevel ?? null, page.jobType ?? null, page.jobFunction ?? null, page.industry ?? null,
-          pay?.min ?? null, pay?.max ?? null, pay?.interval ?? null, pay?.currency ?? null, pay?.source ?? null, id);
+          pay?.min ?? null, pay?.max ?? null, pay?.interval ?? null, pay?.currency ?? null, pay?.source ?? null,
+          page.companyUrl ?? null, page.datePosted ?? null, id);
       if (page.description) {
         matchPosting(id);
         finishDetail(id);

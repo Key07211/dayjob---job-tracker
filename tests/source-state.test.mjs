@@ -35,7 +35,7 @@ const directory = t => {
   return dir;
 };
 const refused = (status, hours = 0) => ({ ok: false, status, headers: new Headers({ 'retry-after': String(hours * 3600) }) });
-function setup(t, { dir = ':memory:', now = clock(start()), count = 0, respond, bridge, score = 80, log = () => {} } = {}) {
+function setup(t, { dir = ':memory:', now = clock(start()), count = 0, respond, browserSearch, score = 80, log = () => {} } = {}) {
   const calls = [], sleeps = [], notes = [], scores = [], updates = [];
   const { db } = openDatabase(dir);
   opened.get(dir)?.push(db);
@@ -50,7 +50,7 @@ function setup(t, { dir = ':memory:', now = clock(start()), count = 0, respond, 
     return await respond?.(call, calls) ?? new Response(key ? cards(key, count) : page);
   } });
   const tracker = createTracker({ repo, now, http, sources, log });
-  const runner = createSearchRunner({ repo, now, http, sources, bridge, log });
+  const runner = createSearchRunner({ repo, now, http, sources, browserSearch, log });
   const scorer = { async scoreBatch(ids, { limit }) {
     scores.push({ ids, limit });
     return { scored: ids.length, results: ids.map(id => ({ id, score })) };
@@ -67,8 +67,8 @@ test('third refusal stages all 11 unfinished searches, restart and a late first 
   const dir = directory(t);
   const now = clock(start());
   const others = [];
-  const bridge = () => ({ search: async site => { others.push(site); return { postings: [] }; } });
-  const first = setup(t, { dir, now, bridge, respond: ({ key }) => key === '102' ? refused(429) : null });
+  const browserSearch = async site => { others.push(site); return { postings: [] }; };
+  const first = setup(t, { dir, now, browserSearch, respond: ({ key }) => key === '102' ? refused(429) : null });
   const searches = first.add(13, ['linkedin', 'google']);
   await first.scheduler.daily();
   assert.equal(first.calls.length, 3);
@@ -81,7 +81,7 @@ test('third refusal stages all 11 unfinished searches, restart and a late first 
   assert.equal(first.sleeps.length, 2);
   assert.ok(first.sleeps.every(ms => ms >= 20000 && ms <= 40000));
   first.db.close();
-  const second = setup(t, { dir, now, bridge, respond: ({ key }) => key === '102' ? refused(403) : null });
+  const second = setup(t, { dir, now, browserSearch, respond: ({ key }) => key === '102' ? refused(403) : null });
   now.advance(3 * HOUR - 1);
   assert.equal(second.scheduler.retry(), undefined);
   now.advance(1 + HOUR);
@@ -94,7 +94,7 @@ test('third refusal stages all 11 unfinished searches, restart and a late first 
   assert.equal(second.repo.getMeta('source:linkedin').size, 20);
   assert.equal(Date.parse(second.state().retryAt), +now() + 2 * HOUR);
   second.db.close();
-  const last = setup(t, { dir, now, bridge });
+  const last = setup(t, { dir, now, browserSearch });
   now.advance(2 * HOUR);
   const result = await last.scheduler.retry();
   assert.equal(result.run.status, 'succeeded');
@@ -144,11 +144,11 @@ test('403, 429 and 999 honor a longer Retry-After once, with no further retries 
 
 test('Glassdoor retries just once, another 429 stops only its own source, healthy boards finish', async t => {
   const asked = [];
-  const h = setup(t, { bridge: () => ({ async search(site) {
+  const h = setup(t, { async browserSearch(site) {
     asked.push(site);
     if (site === 'glassdoor') throw Object.assign(new Error('Declined'), { status: 403 });
     return { postings: [] };
-  } }), respond: () => refused(429) });
+  }, respond: () => refused(429) });
   h.add(3, ['glassdoor', 'indeed', 'google']);
   await h.scheduler.daily();
   assert.equal(h.calls.length, 1);
@@ -744,10 +744,10 @@ test('old runs, source states, schedule-page manual trigger, explicit descriptio
 test('other searches and company boards make progress during the gap between LinkedIn searches', async t => {
   const pause = Promise.withResolvers(), resume = Promise.withResolvers(), read = Promise.withResolvers();
   const sites = [];
-  const h = setup(t, { bridge: () => ({ search: async site => {
+  const h = setup(t, { browserSearch: async site => {
     sites.push(site);
     return { postings: [] };
-  } }), respond: ({ url }) => {
+  }, respond: ({ url }) => {
     if (url.includes('greenhouse.io')) {
       read.resolve();
       return Response.json({ jobs: [null, { id: 1, title: '100', absolute_url: 'https://example.invalid/1', content: 'Details' }] });
