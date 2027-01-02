@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/app.mjs';
 import { createCliUpdates, installPlan } from '../server/cli-updates.mjs';
@@ -137,10 +139,10 @@ test('GET lists found CLIs in order and refreshes just the requested CLI without
   };
   const initial = await get('');
   assert.deepEqual(initial, [
-    { id: claude, name: 'Claude Code', version: '2.1.2', ...self(ai.claudeCommand), busy: false, newer: '' },
-    { id: codex, name: 'Codex', version: '0.180.0', ...desktop, busy: false, newer: '' },
-    { id: gemini, name: 'Gemini CLI', version: '0.71.2', ...npm('@google/gemini-cli'), busy: false, newer: '' },
-    { id: agy, name: 'Antigravity', version: '', ...self(ai.antigravityCommand), busy: false, newer: '' },
+    { id: claude, name: 'Claude Code', version: '2.1.2', ...self(ai.claudeCommand), busy: false, newer: '', current: false, ended: null },
+    { id: codex, name: 'Codex', version: '0.180.0', ...desktop, busy: false, newer: '', current: false, ended: null },
+    { id: gemini, name: 'Gemini CLI', version: '0.71.2', ...npm('@google/gemini-cli'), busy: false, newer: '', current: false, ended: null },
+    { id: agy, name: 'Antigravity', version: '', ...self(ai.antigravityCommand), busy: false, newer: '', current: false, ended: null },
   ]);
   assert.deepEqual(await get('?id=constructor&refresh=1'), []);
   assert.deepEqual(await get('?id=gemini-cli'), [initial[2]]);
@@ -165,6 +167,69 @@ test('GET lists found CLIs in order and refreshes just the requested CLI without
   assert.deepEqual(closed, [agy]);
 });
 
+test('GET pairs each terminal result with a version read after it ended, even when it ended during --version', async t => {
+  const { options, ai, versions, calls } = installation();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dayjob-update-'));
+  function finish(id, code, at) {
+    const file = path.join(dataDir, 'cli-updates', id, 'exit-code');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, String(code) + '\r\n');
+    fs.utimesSync(file, new Date(at), new Date(at));
+  }
+  const { readFileSync } = options.fsImpl;
+  options.fsImpl.statSync = fs.statSync;
+  options.fsImpl.readFileSync = (file, ...args) => path.basename(file) === 'exit-code'
+    ? fs.readFileSync(file, ...args) : readFileSync(file);
+  const { run } = options;
+  let duringProbe;
+  options.run = (cmd, args, opts, done) => run(cmd, args, opts, (...result) => {
+    if (duringProbe) {
+      const finishNow = duringProbe;
+      duringProbe = null;
+      finishNow();
+    }
+    done(...result);
+  });
+  const app = await createApp({ dataDir, startScheduler: false, cliDiscovery: options });
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  app.repo.updateSettings({ ai });
+  const origin = await app.listen(0);
+  async function get(query = '') {
+    const response = await fetch(origin + '/api/cli-updates' + query);
+    assert.equal(response.status, 200);
+    return (await response.json()).items;
+  }
+  const first = await get();
+  assert.deepEqual(first.map(item => item.ended), [null, null, null, null]);
+  const at = 1798761600000;
+  finish(gemini, -23, at);
+  finish(agy, 'bad', at);
+  const ended = { at: at + 5000, code: 0 };
+  const count = calls.length;
+  duringProbe = () => {
+    versions.set(ai.claudeCommand, '2.1.5 (Claude Code)');
+    finish(claude, ended.code, ended.at);
+  };
+  const updated = { ...first[0], version: '2.1.5', ended };
+  assert.deepEqual(await get('?id=claude-cli&refresh=1'), [updated]);
+  assert.deepEqual(calls.slice(count), Array(2).fill([ai.claudeCommand, '--version']));
+  const all = await get();
+  assert.deepEqual(all, [updated, first[1], { ...first[2], ended: { at, code: -23 } }, first[3]]);
+  assert.equal(calls.length, count + 3);
+  assert.deepEqual(await get(), all);
+  assert.equal(calls.length, count + 3, 'a previous exit does not defeat the cache');
+  finish(claude, 0, at + 10000);
+  assert.deepEqual(await get('?id=claude-cli&refresh=1'), [{ ...updated, ended: { at: at + 10000, code: 0 } }]);
+  assert.equal(calls.length, count + 4, 'one fresh read suffices when already finished');
+  for (const invalid of ['', '12more', '1.5', '123456789012345', '1\n2']) {
+    finish(claude, invalid, at + 15000);
+    assert.equal((await get('?id=claude-cli&refresh=1'))[0].ended, null);
+  }
+});
+
 test('Settings returns before the registry answers and a local refresh reuses the tag without changing the plan', async t => {
   const { options, ai, versions } = installation();
   const gate = Promise.withResolvers();
@@ -183,6 +248,7 @@ test('Settings returns before the registry answers and a local refresh reuses th
   assert.equal(requests.length, 0, 'startup and planning never contact npm');
   const first = await read();
   assert.equal(first.newer, '');
+  assert.equal(first.current, false);
   assert.deepEqual(await read(), first);
   assert.equal(requests.length, 1);
   const [{ url, init }] = requests;
@@ -197,7 +263,11 @@ test('Settings returns before the registry answers and a local refresh reuses th
   assert.deepEqual(await read(), { ...first, newer: '2.1.10' });
   assert.deepEqual(await app.cliUpdates.plan(claude), before);
   versions.set(ai.claudeCommand, '2.1.10 (Claude Code)');
-  assert.deepEqual(await read(), { ...first, version: '2.1.10' });
+  assert.deepEqual(await read(), { ...first, version: '2.1.10', current: true });
+  versions.set(ai.claudeCommand, '2.2.0 (Claude Code)');
+  assert.deepEqual(await read(), { ...first, version: '2.2.0', current: true });
+  versions.set(ai.claudeCommand, 'unknown');
+  assert.deepEqual(await read(), { ...first, version: '', current: false });
   assert.equal(requests.length, 1);
 });
 

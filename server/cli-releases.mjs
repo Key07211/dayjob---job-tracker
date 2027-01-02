@@ -62,11 +62,14 @@ export function createCliReleases({ fetch = globalThis.fetch, clock = Date.now, 
     }
   }
 
-  return function newer(pkg, version, method) {
-    if (!fetch || shutdown?.aborted || !pkg || method === 'desktop' || method === 'unknown' || !stable.test(version)) return '';
+  return function release(pkg, version, method) {
+    if (!fetch || shutdown?.aborted || !pkg || method === 'desktop' || method === 'unknown' || !stable.test(version)) {
+      return { newer: '', current: false };
+    }
     if (!cache.has(pkg)) cache.set(pkg, { latest: '', next: 0, pending: false });
     const entry = cache.get(pkg);
     if (!entry.pending && clock() >= entry.next) void refresh(pkg, entry);
-    return entry.latest && higher(entry.latest, version) ? entry.latest : '';
+    const newer = entry.latest && higher(entry.latest, version) ? entry.latest : '';
+    return { newer, current: Boolean(entry.latest) && !newer };
   };
 }
