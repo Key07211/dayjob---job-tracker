@@ -67,7 +67,9 @@ test('a replacement picker can receive a new verified file but never silently ov
   await send(2, async () => keep(2));
   assert.deepEqual(calls, ['before', 'live', 'after', 'before', 'live', 'after']);
   keep(3);
-  await assert.rejects(send(4, async () => assert.fail('overwrote manual file')), /ATTACHMENT_UNCONFIRMED/);
+  const kept = await send(4, async () => assert.fail('overwrote manual file'));
+  assert.equal(kept.attached, false);
+  assert.equal(kept.reason, 'already');
 });
 
 test('a server-confirmed file can outlive its picker without a second handoff', async () => {

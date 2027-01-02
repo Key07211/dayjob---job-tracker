@@ -705,7 +705,7 @@ test('only important questions are sent, leaving contact values, codes, attachme
   assert.deepEqual(h.calls[0].packet.questions.map(q => q.label), important);
 });
 
-test('a new field or answer during approval rechecks only the affected question', async t => {
+test('a new field during approval asks about that question only, and a changed answer asks nothing', async t => {
   const h = setup(t);
   await h.permit();
   await h.manage('policy', { mode:'smart' });
@@ -722,8 +722,7 @@ test('a new field or answer during approval rechecks only the affected question'
   assert.deepEqual(h.calls.map(c=>c.packet.questions.map(q=>q.label)), [[field.label],['Expected salary']]);
   page.fields[1].value='110000';
   const revised = await guard.refresh(tab,{},changed.ticket);
-  assert.deepEqual(h.calls.at(-1).packet.questions.map(q=>q.label),['Expected salary']);
-  assert.equal(h.calls.length,3);
+  assert.equal(h.calls.length,2,'the reviewer never sees the value');
   await guard.commit(tab,{},revised.ticket,'send');
-  assert.equal(h.calls.length,3,'the last check is local');
+  assert.equal(h.calls.length,2,'the last check is local');
 });

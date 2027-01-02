@@ -383,7 +383,7 @@ test('after an application Dayjob writes how it went into the feedback file, wha
   // What the model says was sent, without the page confirming it, is written as just that.
   engine.plan = () => [{ step: step(10, 5) }, { call: ['browser_read', {}] }, { call: ['report_application', { outcome: 'submitted' }] }, { say: 'Sent, I think.' }];
   await chat('go on', talked.id);
-  assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4 \(continued\)\n\n- Status: Unconfirmed\n- Result: The assistant says it was sent, but Dayjob saw no confirmation page\n/);
+  assert.match(fs.readFileSync(file, 'utf8'), /Company f4 · Data Analyst f4 \(continued\)\n\n- Status: To check\n- Result: The assistant says it was sent, but Dayjob saw no confirmation page\n/);
 });
 
 test('what Dayjob cleared from over a field is told to the model in words, and only its kinds and counts go into the feedback file, with the size of the browser and its factor', async t => {

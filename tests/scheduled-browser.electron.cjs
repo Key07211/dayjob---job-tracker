@@ -127,9 +127,13 @@ async function answeredForm(mode, pages, count) {
     // Clearing the field invalidates consent. Replaying the old value via
     // an assistant write must now pass the ordinary profile check.
     await page.executeJavaScript("salary.value=''; true");
+    // The first write goes by an old reading: what the user did since is kept.
+    assert.equal((await agent('type',{ref:pay.ref,text:'130000'})).skipped, true);
+    await agent('read');
     await assert.rejects(agent('type',{ref:pay.ref,text:'130000'}), e => e.status===409 && !e.parked);
     assert.equal(await page.executeJavaScript('salary.value'), '');
     await page.executeJavaScript("salary.value='130000'; true");
+    await agent('read');
     await assert.rejects(agent('type',{ref:pay.ref,text:'170000'}),e=>e.status===409 && !e.parked);
     assert.equal(await page.executeJavaScript('salary.value'),'130000');
     const permit = fields.find(e => e.name.includes('United States'));

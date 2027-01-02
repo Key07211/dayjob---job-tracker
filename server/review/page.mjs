@@ -30,20 +30,15 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
   const cache = new Map(), failures = new Map();
   const pageKey = (data, profile) => hash([data.tab, data.document, data.url, data.postingId, profile.epoch, profile.revision]);
   // Keep verdicts per question. Dynamic lists may open, filter and close;
-  // the selected meaning and relevant profile evidence are what matter.
-  async function consult(data, profile, important, targets, signal) {
+  // the question and the relevant profile evidence are what matter.
+  async function consult(data, profile, important, signal) {
     const { all, facts } = questions({ ...data, fields: important }, profile);
     const evidence = new Map(facts.map(({ id, ...fact }) => [id, fact]));
     const who = [channel(), data.task, data.postingId || data.url, data.country, profile.epoch];
-    const keys = all.map(({ f, proof, meaning, rule, matches }) => {
-      const answer = targets.has(f.ref) ? targets.get(f.ref) : f.value;
-      // A filtered choice widget can hide the other row. The local eligibility
-      // check still verifies its polarity against the same scoped facts.
-      const value = rule === 'sponsorship' && proof.length ? eligibility.optionValue(answer, eligibility.question(f.label)?.key, data.country) || answer
-        : matches(answer) ? ['matched'] : ['other',answer ?? ''];
-      return hash([who, scope.questionKey(f), f.required, f.section, f.instruction,
-        rule, meaning, proof.map(id => evidence.get(id)), value]);
-    });
+    // The reviewer never sees what the form holds, so filling a field in
+    // does not ask about it again. The local checks compare the value.
+    const keys = all.map(({ f, proof, meaning, rule }) => hash([who, scope.questionKey(f), f.required, f.section, f.instruction,
+      rule, meaning, proof.map(id => evidence.get(id))]));
     const uncached = all.filter((_, i) => !cache.has(keys[i]) && keys.indexOf(keys[i]) === i);
     async function ask(items) {
       // An unconfirmed fact cannot be supplied by a reviewer. Questions
@@ -151,7 +146,7 @@ export function createPageChecks({ reviewer, channel, remaining, verdict, ledger
       : unreadable || unreadableRow ? 'REVIEW_UNREADABLE' : pre?.failure || failures.get(page);
     let codes;
     if (!failure && important.length) {
-      const review = await consult(data, profile, important, targets, signal);
+      const review = await consult(data, profile, important, signal);
       codes = review.codes;
       failure = review.failure;
       if (failure) {

@@ -132,7 +132,7 @@ test('billing CSV backfill keeps a pending submission distinct from a completed 
   const bills = createBills({dir,now,english:()=>true});
   assert.equal(bills.backfill({db,repo}),1);
   const csv = readFileSync(path.join(dir,'applications.csv'),'utf8');
-  assert.match(csv,/,Unconfirmed,/);
+  assert.match(csv,/,To check,/);
   assert.doesNotMatch(csv,/,Sent,/);
 });
 
